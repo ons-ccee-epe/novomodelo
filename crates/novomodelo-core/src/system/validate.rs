@@ -1005,6 +1005,16 @@ mod tests {
     }
 
     #[test]
+    fn thermal_unit_trajectories_accept_the_reviewed_repeated_levels() {
+        let errors = validated(vec![
+            unit_with_trajectories(1, &[10.0, 10.0, 20.0], &[20.0, 10.0, 0.0, 0.0]),
+            unit_with_trajectories(2, &[0.0, 0.0, 10.0, 20.0], &[]),
+        ]);
+
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    }
+
+    #[test]
     fn thermal_unit_startup_trajectory_violations_are_reported_in_rule_order() {
         let errors = validated(vec![unit_with_trajectories(1, &[10.0, 25.0, 5.0], &[])]);
 

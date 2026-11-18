@@ -2055,7 +2055,8 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn postcard_wire_bytes_are_identical_regardless_of_thermal_unit_state_declaration_order() {
+    fn postcard_wire_bytes_are_identical_regardless_of_thermal_unit_state_and_window_declaration_order()
+     {
         let plant = |id| {
             make_thermal(ThermalSpec {
                 id,
@@ -2070,7 +2071,23 @@ mod tests {
                 ..Default::default()
             })
         };
-        let make_system = |order: [(i32, i32); 4]| {
+        let windows = vec![
+            make_thermal_unit_past_generation(
+                1,
+                1,
+                "2023-12-31T23:00:00",
+                "2024-01-01T00:00:00",
+                30.0,
+            ),
+            make_thermal_unit_past_generation(
+                2,
+                2,
+                "2023-12-31T22:00:00",
+                "2023-12-31T23:00:00",
+                20.0,
+            ),
+        ];
+        let make_system = |order: [(i32, i32); 4], windows| {
             SystemBuilder::new()
                 .buses(vec![make_bus(BusSpec {
                     id: 1,
@@ -2083,20 +2100,27 @@ mod tests {
                         .into_iter()
                         .map(|(thermal_id, unit_id)| make_thermal_unit_state(thermal_id, unit_id))
                         .collect(),
+                    thermal_unit_past_generation: windows,
                     ..InitialConditions::default()
                 })
                 .build()
                 .expect("valid system")
         };
 
-        let bytes_a =
-            postcard::to_allocvec(&make_system([(2, 2), (2, 1), (1, 2), (1, 1)])).unwrap();
-        let bytes_b =
-            postcard::to_allocvec(&make_system([(1, 1), (2, 1), (1, 2), (2, 2)])).unwrap();
+        let bytes_a = postcard::to_allocvec(&make_system(
+            [(2, 2), (2, 1), (1, 2), (1, 1)],
+            windows.clone(),
+        ))
+        .unwrap();
+        let bytes_b = postcard::to_allocvec(&make_system(
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+            windows.into_iter().rev().collect(),
+        ))
+        .unwrap();
 
         assert_eq!(
             bytes_a, bytes_b,
-            "wire bytes must not depend on thermal unit state declaration order"
+            "wire bytes must not depend on thermal unit state or window declaration order"
         );
     }
 

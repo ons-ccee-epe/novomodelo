@@ -939,4 +939,122 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn startup_level_held_in_second_half_hour_is_level_one() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            startup_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![10.0, 10.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::On, "2026-04-01T23:15:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::StartingUp { level_index: 1 })
+        );
+    }
+
+    #[test]
+    fn first_shutdown_interval_is_shutting_down_at_level_zero() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::Off, "2026-04-01T23:45:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::ShuttingDown { level_index: 0 })
+        );
+    }
+
+    #[test]
+    fn unit_shutting_down_at_t0_is_accepted_without_a_ton_check() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            min_up_time_hours: 4.0,
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::Off, "2026-04-01T23:30:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::ShuttingDown { level_index: 1 })
+        );
+    }
+
+    #[test]
+    fn on_three_hours_after_switch_on_with_two_hour_startup_is_dispatchable() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            min_up_time_hours: 4.0,
+            startup_trajectory: PowerTrajectory {
+                step_hours: 1.0,
+                levels_mw: vec![20.0, 40.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::On, "2026-04-01T21:00:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::Dispatchable {
+                shutdown_allowed_in_hours: 1.0
+            })
+        );
+    }
+
+    #[test]
+    fn ton_counts_until_zero_output() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            min_up_time_hours: 4.0,
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::On, "2026-04-01T22:00:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::Dispatchable {
+                shutdown_allowed_in_hours: 1.0
+            })
+        );
+    }
+
+    #[test]
+    fn min_down_counts_from_the_end_of_the_shutdown() {
+        let unit = ThermalUnit {
+            min_generation_mw: 40.0,
+            min_down_time_hours: 2.0,
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::Off, "2026-04-01T22:00:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::Off {
+                min_down_remaining_hours: 1.0
+            })
+        );
+    }
 }

@@ -577,10 +577,10 @@ mod tests {
     use crate::{
         Block, BlockMode, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, DeficitSegment,
         HydroBlockBounds, HydroPenalties, HydroStageBounds, LineBlockBounds, NoiseMethod,
-        PumpingBlockBounds, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
-        ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState,
-        ThermalUnitPastGenerationViolation, ThermalUnitStateViolation, ThermalUnitSwitch,
-        ThermalUnitViolation,
+        PowerTrajectory, PumpingBlockBounds, ScenarioSourceConfig, StageRiskConfig,
+        StageStateConfig, ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState,
+        ThermalUnitPastGeneration, ThermalUnitPastGenerationViolation, ThermalUnitPhase,
+        ThermalUnitStateViolation, ThermalUnitSwitch, ThermalUnitViolation, thermal_unit_phase_at,
     };
     use chrono::NaiveDateTime;
 
@@ -1097,6 +1097,204 @@ mod tests {
     }
 
     #[test]
+    fn build_error_list_is_invariant_under_window_and_state_permutation() {
+        let window =
+            |unit_id, start, end| make_thermal_unit_past_generation(1, unit_id, start, end, 40.0);
+        let states = vec![
+            ThermalUnitInitialState {
+                last_switch: ThermalUnitSwitch::On,
+                switched_at: date_time("2023-12-31T00:00:00"),
+                ..make_thermal_unit_state(1, 10)
+            },
+            make_thermal_unit_state(9, 1),
+        ];
+        let windows = vec![
+            window(10, "2023-12-31T22:30:00", "2023-12-31T23:30:00"),
+            window(10, "2023-12-31T23:00:00", "2024-01-01T00:00:00"),
+            window(99, "2023-12-31T23:00:00", "2024-01-01T00:00:00"),
+        ];
+        let build = |states, windows| {
+            SystemBuilder::new()
+                .buses(vec![make_bus(BusSpec {
+                    id: 1,
+                    ..Default::default()
+                })])
+                .thermals(vec![make_thermal(ThermalSpec {
+                    id: 1,
+                    bus_id: 1,
+                    units: vec![make_thermal_unit(10)],
+                    ..Default::default()
+                })])
+                .stages(vec![make_stage(StageSpec::default())])
+                .initial_conditions(InitialConditions {
+                    thermal_unit_states: states,
+                    thermal_unit_past_generation: windows,
+                    ..InitialConditions::default()
+                })
+                .build()
+                .expect_err("the input breaks window and record rules")
+        };
+
+        let declared = build(states.clone(), windows.clone());
+        let reversed = build(
+            states.into_iter().rev().collect(),
+            windows.into_iter().rev().collect(),
+        );
+
+        assert!(!declared.is_empty());
+        assert_eq!(declared, reversed);
+    }
+
+    fn deck_example(
+        states: Vec<ThermalUnitInitialState>,
+        windows: Vec<ThermalUnitPastGeneration>,
+    ) -> Result<System, Vec<ValidationError>> {
+        let unit = |id| ThermalUnit {
+            min_generation_mw: 60.0,
+            max_generation_mw: 120.0,
+            min_up_time_hours: 4.0,
+            min_down_time_hours: 4.0,
+            startup_trajectory: PowerTrajectory {
+                step_hours: 1.0,
+                levels_mw: vec![20.0, 40.0],
+            },
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 1.0,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(id)
+        };
+
+        SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec {
+                id: 1,
+                ..Default::default()
+            })])
+            .thermals(vec![make_thermal(ThermalSpec {
+                id: 4,
+                bus_id: 1,
+                max_generation_mw: 300.0,
+                units: vec![unit(1), unit(2), unit(3)],
+                ..Default::default()
+            })])
+            .stages(vec![make_stage(StageSpec {
+                id: 0,
+                start_date: date(2026, 4, 2),
+                end_date: date(2026, 5, 1),
+                ..Default::default()
+            })])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: states,
+                thermal_unit_past_generation: windows,
+                ..InitialConditions::default()
+            })
+            .build()
+    }
+
+    #[test]
+    fn deck_example_builds_with_unit_one_dispatchable_and_unit_two_starting_up() {
+        let record = |unit_id, last_switch, switched_at| ThermalUnitInitialState {
+            last_switch,
+            switched_at: date_time(switched_at),
+            ..make_thermal_unit_state(4, unit_id)
+        };
+        let window =
+            |start, end, value_mw| make_thermal_unit_past_generation(4, 1, start, end, value_mw);
+
+        let system = deck_example(
+            vec![
+                record(1, ThermalUnitSwitch::On, "2026-04-01T06:00:00"),
+                record(2, ThermalUnitSwitch::On, "2026-04-01T23:00:00"),
+                record(3, ThermalUnitSwitch::Off, "2026-03-20T00:00:00"),
+            ],
+            vec![
+                window("2026-04-01T22:00:00", "2026-04-01T23:00:00", 118.0),
+                window("2026-04-01T23:00:00", "2026-04-02T00:00:00", 120.0),
+            ],
+        )
+        .expect("the review's deck example builds");
+
+        let t0 = date_time("2026-04-02T00:00:00");
+        let phases: Vec<_> = system.thermals()[0]
+            .units
+            .iter()
+            .zip(&system.initial_conditions().thermal_unit_states)
+            .map(|(unit, state)| thermal_unit_phase_at(unit, state, t0))
+            .collect();
+
+        assert_eq!(
+            phases,
+            vec![
+                Some(ThermalUnitPhase::Dispatchable {
+                    shutdown_allowed_in_hours: 0.0,
+                }),
+                Some(ThermalUnitPhase::StartingUp { level_index: 1 }),
+                Some(ThermalUnitPhase::Off {
+                    min_down_remaining_hours: 0.0,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn deck_example_twins_are_refused_with_the_window_rules() {
+        let record = |unit_id, last_switch, switched_at| ThermalUnitInitialState {
+            last_switch,
+            switched_at: date_time(switched_at),
+            ..make_thermal_unit_state(4, unit_id)
+        };
+        let window = |unit_id, start, end, value_mw| {
+            make_thermal_unit_past_generation(4, unit_id, start, end, value_mw)
+        };
+        let states = vec![
+            record(1, ThermalUnitSwitch::On, "2026-04-01T06:00:00"),
+            record(2, ThermalUnitSwitch::On, "2026-04-01T23:00:00"),
+            record(3, ThermalUnitSwitch::Off, "2026-03-20T00:00:00"),
+        ];
+        let windows = vec![
+            window(1, "2026-04-01T22:00:00", "2026-04-01T23:00:00", 118.0),
+            window(1, "2026-04-01T23:00:00", "2026-04-02T00:00:00", 120.0),
+        ];
+        let missing_past_generation = |unit_id| ValidationError::InvalidThermalUnitInitialState {
+            thermal_id: EntityId(4),
+            unit_id: EntityId(unit_id),
+            violation: ThermalUnitStateViolation::MissingPastGeneration,
+        };
+
+        let without_windows =
+            deck_example(states.clone(), Vec::new()).expect_err("unit 1 needs its windows");
+        assert_eq!(without_windows, vec![missing_past_generation(1)]);
+
+        let mut with_starting_up_window = windows.clone();
+        with_starting_up_window.push(window(
+            2,
+            "2026-04-01T23:00:00",
+            "2026-04-02T00:00:00",
+            30.0,
+        ));
+        let starting_up_window = deck_example(states.clone(), with_starting_up_window)
+            .expect_err("a unit still starting up takes no window");
+        assert_eq!(
+            starting_up_window,
+            vec![ValidationError::InvalidThermalUnitPastGeneration {
+                thermal_id: EntityId(4),
+                unit_id: EntityId(2),
+                start: date_time("2026-04-01T23:00:00"),
+                violation: ThermalUnitPastGenerationViolation::UnitNotDispatchable,
+            }]
+        );
+
+        let mut past_startup = states;
+        past_startup[1] = record(2, ThermalUnitSwitch::On, "2026-04-01T21:00:00");
+        let dispatchable_without_windows =
+            deck_example(past_startup, windows).expect_err("unit 2 is dispatchable after 3 h");
+        assert_eq!(
+            dispatchable_without_windows,
+            vec![missing_past_generation(2)]
+        );
+    }
+
+    #[test]
     fn build_accepts_thermal_without_units_unlike_hydro_unit_groups() {
         let thermal = make_thermal(ThermalSpec {
             id: 1,
@@ -1442,12 +1640,15 @@ mod proptests {
     use super::*;
     use crate::test_support::{
         BusSpec, ContractSpec, HydroSpec, LineSpec, NcsSpec, PumpingSpec, StageSpec, ThermalSpec,
-        make_bus, make_contract, make_hydro, make_line, make_ncs, make_pumping_station, make_stage,
-        make_thermal, make_thermal_unit, make_thermal_unit_state,
+        date_time, make_bus, make_contract, make_hydro, make_line, make_ncs, make_pumping_station,
+        make_stage, make_thermal, make_thermal_unit, make_thermal_unit_past_generation,
+        make_thermal_unit_state,
     };
     use crate::{
         ConstraintExpression, ContractType, DeficitSegment, ThermalUnit, ThermalUnitInitialState,
+        ThermalUnitPastGeneration, ThermalUnitSwitch,
     };
+    use chrono::NaiveDateTime;
     use proptest::prelude::*;
 
     fn date_early() -> NaiveDate {
@@ -1592,8 +1793,32 @@ mod proptests {
     fn reference_unit_states() -> Vec<ThermalUnitInitialState> {
         [30, 10, 20]
             .into_iter()
-            .map(|unit_id| make_thermal_unit_state(1, unit_id))
+            .map(|unit_id| {
+                let state = make_thermal_unit_state(1, unit_id);
+                if unit_id == 10 {
+                    ThermalUnitInitialState {
+                        last_switch: ThermalUnitSwitch::On,
+                        switched_at: date_time("2023-12-31T00:00:00"),
+                        ..state
+                    }
+                } else {
+                    state
+                }
+            })
             .collect()
+    }
+
+    fn reference_unit_windows() -> Vec<ThermalUnitPastGeneration> {
+        [
+            ("2023-12-31T22:30:00", "2023-12-31T23:00:00", 40.0),
+            ("2023-12-31T23:00:00", "2023-12-31T23:30:00", 45.0),
+            ("2023-12-31T23:30:00", "2024-01-01T00:00:00", 50.0),
+        ]
+        .into_iter()
+        .map(|(start, end, value_mw)| {
+            make_thermal_unit_past_generation(1, 10, start, end, value_mw)
+        })
+        .collect()
     }
 
     fn reference_pumping() -> Vec<PumpingStation> {
@@ -1751,6 +1976,14 @@ mod proptests {
         s.iter().map(|s| (s.thermal_id.0, s.unit_id.0)).collect()
     }
 
+    fn expected_window_keys() -> Vec<(i32, i32, NaiveDateTime)> {
+        let mut w = reference_unit_windows();
+        w.sort_by_key(|w| (w.thermal_id.0, w.unit_id.0, w.start));
+        w.iter()
+            .map(|w| (w.thermal_id.0, w.unit_id.0, w.start))
+            .collect()
+    }
+
     fn expected_gc_ids() -> Vec<i32> {
         let mut g = reference_generic_constraints();
         g.sort_by_key(|c| c.id.0);
@@ -1775,6 +2008,7 @@ mod proptests {
             stages in Just(reference_stages()).prop_shuffle(),
             gcs in Just(reference_generic_constraints()).prop_shuffle(),
             states in Just(reference_unit_states()).prop_shuffle(),
+            windows in Just(reference_unit_windows()).prop_shuffle(),
         ) {
             thermals
                 .iter_mut()
@@ -1793,6 +2027,7 @@ mod proptests {
                 .generic_constraints(gcs)
                 .initial_conditions(InitialConditions {
                     thermal_unit_states: states,
+                    thermal_unit_past_generation: windows,
                     ..InitialConditions::default()
                 })
                 .build()
@@ -1809,6 +2044,7 @@ mod proptests {
             let expected_stages = expected_stage_ids();
             let expected_gcs = expected_gc_ids();
             let expected_states = expected_unit_state_keys();
+            let expected_windows = expected_window_keys();
 
             // Sortedness: the precomputed expectation is itself non-decreasing under
             // the canonical key, so a mistake in the expectation cannot mask a sort bug.
@@ -1823,6 +2059,7 @@ mod proptests {
             prop_assert!(expected_stages.is_sorted());
             prop_assert!(expected_gcs.is_sorted());
             prop_assert!(expected_states.is_sorted());
+            prop_assert!(expected_windows.is_sorted());
 
             prop_assert_eq!(project_op(system.buses()), expected_buses);
             prop_assert_eq!(project_op(system.lines()), expected_lines);
@@ -1857,6 +2094,15 @@ mod proptests {
                     .map(|s| (s.thermal_id.0, s.unit_id.0))
                     .collect::<Vec<_>>(),
                 expected_states
+            );
+            prop_assert_eq!(
+                system
+                    .initial_conditions()
+                    .thermal_unit_past_generation
+                    .iter()
+                    .map(|w| (w.thermal_id.0, w.unit_id.0, w.start))
+                    .collect::<Vec<_>>(),
+                expected_windows
             );
         }
     }

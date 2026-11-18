@@ -3064,7 +3064,8 @@ mod thermal_unit_neutrality {
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{BlockMode, Stage};
     use novomodelo_core::test_support::{
-        ThermalSpec, date_time, make_thermal, make_thermal_unit, make_thermal_unit_state,
+        ThermalSpec, date_time, make_thermal, make_thermal_unit, make_thermal_unit_past_generation,
+        make_thermal_unit_state,
     };
     use novomodelo_core::{
         BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
@@ -3072,7 +3073,7 @@ mod thermal_unit_neutrality {
         InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
         PenaltiesCountsSpec, PenaltiesDefaults, PowerTrajectory, PumpingBlockBounds,
         ResolvedBounds, ResolvedPenalties, SystemBuilder, ThermalBlockBounds, ThermalUnit,
-        ThermalUnitInitialState, ThermalUnitSwitch,
+        ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitSwitch,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
@@ -3142,10 +3143,29 @@ mod thermal_unit_neutrality {
                 ..make_thermal_unit_state(THERMAL_ID, 1)
             },
             ThermalUnitInitialState {
-                last_switch: ThermalUnitSwitch::Off,
-                switched_at: date_time("2023-12-31T23:30:00"),
+                last_switch: ThermalUnitSwitch::On,
+                switched_at: date_time("2023-12-31T12:00:00"),
                 ..make_thermal_unit_state(THERMAL_ID, 2)
             },
+        ]
+    }
+
+    fn declared_unit_windows() -> Vec<ThermalUnitPastGeneration> {
+        vec![
+            make_thermal_unit_past_generation(
+                THERMAL_ID,
+                2,
+                "2023-12-31T23:00:00",
+                "2023-12-31T23:30:00",
+                120.0,
+            ),
+            make_thermal_unit_past_generation(
+                THERMAL_ID,
+                2,
+                "2023-12-31T23:30:00",
+                "2024-01-01T00:00:00",
+                130.0,
+            ),
         ]
     }
 
@@ -3153,6 +3173,7 @@ mod thermal_unit_neutrality {
         plant_max_mw: f64,
         units: Vec<ThermalUnit>,
         thermal_unit_states: Vec<ThermalUnitInitialState>,
+        thermal_unit_past_generation: Vec<ThermalUnitPastGeneration>,
     ) -> novomodelo_core::System {
         let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let bus = make_bus(
@@ -3290,6 +3311,7 @@ mod thermal_unit_neutrality {
                 value_hm3: 200.0,
             }],
             thermal_unit_states,
+            thermal_unit_past_generation,
             ..InitialConditions::default()
         };
         SystemBuilder::new()
@@ -3360,7 +3382,12 @@ mod thermal_unit_neutrality {
         let units_max_mw: f64 = units.iter().map(|unit| unit.max_generation_mw).sum();
         assert!(units_max_mw > PLANT_MAX_MW);
 
-        let system_with_units = build_system(PLANT_MAX_MW, units, declared_unit_states());
+        let system_with_units = build_system(
+            PLANT_MAX_MW,
+            units,
+            declared_unit_states(),
+            declared_unit_windows(),
+        );
         assert_eq!(system_with_units.thermals()[0].units.len(), 2);
         assert_eq!(
             system_with_units
@@ -3369,13 +3396,24 @@ mod thermal_unit_neutrality {
                 .len(),
             2
         );
+        assert_eq!(
+            system_with_units
+                .initial_conditions()
+                .thermal_unit_past_generation
+                .len(),
+            2
+        );
 
         let config = build_config();
-        let without =
-            build_setup_in_code(build_system(PLANT_MAX_MW, Vec::new(), Vec::new()), &config);
+        let without = build_setup_in_code(
+            build_system(PLANT_MAX_MW, Vec::new(), Vec::new(), Vec::new()),
+            &config,
+        );
         let with = build_setup_in_code(system_with_units, &config);
-        let units_sized_cap =
-            build_setup_in_code(build_system(units_max_mw, Vec::new(), Vec::new()), &config);
+        let units_sized_cap = build_setup_in_code(
+            build_system(units_max_mw, Vec::new(), Vec::new(), Vec::new()),
+            &config,
+        );
 
         assert_all_templates_byte_identical(
             &without.inputs.stage_data.stage_templates.templates,
