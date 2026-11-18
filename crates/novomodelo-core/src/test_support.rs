@@ -9,14 +9,18 @@
 //! Each `make_<entity>` destructures its spec with no `..`, so a spec that gains
 //! a field is a compile error inside `make_<entity>` until that field is routed
 //! to the entity — no field is silently dropped between the spec and the entity.
+//!
+//! Thermal units and their initial states are built by defaulted constructors
+//! overridden with struct-update syntax.
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::{
     Block, BlockMode, Bus, ContractType, DeficitSegment, EnergyContract, EntityId, Hydro,
     HydroGenerationModel, HydroPenalties, HydroUnitGroup, Line, NoiseMethod, NonControllableSource,
-    PumpingStation, ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig, Thermal,
-    ThermalUnit, ThermalUnitInitialState, ThermalUnitStatus,
+    PowerTrajectory, PumpingStation, ScenarioSourceConfig, Stage, StageRiskConfig,
+    StageStateConfig, Thermal, ThermalUnit, ThermalUnitInitialState, ThermalUnitPastGeneration,
+    ThermalUnitSwitch,
 };
 
 /// The `NaiveDate` for a calendar-valid `(year, month, day)` triple.
@@ -30,6 +34,20 @@ use crate::{
 // `from_ymd_opt` cannot return `None`.
 pub fn date(year: i32, month: u32, day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month, day).expect("caller passes a calendar-valid triple")
+}
+
+/// The `NaiveDateTime` for an ISO-8601 literal with seconds, e.g. `2026-04-01T06:00:00`.
+///
+/// # Panics
+///
+/// Never for the literals the fixtures pass.
+#[must_use]
+#[allow(clippy::expect_used)]
+// Rationale: every call site passes a literal in the seconds-bearing ISO-8601 form, so
+// `FromStr` cannot fail.
+pub fn date_time(text: &str) -> NaiveDateTime {
+    text.parse()
+        .expect("caller passes a seconds-bearing ISO-8601 literal")
 }
 
 /// Compares two `f64` values by their IEEE-754 bit pattern, so `NaN == NaN`
@@ -345,112 +363,53 @@ pub fn make_thermal(
     }
 }
 
-/// Fixture fields for [`make_thermal_unit`].
-#[derive(Debug, Clone)]
-pub struct ThermalUnitSpec {
-    /// Unit identifier, unique within the owning plant.
-    pub id: i32,
-    /// Unit name.
-    pub name: String,
-    /// Minimum generation once dispatchable.
-    pub min_generation_mw: f64,
-    /// Maximum generation.
-    pub max_generation_mw: f64,
-    /// Minimum time on before a switch-off.
-    pub min_up_time_hours: f64,
-    /// Minimum time off before a switch-on.
-    pub min_down_time_hours: f64,
-    /// Startup trajectory of held levels.
-    pub startup_ramp_mw: Vec<f64>,
-    /// Shutdown trajectory of held levels.
-    pub shutdown_ramp_mw: Vec<f64>,
-}
-
-impl Default for ThermalUnitSpec {
-    fn default() -> Self {
-        Self {
-            id: 0,
-            name: String::new(),
-            min_generation_mw: 30.0,
-            max_generation_mw: 100.0,
-            min_up_time_hours: 0.0,
-            min_down_time_hours: 0.0,
-            startup_ramp_mw: Vec::new(),
-            shutdown_ramp_mw: Vec::new(),
-        }
-    }
-}
-
-/// Build a [`ThermalUnit`] from `spec`.
+/// Build a [`ThermalUnit`] with default operating limits.
 #[must_use]
-pub fn make_thermal_unit(
-    ThermalUnitSpec {
-        id,
-        name,
-        min_generation_mw,
-        max_generation_mw,
-        min_up_time_hours,
-        min_down_time_hours,
-        startup_ramp_mw,
-        shutdown_ramp_mw,
-    }: ThermalUnitSpec,
-) -> ThermalUnit {
+pub fn make_thermal_unit(id: i32) -> ThermalUnit {
     ThermalUnit {
         id: EntityId(id),
-        name,
-        min_generation_mw,
-        max_generation_mw,
-        min_up_time_hours,
-        min_down_time_hours,
-        startup_ramp_mw,
-        shutdown_ramp_mw,
+        name: String::new(),
+        min_generation_mw: 30.0,
+        max_generation_mw: 100.0,
+        min_up_time_hours: 0.0,
+        min_down_time_hours: 0.0,
+        startup_trajectory: PowerTrajectory {
+            step_hours: 0.5,
+            levels_mw: Vec::new(),
+        },
+        shutdown_trajectory: PowerTrajectory {
+            step_hours: 0.5,
+            levels_mw: Vec::new(),
+        },
     }
 }
 
-/// Fixture fields for [`make_thermal_unit_state`].
-#[derive(Debug, Clone)]
-pub struct ThermalUnitStateSpec {
-    /// Owning plant identifier.
-    pub thermal_id: i32,
-    /// Unit identifier, unique within the plant.
-    pub unit_id: i32,
-    /// Operating status before the study start.
-    pub status: ThermalUnitStatus,
-    /// Hours in the current state.
-    pub time_in_state_hours: f64,
-    /// Average output before the study start.
-    pub previous_generation_mw: f64,
-}
-
-impl Default for ThermalUnitStateSpec {
-    fn default() -> Self {
-        Self {
-            thermal_id: 0,
-            unit_id: 0,
-            status: ThermalUnitStatus::Off,
-            time_in_state_hours: 0.0,
-            previous_generation_mw: 0.0,
-        }
-    }
-}
-
-/// Build a [`ThermalUnitInitialState`] from `spec`.
+/// Build a [`ThermalUnitInitialState`] switched off at `2020-01-01T00:00:00`.
 #[must_use]
-pub fn make_thermal_unit_state(
-    ThermalUnitStateSpec {
-        thermal_id,
-        unit_id,
-        status,
-        time_in_state_hours,
-        previous_generation_mw,
-    }: ThermalUnitStateSpec,
-) -> ThermalUnitInitialState {
+pub fn make_thermal_unit_state(thermal_id: i32, unit_id: i32) -> ThermalUnitInitialState {
     ThermalUnitInitialState {
         thermal_id: EntityId(thermal_id),
         unit_id: EntityId(unit_id),
-        status,
-        time_in_state_hours,
-        previous_generation_mw,
+        last_switch: ThermalUnitSwitch::Off,
+        switched_at: date_time("2020-01-01T00:00:00"),
+    }
+}
+
+/// Build a [`ThermalUnitPastGeneration`] window from ISO-8601 literals with seconds.
+#[must_use]
+pub fn make_thermal_unit_past_generation(
+    thermal_id: i32,
+    unit_id: i32,
+    start: &str,
+    end: &str,
+    value_mw: f64,
+) -> ThermalUnitPastGeneration {
+    ThermalUnitPastGeneration {
+        thermal_id: EntityId(thermal_id),
+        unit_id: EntityId(unit_id),
+        start: date_time(start),
+        end: date_time(end),
+        value_mw,
     }
 }
 

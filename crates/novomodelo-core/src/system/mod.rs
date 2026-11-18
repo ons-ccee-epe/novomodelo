@@ -627,8 +627,10 @@ mod tests {
     };
     #[cfg(feature = "serde")]
     use crate::test_support::{
-        ThermalUnitSpec, ThermalUnitStateSpec, make_thermal_unit, make_thermal_unit_state,
+        date_time, make_thermal_unit, make_thermal_unit_past_generation, make_thermal_unit_state,
     };
+    #[cfg(feature = "serde")]
+    use crate::{PowerTrajectory, ThermalUnit, ThermalUnitInitialState};
     use chrono::NaiveDate;
 
     #[test]
@@ -2060,12 +2062,9 @@ mod tests {
                 bus_id: 1,
                 units: [1, 2]
                     .into_iter()
-                    .map(|unit_id| {
-                        make_thermal_unit(ThermalUnitSpec {
-                            id: unit_id,
-                            max_generation_mw: 60.0,
-                            ..Default::default()
-                        })
+                    .map(|unit_id| ThermalUnit {
+                        max_generation_mw: 60.0,
+                        ..make_thermal_unit(unit_id)
                     })
                     .collect(),
                 ..Default::default()
@@ -2082,13 +2081,7 @@ mod tests {
                 .initial_conditions(InitialConditions {
                     thermal_unit_states: order
                         .into_iter()
-                        .map(|(thermal_id, unit_id)| {
-                            make_thermal_unit_state(ThermalUnitStateSpec {
-                                thermal_id,
-                                unit_id,
-                                ..Default::default()
-                            })
-                        })
+                        .map(|(thermal_id, unit_id)| make_thermal_unit_state(thermal_id, unit_id))
                         .collect(),
                     ..InitialConditions::default()
                 })
@@ -2303,26 +2296,32 @@ mod tests {
             id: 2,
             bus_id: 1,
             units: vec![
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 2,
+                ThermalUnit {
                     max_generation_mw: 40.0,
-                    ..Default::default()
-                }),
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 4,
+                    ..make_thermal_unit(2)
+                },
+                ThermalUnit {
                     min_generation_mw: 20.0,
                     max_generation_mw: 40.0,
-                    startup_ramp_mw: vec![10.0, 20.0],
-                    shutdown_ramp_mw: vec![20.0],
-                    ..Default::default()
-                }),
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 6,
+                    startup_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![10.0, 20.0],
+                    },
+                    shutdown_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![20.0],
+                    },
+                    ..make_thermal_unit(4)
+                },
+                ThermalUnit {
                     min_generation_mw: 30.0,
                     max_generation_mw: 40.0,
-                    startup_ramp_mw: vec![5.0, 10.0, 15.0, 30.0],
-                    ..Default::default()
-                }),
+                    startup_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![5.0, 10.0, 15.0, 30.0],
+                    },
+                    ..make_thermal_unit(6)
+                },
             ],
             ..Default::default()
         });
@@ -2361,12 +2360,9 @@ mod tests {
                 bus_id: 1,
                 units: unit_ids
                     .into_iter()
-                    .map(|id| {
-                        make_thermal_unit(ThermalUnitSpec {
-                            id,
-                            max_generation_mw: 40.0,
-                            ..Default::default()
-                        })
+                    .map(|id| ThermalUnit {
+                        max_generation_mw: 40.0,
+                        ..make_thermal_unit(id)
                     })
                     .collect(),
                 ..Default::default()
@@ -2401,7 +2397,7 @@ mod tests {
             HydroPastDefluence, HydroPenalties, HydroStageBounds, HydroStorage, LineBlockBounds,
             LineStagePenalties, LinearTerm, NcsStagePenalties, PenaltiesCountsSpec,
             PenaltiesDefaults, PenaltyBasis, PolicyGraphType, PostStudyStage, PumpingBlockBounds,
-            RecentObservation, SlackConfig, ThermalBlockBounds, ThermalUnitStatus, Transition,
+            RecentObservation, SlackConfig, ThermalBlockBounds, ThermalUnitSwitch, Transition,
             VariableRef, WaterBucketStages,
         };
 
@@ -2475,26 +2471,38 @@ mod tests {
             ..Default::default()
         });
         thermal1.units = vec![
-            make_thermal_unit(ThermalUnitSpec {
-                id: 1,
+            ThermalUnit {
                 name: "T1-U1".to_string(),
                 min_generation_mw: 20.0,
                 max_generation_mw: 60.0,
                 min_up_time_hours: 4.0,
                 min_down_time_hours: 2.0,
-                startup_ramp_mw: vec![10.0, 20.0],
-                shutdown_ramp_mw: vec![20.0, 5.0],
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 2,
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![10.0, 20.0],
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![20.0, 5.0],
+                },
+                ..make_thermal_unit(1)
+            },
+            ThermalUnit {
                 name: "T1-U2".to_string(),
                 min_generation_mw: 30.0,
                 max_generation_mw: 60.0,
                 min_up_time_hours: 0.0,
                 min_down_time_hours: 0.0,
-                startup_ramp_mw: Vec::new(),
-                shutdown_ramp_mw: Vec::new(),
-            }),
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: Vec::new(),
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: Vec::new(),
+                },
+                ..make_thermal_unit(2)
+            },
         ];
         let line1 = make_line(LineSpec {
             id: 1,
@@ -2783,21 +2791,24 @@ mod tests {
                 value_m3s: 320.0,
             }],
             thermal_unit_states: vec![
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 1,
-                    status: ThermalUnitStatus::StartingUp,
-                    time_in_state_hours: 0.5,
-                    previous_generation_mw: 10.0,
-                }),
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 2,
-                    status: ThermalUnitStatus::Off,
-                    time_in_state_hours: 12.0,
-                    previous_generation_mw: 0.0,
-                }),
+                ThermalUnitInitialState {
+                    last_switch: ThermalUnitSwitch::On,
+                    switched_at: date_time("2023-12-31T23:30:00"),
+                    ..make_thermal_unit_state(1, 1)
+                },
+                ThermalUnitInitialState {
+                    last_switch: ThermalUnitSwitch::On,
+                    switched_at: date_time("2023-12-31T12:00:00"),
+                    ..make_thermal_unit_state(1, 2)
+                },
             ],
+            thermal_unit_past_generation: vec![make_thermal_unit_past_generation(
+                1,
+                2,
+                "2023-12-31T23:00:00",
+                "2024-01-01T00:00:00",
+                45.0,
+            )],
         };
 
         let generic_constraints = vec![GenericConstraint {

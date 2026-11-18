@@ -3064,16 +3064,15 @@ mod thermal_unit_neutrality {
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{BlockMode, Stage};
     use novomodelo_core::test_support::{
-        ThermalSpec, ThermalUnitSpec, ThermalUnitStateSpec, make_thermal, make_thermal_unit,
-        make_thermal_unit_state,
+        ThermalSpec, date_time, make_thermal, make_thermal_unit, make_thermal_unit_state,
     };
     use novomodelo_core::{
         BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
         EntityId, HydroBlockBounds, HydroGenerationModel, HydroStageBounds, HydroStorage,
         InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, SystemBuilder, ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState,
-        ThermalUnitStatus,
+        PenaltiesCountsSpec, PenaltiesDefaults, PowerTrajectory, PumpingBlockBounds,
+        ResolvedBounds, ResolvedPenalties, SystemBuilder, ThermalBlockBounds, ThermalUnit,
+        ThermalUnitInitialState, ThermalUnitSwitch,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
@@ -3102,45 +3101,51 @@ mod thermal_unit_neutrality {
 
     fn declared_units() -> Vec<ThermalUnit> {
         vec![
-            make_thermal_unit(ThermalUnitSpec {
-                id: 1,
+            ThermalUnit {
                 min_generation_mw: 50.0,
                 max_generation_mw: 200.0,
                 min_up_time_hours: 8.0,
                 min_down_time_hours: 4.0,
-                startup_ramp_mw: vec![20.0, 35.0, 50.0],
-                shutdown_ramp_mw: vec![50.0, 30.0, 10.0],
-                ..Default::default()
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 2,
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![20.0, 35.0, 50.0],
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![50.0, 30.0, 10.0],
+                },
+                ..make_thermal_unit(1)
+            },
+            ThermalUnit {
                 min_generation_mw: 40.0,
                 max_generation_mw: 150.0,
                 min_up_time_hours: 6.0,
                 min_down_time_hours: 3.0,
-                startup_ramp_mw: vec![10.0, 25.0, 40.0],
-                shutdown_ramp_mw: vec![40.0, 20.0],
-                ..Default::default()
-            }),
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![10.0, 25.0, 40.0],
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![40.0, 20.0],
+                },
+                ..make_thermal_unit(2)
+            },
         ]
     }
 
     fn declared_unit_states() -> Vec<ThermalUnitInitialState> {
         vec![
-            make_thermal_unit_state(ThermalUnitStateSpec {
-                thermal_id: THERMAL_ID,
-                unit_id: 1,
-                status: ThermalUnitStatus::StartingUp,
-                time_in_state_hours: 1.0,
-                previous_generation_mw: 35.0,
-            }),
-            make_thermal_unit_state(ThermalUnitStateSpec {
-                thermal_id: THERMAL_ID,
-                unit_id: 2,
-                status: ThermalUnitStatus::ShuttingDown,
-                time_in_state_hours: 10.0,
-                previous_generation_mw: 20.0,
-            }),
+            ThermalUnitInitialState {
+                last_switch: ThermalUnitSwitch::On,
+                switched_at: date_time("2023-12-31T23:00:00"),
+                ..make_thermal_unit_state(THERMAL_ID, 1)
+            },
+            ThermalUnitInitialState {
+                last_switch: ThermalUnitSwitch::Off,
+                switched_at: date_time("2023-12-31T23:30:00"),
+                ..make_thermal_unit_state(THERMAL_ID, 2)
+            },
         ]
     }
 

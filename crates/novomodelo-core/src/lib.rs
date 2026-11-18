@@ -60,7 +60,8 @@ pub use constraints::generic_constraint::{
 };
 pub use constraints::initial_conditions::{
     AnticipatedCommitmentHistory, HydroPastDefluence, HydroStorage, InitialConditions,
-    RecentObservation, ThermalUnitInitialState, ThermalUnitStatus, ThermalUnitTransition,
+    RecentObservation, ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitPhase,
+    ThermalUnitSwitch, thermal_unit_phase_at,
 };
 pub use constraints::training_event::{
     PoolRowCounts, TrainingEvent, WORKER_TIMING_SLOT_BWD_SETUP, WORKER_TIMING_SLOT_BWD_WALL,
@@ -70,8 +71,8 @@ pub use constraints::training_event::{
 pub use entities::{
     AnticipatedConfig, Bus, ContractType, DeficitSegment, DiversionChannel, EfficiencyModel,
     EnergyContract, FillingConfig, HydraulicLossesModel, Hydro, HydroGenerationModel,
-    HydroPenalties, HydroUnitGroup, Line, NonControllableSource, PumpingStation,
-    THERMAL_RAMP_INTERVAL_HOURS, TailraceModel, TailracePoint, Thermal, ThermalUnit,
+    HydroPenalties, HydroUnitGroup, Line, NonControllableSource, PowerTrajectory, PumpingStation,
+    TailraceModel, TailracePoint, Thermal, ThermalUnit, ThermalUnitTrajectoryKind,
     has_turbine_capacity,
 };
 pub use entity_id::EntityId;

@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::{EntityId, ThermalUnitTransition};
+use crate::{EntityId, ThermalUnitTrajectoryKind};
 
 /// Errors produced during System construction and validation.
 ///
@@ -118,28 +118,21 @@ pub enum ThermalUnitViolation {
         /// Declared minimum down time \[h\].
         min_down_time_hours: f64,
     },
-    /// A ramp level lies outside `0..=min_generation_mw`.
-    RampLevelOutOfRange {
+    /// A trajectory level lies outside `0..=min_generation_mw`.
+    TrajectoryLevelOutOfRange {
         /// Trajectory holding the level.
-        transition: ThermalUnitTransition,
+        kind: ThermalUnitTrajectoryKind,
         /// Position of the level within the trajectory.
         index: usize,
         /// Declared level \[MW\].
         level_mw: f64,
     },
-    /// A ramp is decreasing at startup or increasing at shutdown.
-    RampNotMonotone {
+    /// A trajectory is decreasing at startup or increasing at shutdown.
+    TrajectoryNotMonotone {
         /// Trajectory that is not monotone.
-        transition: ThermalUnitTransition,
+        kind: ThermalUnitTrajectoryKind,
         /// Position of the first level that breaks the order.
         index: usize,
-    },
-    /// The last startup level or the first shutdown level is not `min_generation_mw`.
-    RampEndpointNotAtMinimum {
-        /// Trajectory whose endpoint is wrong.
-        transition: ThermalUnitTransition,
-        /// Declared endpoint level \[MW\].
-        level_mw: f64,
     },
 }
 
@@ -153,43 +146,12 @@ pub enum ThermalUnitStateViolation {
     UnknownThermal,
     /// The plant declares no unit with the record's `unit_id`.
     UnknownUnit,
-    /// Time in state is negative or not finite.
-    InvalidTimeInState {
-        /// Declared time in the current state \[h\].
-        time_in_state_hours: f64,
-    },
-    /// Previous generation is negative or not finite.
-    InvalidPreviousGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
-    /// Status `Off` with a non-zero previous generation.
-    OffWithGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
-    /// Status `On` with a previous generation outside the unit's generation bounds.
-    OnOutsideBounds {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-        /// Unit minimum generation \[MW\].
-        min_generation_mw: f64,
-        /// Unit maximum generation \[MW\].
-        max_generation_mw: f64,
-    },
-    /// Transient status whose previous generation equals no sub-minimum level of its ramp.
-    GenerationNotOnTrajectory {
-        /// Trajectory the status follows.
-        transition: ThermalUnitTransition,
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
 }
 
-fn ramp_name(transition: ThermalUnitTransition) -> &'static str {
-    match transition {
-        ThermalUnitTransition::StartingUp => "startup",
-        ThermalUnitTransition::ShuttingDown => "shutdown",
+fn trajectory_name(kind: ThermalUnitTrajectoryKind) -> &'static str {
+    match kind {
+        ThermalUnitTrajectoryKind::Startup => "startup",
+        ThermalUnitTrajectoryKind::Shutdown => "shutdown",
     }
 }
 
@@ -279,27 +241,19 @@ impl fmt::Display for ThermalUnitViolation {
                 f,
                 "min_down_time_hours must be finite and >= 0, got {min_down_time_hours}"
             ),
-            Self::RampLevelOutOfRange {
-                transition,
+            Self::TrajectoryLevelOutOfRange {
+                kind,
                 index,
                 level_mw,
             } => write!(
                 f,
-                "{} ramp level {index} ({level_mw} MW) must lie in [0, min_generation_mw]",
-                ramp_name(*transition)
+                "{} trajectory level {index} ({level_mw} MW) must lie in [0, min_generation_mw]",
+                trajectory_name(*kind)
             ),
-            Self::RampNotMonotone { transition, index } => write!(
+            Self::TrajectoryNotMonotone { kind, index } => write!(
                 f,
-                "{} ramp is not monotone at level {index}",
-                ramp_name(*transition)
-            ),
-            Self::RampEndpointNotAtMinimum {
-                transition,
-                level_mw,
-            } => write!(
-                f,
-                "{} ramp endpoint ({level_mw} MW) must equal min_generation_mw",
-                ramp_name(*transition)
+                "{} trajectory is not monotone at level {index}",
+                trajectory_name(*kind)
             ),
         }
     }
@@ -311,42 +265,6 @@ impl fmt::Display for ThermalUnitStateViolation {
             Self::DuplicateRecord => write!(f, "duplicate record for this unit"),
             Self::UnknownThermal => write!(f, "no thermal plant has this id"),
             Self::UnknownUnit => write!(f, "the plant declares no unit with this id"),
-            Self::InvalidTimeInState {
-                time_in_state_hours,
-            } => write!(
-                f,
-                "time_in_state_hours must be finite and >= 0, got {time_in_state_hours}"
-            ),
-            Self::InvalidPreviousGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "previous_generation_mw must be finite and >= 0, got {previous_generation_mw}"
-            ),
-            Self::OffWithGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "status Off requires previous_generation_mw == 0, got {previous_generation_mw} MW"
-            ),
-            Self::OnOutsideBounds {
-                previous_generation_mw,
-                min_generation_mw,
-                max_generation_mw,
-            } => write!(
-                f,
-                "status On requires previous_generation_mw in \
-                 [{min_generation_mw}, {max_generation_mw}] MW, got {previous_generation_mw} MW"
-            ),
-            Self::GenerationNotOnTrajectory {
-                transition,
-                previous_generation_mw,
-            } => write!(
-                f,
-                "previous_generation_mw {previous_generation_mw} MW matches no {} ramp level \
-                 below min_generation_mw",
-                ramp_name(*transition)
-            ),
         }
     }
 }
@@ -356,7 +274,7 @@ impl std::error::Error for ValidationError {}
 #[cfg(test)]
 mod tests {
     use super::{ThermalUnitStateViolation, ThermalUnitViolation, ValidationError};
-    use crate::{EntityId, ThermalUnitTransition};
+    use crate::{EntityId, ThermalUnitTrajectoryKind};
 
     #[test]
     fn test_display_invalid_reference() {
@@ -427,30 +345,25 @@ mod tests {
     }
 
     #[test]
-    fn test_display_thermal_unit_ramp_violations() {
-        let range = ThermalUnitViolation::RampLevelOutOfRange {
-            transition: ThermalUnitTransition::StartingUp,
+    fn test_display_thermal_unit_trajectory_violations() {
+        let range = ThermalUnitViolation::TrajectoryLevelOutOfRange {
+            kind: ThermalUnitTrajectoryKind::Startup,
             index: 2,
             level_mw: 45.5,
         };
         let msg = range.to_string();
-        assert!(msg.contains("startup"), "missing ramp name: {msg}");
+        assert!(msg.contains("startup"), "missing trajectory name: {msg}");
         assert!(msg.contains("level 2"), "missing index: {msg}");
         assert!(msg.contains("45.5"), "missing level: {msg}");
 
-        let order = ThermalUnitViolation::RampNotMonotone {
-            transition: ThermalUnitTransition::ShuttingDown,
+        let order = ThermalUnitViolation::TrajectoryNotMonotone {
+            kind: ThermalUnitTrajectoryKind::Shutdown,
             index: 1,
         };
-        let msg = order.to_string();
-        assert!(msg.contains("shutdown"), "missing ramp name: {msg}");
-
-        let endpoint = ThermalUnitViolation::RampEndpointNotAtMinimum {
-            transition: ThermalUnitTransition::StartingUp,
-            level_mw: 15.5,
-        };
-        let msg = endpoint.to_string();
-        assert!(msg.contains("15.5"), "missing level: {msg}");
+        assert_eq!(
+            order.to_string(),
+            "shutdown trajectory is not monotone at level 1"
+        );
     }
 
     #[test]
@@ -477,33 +390,6 @@ mod tests {
         assert!(msg.contains('6'), "missing thermal id: {msg}");
         assert!(msg.contains('8'), "missing unit id: {msg}");
         assert!(msg.contains("no unit"), "missing mention: {msg}");
-    }
-
-    #[test]
-    fn test_display_thermal_unit_state_consistency_violations() {
-        let off = ThermalUnitStateViolation::OffWithGeneration {
-            previous_generation_mw: 5.0,
-        };
-        let msg = off.to_string();
-        assert!(msg.contains("Off"), "missing status: {msg}");
-        assert!(msg.contains('5'), "missing generation: {msg}");
-
-        let on = ThermalUnitStateViolation::OnOutsideBounds {
-            previous_generation_mw: 10.0,
-            min_generation_mw: 20.0,
-            max_generation_mw: 60.0,
-        };
-        let msg = on.to_string();
-        assert!(msg.contains("[20, 60]"), "missing bounds: {msg}");
-        assert!(msg.contains("10"), "missing generation: {msg}");
-
-        let trajectory = ThermalUnitStateViolation::GenerationNotOnTrajectory {
-            transition: ThermalUnitTransition::ShuttingDown,
-            previous_generation_mw: 7.0,
-        };
-        let msg = trajectory.to_string();
-        assert!(msg.contains("shutdown"), "missing ramp name: {msg}");
-        assert!(msg.contains('7'), "missing generation: {msg}");
     }
 
     #[test]

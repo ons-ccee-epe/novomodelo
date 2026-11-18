@@ -40,7 +40,7 @@
 //! assert_eq!(ic.past_defluences.len(), 0);
 //! ```
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 
 use crate::{EntityId, ThermalUnit};
 
@@ -156,71 +156,21 @@ pub struct RecentObservation {
     pub value_m3s: f64,
 }
 
-/// Operating status of a thermal unit at the start of the study.
+/// Direction of a thermal unit's last on/off switch.
 ///
 /// Postcard encodes variants by position: append new variants, never reorder
-/// (pinned by `thermal_unit_status_postcard_discriminant_pin`).
+/// (pinned by `thermal_unit_switch_postcard_discriminant_pin`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub enum ThermalUnitStatus {
-    /// Offline and not following a trajectory.
-    Off,
-    /// Online at steady state.
+pub enum ThermalUnitSwitch {
+    /// Switched on.
     On,
-    /// Online, following the startup trajectory.
-    StartingUp,
-    /// Online, following the shutdown trajectory.
-    ShuttingDown,
+    /// Switched off.
+    Off,
 }
 
-impl ThermalUnitStatus {
-    /// Whether the unit is on; `true` for every status except `Off`.
-    #[must_use]
-    pub fn is_on(self) -> bool {
-        match self {
-            Self::Off => false,
-            Self::On | Self::StartingUp | Self::ShuttingDown => true,
-        }
-    }
-
-    /// The trajectory the unit is following; `None` for `Off` and `On`.
-    #[must_use]
-    pub fn transition(self) -> Option<ThermalUnitTransition> {
-        match self {
-            Self::Off | Self::On => None,
-            Self::StartingUp => Some(ThermalUnitTransition::StartingUp),
-            Self::ShuttingDown => Some(ThermalUnitTransition::ShuttingDown),
-        }
-    }
-}
-
-/// The trajectory an on-status unit is following; returned by
-/// [`ThermalUnitStatus::transition`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThermalUnitTransition {
-    /// Following the startup trajectory.
-    StartingUp,
-    /// Following the shutdown trajectory.
-    ShuttingDown,
-}
-
-/// Initial state of one thermal unit at the start of the study.
-///
-/// - **Timing.** `status` and `previous_generation_mw` describe the half-hour just
-///   before the study start; `previous_generation_mw` is the average output over
-///   that half-hour.
-/// - **Clock.** `time_in_state_hours` runs on the unit's on/off clock
-///   ([`ThermalUnit`]): from switch-on for an on-status, and from
-///   the end of the shutdown trajectory for `Off`. The obligation left at the study
-///   start is `max(0, min_up_time_hours - time_in_state_hours)` for an on-status and
-///   `max(0, min_down_time_hours - time_in_state_hours)` for `Off`.
-/// - **Position.** For `StartingUp` / `ShuttingDown`, the trajectory position is the
-///   earliest index of the matching trajectory whose level below `min_generation_mw`
-///   equals `previous_generation_mw`, and the trajectory resumes at the next index.
-/// - **Limitation.** A trajectory interval held at exactly the unit minimum reports
-///   `On`, since the transient statuses require output below the minimum.
-/// - **Optional per unit.** A unit may have no record; its initial state is then
-///   undefined.
+/// The last on/off switch of one thermal unit before the study start; [`thermal_unit_phase_at`]
+/// derives its phase from the clocks documented on [`ThermalUnit`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThermalUnitInitialState {
@@ -228,34 +178,109 @@ pub struct ThermalUnitInitialState {
     pub thermal_id: EntityId,
     /// Unit, unique within the plant.
     pub unit_id: EntityId,
-    /// Operating status.
-    pub status: ThermalUnitStatus,
-    /// Time in the current state \[h\]; a large finite value for "indefinitely".
-    pub time_in_state_hours: f64,
-    /// Average output \[MW\].
-    pub previous_generation_mw: f64,
+    /// Direction of the switch.
+    pub last_switch: ThermalUnitSwitch,
+    /// Instant of the switch.
+    pub switched_at: NaiveDateTime,
 }
 
-impl ThermalUnitInitialState {
-    /// Trajectory position per the Position clause of [`ThermalUnitInitialState`]; `None` when none matches.
-    #[allow(clippy::float_cmp)] // the position contract matches a held level exactly, not within a tolerance
-    pub(crate) fn ramp_position(&self, unit: &ThermalUnit) -> Option<usize> {
-        let ramp = match self.status.transition()? {
-            ThermalUnitTransition::StartingUp => &unit.startup_ramp_mw,
-            ThermalUnitTransition::ShuttingDown => &unit.shutdown_ramp_mw,
-        };
-        ramp.iter().position(|&level| {
-            level < unit.min_generation_mw && level == self.previous_generation_mw
-        })
+/// Phase of a thermal unit at an instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ThermalUnitPhase {
+    /// On, inside the startup trajectory.
+    StartingUp {
+        /// Startup trajectory level held at the instant.
+        level_index: usize,
+    },
+    /// On, past the startup trajectory.
+    Dispatchable {
+        /// Hours until a switch-off is allowed; `0` when it already is.
+        shutdown_allowed_in_hours: f64,
+    },
+    /// Off, inside the shutdown trajectory.
+    ShuttingDown {
+        /// Shutdown trajectory level held at the instant.
+        level_index: usize,
+    },
+    /// Off, past the shutdown trajectory.
+    Off {
+        /// Hours until a switch-on is allowed; `0` when it already is.
+        min_down_remaining_hours: f64,
+    },
+}
+
+/// Derives the phase of `unit` at `t0` from its last switch in `state`.
+///
+/// `None` when `state.switched_at` is after `t0`, or when either trajectory's duration is not a
+/// whole number of seconds or overflows `i64` seconds.
+#[must_use]
+pub fn thermal_unit_phase_at(
+    unit: &ThermalUnit,
+    state: &ThermalUnitInitialState,
+    t0: NaiveDateTime,
+) -> Option<ThermalUnitPhase> {
+    let startup_step_s = unit.startup_trajectory.step_seconds()?;
+    let shutdown_step_s = unit.shutdown_trajectory.step_seconds()?;
+    let startup_s = unit.startup_trajectory.duration_seconds()?;
+    let shutdown_s = unit.shutdown_trajectory.duration_seconds()?;
+    if state.switched_at > t0 {
+        return None;
     }
+    let elapsed_s = (t0 - state.switched_at).num_seconds();
+
+    match state.last_switch {
+        ThermalUnitSwitch::On if elapsed_s < startup_s => Some(ThermalUnitPhase::StartingUp {
+            level_index: usize::try_from(elapsed_s / startup_step_s).ok()?,
+        }),
+        ThermalUnitSwitch::On => {
+            #[allow(clippy::cast_precision_loss)]
+            let remaining_s = ((startup_s as f64)
+                .max(unit.min_up_time_hours * 3600.0 - shutdown_s as f64)
+                - elapsed_s as f64)
+                .max(0.0);
+            Some(ThermalUnitPhase::Dispatchable {
+                shutdown_allowed_in_hours: remaining_s / 3600.0,
+            })
+        }
+        ThermalUnitSwitch::Off if elapsed_s < shutdown_s => Some(ThermalUnitPhase::ShuttingDown {
+            level_index: usize::try_from(elapsed_s / shutdown_step_s).ok()?,
+        }),
+        ThermalUnitSwitch::Off => {
+            #[allow(clippy::cast_precision_loss)]
+            let remaining_s =
+                (unit.min_down_time_hours * 3600.0 - (elapsed_s - shutdown_s) as f64).max(0.0);
+            Some(ThermalUnitPhase::Off {
+                min_down_remaining_hours: remaining_s / 3600.0,
+            })
+        }
+    }
+}
+
+/// Average output of one unit over the half-open window `[start, end)`. Mandatory for a unit
+/// dispatchable at the study start, refused for any other; the newest window ends at the study
+/// start and its average is the unit's output there; the reach into the past is not validated.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ThermalUnitPastGeneration {
+    /// Owning plant.
+    pub thermal_id: EntityId,
+    /// Unit, unique within the plant.
+    pub unit_id: EntityId,
+    /// Start of the window (inclusive).
+    pub start: NaiveDateTime,
+    /// End of the window (exclusive).
+    pub end: NaiveDateTime,
+    /// Average output over the window, in MW.
+    pub value_mw: f64,
 }
 
 /// Initial system state at the start of the optimization study.
 ///
 /// Arrays are sorted by entity ID (then start date, where entries carry one) to
 /// satisfy declaration-order invariance. The file loader sorts every array except
-/// `thermal_unit_states`, which [`SystemBuilder::build`](crate::SystemBuilder::build)
-/// sorts; `build` does not re-sort the others.
+/// `thermal_unit_states` and `thermal_unit_past_generation`, which
+/// [`SystemBuilder::build`](crate::SystemBuilder::build) sorts; `build` does not
+/// re-sort the others.
 ///
 /// A hydro must appear in exactly one of the two storage arrays, never both:
 /// hydros with a `filling` configuration belong in [`filling_storage`], all
@@ -300,16 +325,18 @@ pub struct InitialConditions {
     /// [`ThermalUnitInitialState`].
     #[cfg_attr(feature = "serde", serde(default))]
     pub thermal_unit_states: Vec<ThermalUnitInitialState>,
+    /// Past-generation windows per thermal unit; see [`ThermalUnitPastGeneration`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub thermal_unit_past_generation: Vec<ThermalUnitPastGeneration>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PowerTrajectory;
     #[cfg(feature = "serde")]
-    use crate::test_support::f64_bits_eq;
-    use crate::test_support::{
-        ThermalUnitSpec, ThermalUnitStateSpec, make_thermal_unit, make_thermal_unit_state,
-    };
+    use crate::test_support::make_thermal_unit_past_generation;
+    use crate::test_support::{date_time, make_thermal_unit, make_thermal_unit_state};
 
     #[test]
     fn test_initial_conditions_construction() {
@@ -622,7 +649,7 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn test_thermal_unit_states_postcard_field_order_is_last() {
+    fn test_thermal_unit_past_generation_postcard_field_order_is_last() {
         let base = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(0),
@@ -637,25 +664,29 @@ mod tests {
                 value_m3s: 500.0,
             }],
             past_defluences: vec![past_defluence_window()],
+            thermal_unit_states: vec![ThermalUnitInitialState {
+                last_switch: ThermalUnitSwitch::On,
+                ..make_thermal_unit_state(1, 1)
+            }],
             ..InitialConditions::default()
         };
-        let mut with_state = base.clone();
-        with_state.thermal_unit_states = vec![make_thermal_unit_state(ThermalUnitStateSpec {
-            thermal_id: 1,
-            unit_id: 1,
-            status: ThermalUnitStatus::On,
-            time_in_state_hours: 6.5,
-            previous_generation_mw: 45.0,
-        })];
+        let mut with_window = base.clone();
+        with_window.thermal_unit_past_generation = vec![make_thermal_unit_past_generation(
+            1,
+            1,
+            "2026-03-31T23:00:00",
+            "2026-04-01T00:00:00",
+            45.0,
+        )];
 
         let prefix = postcard::to_allocvec(&base).unwrap();
-        let full = postcard::to_allocvec(&with_state).unwrap();
+        let full = postcard::to_allocvec(&with_window).unwrap();
 
         assert!(full.len() > prefix.len());
         assert_eq!(
             &full[..prefix.len() - 1],
             &prefix[..prefix.len() - 1],
-            "thermal_unit_states must serialize last (append-last wire contract)"
+            "thermal_unit_past_generation must serialize last (append-last wire contract)"
         );
     }
 
@@ -671,6 +702,21 @@ mod tests {
         }"#;
         let ic: InitialConditions = serde_json::from_str(json).unwrap();
         assert!(ic.thermal_unit_states.is_empty());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn initial_conditions_json_without_thermal_unit_past_generation_key_loads_with_no_windows() {
+        let json = r#"{
+            "storage": [{"hydro_id": 0, "value_hm3": 1000.0}],
+            "filling_storage": [],
+            "past_anticipated_commitments": [],
+            "recent_observations": [],
+            "past_defluences": [],
+            "thermal_unit_states": []
+        }"#;
+        let ic: InitialConditions = serde_json::from_str(json).unwrap();
+        assert!(ic.thermal_unit_past_generation.is_empty());
     }
 
     #[cfg(feature = "serde")]
@@ -695,186 +741,75 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn thermal_unit_status_postcard_discriminant_pin() {
+    fn thermal_unit_switch_postcard_discriminant_pin() {
         let pins = [
-            (ThermalUnitStatus::Off, 0x00_u8),
-            (ThermalUnitStatus::On, 0x01),
-            (ThermalUnitStatus::StartingUp, 0x02),
-            (ThermalUnitStatus::ShuttingDown, 0x03),
+            (ThermalUnitSwitch::On, 0x00_u8),
+            (ThermalUnitSwitch::Off, 0x01),
         ];
-        for (status, discriminant) in pins {
-            let bytes = postcard::to_allocvec(&status).unwrap();
+        for (switch, discriminant) in pins {
+            let bytes = postcard::to_allocvec(&switch).unwrap();
             assert_eq!(
                 bytes,
                 vec![discriminant],
-                "{status:?} must serialize to the single postcard byte {discriminant:#04x}"
+                "{switch:?} must serialize to the single postcard byte {discriminant:#04x}"
             );
-            let restored: ThermalUnitStatus = postcard::from_bytes(&bytes).unwrap();
-            assert_eq!(restored, status);
+            let restored: ThermalUnitSwitch = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(restored, switch);
         }
     }
 
     #[cfg(feature = "serde")]
     #[test]
-    fn thermal_unit_status_serializes_as_bare_pascal_case_string() {
+    fn thermal_unit_switch_serializes_as_bare_string() {
         let expected = [
-            (ThermalUnitStatus::Off, r#""Off""#),
-            (ThermalUnitStatus::On, r#""On""#),
-            (ThermalUnitStatus::StartingUp, r#""StartingUp""#),
-            (ThermalUnitStatus::ShuttingDown, r#""ShuttingDown""#),
+            (ThermalUnitSwitch::On, r#""On""#),
+            (ThermalUnitSwitch::Off, r#""Off""#),
         ];
-        for (status, json) in expected {
-            assert_eq!(serde_json::to_string(&status).unwrap(), json);
-            let restored: ThermalUnitStatus = serde_json::from_str(json).unwrap();
-            assert_eq!(restored, status);
+        for (switch, json) in expected {
+            assert_eq!(serde_json::to_string(&switch).unwrap(), json);
+            let restored: ThermalUnitSwitch = serde_json::from_str(json).unwrap();
+            assert_eq!(restored, switch);
         }
-    }
-
-    #[test]
-    fn thermal_unit_status_accessors_reproduce_on_off_and_transition_view() {
-        let table = [
-            (ThermalUnitStatus::Off, false, None),
-            (ThermalUnitStatus::On, true, None),
-            (
-                ThermalUnitStatus::StartingUp,
-                true,
-                Some(ThermalUnitTransition::StartingUp),
-            ),
-            (
-                ThermalUnitStatus::ShuttingDown,
-                true,
-                Some(ThermalUnitTransition::ShuttingDown),
-            ),
-        ];
-        for (status, is_on, transition) in table {
-            assert_eq!(status.is_on(), is_on, "{status:?}.is_on()");
-            assert_eq!(status.transition(), transition, "{status:?}.transition()");
-        }
-    }
-
-    fn ramped_unit() -> ThermalUnit {
-        make_thermal_unit(ThermalUnitSpec {
-            id: 1,
-            min_generation_mw: 20.0,
-            startup_ramp_mw: vec![10.0, 10.0, 20.0],
-            shutdown_ramp_mw: vec![20.0, 10.0, 10.0],
-            ..Default::default()
-        })
-    }
-
-    fn state_with(
-        status: ThermalUnitStatus,
-        previous_generation_mw: f64,
-    ) -> ThermalUnitInitialState {
-        make_thermal_unit_state(ThermalUnitStateSpec {
-            status,
-            previous_generation_mw,
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn ramp_position_is_the_earliest_sub_minimum_level_equal_to_previous_generation() {
-        let unit = ramped_unit();
-
-        assert_eq!(
-            state_with(ThermalUnitStatus::StartingUp, 10.0).ramp_position(&unit),
-            Some(0)
-        );
-        assert_eq!(
-            state_with(ThermalUnitStatus::ShuttingDown, 10.0).ramp_position(&unit),
-            Some(1)
-        );
-    }
-
-    #[test]
-    fn ramp_position_is_none_for_steady_statuses_unmatched_levels_or_the_minimum() {
-        let unit = ramped_unit();
-        let without_startup_ramp = ThermalUnit {
-            startup_ramp_mw: Vec::new(),
-            ..ramped_unit()
-        };
-
-        assert_eq!(
-            state_with(ThermalUnitStatus::Off, 10.0).ramp_position(&unit),
-            None
-        );
-        assert_eq!(
-            state_with(ThermalUnitStatus::On, 10.0).ramp_position(&unit),
-            None
-        );
-        assert_eq!(
-            state_with(ThermalUnitStatus::StartingUp, 15.0).ramp_position(&unit),
-            None
-        );
-        assert_eq!(
-            state_with(ThermalUnitStatus::StartingUp, 20.0).ramp_position(&unit),
-            None
-        );
-        assert_eq!(
-            state_with(ThermalUnitStatus::StartingUp, 10.0).ramp_position(&without_startup_ramp),
-            None
-        );
     }
 
     #[cfg(feature = "serde")]
-    const THERMAL_UNIT_STATE_KEYS: [&str; 5] = [
-        "thermal_id",
-        "unit_id",
-        "status",
-        "time_in_state_hours",
-        "previous_generation_mw",
-    ];
+    const THERMAL_UNIT_STATE_KEYS: [&str; 4] =
+        ["thermal_id", "unit_id", "last_switch", "switched_at"];
 
     #[cfg(feature = "serde")]
     fn thermal_unit_state_records() -> [ThermalUnitInitialState; 4] {
         [
-            (1, 1, ThermalUnitStatus::Off, 12.0, 0.0),
-            (1, 2, ThermalUnitStatus::On, 6.5, 45.0),
-            (2, 1, ThermalUnitStatus::StartingUp, 0.5, 10.0),
-            (2, 2, ThermalUnitStatus::ShuttingDown, 3.0, 5.0),
+            (1, 1, ThermalUnitSwitch::Off, "2025-12-31T18:00:00"),
+            (1, 2, ThermalUnitSwitch::On, "2026-01-01T00:00:00"),
+            (2, 1, ThermalUnitSwitch::On, "2026-03-31T23:30:00"),
+            (2, 2, ThermalUnitSwitch::Off, "2026-03-31T12:15:30"),
         ]
         .map(
-            |(thermal_id, unit_id, status, time_in_state_hours, previous_generation_mw)| {
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id,
-                    unit_id,
-                    status,
-                    time_in_state_hours,
-                    previous_generation_mw,
-                })
+            |(thermal_id, unit_id, last_switch, switched_at)| ThermalUnitInitialState {
+                last_switch,
+                switched_at: date_time(switched_at),
+                ..make_thermal_unit_state(thermal_id, unit_id)
             },
         )
     }
 
     #[cfg(feature = "serde")]
-    fn assert_state_f64_fields_bit_exact(a: &ThermalUnitInitialState, b: &ThermalUnitInitialState) {
-        assert!(f64_bits_eq(a.time_in_state_hours, b.time_in_state_hours));
-        assert!(f64_bits_eq(
-            a.previous_generation_mw,
-            b.previous_generation_mw
-        ));
-    }
-
-    #[cfg(feature = "serde")]
     #[test]
-    fn thermal_unit_initial_state_json_roundtrip_preserves_every_field_bit_exact() {
+    fn thermal_unit_initial_state_json_roundtrip_preserves_every_field() {
         for record in thermal_unit_state_records() {
             let json = serde_json::to_string(&record).unwrap();
             let restored: ThermalUnitInitialState = serde_json::from_str(&json).unwrap();
             assert_eq!(restored, record);
-            assert_state_f64_fields_bit_exact(&restored, &record);
         }
     }
 
     #[cfg(feature = "serde")]
     #[test]
-    fn thermal_unit_initial_state_postcard_roundtrip_preserves_every_field_bit_exact() {
+    fn thermal_unit_initial_state_postcard_roundtrip_preserves_every_field() {
         for record in thermal_unit_state_records() {
             let bytes = postcard::to_allocvec(&record).unwrap();
             let restored: ThermalUnitInitialState = postcard::from_bytes(&bytes).unwrap();
             assert_eq!(restored, record);
-            assert_state_f64_fields_bit_exact(&restored, &record);
             assert_eq!(postcard::to_allocvec(&restored).unwrap(), bytes);
         }
     }
@@ -897,5 +832,110 @@ mod tests {
                 "document without `{key}` must fail to deserialize"
             );
         }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn thermal_unit_state_json_requires_seconds_in_switched_at() {
+        let document = |switched_at: &str| {
+            format!(
+                r#"{{"thermal_id": 1, "unit_id": 2, "last_switch": "On", "switched_at": "{switched_at}"}}"#
+            )
+        };
+
+        let record: ThermalUnitInitialState =
+            serde_json::from_str(&document("2026-04-01T06:00:00")).unwrap();
+        assert_eq!(record.switched_at, date_time("2026-04-01T06:00:00"));
+        assert!(
+            serde_json::from_str::<ThermalUnitInitialState>(&document("2026-04-01T06:00")).is_err()
+        );
+    }
+
+    fn switched_at(last_switch: ThermalUnitSwitch, switched_at: &str) -> ThermalUnitInitialState {
+        ThermalUnitInitialState {
+            last_switch,
+            switched_at: date_time(switched_at),
+            ..make_thermal_unit_state(1, 1)
+        }
+    }
+
+    fn startup_unit() -> ThermalUnit {
+        ThermalUnit {
+            startup_trajectory: PowerTrajectory {
+                step_hours: 1.0,
+                levels_mw: vec![20.0, 40.0],
+            },
+            ..make_thermal_unit(1)
+        }
+    }
+
+    #[test]
+    fn switch_on_exactly_one_startup_duration_before_t0_is_dispatchable() {
+        let unit = startup_unit();
+        let t0 = date_time("2026-04-02T00:00:00");
+
+        let at_boundary = switched_at(ThermalUnitSwitch::On, "2026-04-01T22:00:00");
+        let one_second_short = switched_at(ThermalUnitSwitch::On, "2026-04-01T23:59:59");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &at_boundary, t0),
+            Some(ThermalUnitPhase::Dispatchable {
+                shutdown_allowed_in_hours: 0.0
+            })
+        );
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &one_second_short, t0),
+            Some(ThermalUnitPhase::StartingUp { level_index: 0 })
+        );
+    }
+
+    #[test]
+    fn thermal_unit_phase_off_reports_min_down_remaining_after_shutdown() {
+        let unit = ThermalUnit {
+            min_down_time_hours: 3.0,
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![40.0, 20.0],
+            },
+            ..make_thermal_unit(1)
+        };
+        let state = switched_at(ThermalUnitSwitch::Off, "2026-04-01T22:00:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(&unit, &state, date_time("2026-04-02T00:00:00")),
+            Some(ThermalUnitPhase::Off {
+                min_down_remaining_hours: 2.0
+            })
+        );
+    }
+
+    #[test]
+    fn thermal_unit_phase_is_none_when_switched_after_t0_or_duration_does_not_convert() {
+        let t0 = date_time("2026-04-02T00:00:00");
+        let unit_with_startup = |step_hours: f64, level_count: usize| ThermalUnit {
+            startup_trajectory: PowerTrajectory {
+                step_hours,
+                levels_mw: vec![0.0; level_count],
+            },
+            ..make_thermal_unit(1)
+        };
+        let before_t0 = switched_at(ThermalUnitSwitch::On, "2026-04-01T22:00:00");
+
+        assert_eq!(
+            thermal_unit_phase_at(
+                &startup_unit(),
+                &switched_at(ThermalUnitSwitch::On, "2026-04-02T00:00:01"),
+                t0
+            ),
+            None
+        );
+        assert_eq!(
+            thermal_unit_phase_at(&unit_with_startup(0.0, 2), &before_t0, t0),
+            None
+        );
+        assert_eq!(
+            thermal_unit_phase_at(&unit_with_startup(1e12, 2563), &before_t0, t0),
+            None
+        );
     }
 }

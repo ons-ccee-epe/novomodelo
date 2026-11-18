@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use crate::{
     Bus, EnergyContract, EntityId, Hydro, Line, NeumaierAccumulator, NonControllableSource,
     PumpingStation, Stage, Thermal, ThermalUnit, ThermalUnitInitialState,
-    ThermalUnitStateViolation, ThermalUnitStatus, ThermalUnitTransition, ThermalUnitViolation,
-    ValidationError,
+    ThermalUnitStateViolation, ThermalUnitTrajectoryKind, ThermalUnitViolation, ValidationError,
 };
 
 pub(crate) trait HasId {
@@ -373,45 +372,31 @@ fn generation_bounds_are_valid(unit: &ThermalUnit) -> bool {
     min.is_finite() && max.is_finite() && 0.0 <= min && min <= max
 }
 
-fn validate_ramp(
+fn validate_trajectory(
     levels: &[f64],
-    transition: ThermalUnitTransition,
+    kind: ThermalUnitTrajectoryKind,
     min_generation_mw: f64,
     reject: &mut impl FnMut(ThermalUnitViolation),
 ) {
     for (index, &level_mw) in levels.iter().enumerate() {
         let in_range = 0.0 <= level_mw && level_mw <= min_generation_mw;
         if !in_range {
-            reject(ThermalUnitViolation::RampLevelOutOfRange {
-                transition,
+            reject(ThermalUnitViolation::TrajectoryLevelOutOfRange {
+                kind,
                 index,
                 level_mw,
             });
         }
     }
     for (previous_index, pair) in levels.windows(2).enumerate() {
-        let ordered = match transition {
-            ThermalUnitTransition::StartingUp => pair[0] <= pair[1],
-            ThermalUnitTransition::ShuttingDown => pair[0] >= pair[1],
+        let ordered = match kind {
+            ThermalUnitTrajectoryKind::Startup => pair[0] <= pair[1],
+            ThermalUnitTrajectoryKind::Shutdown => pair[0] >= pair[1],
         };
         if !ordered {
-            reject(ThermalUnitViolation::RampNotMonotone {
-                transition,
+            reject(ThermalUnitViolation::TrajectoryNotMonotone {
+                kind,
                 index: previous_index + 1,
-            });
-        }
-    }
-    let endpoint = match transition {
-        ThermalUnitTransition::StartingUp => levels.last(),
-        ThermalUnitTransition::ShuttingDown => levels.first(),
-    };
-    if let Some(&level_mw) = endpoint {
-        #[allow(clippy::float_cmp)] // exact by contract: a tolerance would admit a wrong endpoint
-        let at_minimum = level_mw == min_generation_mw;
-        if !at_minimum {
-            reject(ThermalUnitViolation::RampEndpointNotAtMinimum {
-                transition,
-                level_mw,
             });
         }
     }
@@ -444,7 +429,7 @@ fn validate_unit_capacity(thermal: &Thermal, errors: &mut Vec<ValidationError>) 
 }
 
 /// Appends every unit violation and plant capacity shortfall to `errors`. A unit with invalid
-/// generation bounds skips the ramp rules and exempts its plant from the capacity rule, so one bad
+/// generation bounds skips the trajectory rules and exempts its plant from the capacity rule, so one bad
 /// bound reports once; a plant without units has no capacity rule.
 pub(crate) fn validate_thermal_units(thermals: &[Thermal], errors: &mut Vec<ValidationError>) {
     for thermal in thermals {
@@ -473,15 +458,15 @@ pub(crate) fn validate_thermal_units(thermals: &[Thermal], errors: &mut Vec<Vali
                 });
             }
             if generation_bounds_are_valid(unit) {
-                validate_ramp(
-                    &unit.startup_ramp_mw,
-                    ThermalUnitTransition::StartingUp,
+                validate_trajectory(
+                    &unit.startup_trajectory.levels_mw,
+                    ThermalUnitTrajectoryKind::Startup,
                     unit.min_generation_mw,
                     &mut reject,
                 );
-                validate_ramp(
-                    &unit.shutdown_ramp_mw,
-                    ThermalUnitTransition::ShuttingDown,
+                validate_trajectory(
+                    &unit.shutdown_trajectory.levels_mw,
+                    ThermalUnitTrajectoryKind::Shutdown,
                     unit.min_generation_mw,
                     &mut reject,
                 );
@@ -491,42 +476,7 @@ pub(crate) fn validate_thermal_units(thermals: &[Thermal], errors: &mut Vec<Vali
     }
 }
 
-fn status_generation_violation(
-    state: &ThermalUnitInitialState,
-    unit: &ThermalUnit,
-) -> Option<ThermalUnitStateViolation> {
-    let g = state.previous_generation_mw;
-    let (min, max) = (unit.min_generation_mw, unit.max_generation_mw);
-    let off_trajectory = |transition| {
-        state.ramp_position(unit).is_none().then_some(
-            ThermalUnitStateViolation::GenerationNotOnTrajectory {
-                transition,
-                previous_generation_mw: g,
-            },
-        )
-    };
-    match state.status {
-        ThermalUnitStatus::Off => {
-            (g != 0.0).then_some(ThermalUnitStateViolation::OffWithGeneration {
-                previous_generation_mw: g,
-            })
-        }
-        ThermalUnitStatus::On => {
-            let within = min <= g && g <= max;
-            (!within).then_some(ThermalUnitStateViolation::OnOutsideBounds {
-                previous_generation_mw: g,
-                min_generation_mw: min,
-                max_generation_mw: max,
-            })
-        }
-        ThermalUnitStatus::StartingUp => off_trajectory(ThermalUnitTransition::StartingUp),
-        ThermalUnitStatus::ShuttingDown => off_trajectory(ThermalUnitTransition::ShuttingDown),
-    }
-}
-
-/// Appends every initial-state violation to `errors`. The status rule runs only when the unit
-/// resolves, `previous_generation_mw` is valid and the unit's generation bounds are valid, so
-/// each bad input reports once.
+/// Appends an error for each record whose plant or unit does not resolve.
 ///
 /// Contract: each plant's units must be id-sorted ([`Thermal::sort_units`]) and free of duplicate
 /// ids, and `thermal_index` must be [`build_index`] of `thermals`.
@@ -537,46 +487,24 @@ pub(crate) fn validate_thermal_unit_states(
     errors: &mut Vec<ValidationError>,
 ) {
     for state in states {
-        let mut reject = |violation| {
-            errors.push(ValidationError::InvalidThermalUnitInitialState {
-                thermal_id: state.thermal_id,
-                unit_id: state.unit_id,
-                violation,
-            });
+        let violation = match thermal_index.get(&state.thermal_id) {
+            None => ThermalUnitStateViolation::UnknownThermal,
+            Some(&position) => {
+                let units = &thermals[position].units;
+                if units
+                    .binary_search_by_key(&state.unit_id.0, |unit| unit.id.0)
+                    .is_ok()
+                {
+                    continue;
+                }
+                ThermalUnitStateViolation::UnknownUnit
+            }
         };
-        let plant = thermal_index
-            .get(&state.thermal_id)
-            .map(|&position| &thermals[position]);
-        let unit = plant.and_then(|plant| {
-            plant
-                .units
-                .binary_search_by_key(&state.unit_id.0, |unit| unit.id.0)
-                .ok()
-                .map(|position| &plant.units[position])
+        errors.push(ValidationError::InvalidThermalUnitInitialState {
+            thermal_id: state.thermal_id,
+            unit_id: state.unit_id,
+            violation,
         });
-        if plant.is_none() {
-            reject(ThermalUnitStateViolation::UnknownThermal);
-        } else if unit.is_none() {
-            reject(ThermalUnitStateViolation::UnknownUnit);
-        }
-        if !is_finite_non_negative(state.time_in_state_hours) {
-            reject(ThermalUnitStateViolation::InvalidTimeInState {
-                time_in_state_hours: state.time_in_state_hours,
-            });
-        }
-        let generation_is_valid = is_finite_non_negative(state.previous_generation_mw);
-        if !generation_is_valid {
-            reject(ThermalUnitStateViolation::InvalidPreviousGeneration {
-                previous_generation_mw: state.previous_generation_mw,
-            });
-        }
-        if let Some(unit) = unit
-            && generation_is_valid
-            && generation_bounds_are_valid(unit)
-            && let Some(violation) = status_generation_violation(state, unit)
-        {
-            reject(violation);
-        }
     }
 }
 
@@ -587,12 +515,12 @@ mod tests {
         validate_thermal_unit_states, validate_thermal_units,
     };
     use crate::test_support::{
-        ThermalSpec, ThermalUnitSpec, ThermalUnitStateSpec, make_thermal, make_thermal_unit,
-        make_thermal_unit_state,
+        ThermalSpec, make_thermal, make_thermal_unit, make_thermal_unit_state,
     };
     use crate::{
-        EntityId, Thermal, ThermalUnit, ThermalUnitInitialState, ThermalUnitStateViolation,
-        ThermalUnitStatus, ThermalUnitTransition, ThermalUnitViolation, ValidationError,
+        EntityId, PowerTrajectory, Thermal, ThermalUnit, ThermalUnitInitialState,
+        ThermalUnitStateViolation, ThermalUnitTrajectoryKind, ThermalUnitViolation,
+        ValidationError,
     };
 
     fn plant_without_capacity_floor(units: Vec<ThermalUnit>) -> Thermal {
@@ -630,13 +558,10 @@ mod tests {
         maxima
             .iter()
             .zip(1..)
-            .map(|(&max_generation_mw, id)| {
-                make_thermal_unit(ThermalUnitSpec {
-                    id,
-                    min_generation_mw,
-                    max_generation_mw,
-                    ..Default::default()
-                })
+            .map(|(&max_generation_mw, id)| ThermalUnit {
+                min_generation_mw,
+                max_generation_mw,
+                ..make_thermal_unit(id)
             })
             .collect()
     }
@@ -644,22 +569,17 @@ mod tests {
     #[test]
     fn thermal_unit_scalar_rules_accept_zero_maximum_and_zero_durations() {
         let errors = validated(vec![
-            make_thermal_unit(ThermalUnitSpec {
-                id: 1,
-                ..Default::default()
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 2,
+            make_thermal_unit(1),
+            ThermalUnit {
                 min_generation_mw: 0.0,
                 max_generation_mw: 0.0,
-                ..Default::default()
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 3,
+                ..make_thermal_unit(2)
+            },
+            ThermalUnit {
                 min_generation_mw: -0.0,
                 max_generation_mw: 0.0,
-                ..Default::default()
-            }),
+                ..make_thermal_unit(3)
+            },
         ]);
 
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
@@ -678,13 +598,10 @@ mod tests {
             bounds
                 .into_iter()
                 .zip(1..)
-                .map(|((min_generation_mw, max_generation_mw), id)| {
-                    make_thermal_unit(ThermalUnitSpec {
-                        id,
-                        min_generation_mw,
-                        max_generation_mw,
-                        ..Default::default()
-                    })
+                .map(|((min_generation_mw, max_generation_mw), id)| ThermalUnit {
+                    min_generation_mw,
+                    max_generation_mw,
+                    ..make_thermal_unit(id)
                 })
                 .collect(),
         );
@@ -727,22 +644,19 @@ mod tests {
     #[test]
     fn thermal_unit_durations_reject_negative_and_non_finite() {
         let errors = validated(vec![
-            make_thermal_unit(ThermalUnitSpec {
-                id: 1,
+            ThermalUnit {
                 min_up_time_hours: -1.0,
-                ..Default::default()
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 2,
+                ..make_thermal_unit(1)
+            },
+            ThermalUnit {
                 min_down_time_hours: f64::INFINITY,
-                ..Default::default()
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 3,
+                ..make_thermal_unit(2)
+            },
+            ThermalUnit {
                 min_up_time_hours: f64::NAN,
                 min_down_time_hours: -0.5,
-                ..Default::default()
-            }),
+                ..make_thermal_unit(3)
+            },
         ]);
 
         assert!(
@@ -775,15 +689,24 @@ mod tests {
         );
     }
 
-    fn ramped_unit(id: i32, startup_ramp_mw: &[f64], shutdown_ramp_mw: &[f64]) -> ThermalUnit {
-        make_thermal_unit(ThermalUnitSpec {
-            id,
+    fn unit_with_trajectories(
+        id: i32,
+        startup_levels_mw: &[f64],
+        shutdown_levels_mw: &[f64],
+    ) -> ThermalUnit {
+        ThermalUnit {
             min_generation_mw: 20.0,
             max_generation_mw: 60.0,
-            startup_ramp_mw: startup_ramp_mw.to_vec(),
-            shutdown_ramp_mw: shutdown_ramp_mw.to_vec(),
-            ..Default::default()
-        })
+            startup_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: startup_levels_mw.to_vec(),
+            },
+            shutdown_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: shutdown_levels_mw.to_vec(),
+            },
+            ..make_thermal_unit(id)
+        }
     }
 
     fn invalid_unit_1(violation: ThermalUnitViolation) -> ValidationError {
@@ -795,84 +718,77 @@ mod tests {
     }
 
     #[test]
-    fn thermal_unit_ramps_accept_empty_flat_and_endpoint_at_minimum() {
+    fn thermal_unit_trajectories_accept_empty_flat_and_monotone_levels() {
         let errors = validated(vec![
-            ramped_unit(1, &[], &[]),
-            ramped_unit(2, &[0.0, 20.0], &[20.0, 0.0]),
-            ramped_unit(3, &[20.0, 20.0], &[20.0]),
-            ramped_unit(4, &[5.0, 10.0, 15.0, 20.0], &[20.0, 5.0]),
+            unit_with_trajectories(1, &[], &[]),
+            unit_with_trajectories(2, &[0.0, 20.0], &[20.0, 0.0]),
+            unit_with_trajectories(3, &[20.0, 20.0], &[20.0]),
+            unit_with_trajectories(4, &[5.0, 10.0, 15.0, 20.0], &[20.0, 5.0]),
+            unit_with_trajectories(5, &[5.0, 10.0], &[15.0, 5.0]),
         ]);
 
         assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     }
 
     #[test]
-    fn thermal_unit_startup_ramp_violations_are_reported_in_rule_order() {
-        let errors = validated(vec![ramped_unit(1, &[10.0, 25.0, 5.0], &[])]);
+    fn thermal_unit_startup_trajectory_violations_are_reported_in_rule_order() {
+        let errors = validated(vec![unit_with_trajectories(1, &[10.0, 25.0, 5.0], &[])]);
 
         assert_eq!(
             errors,
             vec![
-                invalid_unit_1(ThermalUnitViolation::RampLevelOutOfRange {
-                    transition: ThermalUnitTransition::StartingUp,
+                invalid_unit_1(ThermalUnitViolation::TrajectoryLevelOutOfRange {
+                    kind: ThermalUnitTrajectoryKind::Startup,
                     index: 1,
                     level_mw: 25.0,
                 }),
-                invalid_unit_1(ThermalUnitViolation::RampNotMonotone {
-                    transition: ThermalUnitTransition::StartingUp,
+                invalid_unit_1(ThermalUnitViolation::TrajectoryNotMonotone {
+                    kind: ThermalUnitTrajectoryKind::Startup,
                     index: 2,
-                }),
-                invalid_unit_1(ThermalUnitViolation::RampEndpointNotAtMinimum {
-                    transition: ThermalUnitTransition::StartingUp,
-                    level_mw: 5.0,
                 }),
             ]
         );
     }
 
     #[test]
-    fn thermal_unit_shutdown_ramp_violations_are_reported_in_rule_order() {
-        let errors = validated(vec![ramped_unit(1, &[], &[15.0, 18.0, -1.0])]);
+    fn thermal_unit_shutdown_trajectory_violations_are_reported_in_rule_order() {
+        let errors = validated(vec![unit_with_trajectories(1, &[], &[15.0, 18.0, -1.0])]);
 
         assert_eq!(
             errors,
             vec![
-                invalid_unit_1(ThermalUnitViolation::RampLevelOutOfRange {
-                    transition: ThermalUnitTransition::ShuttingDown,
+                invalid_unit_1(ThermalUnitViolation::TrajectoryLevelOutOfRange {
+                    kind: ThermalUnitTrajectoryKind::Shutdown,
                     index: 2,
                     level_mw: -1.0,
                 }),
-                invalid_unit_1(ThermalUnitViolation::RampNotMonotone {
-                    transition: ThermalUnitTransition::ShuttingDown,
+                invalid_unit_1(ThermalUnitViolation::TrajectoryNotMonotone {
+                    kind: ThermalUnitTrajectoryKind::Shutdown,
                     index: 1,
-                }),
-                invalid_unit_1(ThermalUnitViolation::RampEndpointNotAtMinimum {
-                    transition: ThermalUnitTransition::ShuttingDown,
-                    level_mw: 15.0,
                 }),
             ]
         );
     }
 
     #[test]
-    fn thermal_unit_ramp_with_nan_level_is_rejected() {
-        let errors = validated(vec![ramped_unit(1, &[f64::NAN, 20.0], &[])]);
+    fn thermal_unit_trajectory_with_nan_level_is_rejected() {
+        let errors = validated(vec![unit_with_trajectories(1, &[f64::NAN, 20.0], &[])]);
 
         assert!(
             matches!(
                 errors.as_slice(),
                 [
                     ValidationError::InvalidThermalUnit {
-                        violation: ThermalUnitViolation::RampLevelOutOfRange {
-                            transition: ThermalUnitTransition::StartingUp,
+                        violation: ThermalUnitViolation::TrajectoryLevelOutOfRange {
+                            kind: ThermalUnitTrajectoryKind::Startup,
                             index: 0,
                             level_mw,
                         },
                         ..
                     },
                     ValidationError::InvalidThermalUnit {
-                        violation: ThermalUnitViolation::RampNotMonotone {
-                            transition: ThermalUnitTransition::StartingUp,
+                        violation: ThermalUnitViolation::TrajectoryNotMonotone {
+                            kind: ThermalUnitTrajectoryKind::Startup,
                             index: 1,
                         },
                         ..
@@ -884,14 +800,16 @@ mod tests {
     }
 
     #[test]
-    fn thermal_unit_ramp_rules_are_skipped_when_generation_bounds_fail() {
-        let errors = validated(vec![make_thermal_unit(ThermalUnitSpec {
-            id: 1,
+    fn thermal_unit_trajectory_rules_are_skipped_when_generation_bounds_fail() {
+        let errors = validated(vec![ThermalUnit {
             min_generation_mw: 50.0,
             max_generation_mw: 40.0,
-            startup_ramp_mw: vec![60.0],
-            ..Default::default()
-        })]);
+            startup_trajectory: PowerTrajectory {
+                step_hours: 0.5,
+                levels_mw: vec![60.0],
+            },
+            ..make_thermal_unit(1)
+        }]);
 
         assert_eq!(
             errors,
@@ -912,12 +830,7 @@ mod tests {
                 bus_id: 1,
                 units: unit_ids
                     .iter()
-                    .map(|&unit_id| {
-                        make_thermal_unit(ThermalUnitSpec {
-                            id: unit_id,
-                            ..Default::default()
-                        })
-                    })
+                    .map(|&unit_id| make_thermal_unit(unit_id))
                     .collect(),
                 ..Default::default()
             })
@@ -1028,12 +941,11 @@ mod tests {
 
         let errors = plant_errors(
             100.0,
-            vec![make_thermal_unit(ThermalUnitSpec {
-                id: 1,
+            vec![ThermalUnit {
                 min_generation_mw: 0.0,
                 max_generation_mw: f64::NAN,
-                ..Default::default()
-            })],
+                ..make_thermal_unit(1)
+            }],
         );
 
         assert!(
@@ -1049,11 +961,7 @@ mod tests {
     }
 
     fn state(thermal_id: i32, unit_id: i32) -> ThermalUnitInitialState {
-        make_thermal_unit_state(ThermalUnitStateSpec {
-            thermal_id,
-            unit_id,
-            ..Default::default()
-        })
+        make_thermal_unit_state(thermal_id, unit_id)
     }
 
     fn invalid_state(
@@ -1128,234 +1036,6 @@ mod tests {
                 invalid_state(1, 3, ThermalUnitStateViolation::UnknownUnit),
                 invalid_state(2, 1, ThermalUnitStateViolation::UnknownUnit),
                 invalid_state(9, 1, ThermalUnitStateViolation::UnknownThermal),
-            ]
-        );
-    }
-
-    #[test]
-    fn thermal_unit_state_scalars_reject_negative_and_non_finite() {
-        let thermals = [plant_without_capacity_floor(units_with_maxima(
-            30.0,
-            &[100.0],
-        ))];
-        let violations = |time_in_state_hours, previous_generation_mw| {
-            let record = make_thermal_unit_state(ThermalUnitStateSpec {
-                thermal_id: 1,
-                unit_id: 1,
-                time_in_state_hours,
-                previous_generation_mw,
-                ..Default::default()
-            });
-            state_errors(&[record], &thermals)
-                .into_iter()
-                .map(|error| match error {
-                    ValidationError::InvalidThermalUnitInitialState { violation, .. } => violation,
-                    other => panic!("expected InvalidThermalUnitInitialState, got {other:?}"),
-                })
-                .collect::<Vec<_>>()
-        };
-
-        assert!(matches!(
-            violations(-1.0, 0.0).as_slice(),
-            [ThermalUnitStateViolation::InvalidTimeInState {
-                time_in_state_hours: -1.0
-            }]
-        ));
-        assert!(matches!(
-            violations(f64::INFINITY, 0.0).as_slice(),
-            [ThermalUnitStateViolation::InvalidTimeInState { time_in_state_hours }]
-                if time_in_state_hours.is_infinite()
-        ));
-        assert!(matches!(
-            violations(0.0, f64::NAN).as_slice(),
-            [ThermalUnitStateViolation::InvalidPreviousGeneration { previous_generation_mw }]
-                if previous_generation_mw.is_nan()
-        ));
-        assert!(matches!(
-            violations(0.0, -0.5).as_slice(),
-            [ThermalUnitStateViolation::InvalidPreviousGeneration {
-                previous_generation_mw: -0.5
-            }]
-        ));
-    }
-
-    fn ramped_units(count: i32) -> Vec<ThermalUnit> {
-        (1..=count)
-            .map(|id| ramped_unit(id, &[10.0, 20.0], &[20.0, 5.0]))
-            .collect()
-    }
-
-    fn status_state(
-        thermal_id: i32,
-        unit_id: i32,
-        status: ThermalUnitStatus,
-        previous_generation_mw: f64,
-    ) -> ThermalUnitInitialState {
-        make_thermal_unit_state(ThermalUnitStateSpec {
-            thermal_id,
-            unit_id,
-            status,
-            previous_generation_mw,
-            ..Default::default()
-        })
-    }
-
-    #[test]
-    fn thermal_unit_state_consistency_accepts_matching_statuses() {
-        let thermals = [plant_without_capacity_floor(ramped_units(6))];
-
-        let errors = state_errors(
-            &[
-                status_state(1, 1, ThermalUnitStatus::Off, 0.0),
-                status_state(1, 2, ThermalUnitStatus::Off, -0.0),
-                status_state(1, 3, ThermalUnitStatus::On, 20.0),
-                status_state(1, 4, ThermalUnitStatus::On, 60.0),
-                status_state(1, 5, ThermalUnitStatus::StartingUp, 10.0),
-                status_state(1, 6, ThermalUnitStatus::ShuttingDown, 5.0),
-            ],
-            &thermals,
-        );
-
-        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
-    }
-
-    #[test]
-    fn thermal_unit_state_consistency_rejects_mismatched_statuses() {
-        let mut units = ramped_units(6);
-        units[4] = ramped_unit(5, &[], &[20.0, 5.0]);
-        let thermals = [plant_without_capacity_floor(units)];
-
-        let errors = state_errors(
-            &[
-                status_state(1, 1, ThermalUnitStatus::Off, 5.0),
-                status_state(1, 2, ThermalUnitStatus::On, 10.0),
-                status_state(1, 3, ThermalUnitStatus::On, 61.0),
-                status_state(1, 4, ThermalUnitStatus::StartingUp, 20.0),
-                status_state(1, 5, ThermalUnitStatus::StartingUp, 10.0),
-                status_state(1, 6, ThermalUnitStatus::ShuttingDown, 7.0),
-            ],
-            &thermals,
-        );
-
-        assert_eq!(
-            errors,
-            vec![
-                invalid_state(
-                    1,
-                    1,
-                    ThermalUnitStateViolation::OffWithGeneration {
-                        previous_generation_mw: 5.0
-                    }
-                ),
-                invalid_state(
-                    1,
-                    2,
-                    ThermalUnitStateViolation::OnOutsideBounds {
-                        previous_generation_mw: 10.0,
-                        min_generation_mw: 20.0,
-                        max_generation_mw: 60.0,
-                    }
-                ),
-                invalid_state(
-                    1,
-                    3,
-                    ThermalUnitStateViolation::OnOutsideBounds {
-                        previous_generation_mw: 61.0,
-                        min_generation_mw: 20.0,
-                        max_generation_mw: 60.0,
-                    }
-                ),
-                invalid_state(
-                    1,
-                    4,
-                    ThermalUnitStateViolation::GenerationNotOnTrajectory {
-                        transition: ThermalUnitTransition::StartingUp,
-                        previous_generation_mw: 20.0,
-                    }
-                ),
-                invalid_state(
-                    1,
-                    5,
-                    ThermalUnitStateViolation::GenerationNotOnTrajectory {
-                        transition: ThermalUnitTransition::StartingUp,
-                        previous_generation_mw: 10.0,
-                    }
-                ),
-                invalid_state(
-                    1,
-                    6,
-                    ThermalUnitStateViolation::GenerationNotOnTrajectory {
-                        transition: ThermalUnitTransition::ShuttingDown,
-                        previous_generation_mw: 7.0,
-                    }
-                ),
-            ]
-        );
-    }
-
-    #[test]
-    fn thermal_unit_state_consistency_is_skipped_when_inputs_fail_their_own_rules() {
-        let thermals = [
-            plant_without_capacity_floor(ramped_units(3)),
-            make_thermal(ThermalSpec {
-                id: 2,
-                bus_id: 1,
-                max_generation_mw: 0.0,
-                units: vec![make_thermal_unit(ThermalUnitSpec {
-                    id: 1,
-                    min_generation_mw: 50.0,
-                    max_generation_mw: 40.0,
-                    ..Default::default()
-                })],
-                ..Default::default()
-            }),
-        ];
-        let mut negative_time = status_state(1, 3, ThermalUnitStatus::Off, 5.0);
-        negative_time.time_in_state_hours = -1.0;
-
-        let errors = state_errors(
-            &[
-                status_state(1, 1, ThermalUnitStatus::On, -5.0),
-                status_state(1, 2, ThermalUnitStatus::Off, f64::INFINITY),
-                negative_time,
-                status_state(1, 9, ThermalUnitStatus::StartingUp, 3.0),
-                status_state(2, 1, ThermalUnitStatus::On, 45.0),
-            ],
-            &thermals,
-        );
-
-        assert_eq!(
-            errors,
-            vec![
-                invalid_state(
-                    1,
-                    1,
-                    ThermalUnitStateViolation::InvalidPreviousGeneration {
-                        previous_generation_mw: -5.0
-                    }
-                ),
-                invalid_state(
-                    1,
-                    2,
-                    ThermalUnitStateViolation::InvalidPreviousGeneration {
-                        previous_generation_mw: f64::INFINITY
-                    }
-                ),
-                invalid_state(
-                    1,
-                    3,
-                    ThermalUnitStateViolation::InvalidTimeInState {
-                        time_in_state_hours: -1.0
-                    }
-                ),
-                invalid_state(
-                    1,
-                    3,
-                    ThermalUnitStateViolation::OffWithGeneration {
-                        previous_generation_mw: 5.0
-                    }
-                ),
-                invalid_state(1, 9, ThermalUnitStateViolation::UnknownUnit),
             ]
         );
     }

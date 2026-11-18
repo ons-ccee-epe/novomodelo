@@ -583,6 +583,7 @@ fn convert(raw: RawInitialConditions) -> InitialConditions {
         recent_observations,
         past_defluences,
         thermal_unit_states: Vec::new(),
+        thermal_unit_past_generation: Vec::new(),
     }
 }
 
