@@ -170,7 +170,8 @@ pub enum ThermalUnitSwitch {
 }
 
 /// The last on/off switch of one thermal unit before the study start; [`thermal_unit_phase_at`]
-/// derives its phase from the clocks documented on [`ThermalUnit`].
+/// derives its phase from the clocks documented on [`ThermalUnit`]. Every declared unit has
+/// exactly one record.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ThermalUnitInitialState {

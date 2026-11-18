@@ -2,14 +2,14 @@
 
 use std::collections::HashSet;
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 
 use super::System;
 use super::validate::{
     CrossRefEntities, build_index, build_stage_index, check_duplicate_stages,
     check_duplicate_thermal_unit_ids, check_duplicate_thermal_unit_states, check_duplicates,
-    validate_cross_references, validate_filling_configs, validate_thermal_unit_states,
-    validate_thermal_units,
+    validate_cross_references, validate_filling_configs, validate_thermal_unit_past_generation,
+    validate_thermal_unit_states, validate_thermal_units,
 };
 use crate::{
     Bus, CascadeTopology, CorrelationModel, EnergyContract, EntityId, ExternalLoadRow,
@@ -331,6 +331,7 @@ impl SystemBuilder {
     /// - A thermal unit breaks a [`ThermalUnitViolation`](crate::ThermalUnitViolation) rule.
     /// - A thermal plant's units sum to less than its maximum generation ([`ValidationError::InsufficientThermalUnitCapacity`]).
     /// - A thermal unit initial state breaks a [`ThermalUnitStateViolation`](crate::ThermalUnitStateViolation) rule.
+    /// - A thermal unit past-generation window breaks a [`ThermalUnitPastGenerationViolation`](crate::ThermalUnitPastGenerationViolation) rule.
     // Rationale: sort, duplicate/cross-ref/cycle checks, and `System` assembly share
     // one `errors` accumulator and the intermediate index maps; splitting them would
     // thread those through every call and lose the fail-fast-on-duplicates short-circuit.
@@ -470,11 +471,25 @@ impl SystemBuilder {
         }
 
         validate_filling_configs(&self.hydros, &mut errors);
-        validate_thermal_units(&self.thermals, &mut errors);
+        let study = &self.stages[self.stages.partition_point(|s| s.id < 0)..];
+        let t0 = study
+            .first()
+            .map(|stage| stage.start_date.and_time(NaiveTime::MIN));
+        validate_thermal_units(&self.thermals, study, &self.bounds, &mut errors);
         validate_thermal_unit_states(
+            &self.initial_conditions.thermal_unit_states,
+            &self.initial_conditions.thermal_unit_past_generation,
+            &self.thermals,
+            &thermal_index,
+            t0,
+            &mut errors,
+        );
+        validate_thermal_unit_past_generation(
+            &self.initial_conditions.thermal_unit_past_generation,
             &self.initial_conditions.thermal_unit_states,
             &self.thermals,
             &thermal_index,
+            t0,
             &mut errors,
         );
 
@@ -555,14 +570,17 @@ pub(crate) fn check_canonical_order<T, K: Ord>(
 mod tests {
     use super::*;
     use crate::test_support::{
-        BusSpec, HydroSpec, MirrorUnitGroup, ThermalSpec, date_time, make_bus, make_hydro,
-        make_thermal, make_thermal_unit, make_thermal_unit_past_generation,
+        BusSpec, HydroSpec, MirrorUnitGroup, StageSpec, ThermalSpec, date, date_time, make_bus,
+        make_hydro, make_stage, make_thermal, make_thermal_unit, make_thermal_unit_past_generation,
         make_thermal_unit_state,
     };
     use crate::{
-        Block, BlockMode, DeficitSegment, HydroPenalties, NoiseMethod, ScenarioSourceConfig,
-        StageRiskConfig, StageStateConfig, ThermalUnit, ThermalUnitInitialState,
-        ThermalUnitStateViolation, ThermalUnitSwitch, ThermalUnitViolation,
+        Block, BlockMode, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, DeficitSegment,
+        HydroBlockBounds, HydroPenalties, HydroStageBounds, LineBlockBounds, NoiseMethod,
+        PumpingBlockBounds, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
+        ThermalBlockBounds, ThermalUnit, ThermalUnitInitialState,
+        ThermalUnitPastGenerationViolation, ThermalUnitStateViolation, ThermalUnitSwitch,
+        ThermalUnitViolation,
     };
     use chrono::NaiveDateTime;
 
@@ -726,6 +744,13 @@ mod tests {
                 ..Default::default()
             })])
             .thermals(vec![thermal])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: [7, 3, 5]
+                    .into_iter()
+                    .map(|unit_id| make_thermal_unit_state(1, unit_id))
+                    .collect(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect("thermal with units is valid");
 
@@ -842,6 +867,13 @@ mod tests {
                 ..Default::default()
             })])
             .thermals(vec![thermal])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: vec![
+                    make_thermal_unit_state(1, 1),
+                    make_thermal_unit_state(1, 2),
+                ],
+                ..InitialConditions::default()
+            })
             .build()
             .expect_err("invalid unit scalars must be rejected");
 
@@ -947,7 +979,7 @@ mod tests {
             })])
             .thermals(vec![plant(1), plant(2)])
             .initial_conditions(InitialConditions {
-                thermal_unit_states: vec![state(2, 1), state(1, 2), state(1, 1)],
+                thermal_unit_states: vec![state(2, 2), state(2, 1), state(1, 2), state(1, 1)],
                 ..InitialConditions::default()
             })
             .build()
@@ -959,7 +991,7 @@ mod tests {
             .iter()
             .map(|s| (s.thermal_id.0, s.unit_id.0))
             .collect();
-        assert_eq!(keys, vec![(1, 1), (1, 2), (2, 1)]);
+        assert_eq!(keys, vec![(1, 1), (1, 2), (2, 1), (2, 2)]);
     }
 
     #[test]
@@ -984,6 +1016,10 @@ mod tests {
                 ..Default::default()
             })])
             .initial_conditions(InitialConditions {
+                thermal_unit_states: vec![
+                    make_thermal_unit_state(1, 1),
+                    make_thermal_unit_state(1, 2),
+                ],
                 thermal_unit_past_generation: vec![
                     window(2, "2023-12-31T23:30:00", "2024-01-01T00:00:00"),
                     window(1, "2023-12-31T23:00:00", "2023-12-31T23:30:00"),
@@ -992,7 +1028,7 @@ mod tests {
                 ..InitialConditions::default()
             })
             .build()
-            .expect("windows are not validated at build");
+            .expect("windows are well-formed");
 
         let keys: Vec<(i32, NaiveDateTime)> = system
             .initial_conditions()
@@ -1006,6 +1042,56 @@ mod tests {
                 (1, date_time("2023-12-31T23:00:00")),
                 (2, date_time("2023-12-31T23:00:00")),
                 (2, date_time("2023-12-31T23:30:00")),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_reports_thermal_unit_past_generation_violations_in_final_pass() {
+        let window = |thermal_id, start, end| {
+            make_thermal_unit_past_generation(thermal_id, 1, start, end, 40.0)
+        };
+
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec {
+                id: 1,
+                ..Default::default()
+            })])
+            .thermals(vec![make_thermal(ThermalSpec {
+                id: 1,
+                bus_id: 1,
+                units: vec![make_thermal_unit(1)],
+                ..Default::default()
+            })])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: vec![make_thermal_unit_state(1, 1)],
+                thermal_unit_past_generation: vec![
+                    window(9, "2023-12-31T23:00:00", "2023-12-31T23:30:00"),
+                    window(1, "2023-12-31T22:30:00", "2023-12-31T23:30:00"),
+                    window(1, "2023-12-31T22:00:00", "2023-12-31T23:00:00"),
+                ],
+                ..InitialConditions::default()
+            })
+            .build()
+            .expect_err("invalid windows must be rejected");
+
+        assert_eq!(
+            errors,
+            vec![
+                ValidationError::InvalidThermalUnitPastGeneration {
+                    thermal_id: EntityId(1),
+                    unit_id: EntityId(1),
+                    start: date_time("2023-12-31T22:30:00"),
+                    violation: ThermalUnitPastGenerationViolation::Overlap {
+                        previous_end: date_time("2023-12-31T23:00:00"),
+                    },
+                },
+                ValidationError::InvalidThermalUnitPastGeneration {
+                    thermal_id: EntityId(9),
+                    unit_id: EntityId(1),
+                    start: date_time("2023-12-31T23:00:00"),
+                    violation: ThermalUnitPastGenerationViolation::UnknownThermal,
+                },
             ]
         );
     }
@@ -1033,6 +1119,163 @@ mod tests {
             .expect("a thermal without units must build");
 
         assert!(system.thermals()[0].units.is_empty());
+    }
+
+    #[test]
+    fn build_capacity_rule_reads_study_stages_only() {
+        let plant = |id| {
+            make_thermal(ThermalSpec {
+                id,
+                bus_id: 1,
+                max_generation_mw: 100.0,
+                units: vec![
+                    ThermalUnit {
+                        max_generation_mw: 60.0,
+                        ..make_thermal_unit(1)
+                    },
+                    ThermalUnit {
+                        max_generation_mw: 60.0,
+                        ..make_thermal_unit(2)
+                    },
+                ],
+                ..Default::default()
+            })
+        };
+        let mut bounds = ResolvedBounds::new(
+            &BoundsCountsSpec {
+                n_hydros: 0,
+                n_thermals: 2,
+                n_lines: 0,
+                n_pumping: 0,
+                n_contracts: 0,
+                n_stages: 1,
+                k_max: 0,
+            },
+            &BoundsDefaults {
+                hydro: HydroStageBounds {
+                    min_storage_hm3: 0.0,
+                    max_storage_hm3: 0.0,
+                    filling_min_rate_m3s: 0.0,
+                    water_withdrawal_m3s: 0.0,
+                },
+                hydro_block: HydroBlockBounds::default(),
+                thermal_block: ThermalBlockBounds {
+                    min_generation_mw: 0.0,
+                    max_generation_mw: 100.0,
+                    cost_per_mwh: 0.0,
+                },
+                line_block: LineBlockBounds {
+                    direct_mw: 0.0,
+                    reverse_mw: 0.0,
+                },
+                pumping_block: PumpingBlockBounds {
+                    min_flow_m3s: 0.0,
+                    max_flow_m3s: 0.0,
+                },
+                contract_block: ContractBlockBounds {
+                    min_mw: 0.0,
+                    max_mw: 0.0,
+                    price_per_mwh: 0.0,
+                },
+            },
+        );
+        bounds.thermal_block_base_mut(1, 0).max_generation_mw = 150.0;
+
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec {
+                id: 1,
+                ..Default::default()
+            })])
+            .thermals(vec![plant(2), plant(1)])
+            .stages(vec![
+                make_stage(StageSpec {
+                    id: -1,
+                    blocks: Vec::new(),
+                    ..Default::default()
+                }),
+                make_stage(StageSpec::default()),
+            ])
+            .bounds(bounds)
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: vec![
+                    make_thermal_unit_state(1, 1),
+                    make_thermal_unit_state(1, 2),
+                    make_thermal_unit_state(2, 1),
+                    make_thermal_unit_state(2, 2),
+                ],
+                ..InitialConditions::default()
+            })
+            .build()
+            .expect_err("the plant at canonical position 1 is not covered");
+
+        assert_eq!(
+            errors,
+            vec![ValidationError::InsufficientThermalUnitCapacity {
+                thermal_id: EntityId(2),
+                units_max_mw: 120.0,
+                plant_max_mw: 150.0,
+            }]
+        );
+    }
+
+    #[test]
+    fn build_derives_t0_from_the_first_study_stage() {
+        let build_with_switch = |switched_at| {
+            SystemBuilder::new()
+                .buses(vec![make_bus(BusSpec {
+                    id: 1,
+                    ..Default::default()
+                })])
+                .thermals(vec![make_thermal(ThermalSpec {
+                    id: 1,
+                    bus_id: 1,
+                    max_generation_mw: 100.0,
+                    units: vec![ThermalUnit {
+                        max_generation_mw: 100.0,
+                        ..make_thermal_unit(1)
+                    }],
+                    ..Default::default()
+                })])
+                .stages(vec![
+                    make_stage(StageSpec {
+                        id: 0,
+                        start_date: date(2026, 4, 2),
+                        end_date: date(2026, 5, 2),
+                        ..Default::default()
+                    }),
+                    make_stage(StageSpec {
+                        id: -1,
+                        start_date: date(2026, 3, 1),
+                        end_date: date(2026, 4, 2),
+                        blocks: Vec::new(),
+                        ..Default::default()
+                    }),
+                ])
+                .initial_conditions(InitialConditions {
+                    thermal_unit_states: vec![ThermalUnitInitialState {
+                        switched_at: date_time(switched_at),
+                        ..make_thermal_unit_state(1, 1)
+                    }],
+                    ..InitialConditions::default()
+                })
+                .build()
+        };
+
+        build_with_switch("2026-03-15T00:00:00").expect("a switch before t0 is accepted");
+
+        let errors =
+            build_with_switch("2026-04-02T00:30:00").expect_err("a switch after t0 is refused");
+        assert_eq!(
+            errors,
+            vec![ValidationError::InvalidThermalUnitInitialState {
+                thermal_id: EntityId(1),
+                unit_id: EntityId(1),
+                violation: ThermalUnitStateViolation::SwitchedAfterStudyStart {
+                    switched_at: date_time("2026-04-02T00:30:00"),
+                    t0: date_time("2026-04-02T00:00:00"),
+                },
+            }]
+        );
     }
 
     fn stage_with_index(id: i32, index: usize) -> Stage {

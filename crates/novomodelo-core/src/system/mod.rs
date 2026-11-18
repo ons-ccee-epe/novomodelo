@@ -2070,7 +2070,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let make_system = |order: [(i32, i32); 3]| {
+        let make_system = |order: [(i32, i32); 4]| {
             SystemBuilder::new()
                 .buses(vec![make_bus(BusSpec {
                     id: 1,
@@ -2089,8 +2089,10 @@ mod tests {
                 .expect("valid system")
         };
 
-        let bytes_a = postcard::to_allocvec(&make_system([(2, 1), (1, 2), (1, 1)])).unwrap();
-        let bytes_b = postcard::to_allocvec(&make_system([(1, 1), (2, 1), (1, 2)])).unwrap();
+        let bytes_a =
+            postcard::to_allocvec(&make_system([(2, 2), (2, 1), (1, 2), (1, 1)])).unwrap();
+        let bytes_b =
+            postcard::to_allocvec(&make_system([(1, 1), (2, 1), (1, 2), (2, 2)])).unwrap();
 
         assert_eq!(
             bytes_a, bytes_b,
@@ -2333,6 +2335,13 @@ mod tests {
                 ..Default::default()
             })])
             .thermals(vec![no_units_thermal, three_units_thermal])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: [2, 4, 6]
+                    .into_iter()
+                    .map(|unit_id| make_thermal_unit_state(2, unit_id))
+                    .collect(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect("valid system");
 
@@ -2374,6 +2383,13 @@ mod tests {
                     ..Default::default()
                 })])
                 .thermals(vec![thermal])
+                .initial_conditions(InitialConditions {
+                    thermal_unit_states: unit_ids
+                        .into_iter()
+                        .map(|unit_id| make_thermal_unit_state(1, unit_id))
+                        .collect(),
+                    ..InitialConditions::default()
+                })
                 .build()
                 .expect("valid system")
         };
@@ -2650,7 +2666,7 @@ mod tests {
                 },
                 thermal_block: ThermalBlockBounds {
                     min_generation_mw: 10.0,
-                    max_generation_mw: 150.0,
+                    max_generation_mw: 120.0,
                     cost_per_mwh: 85.0,
                 },
                 line_block: LineBlockBounds {

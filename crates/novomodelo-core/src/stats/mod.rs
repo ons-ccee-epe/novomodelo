@@ -1,4 +1,3 @@
-//! Running accumulators: compensated sum ([`neumaier`]) and mean/variance ([`welford`]).
+//! Running statistical accumulators ([`welford`]).
 
-pub mod neumaier;
 pub mod welford;
