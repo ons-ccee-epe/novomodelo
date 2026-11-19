@@ -965,7 +965,7 @@ mod tests {
                 ..Default::default()
             })
         };
-        let state = |thermal_id, unit_id| make_thermal_unit_state(thermal_id, unit_id);
+        let state = make_thermal_unit_state;
 
         let system = SystemBuilder::new()
             .buses(vec![make_bus(BusSpec {

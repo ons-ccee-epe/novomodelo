@@ -166,7 +166,7 @@ mod tests {
     ];
 
     #[cfg(feature = "serde")]
-    fn thermal_unit_fixture() -> crate::ThermalUnit {
+    fn thermal_unit_fixture() -> ThermalUnit {
         ThermalUnit {
             name: "U3".to_string(),
             min_generation_mw: 20.0,
@@ -186,8 +186,8 @@ mod tests {
     }
 
     #[cfg(feature = "serde")]
-    fn assert_f64_fields_bit_exact(a: &crate::ThermalUnit, b: &crate::ThermalUnit) {
-        let f64_fields = |unit: &crate::ThermalUnit| -> Vec<f64> {
+    fn assert_f64_fields_bit_exact(a: &ThermalUnit, b: &ThermalUnit) {
+        let f64_fields = |unit: &ThermalUnit| -> Vec<f64> {
             [
                 unit.min_generation_mw,
                 unit.max_generation_mw,
@@ -363,7 +363,7 @@ mod tests {
     fn thermal_unit_json_roundtrip_preserves_every_field_bit_exact() {
         let unit = thermal_unit_fixture();
         let json = serde_json::to_string(&unit).unwrap();
-        let deserialized: crate::ThermalUnit = serde_json::from_str(&json).unwrap();
+        let deserialized: ThermalUnit = serde_json::from_str(&json).unwrap();
         assert_eq!(unit, deserialized);
         assert_f64_fields_bit_exact(&unit, &deserialized);
     }
@@ -373,7 +373,7 @@ mod tests {
     fn thermal_unit_postcard_roundtrip_preserves_every_field_bit_exact() {
         let unit = thermal_unit_fixture();
         let bytes = postcard::to_allocvec(&unit).unwrap();
-        let deserialized: crate::ThermalUnit = postcard::from_bytes(&bytes).unwrap();
+        let deserialized: ThermalUnit = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(unit, deserialized);
         assert_f64_fields_bit_exact(&unit, &deserialized);
         assert_eq!(bytes, postcard::to_allocvec(&deserialized).unwrap());
@@ -392,7 +392,7 @@ mod tests {
             let mut document = value.clone();
             document.as_object_mut().unwrap().remove(key);
             assert!(
-                serde_json::from_value::<crate::ThermalUnit>(document).is_err(),
+                serde_json::from_value::<ThermalUnit>(document).is_err(),
                 "document without `{key}` must fail to deserialize"
             );
         }

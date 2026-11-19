@@ -63,7 +63,7 @@ pub fn f64_bits_eq(a: f64, b: f64) -> bool {
 pub fn opt_f64_bits_eq(a: Option<f64>, b: Option<f64>) -> bool {
     match (a, b) {
         (None, None) => true,
-        (Some(x), Some(y)) => x.to_bits() == y.to_bits(),
+        (Some(x), Some(y)) => f64_bits_eq(x, y),
         _ => false,
     }
 }
