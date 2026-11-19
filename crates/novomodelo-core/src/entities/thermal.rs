@@ -124,7 +124,7 @@ pub struct Thermal {
     pub exit_stage_id: Option<i32>,
     /// Marginal cost of generation \[$/`MWh`\].
     pub cost_per_mwh: f64,
-    /// Minimum electrical generation (minimum stable load) \[MW\].
+    /// Floor on the plant's summed output \[MW\]; not a minimum stable load, which each [`ThermalUnit`] declares.
     pub min_generation_mw: f64,
     /// Maximum electrical generation (installed capacity) \[MW\].
     pub max_generation_mw: f64,
@@ -133,6 +133,8 @@ pub struct Thermal {
     /// Generating units owned by the plant; empty means the plant is modeled only in aggregate.
     /// The plant's `min_generation_mw`/`max_generation_mw` floor and cap the units' summed output,
     /// trajectory output included; a study that does not model units is bounded by them alone.
+    /// The units are independent machines; a combined cycle, whose units are not independent, is
+    /// not modeled by this field.
     #[cfg_attr(feature = "serde", serde(default))]
     pub units: Vec<ThermalUnit>,
 }
