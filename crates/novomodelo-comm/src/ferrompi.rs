@@ -5,6 +5,9 @@
 //! environment lifecycle through an `Mpi` RAII guard. Only available with the
 //! `mpi` Cargo feature.
 
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
 use crate::BackendError;
 use crate::BackendKind::Mpi;
 use crate::CommData;
@@ -35,14 +38,9 @@ use crate::SlurmJobInfo;
 ///
 /// `Send + Sync` (see the SAFETY note on the `unsafe impl` blocks below).
 /// Construct with [`FerrompiBackend::new`].
-///
-/// Field declaration order is load-bearing: Rust drops fields in reverse order,
-/// so `mpi` is declared first to be dropped last — `MPI_Finalize` must run only
-/// after all communicator handles are freed. Reordering finalizes prematurely.
 pub struct FerrompiBackend {
     /// MPI environment RAII guard; held solely for its `Drop` side-effect.
-    // Rationale: removing this field finalises MPI before the communicator
-    // handles derived from it are released (see the field-order note above).
+    // Rationale: removing this field finalizes MPI at the end of `new`.
     #[allow(dead_code)]
     mpi: ferrompi::Mpi,
 
@@ -61,6 +59,9 @@ pub struct FerrompiBackend {
 
     /// Execution topology, gathered once during `new` and cached.
     topology: ExecutionTopology,
+
+    /// `allgatherv`'s `i32` counts and displacements, reused so the call does not allocate.
+    count_scratch: Mutex<(Vec<i32>, Vec<i32>)>,
 }
 
 // SAFETY: ferrompi::Mpi is !Send + !Sync to force MPI_Init/MPI_Finalize onto the
@@ -143,6 +144,7 @@ impl FerrompiBackend {
             rank,
             size,
             topology,
+            count_scratch: Mutex::new((Vec::new(), Vec::new())),
         })
     }
 
@@ -306,24 +308,29 @@ fn map_reduce_op(op: ReduceOp) -> ferrompi::ReduceOp {
     }
 }
 
-/// Convert a slice of `usize` to `Vec<i32>` (ferrompi collectives use `i32`
-/// counts/displacements).
+/// Replace the contents of `dst` with `values` converted to `i32` (ferrompi
+/// collectives use `i32` counts/displacements), reusing its capacity.
 ///
 /// # Errors
 ///
 /// Returns [`crate::CommError::InvalidBufferSize`] if any element in `values`
 /// exceeds `i32::MAX`.
-fn to_i32_vec(values: &[usize], operation: &'static str) -> Result<Vec<i32>, CommError> {
-    values
-        .iter()
-        .map(|&v| {
-            i32::try_from(v).map_err(|_| InvalidBufferSize {
-                operation,
-                expected: i32::MAX as usize,
-                actual: v,
-            })
-        })
-        .collect()
+fn fill_checked_i32(
+    dst: &mut Vec<i32>,
+    values: &[usize],
+    operation: &'static str,
+) -> Result<(), CommError> {
+    dst.clear();
+    dst.reserve(values.len());
+    for &value in values {
+        let converted = i32::try_from(value).map_err(|_| InvalidBufferSize {
+            operation,
+            expected: i32::MAX as usize,
+            actual: value,
+        })?;
+        dst.push(converted);
+    }
+    Ok(())
 }
 
 /// Check that `recv_len` reaches the end of every block with a positive count.
@@ -393,10 +400,17 @@ impl crate::Communicator for FerrompiBackend {
             });
         }
         check_allgatherv_recv_len(counts, displs, recv.len())?;
-        let i32_counts = to_i32_vec(counts, "allgatherv")?;
-        let i32_displs = to_i32_vec(displs, "allgatherv")?;
+        // Recover from poison: the scratch is rewritten below, and erroring on one rank
+        // would strand the others in the collective.
+        let mut scratch = self
+            .count_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (i32_counts, i32_displs) = &mut *scratch;
+        fill_checked_i32(i32_counts, counts, "allgatherv")?;
+        fill_checked_i32(i32_displs, displs, "allgatherv")?;
         self.world
-            .allgatherv(send, recv, &i32_counts, &i32_displs)
+            .allgatherv(send, recv, i32_counts, i32_displs)
             .map_err(|e| map_ferrompi_error(&e, "allgatherv"))
     }
 
@@ -526,7 +540,7 @@ mod tests {
 
     mod mpi_helpers {
         use super::super::{
-            check_allgatherv_recv_len, map_ferrompi_error, map_reduce_op, to_i32_vec,
+            check_allgatherv_recv_len, fill_checked_i32, map_ferrompi_error, map_reduce_op,
         };
         use crate::{CommError, ReduceOp};
 
@@ -551,32 +565,37 @@ mod tests {
         }
 
         #[test]
-        fn test_to_i32_vec_valid() {
-            let result = to_i32_vec(&[0, 1, 100], "test").expect("valid values should convert");
-            assert_eq!(result, vec![0i32, 1, 100]);
+        fn test_fill_checked_i32_valid_replaces_the_previous_contents() {
+            let mut dst = vec![7, 8, 9, 10];
+            fill_checked_i32(&mut dst, &[0, 1, 100], "test").expect("valid values should convert");
+            assert_eq!(dst, vec![0i32, 1, 100]);
         }
 
         #[test]
-        fn test_to_i32_vec_overflow() {
-            let overflow = usize::try_from(i32::MAX).expect("i32::MAX fits in usize") + 1;
-            let err =
-                to_i32_vec(&[overflow], "allgatherv").expect_err("overflow should return error");
+        fn test_fill_checked_i32_overflow() {
+            let limit = usize::try_from(i32::MAX).expect("i32::MAX fits in usize");
+            let overflow = limit + 1;
+            let mut dst = Vec::new();
+            let err = fill_checked_i32(&mut dst, &[overflow], "allgatherv")
+                .expect_err("overflow should return error");
             assert!(
                 matches!(
                     err,
                     CommError::InvalidBufferSize {
                         operation: "allgatherv",
-                        ..
-                    }
+                        expected,
+                        actual,
+                    } if expected == limit && actual == overflow
                 ),
                 "unexpected error: {err:?}"
             );
         }
 
         #[test]
-        fn test_to_i32_vec_empty() {
-            let result = to_i32_vec(&[], "test").expect("empty slice should convert");
-            assert!(result.is_empty());
+        fn test_fill_checked_i32_empty_clears_the_previous_contents() {
+            let mut dst = vec![7, 8];
+            fill_checked_i32(&mut dst, &[], "test").expect("empty slice should convert");
+            assert!(dst.is_empty());
         }
 
         #[test]
