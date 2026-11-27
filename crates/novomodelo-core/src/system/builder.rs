@@ -335,15 +335,12 @@ impl SystemBuilder {
         sort_canonical(&mut self.lines, |l| l.operational_start_date, |l| l.id.0);
         sort_canonical(&mut self.hydros, |h| h.operational_start_date, |h| h.id.0);
 
-        let missing_unit_groups: Vec<ValidationError> = self
+        let mut errors: Vec<ValidationError> = self
             .hydros
             .iter()
             .filter(|h| h.unit_groups.is_empty())
             .map(|h| ValidationError::MissingUnitGroups { hydro_id: h.id })
             .collect();
-        if !missing_unit_groups.is_empty() {
-            return Err(missing_unit_groups);
-        }
 
         for hydro in &mut self.hydros {
             hydro.sort_unit_groups();
@@ -370,7 +367,6 @@ impl SystemBuilder {
         }
         self.generic_constraints.sort_by_key(|c| c.id.0);
 
-        let mut errors: Vec<ValidationError> = Vec::new();
         check_duplicate_ids(&self.buses, "Bus", HasId::entity_id, &mut errors);
         check_duplicate_ids(&self.lines, "Line", HasId::entity_id, &mut errors);
         check_duplicate_ids(&self.hydros, "Hydro", HasId::entity_id, &mut errors);
@@ -673,6 +669,42 @@ mod tests {
             errors[0],
             ValidationError::MissingUnitGroups {
                 hydro_id: EntityId(2)
+            }
+        ));
+    }
+
+    #[test]
+    fn missing_unit_groups_is_reported_with_duplicate_ids() {
+        let hydro = make_hydro(HydroSpec {
+            id: 1,
+            mirror_unit_group: MirrorUnitGroup::None,
+            ..Default::default()
+        });
+        let bus = || {
+            make_bus(BusSpec {
+                id: 10,
+                ..Default::default()
+            })
+        };
+
+        let errors = SystemBuilder::new()
+            .buses(vec![bus(), bus()])
+            .hydros(vec![hydro])
+            .build()
+            .expect_err("a hydro without unit groups and a repeated bus id must be refused");
+
+        assert_eq!(errors.len(), 2);
+        assert!(matches!(
+            errors[0],
+            ValidationError::MissingUnitGroups {
+                hydro_id: EntityId(1)
+            }
+        ));
+        assert!(matches!(
+            errors[1],
+            ValidationError::DuplicateId {
+                entity_type: "Bus",
+                id: EntityId(10)
             }
         ));
     }
