@@ -2,12 +2,17 @@
 """Compare the differential trees of two commits: template facts, parity hashes and
 CLI outputs.
 
-    differential_compare.py --base DIR --head DIR [--out DIR]
+    differential_compare.py --base DIR --head DIR [--out DIR] [--remap FILE]
+    differential_compare.py --list-overlays [--remap FILE]
     differential_compare.py --verify
 
+The remap declaration is differential-remap.txt next to this script, or FILE; its
+rename-group entries rename groups in the base facts before the facts are compared,
+and --list-overlays prints its overlay paths, one per line.
+
 Exits 0 when the trees match, 1 when they differ or a layer compared nothing, and 2
-on a usage or environment error. The report goes to stdout and, with --out, to
-<out>/differential-report.md.
+on a usage or environment error or an invalid remap declaration. The report goes to
+stdout and, with --out, to <out>/differential-report.md.
 """
 
 from __future__ import annotations
@@ -50,6 +55,15 @@ KEY_SEPARATOR_IN_FILE_NAME = "__"
 REPORT_NAME = "differential-report.md"
 SIDES = ("base", "head")
 BUILD_IDENTITY_KEYS = ("software_version", "solver_version")
+REMAP_FILE = Path(__file__).resolve().with_name("differential-remap.txt")
+RENAME_GROUP = "rename-group"
+OVERLAY = "overlay"
+RENAME_HINT = (
+    " (declare a rename with rename-group in scripts/ci/differential-remap.txt)"
+)
+
+# One remap declaration line: its `<file>:<line>` location, its type, its operands.
+RemapEntry = tuple[str, str, tuple[str, ...]]
 
 FIXTURE_EXIT_CODES: dict[str, int] = {
     "identical": 0,
@@ -59,6 +73,8 @@ FIXTURE_EXIT_CODES: dict[str, int] = {
     "masked_fields": 0,
     "signed_zero": 1,
     "empty": 1,
+    "declared_rename": 0,
+    "undeclared_rename": 1,
 }
 
 _Loaded = TypeVar("_Loaded")
@@ -92,6 +108,77 @@ def _read_facts(path: Path) -> dict[str, tuple[int, str]]:
     return groups
 
 
+def _remap_operands(where: str, kind: str, rest: str) -> tuple[str, ...]:
+    if kind == RENAME_GROUP:
+        groups = tuple(rest.split())
+        if len(groups) != 2:
+            _fail(f"{where}: not 'rename-group <group in base> <group in head>'")
+        if groups[0] == groups[1]:
+            _fail(f"{where}: rename-group renames {groups[0]} onto itself")
+        return groups
+    if kind == OVERLAY:
+        if not rest:
+            _fail(f"{where}: not 'overlay <path relative to the repository root>'")
+        overlay = PurePosixPath(rest)
+        if overlay.is_absolute() or ".." in overlay.parts:
+            _fail(f"{where}: the overlay {rest} is not under the repository root")
+        return (str(overlay),)
+    _fail(f"{where}: unknown line type {kind!r}, not rename-group or overlay")
+
+
+def read_remap(path: Path, *, required: bool) -> list[RemapEntry]:
+    """Read and validate the remap declaration at `path`. An absent file declares
+    nothing, unless `required`."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if required:
+            _fail(f"the remap file {path} does not exist")
+        return []
+    except (OSError, UnicodeDecodeError) as err:
+        _fail(f"cannot read {path}: {err}")
+    entries: list[RemapEntry] = []
+    declared_at: dict[tuple[str, str], int] = {}
+    for number, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"{path}:{number}"
+        fields = line.split(maxsplit=1)
+        kind = fields[0]
+        operands = _remap_operands(where, kind, fields[1] if len(fields) == 2 else "")
+        first = declared_at.setdefault((kind, operands[0]), number)
+        if first != number:
+            repeated = (
+                f"{operands[0]} is already renamed"
+                if kind == RENAME_GROUP
+                else f"the overlay {operands[0]} is already declared"
+            )
+            _fail(f"{where}: {repeated} on line {first}")
+        entries.append((where, kind, operands))
+    return entries
+
+
+def _rename_base_groups(
+    decks: dict[str, dict[str, tuple[int, str]]],
+    renames: Sequence[tuple[str, str, str]],
+) -> set[str]:
+    applied: set[str] = set()
+    for where, source, target in renames:
+        for key in sorted(decks):
+            groups = decks[key]
+            if source not in groups:
+                continue
+            if target in groups:
+                _fail(
+                    f"{where}: rename-group {source} {target}: "
+                    f"the base deck {key} already has {target}"
+                )
+            groups[target] = groups.pop(source)
+            applied.add(where)
+    return applied
+
+
 def _facts_by_deck(facts_dir: Path) -> dict[str, dict[str, tuple[int, str]]]:
     return {
         path.stem.replace(KEY_SEPARATOR_IN_FILE_NAME, "/"): _read_facts(path)
@@ -103,18 +190,23 @@ def _fact_detail(fact: tuple[int, str] | None) -> str:
     return "absent" if fact is None else f"{fact[0]} bytes {fact[1]}"
 
 
-def _compare_facts(base: Path, head: Path) -> tuple[str, list[str]]:
+def _compare_facts(
+    base: Path, head: Path, renames: Sequence[tuple[str, str, str]]
+) -> tuple[str, list[str], set[str]]:
     missing = [
         side
         for side, tree in zip(SIDES, (base, head), strict=True)
         if not (tree / "facts").is_dir()
     ]
     if missing:
-        return "0 groups in 0 decks", [
-            f"facts: no facts/ directory in {side}" for side in missing
-        ]
+        return (
+            "0 groups in 0 decks",
+            [f"facts: no facts/ directory in {side}" for side in missing],
+            set(),
+        )
     base_decks = _facts_by_deck(base / "facts")
     head_decks = _facts_by_deck(head / "facts")
+    applied = _rename_base_groups(base_decks, renames)
     findings: list[str] = []
     compared_groups = 0
     compared_decks = 0
@@ -132,12 +224,15 @@ def _compare_facts(base: Path, head: Path) -> tuple[str, list[str]]:
             if base_fact is not None and head_fact is not None:
                 compared_groups += 1
             if base_fact != head_fact:
-                findings.append(f"facts: {key} {group}")
+                one_sided = base_fact is None or head_fact is None
+                findings.append(
+                    f"facts: {key} {group}{RENAME_HINT if one_sided else ''}"
+                )
                 findings.append(f"    base: {_fact_detail(base_fact)}")
                 findings.append(f"    head: {_fact_detail(head_fact)}")
     if compared_groups == 0:
         findings.append("facts: no group compared")
-    return f"{compared_groups} groups in {compared_decks} decks", findings
+    return f"{compared_groups} groups in {compared_decks} decks", findings, applied
 
 
 def _paired_files(
@@ -275,13 +370,28 @@ def _compare_outputs(base: Path, head: Path) -> tuple[str, list[str]] | None:
     return f"{compared} files", findings
 
 
-def compare_trees(base: Path, head: Path) -> tuple[int, str]:
-    """Return the exit code and the Markdown report of comparing two trees."""
+def _remap_line(entry: RemapEntry, applied: set[str]) -> str:
+    where, kind, operands = entry
+    unused = "unused " if kind == RENAME_GROUP and where not in applied else ""
+    return f"remap: {unused}{kind} {' '.join(operands)}"
+
+
+def compare_trees(
+    base: Path, head: Path, remap: Sequence[RemapEntry]
+) -> tuple[int, str]:
+    """Return the exit code and the Markdown report of comparing two trees under the
+    remap declaration `remap`."""
     for side, tree in zip(SIDES, (base, head), strict=True):
         if not tree.is_dir():
             _fail(f"the {side} tree {tree} is not a directory")
+    renames = [
+        (where, operands[0], operands[1])
+        for where, kind, operands in remap
+        if kind == RENAME_GROUP
+    ]
+    facts_compared, facts_findings, applied = _compare_facts(base, head, renames)
     layers = {
-        "facts": _compare_facts(base, head),
+        "facts": (facts_compared, facts_findings),
         "parity": _compare_parity(base, head),
         "outputs": _compare_outputs(base, head),
     }
@@ -295,6 +405,7 @@ def compare_trees(base: Path, head: Path) -> tuple[int, str]:
         "The trees differ, or a layer compared nothing." if code else "No difference."
     )
     body = "\n".join(findings) if findings else "(none)"
+    declared = [_remap_line(entry, applied) for entry in remap]
     report = "\n".join(
         [
             "# Differential comparison",
@@ -302,6 +413,7 @@ def compare_trees(base: Path, head: Path) -> tuple[int, str]:
             f"- base: `{base}`",
             f"- head: `{head}`",
             "",
+            *(["```text", *declared, "```", ""] if declared else []),
             "| layer | compared |",
             "| --- | --- |",
             *rows,
@@ -334,6 +446,9 @@ _FIXTURE_LP_GROUPS = (
     "lp.values",
 )
 _FIXTURE_GOLDEN_CASES = ("D06", "D15")
+_FIXTURE_RENAME = ("lp.objective", "lp.objective_v2")
+_FIXTURE_RENAME_CASES = ("declared_rename", "undeclared_rename")
+_FIXTURE_REMAPS = {"declared_rename": f"{RENAME_GROUP} {' '.join(_FIXTURE_RENAME)}\n"}
 
 
 def _write_json(path: Path, doc: object) -> None:
@@ -362,7 +477,10 @@ def _write_fixture_facts(facts_dir: Path, edit: str | None) -> None:
                 "lp.objective",
             ):
                 seed += " changed"
-            lines.append(f"{group}\t{8 * len(group)}\t{_digest(seed)}")
+            name = group
+            if edit in _FIXTURE_RENAME_CASES and group == _FIXTURE_RENAME[0]:
+                name = _FIXTURE_RENAME[1]
+            lines.append(f"{name}\t{8 * len(group)}\t{_digest(seed)}")
         name = key.replace("/", KEY_SEPARATOR_IN_FILE_NAME) + ".txt"
         (facts_dir / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -466,23 +584,24 @@ def _write_fixture_tree(tree: Path, case: str, *, head: bool) -> None:
         _write_fixture_outputs(outputs / _FIXTURE_DECKS[0], edit)
 
 
-def build_fixture_pair(root: Path, case: str) -> tuple[Path, Path]:
-    """Write the base and head trees of fixture `case` under `root`."""
+def build_fixture_pair(root: Path, case: str) -> tuple[Path, Path, Path]:
+    """Write the base and head trees of fixture `case` under `root`, and the remap
+    declaration their comparison reads; return the three paths."""
     if case not in FIXTURE_EXIT_CODES:
         raise ValueError(f"unknown fixture case {case!r}")
-    base, head = root / "base", root / "head"
+    base, head, remap = root / "base", root / "head", root / "differential-remap.txt"
     _write_fixture_tree(base, case, head=False)
     _write_fixture_tree(head, case, head=True)
-    return base, head
+    remap.write_text(_FIXTURE_REMAPS.get(case, ""), encoding="utf-8")
+    return base, head, remap
 
 
 def _verify() -> int:
     failed = False
     with tempfile.TemporaryDirectory(prefix="differential-verify-") as scratch:
         for case, expected in FIXTURE_EXIT_CODES.items():
-            code, report = compare_trees(
-                *build_fixture_pair(Path(scratch) / case, case)
-            )
+            base, head, remap = build_fixture_pair(Path(scratch) / case, case)
+            code, report = compare_trees(base, head, read_remap(remap, required=True))
             if code == expected:
                 print(f"ok {case} (exit {code})")
             else:
@@ -492,8 +611,17 @@ def _verify() -> int:
     return 1 if failed else 0
 
 
-def _compare_and_report(base: Path, head: Path, out: Path | None) -> int:
-    code, report = compare_trees(base, head)
+def _list_overlays(remap: Sequence[RemapEntry]) -> int:
+    for _, kind, operands in remap:
+        if kind == OVERLAY:
+            print(operands[0])
+    return 0
+
+
+def _compare_and_report(
+    base: Path, head: Path, out: Path | None, remap: Sequence[RemapEntry]
+) -> int:
+    code, report = compare_trees(base, head, remap)
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
         (out / REPORT_NAME).write_text(report, encoding="utf-8")
@@ -509,20 +637,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--head", type=Path, help="the tree of the head commit")
     parser.add_argument("--out", type=Path, help=f"write {REPORT_NAME} here")
     parser.add_argument(
+        "--remap",
+        type=Path,
+        metavar="FILE",
+        help="read the remap declaration from FILE, not the one next to this script",
+    )
+    parser.add_argument(
+        "--list-overlays",
+        action="store_true",
+        help="validate the remap declaration and print its overlay paths, one per line",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
         help="compare every built-in fixture pair and check its exit code",
     )
     args = parser.parse_args(argv)
     tree_options = (args.base, args.head, args.out)
-    if args.verify and any(option is not None for option in tree_options):
+    has_tree_option = any(option is not None for option in tree_options)
+    if args.verify and (
+        has_tree_option or args.remap is not None or args.list_overlays
+    ):
         parser.error("--verify takes no other option")
-    if not args.verify and (args.base is None or args.head is None):
-        parser.error("--base and --head are required unless --verify is given")
+    if args.list_overlays and has_tree_option:
+        parser.error("--list-overlays takes no option but --remap")
+    if not (args.verify or args.list_overlays) and (
+        args.base is None or args.head is None
+    ):
+        parser.error(
+            "--base and --head are required unless --verify or --list-overlays is given"
+        )
     try:
         if args.verify:
             return _verify()
-        return _compare_and_report(args.base, args.head, args.out)
+        remap = read_remap(args.remap or REMAP_FILE, required=args.remap is not None)
+        if args.list_overlays:
+            return _list_overlays(remap)
+        return _compare_and_report(args.base, args.head, args.out, remap)
     except OSError as err:
         _fail(f"I/O error: {err}")
 
