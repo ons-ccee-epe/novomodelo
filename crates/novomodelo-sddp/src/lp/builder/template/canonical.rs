@@ -567,23 +567,93 @@ mod tests {
         groups
     }
 
+    const SEMANTIC_GROUPS: [&str; 7] = [
+        "lp.col_bounds",
+        "lp.dims",
+        "lp.objective",
+        "lp.row_bounds",
+        "lp.scaling",
+        "lp.sparsity",
+        "lp.values",
+    ];
+
+    const INTERNAL_GROUPS: [&str; 17] = [
+        "layout.geometry",
+        "layout.ncs_cols",
+        "layout.pumping_cols",
+        "lp.inflow_coupling",
+        "reporting.block_hours_per_stage",
+        "reporting.cost_scale_factor",
+        "reporting.diversion_upstream",
+        "reporting.generic_constraint_row_entries",
+        "reporting.hydro_productivities_per_stage",
+        "state_boxes",
+        "stochastic.load_buses",
+        "time_value.cumulative_discount_factors",
+        "time_value.delivery_cumulative_discount_factors",
+        "time_value.delivery_stage_ids",
+        "time_value.delivery_total_hours",
+        "time_value.discount_factors",
+        "time_value.post_study",
+    ];
+
     #[test]
-    fn lp_groups_are_the_documented_keys() {
-        let groups = one_stage(StageTemplate::empty());
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "lp.col_bounds",
-                "lp.dims",
-                "lp.objective",
-                "lp.row_bounds",
-                "lp.scaling",
-                "lp.sparsity",
-                "lp.values",
-            ]
+    fn every_fact_group_belongs_to_exactly_one_layer() {
+        let in_both: Vec<&str> = SEMANTIC_GROUPS
+            .into_iter()
+            .filter(|key| INTERNAL_GROUPS.contains(key))
+            .collect();
+        assert!(
+            in_both.is_empty(),
+            "fact groups listed in both layers: {in_both:?}"
         );
+
+        let lp_groups = one_stage(StageTemplate::empty());
+        let mut stage_groups = FactGroups::new();
+        encode_stage_templates_facts(
+            &StageTemplates::empty(1.0),
+            &state_layout(0, 0),
+            &mut stage_groups,
+        );
+        let time_value =
+            TimeValue::from_parts(vec![], vec![], vec![], vec![], PostStudyResolved::default());
+        let mut time_value_groups = FactGroups::new();
+        encode_time_value_facts(&time_value, &mut time_value_groups);
+
+        let checks: [(&str, Vec<&str>, Vec<&str>); 2] = [
+            (
+                "encode_lp_facts",
+                lp_groups.keys().copied().collect(),
+                SEMANTIC_GROUPS.to_vec(),
+            ),
+            (
+                "encode_stage_templates_facts and encode_time_value_facts",
+                stage_groups
+                    .keys()
+                    .chain(time_value_groups.keys())
+                    .copied()
+                    .collect(),
+                [SEMANTIC_GROUPS.as_slice(), INTERNAL_GROUPS.as_slice()].concat(),
+            ),
+        ];
+        for (encoders, written, listed) in checks {
+            let mut extra = written;
+            let mut missing = Vec::new();
+            for key in listed {
+                if let Some(at) = extra.iter().position(|&written_key| written_key == key) {
+                    extra.remove(at);
+                } else {
+                    missing.push(key);
+                }
+            }
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{encoders}: missing groups (listed, not written) {missing:?}, extra groups \
+                 (written, not listed) {extra:?}; a new or renamed group goes into \
+                 SEMANTIC_GROUPS when it encodes the StageTemplate the solver receives and into \
+                 INTERNAL_GROUPS otherwise, in the same change"
+            );
+        }
     }
 
     #[test]
@@ -619,59 +689,6 @@ mod tests {
         let mut b = FactGroups::new();
         encode_lp_facts(&templates, &mut b);
         assert_eq!(a, b);
-    }
-
-    #[test]
-    fn stage_templates_groups_are_the_documented_keys() {
-        let templates = StageTemplates::empty(1.0);
-        let mut groups = FactGroups::new();
-        encode_stage_templates_facts(&templates, &state_layout(0, 0), &mut groups);
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "layout.geometry",
-                "layout.ncs_cols",
-                "layout.pumping_cols",
-                "lp.col_bounds",
-                "lp.dims",
-                "lp.inflow_coupling",
-                "lp.objective",
-                "lp.row_bounds",
-                "lp.scaling",
-                "lp.sparsity",
-                "lp.values",
-                "reporting.block_hours_per_stage",
-                "reporting.cost_scale_factor",
-                "reporting.diversion_upstream",
-                "reporting.generic_constraint_row_entries",
-                "reporting.hydro_productivities_per_stage",
-                "state_boxes",
-                "stochastic.load_buses",
-            ]
-        );
-    }
-
-    #[test]
-    fn time_value_groups_are_the_documented_keys() {
-        let tv =
-            TimeValue::from_parts(vec![], vec![], vec![], vec![], PostStudyResolved::default());
-        let mut groups = FactGroups::new();
-        encode_time_value_facts(&tv, &mut groups);
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "time_value.cumulative_discount_factors",
-                "time_value.delivery_cumulative_discount_factors",
-                "time_value.delivery_stage_ids",
-                "time_value.delivery_total_hours",
-                "time_value.discount_factors",
-                "time_value.post_study",
-            ]
-        );
     }
 
     #[test]
