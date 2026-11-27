@@ -433,12 +433,6 @@ pub enum SolverError {
         error_code: Option<i32>,
     },
 
-    /// The backend does not implement the requested operation.
-    ///
-    /// The caller should fall back to an alternate code path (e.g.,
-    /// `reset` + `load_model`).
-    Unsupported(&'static str),
-
     /// The offered basis was rejected by the solver because the total
     /// number of basic variables did not match the row count.
     ///
@@ -490,7 +484,6 @@ impl fmt::Display for SolverError {
                 Some(code) => write!(f, "internal solver error (code {code}): {message}"),
                 None => write!(f, "internal solver error: {message}"),
             },
-            Self::Unsupported(msg) => write!(f, "unsupported operation: {msg}"),
             Self::BasisInconsistent {
                 num_row,
                 total_basic,

@@ -165,7 +165,7 @@ are not thread-safe. Each worker thread owns exactly one solver instance.
 
 ## `SolverError`
 
-Nine variants, returned after all retry attempts are exhausted:
+Variants returned after all retry attempts are exhausted:
 
 | Variant                 | Fields                                             | Hard stop?                                          |
 | ----------------------- | -------------------------------------------------- | --------------------------------------------------- |
@@ -175,7 +175,6 @@ Nine variants, returned after all retry attempts are exhausted:
 | `TimeLimitExceeded`     | `elapsed_seconds`                                  | No                                                  |
 | `IterationLimit`        | `iterations`                                       | No                                                  |
 | `InternalError`         | `message`, `error_code: Option<i32>`               | Yes                                                 |
-| `Unsupported`           | `&'static str`                                     | No — fall back to an alternate code path            |
 | `BasisInconsistent`     | (basis rejected: basic-variable count mismatch)    | Yes — offered basis violates the LP basis invariant |
 | `BasisRowCountMismatch` | (offered basis has fewer rows than the current LP) | Yes                                                 |
 

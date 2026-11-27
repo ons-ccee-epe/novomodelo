@@ -365,15 +365,6 @@ mod tests {
     }
 
     #[test]
-    fn test_unsupported_display_format() {
-        use crate::types::SolverError;
-        let err = SolverError::Unsupported("test message");
-        let formatted = format!("{err}");
-        assert!(formatted.contains("unsupported"), "got {formatted}");
-        assert!(formatted.contains("test message"), "got {formatted}");
-    }
-
-    #[test]
     fn test_noop_solver_all_methods() {
         use crate::types::{RowBatch, SolverError, StageTemplate};
 

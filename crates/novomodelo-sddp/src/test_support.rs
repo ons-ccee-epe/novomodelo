@@ -3330,9 +3330,10 @@ impl SolverInterface for TemplateCaptureSolver {
     }
 
     fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
-        Err(SolverError::Unsupported(
-            "TemplateCaptureSolver never solves",
-        ))
+        Err(SolverError::InternalError {
+            message: "TemplateCaptureSolver never solves".to_string(),
+            error_code: None,
+        })
     }
 
     fn get_basis(&mut self, _out: &mut Basis) {}
