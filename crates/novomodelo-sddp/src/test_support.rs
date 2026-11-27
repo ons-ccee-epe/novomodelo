@@ -2926,7 +2926,7 @@ fn fan_or_chain_system_builder(
         .stages(stages.clone())
         .build()
         .expect("fan_or_chain probe: valid entities");
-    let (bounds, mut penalties) = resolved_tables(&probe, 0);
+    let (bounds, mut penalties) = resolved_tables(&probe);
     for stage in 0..n_stages {
         penalties
             .hydro_penalties_mut(0, stage)

@@ -1200,7 +1200,7 @@ mod interior_storage_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// All-zero penalties for one hydro across `N_STAGES` stages so no fixture-side
@@ -1587,7 +1587,7 @@ mod diversion_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn penalties_one_hydro() -> ResolvedPenalties {
@@ -1907,7 +1907,7 @@ mod filling_phase_gating_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         bounds.hydro_block_base_mut(0, STAGE_IDX).max_diversion_m3s = Some(MAX_DIVERSION_M3S);
         bounds
     }
@@ -4069,7 +4069,7 @@ mod evaporation_slack_objective_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// One hydro's penalties with distinct nonzero evaporation-violation costs so a
@@ -5698,7 +5698,7 @@ mod hydro_block_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         for h in 0..n_hydros {
             for s in 0..N_STAGES {
                 bounds.hydro_block_base_mut(h, s).max_diversion_m3s = None;
@@ -6717,7 +6717,7 @@ mod cell_column_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn zero_penalties(n_hydros: usize, n_stages: usize) -> ResolvedPenalties {

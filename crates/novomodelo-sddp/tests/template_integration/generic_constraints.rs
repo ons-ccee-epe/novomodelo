@@ -1288,7 +1288,6 @@ fn generic_constraint_two_hydros_sum_csc_entries() {
                 .generic_constraints(vec![constraint.clone()])
                 .resolved_generic_bounds(generic_bounds.clone())
         },
-        0,
         |_, _, penalties| {
             for h_idx in 0..2 {
                 penalties.hydro_penalties_mut(h_idx, 0).fpha_violation_cost = 5000.0;
@@ -1508,7 +1507,6 @@ fn hydro_study_system(study: HydroStudy) -> novomodelo_core::System {
             }
             builder
         },
-        0,
         |_, _, _| {},
     )
 }

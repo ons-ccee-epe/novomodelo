@@ -621,7 +621,6 @@ mod tests {
                         past_defluences: vec![],
                     })
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..n_stages {
@@ -1534,7 +1533,6 @@ mod tests {
                         past_defluences: vec![],
                     })
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..stages.len() {
@@ -1849,7 +1847,6 @@ mod tests {
                     .external_scenarios(external_scenarios.clone())
                     .external_load_scenarios(external_load_scenarios.clone())
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..n_stages {

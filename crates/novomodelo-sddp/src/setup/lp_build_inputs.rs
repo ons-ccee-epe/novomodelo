@@ -428,7 +428,7 @@ mod tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         for stage_idx in 0..n_stages {
             let hb = bounds.hydro_bounds_mut(0, stage_idx);
             hb.min_storage_hm3 = min_storage;

@@ -2063,7 +2063,6 @@ mod water_travel_time_no_arc_byte_identity {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, _, _| {},
         )
     }

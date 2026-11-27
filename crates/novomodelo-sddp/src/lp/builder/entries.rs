@@ -1906,7 +1906,6 @@ mod parameter_resolution_tests {
                     .generic_constraints(constraints.clone())
                     .resolved_generic_bounds(bounds.clone())
             },
-            0,
             |_, bounds, _| {
                 for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
@@ -3750,7 +3749,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            let mut bounds = crate::test_support::resolved_tables(&probe, 0).0;
+            let mut bounds = crate::test_support::resolved_tables(&probe).0;
             // Distinct per-contract bounds from the sorted slice so a column/bound
             // mislabel under permutation is observable.
             for (c_idx, c) in contracts.iter().enumerate() {
@@ -3953,7 +3952,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            self.base.penalties = crate::test_support::resolved_tables(&probe, 0).1;
+            self.base.penalties = crate::test_support::resolved_tables(&probe).1;
             self
         }
 
@@ -4007,7 +4006,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            self.base.penalties = crate::test_support::resolved_tables(&probe, 0).1;
+            self.base.penalties = crate::test_support::resolved_tables(&probe).1;
             self
         }
 
@@ -5520,7 +5519,7 @@ mod pumping_water_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).1
+        crate::test_support::resolved_tables(&probe).1
     }
 
     /// The min-floor contract, end to end: RHS is the plain sum of a cell's OWN

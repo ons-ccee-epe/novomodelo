@@ -12,11 +12,9 @@ use novomodelo_io::resolution::{
 /// Bounds and penalties for `system` with no override rows, rows aligned to the
 /// `System`'s canonical entity positions.
 ///
-/// `k_max` is explicit because the pipeline's lead-stage rule is private; pass
-/// `0` unless the replaced hand-built table set it. The hydro unit-group overlay
-/// stays as [`resolve_bounds`] returns it.
+/// The hydro unit-group overlay stays as [`resolve_bounds`] returns it.
 #[must_use]
-pub fn resolved_tables(system: &System, k_max: usize) -> (ResolvedBounds, ResolvedPenalties) {
+pub fn resolved_tables(system: &System) -> (ResolvedBounds, ResolvedPenalties) {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let study_stage_ids: Vec<i32> = study_stages.iter().map(|s| s.id).collect();
     let stage_resolver = StageIdResolver::from_study_stage_ids(&study_stage_ids);
@@ -33,7 +31,7 @@ pub fn resolved_tables(system: &System, k_max: usize) -> (ResolvedBounds, Resolv
             contracts: system.contracts(),
         },
         n_stages,
-        k_max,
+        0,
         stage_index,
         &BoundsOverrides {
             hydro: &[],
@@ -78,13 +76,12 @@ pub fn resolved_tables(system: &System, k_max: usize) -> (ResolvedBounds, Resolv
 #[must_use]
 pub fn build_with_resolved_tables(
     make: impl Fn() -> SystemBuilder,
-    k_max: usize,
     adjust: impl FnOnce(&System, &mut ResolvedBounds, &mut ResolvedPenalties),
 ) -> System {
     let pass1 = make()
         .build()
         .expect("build_with_resolved_tables: pass 1 failed validation");
-    let (mut bounds, mut penalties) = resolved_tables(&pass1, k_max);
+    let (mut bounds, mut penalties) = resolved_tables(&pass1);
     adjust(&pass1, &mut bounds, &mut penalties);
     let system = make()
         .bounds(bounds)
@@ -169,7 +166,6 @@ mod tests {
     fn rows_follow_canonical_order_not_input_order() {
         let system = build_with_resolved_tables(
             || one_bus_two_stages().hydros(vec![hydro(2, 300.0), hydro(1, 100.0)]),
-            0,
             |_, _, _| {},
         );
 
@@ -210,7 +206,6 @@ mod tests {
                         make_stage(1, StageSpec::default()),
                     ])
             },
-            0,
             |_, _, _| {},
         );
 
@@ -253,7 +248,7 @@ mod tests {
         );
 
         assert_eq!(
-            resolved_tables(&system, 0),
+            resolved_tables(&system),
             (expected_bounds, expected_penalties)
         );
     }
@@ -270,7 +265,6 @@ mod tests {
                     },
                 )])
             },
-            0,
             |_, bounds, _| bounds.thermal_block_base_mut(0, 1).cost_per_mwh = 123.0,
         );
 
@@ -288,7 +282,6 @@ mod tests {
                 calls.set(calls.get() + 1);
                 one_bus_two_stages().hydros(vec![hydro(hydro_id, 100.0)])
             },
-            0,
             |_, _, _| {},
         );
     }

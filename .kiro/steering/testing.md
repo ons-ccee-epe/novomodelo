@@ -176,8 +176,8 @@ Rules that follow:
   definition, one `make_<entity>` per home that builds the entity, the literal-required
   sites, and the production readers. It does not touch consumer tests.
 - **Resolved tables come from the resolvers.** sddp test code builds `ResolvedBounds` /
-  `ResolvedPenalties` with `build_with_resolved_tables(make, k_max, adjust)` or
-  `resolved_tables(&system, k_max)`
+  `ResolvedPenalties` with `build_with_resolved_tables(make, adjust)` or
+  `resolved_tables(&system)`
   (`crates/novomodelo-sddp/src/test_support/table_resolution.rs`), which run io's
   production resolvers, and never sorts fixture input. A table stays hand-built only when
   the resolver cannot reproduce it: a System-free table that pins LP geometry by counts; a

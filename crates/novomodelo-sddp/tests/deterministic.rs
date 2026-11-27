@@ -8028,7 +8028,6 @@ mod chronological_telescoping {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -8727,7 +8726,6 @@ mod season_descriptor_checkpoint_round_trip {
                         ..HorizonGraph::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9037,7 +9035,6 @@ mod boundary_season_gate_round_trip {
                         ..HorizonGraph::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9331,7 +9328,6 @@ mod transit_arrival_interval_checkpoint_round_trip {
                     .initial_conditions(initial_conditions.clone())
                     .post_study_stages(Some(post_study_stages.clone()))
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9673,7 +9669,6 @@ mod chronological_attribution {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, bounds, _| {
                 for s in 0..N_STAGES {
                     bounds.hydro_bounds_mut(1, s).max_storage_hm3 = 150.0;
@@ -11328,7 +11323,6 @@ mod enumerated_external {
                     .external_scenarios(external_scenarios.clone())
                     .policy_graph(policy_graph.clone())
             },
-            0,
             |_, _, penalties| {
                 for s in 0..N_STAGES {
                     let cell = penalties.hydro_penalties_mut(0, s);
@@ -12767,7 +12761,6 @@ mod enumerated_cvar_gap {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, penalties| {
                 for s in 0..N_STAGES {
                     penalties.hydro_penalties_mut(0, s).fpha_violation_cost = 0.0;

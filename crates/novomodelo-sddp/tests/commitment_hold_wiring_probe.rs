@@ -80,9 +80,8 @@ fn build_system() -> System {
                 .thermals(vec![thermal.clone()])
                 .stages(stages.clone())
         },
-        K_MAX,
         |_, bounds, _| {
-            for s in 0..N_STAGES + K_MAX {
+            for s in 0..N_STAGES {
                 bounds.thermal_block_base_mut(0, s).cost_per_mwh = COST_PER_MWH;
                 bounds.thermal_block_base_mut(0, s).max_generation_mw = MAX_GEN_MW;
             }

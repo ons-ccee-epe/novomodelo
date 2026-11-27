@@ -645,7 +645,6 @@ mod cut_subgradient_parity {
                     .inflow_models(inflow_models.clone())
                     .load_models(load_models.clone())
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -4297,7 +4296,6 @@ mod range_warm_start_determinism {
                     .generic_constraints(constraints.clone())
                     .resolved_generic_bounds(bounds.clone())
             },
-            0,
             |_, b, _| {
                 for stage in 0..2 {
                     b.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;

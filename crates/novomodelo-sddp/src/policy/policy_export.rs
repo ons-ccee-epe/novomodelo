@@ -948,7 +948,6 @@ mod tests {
                     .stages(vec![make_stage()])
                     .post_study_stages(post_study_stages.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1626,7 +1625,6 @@ mod tests {
                         make_stage_ym(2, 2, 2024, 6),
                     ])
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1656,7 +1654,6 @@ mod tests {
                             .collect(),
                     )
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1691,7 +1688,6 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            3,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1743,7 +1739,6 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            7,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1794,7 +1789,6 @@ mod tests {
                         stage(1, 1, stage0_end, stage1_end, 1, 840.0),
                     ])
             },
-            1,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
@@ -1839,7 +1833,6 @@ mod tests {
                     .stages(monthly_stages_ending(64, 2031, 11))
                     .post_study_stages(post_study.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {

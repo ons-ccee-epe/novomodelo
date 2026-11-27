@@ -1875,7 +1875,6 @@ mod tests {
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |_, _, penalties| {
                 for h in 0..n_hydros {
                     for s in 0..n_stages {

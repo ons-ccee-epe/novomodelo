@@ -283,7 +283,6 @@ fn build_system(
                     ..HorizonGraph::default()
                 })
         },
-        LEAD_STAGES as usize,
         |system, bounds, penalties| {
             let upstream_pos = system
                 .hydros()

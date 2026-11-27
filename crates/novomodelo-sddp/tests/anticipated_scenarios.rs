@@ -271,8 +271,6 @@ mod anticipated_5stage_k2_smoke {
             })
             .collect();
 
-        let k_max: usize = 2;
-
         let initial_conditions = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(3),
@@ -300,14 +298,13 @@ mod anticipated_5stage_k2_smoke {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k_max,
             |_, bounds, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
                 }
-                for s in 0..n_stages + k_max {
+                for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).max_generation_mw = 100.0;
@@ -673,8 +670,6 @@ mod anticipated_two_plants_smoke {
             })
             .collect();
 
-        let k_max: usize = 4;
-
         // Seed lengths force locked deliveries: plant 0 at stages 0..=1, plant 1 at
         // stages 0..=3 — sunk, so the lower bound prices only the residual load.
         let initial_conditions = InitialConditions {
@@ -712,19 +707,11 @@ mod anticipated_two_plants_smoke {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k_max,
-            |_, bounds, penalties| {
+            |_, _, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
-                }
-                for s in n_stages..n_stages + k_max {
-                    for t in 0..3 {
-                        bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
-                    }
-                    bounds.thermal_block_base_mut(1, s).max_generation_mw = 100.0;
-                    bounds.thermal_block_base_mut(2, s).max_generation_mw = 100.0;
                 }
             },
         )
@@ -1111,14 +1098,13 @@ mod anticipated_simulation_ring_buffer {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k,
             |_, bounds, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
                 }
-                for s in 0..n_stages + k {
+                for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).max_generation_mw = 100.0;
                     bounds.thermal_block_base_mut(1, s).max_generation_mw = 200.0;
                 }
@@ -1421,7 +1407,6 @@ mod anticipated_generic_constraint_e2e {
     // ---------------------------------------------------------------------------
 
     const N_STAGES: usize = 4;
-    const K_MAX: usize = 2;
     /// 1 hour keeps cost magnitudes small and hand-derivable.
     const BLOCK_HOURS: f64 = 1.0;
     const LOAD_MW: f64 = 50.0;
@@ -1568,7 +1553,6 @@ mod anticipated_generic_constraint_e2e {
 
                 builder
             },
-            K_MAX,
             |_, _, _| {},
         )
     }
@@ -2506,7 +2490,6 @@ mod anticipated_commitment_at_cap {
             past_defluences: vec![],
         };
 
-        let k_max = 2;
         novomodelo_sddp::test_support::build_with_resolved_tables(
             || {
                 SystemBuilder::new()
@@ -2518,14 +2501,13 @@ mod anticipated_commitment_at_cap {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k_max,
             |_, bounds, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
                 }
-                for s in 0..n_stages + k_max {
+                for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).cost_per_mwh = 0.0;
                 }
@@ -2823,7 +2805,6 @@ mod faithful_resolution {
                     })
                     .post_study_stages(Some(post_study_stages()))
             },
-            LEAD_STAGES as usize,
             |_, _, _| {},
         )
     }

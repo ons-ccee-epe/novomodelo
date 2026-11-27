@@ -129,7 +129,6 @@ fn test_fpha_model_accepted() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     );
 

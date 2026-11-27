@@ -1571,7 +1571,6 @@ mod filling_cut_validity {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |system, bounds, _| {
                 for hydro in 0..system.hydros().len() {
                     for stage in 0..N_STAGES {

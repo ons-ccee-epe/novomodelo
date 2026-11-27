@@ -350,7 +350,6 @@ fn minimal_fpha_misconfigured_system(n_stages: usize) -> novomodelo_core::System
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -1837,7 +1836,6 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -2181,7 +2179,6 @@ fn minimal_system_2_hydros_with_history(
                     past_defluences: vec![],
                 })
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -2539,7 +2536,6 @@ fn staggered_dates_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -2765,7 +2761,6 @@ fn filling_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.hydro_bounds_mut(1, stage).filling_min_rate_m3s = 0.0;
@@ -3192,8 +3187,6 @@ fn system_with_anticipated_thermals(
         })
         .collect();
 
-    let k_max_bounds = k_values.iter().copied().max().unwrap_or(0) as usize;
-
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -3211,7 +3204,6 @@ fn system_with_anticipated_thermals(
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
                 for stage in 0..bounds.thermal_stage_axis_len() {
@@ -3358,7 +3350,6 @@ fn system_with_two_anticipated_thermals_staggered_dates(
                     past_defluences: vec![],
                 })
         },
-        3,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
                 for stage in 0..bounds.thermal_stage_axis_len() {
@@ -3868,7 +3859,6 @@ fn bug_doc_reproduction_system() -> novomodelo_core::System {
     minimal_system_with_anticipated_and_commitments(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
         bug_doc_reproduction_past_commits(),
     )
@@ -4200,7 +4190,6 @@ fn system_with_historical_inflow(n_stages: usize) -> novomodelo_core::System {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4368,7 +4357,6 @@ fn external_inflow_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_scenarios(external_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4527,7 +4515,6 @@ fn external_load_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4716,7 +4703,6 @@ fn zero_sigma_external_load_system() -> System {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4978,7 +4964,6 @@ fn external_ncs_library_built_when_scheme_is_external() {
                 .ncs_models(ncs_models.clone())
                 .external_ncs_scenarios(external_ncs_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -5123,7 +5108,6 @@ fn historical_library_fails_when_no_valid_windows() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -5321,21 +5305,18 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
 fn minimal_system_with_anticipated(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
 ) -> novomodelo_core::System {
     minimal_system_with_anticipated_and_commitments(
         stage_hours,
         anticipated_config,
-        k_max_bounds,
         post_study_stages,
         Vec::new(),
     )
 }
 
 /// Like [`minimal_system`] but the thermal carries `anticipated_config` and each
-/// stage's block runs for the matching `stage_hours` entry. `k_max_bounds`
-/// widens the thermal stage-bounds axis for delivery-stage padding.
+/// stage's block runs for the matching `stage_hours` entry.
 /// `post_study_stages` threads straight onto the built system for post-horizon
 /// commitment-window fixtures. `past_commits` seeds
 /// `initial_conditions.past_anticipated_commitments` directly.
@@ -5346,7 +5327,6 @@ fn minimal_system_with_anticipated(
 fn minimal_system_with_anticipated_and_commitments(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
     past_commits: Vec<novomodelo_core::AnticipatedCommitmentHistory>,
 ) -> novomodelo_core::System {
@@ -5457,7 +5437,6 @@ fn minimal_system_with_anticipated_and_commitments(
                 })
                 .post_study_stages(post_study_stages.clone())
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
                 for stage in 0..bounds.thermal_stage_axis_len() {
@@ -5480,7 +5459,6 @@ fn minimal_system_with_anticipated_lead_stages(
     minimal_system_with_anticipated(
         &vec![744.0; n_stages],
         AnticipatedConfig::LeadStages(lead_stages),
-        lead_stages as usize,
         None,
     )
 }
@@ -5566,7 +5544,6 @@ fn test_anticipated_resolve_point_pmo_calendar() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 168.0, 720.0, 720.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -5595,7 +5572,7 @@ fn test_anticipated_resolve_point_pmo_calendar() {
 #[test]
 fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -5616,7 +5593,7 @@ fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
 #[test]
 fn ring_depth_counts_pre_study_occupancy() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -5656,7 +5633,6 @@ fn test_anticipated_resolve_point_fanout_calendar() {
     let system = minimal_system_with_anticipated(
         &[720.0, 168.0, 168.0, 168.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -5690,7 +5666,6 @@ fn resolve_anticipated_commitments_widens_lead_time_plant_lead_to_the_ring_depth
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments_core(
@@ -6416,7 +6391,6 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
                 .load_models(load_models.clone())
                 .initial_conditions(InitialConditions::default())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6619,7 +6593,6 @@ fn test_anticipated_resolve_point_k0_uniform_calendar() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments(
@@ -6657,7 +6630,6 @@ fn resolve_anticipated_commitments_warns_on_k0_sub_stage_lead() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
 
@@ -6725,7 +6697,6 @@ fn warn_on_sub_stage_lead_emits_once_per_self_delivered_stage() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 744.0],
         AnticipatedConfig::LeadTime(200.0),
-        0,
         None,
     );
 
@@ -6788,7 +6759,6 @@ fn resolve_anticipated_commitments_core_reports_the_extended_delivery_width() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
 
@@ -6813,7 +6783,6 @@ fn resolve_anticipated_commitments_core_matches_study_only_width_without_post_st
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
     );
 
@@ -6847,7 +6816,6 @@ fn warn_on_boundary_absent_post_study_delivery_fires_once_when_boundary_absent()
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -6899,7 +6867,6 @@ fn warn_on_boundary_absent_post_study_delivery_silent_when_boundary_present() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -6938,7 +6905,6 @@ fn warn_on_boundary_absent_fires_for_nonzero_fixed_value_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -6991,7 +6957,6 @@ fn warn_on_boundary_absent_silent_for_all_zero_stub_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -7043,7 +7008,6 @@ fn warn_on_boundary_absent_names_dual_cause_plant_once() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -7106,7 +7070,6 @@ fn lead_time_fanout_rejected_at_setup() {
     let system = minimal_system_with_anticipated(
         &[744.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(900.0),
-        2,
         None,
     );
 
@@ -7240,7 +7203,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 2usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -7256,7 +7218,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }
@@ -7371,7 +7332,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 1usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -7387,7 +7347,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }

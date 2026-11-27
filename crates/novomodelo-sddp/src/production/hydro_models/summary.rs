@@ -241,7 +241,6 @@ mod tests {
                     .stages(stages.clone())
                     .correlation(CorrelationModel::default())
             },
-            0,
             |_, bounds, _| edit(bounds),
         )
     }

@@ -963,7 +963,6 @@ mod cell_partition_gates {
                     .stages(vec![stage.clone()])
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         )
     }
@@ -1226,7 +1225,6 @@ mod cell_partition_gates {
                         annual: None,
                     }])
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         );
 

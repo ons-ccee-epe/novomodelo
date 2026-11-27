@@ -285,7 +285,6 @@ fn build_system_from(spec: &FixtureSpec) -> novomodelo_core::System {
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -734,7 +733,6 @@ fn per_plant_penalty_system() -> novomodelo_core::System {
                 .inflow_models(base_system.inflow_models().to_vec())
                 .correlation(base_system.correlation().clone())
         },
-        0,
         |_, b, p| {
             *b = base_system.bounds().clone();
             for stage_idx in 0..N_STAGES {

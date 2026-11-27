@@ -191,7 +191,6 @@ fn build_single_hydro_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -279,7 +278,6 @@ fn build_two_hydro_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -628,7 +626,6 @@ fn build_historical_system(
                 .inflow_history(history.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -862,7 +859,6 @@ fn build_external_system(
                 .external_scenarios(ext_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1060,7 +1056,6 @@ fn build_mixed_system(
                 .ncs_models(ncs_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1449,7 +1444,6 @@ fn build_external_load_system(
                 .external_load_scenarios(ext_load_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1607,7 +1601,6 @@ fn build_external_ncs_system(
                 .external_ncs_scenarios(ext_ncs_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1860,7 +1853,6 @@ fn build_monthly_unique_groups_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 

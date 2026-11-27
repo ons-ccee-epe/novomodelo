@@ -1764,7 +1764,6 @@ mod transit_seed_output {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, bounds, penalties| {
                 for stage in 0..n_stages {
                     bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
@@ -2102,7 +2101,6 @@ mod transit_seed_round_trip {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, penalties| {
                 for stage in 0..n_stages {
                     for hydro in 0..2 {
@@ -2597,7 +2595,6 @@ mod diversion_outflow_bounds {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, bounds, penalties| {
                 // Source-only resolved overrides at canonical position 0 (the exercised
                 // outflow bound, the diversion cap, and the sub-inflow turbine cap); the
@@ -3092,7 +3089,6 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                     .initial_conditions(initial_conditions.clone())
                     .post_study_stages(Some(post_study_stages()))
             },
-            1,
             |_, bounds, penalties| {
                 for stage in 0..N_STAGES {
                     bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
@@ -3863,7 +3859,6 @@ mod generic_slack_penalty_basis {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }
