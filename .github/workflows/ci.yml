@@ -319,6 +319,10 @@ jobs:
         run: bash scripts/ci/check-fixture-tables.sh --verify
       - name: Fixture-table gate
         run: bash scripts/ci/check-fixture-tables.sh
+      - name: Rule-anchor gate self-test
+        run: bash scripts/ci/check-rule-anchors.sh --verify
+      - name: Rule-anchor gate
+        run: bash scripts/ci/check-rule-anchors.sh
       - name: Check Python parity
         run: python3 scripts/ci/check_python_parity.py --max 0
       - name: Check Python binding version lockstep
