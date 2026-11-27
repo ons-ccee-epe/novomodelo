@@ -2770,4 +2770,183 @@ mod mpi {
             "external-scenario clamp warnings on stderr, two ranks vs one process"
         );
     }
+
+    /// The launcher returns the code of whichever `MPI_Abort` reaches it first, and it
+    /// can kill a rank before that rank's stderr is forwarded: each check reads only the
+    /// abort lines that arrived, and accepts every launcher code observed for the case.
+    mod exit_codes {
+        use std::collections::BTreeMap;
+        use std::fmt;
+        use std::fs;
+        use std::path::Path;
+        use std::process::{Command, ExitStatus};
+
+        use tempfile::TempDir;
+
+        use crate::common::{case_dir, copy_dir_recursive, make_valid_case, mpiexec, novomodelo};
+        use crate::{make_training_lp_infeasible, rewrite_json, run_case};
+
+        /// `timeout -s KILL` exits with 128 + SIGKILL when it kills the launcher.
+        const KILLED_BY_TIMEOUT: i32 = 137;
+
+        struct LauncherRun {
+            ranks: u32,
+            status: ExitStatus,
+            requested: BTreeMap<usize, i32>,
+            stderr: String,
+            mpiexec_version: String,
+        }
+
+        impl fmt::Display for LauncherRun {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(
+                    f,
+                    "{}\nlauncher under {} ranks: {}\nMPI_Abort code requested by each rank: {:?}\nstderr:\n{}",
+                    self.mpiexec_version, self.ranks, self.status, self.requested, self.stderr
+                )
+            }
+        }
+
+        fn run_under_mpiexec(ranks: u32, case: &Path, out: &Path) -> LauncherRun {
+            let launcher = mpiexec();
+            let output = Command::new("timeout")
+                .args(["-s", "KILL", "300"])
+                .arg(&launcher)
+                .args(["-n", &ranks.to_string()])
+                .arg(novomodelo().get_program())
+                .arg("run")
+                .arg(case)
+                .arg("--output")
+                .arg(out)
+                .args(["--threads", "1", "--quiet"])
+                .output()
+                .unwrap();
+            let version = Command::new(&launcher).arg("--version").output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            let run = LauncherRun {
+                ranks,
+                status: output.status,
+                requested: requested_abort_codes(&stderr),
+                stderr,
+                mpiexec_version: String::from_utf8_lossy(&version.stdout).into_owned(),
+            };
+            assert_ne!(
+                run.status.code(),
+                Some(KILLED_BY_TIMEOUT),
+                "{} under {ranks} ranks ran past 300 s and was killed: a rank is stuck on the error\n{run}",
+                case.display()
+            );
+            run
+        }
+
+        /// Rank to code, from MPICH's `MPI_Abort(MPI_COMM_WORLD, N) - process R` lines.
+        fn requested_abort_codes(stderr: &str) -> BTreeMap<usize, i32> {
+            const CALL: &str = "MPI_Abort(MPI_COMM_WORLD, ";
+            stderr
+                .match_indices(CALL)
+                .filter_map(|(at, _)| {
+                    let (code, rest) = stderr[at + CALL.len()..].split_once(") - process ")?;
+                    let rank: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    Some((rank.parse().ok()?, code.parse().ok()?))
+                })
+                .collect()
+        }
+
+        #[test]
+        fn exit_code_of_a_missing_required_file_under_two_and_four_ranks() {
+            let case = TempDir::new().unwrap();
+            make_valid_case(case.path(), None, None, None, None);
+            fs::remove_file(case.path().join("system/buses.json")).unwrap();
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert!(
+                    matches!(run.status.code(), Some(1 | 4)),
+                    "launcher code outside the observed {{1, 4}}\n{run}"
+                );
+                for (&rank, &code) in &run.requested {
+                    let observed = if rank == 0 { 1 } else { 4 };
+                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
+                }
+            }
+        }
+
+        #[test]
+        fn exit_code_of_a_nonexistent_case_path_under_two_and_four_ranks() {
+            let case = Path::new("/nonexistent/path/that/does/not/exist");
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                let run = run_under_mpiexec(ranks, case, out.path());
+                assert!(
+                    matches!(run.status.code(), Some(2 | 4)),
+                    "launcher code outside the observed {{2, 4}}\n{run}"
+                );
+                for (&rank, &code) in &run.requested {
+                    let observed = if rank == 0 { 2 } else { 4 };
+                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
+                }
+            }
+        }
+
+        #[test]
+        fn exit_code_of_an_infeasible_training_lp_under_two_and_four_ranks() {
+            let case = TempDir::new().unwrap();
+            copy_dir_recursive(
+                &case_dir("deterministic/d13-generic-constraint"),
+                case.path(),
+            );
+            make_training_lp_infeasible(case.path());
+
+            for ranks in [2, 4] {
+                let out = TempDir::new().unwrap();
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert!(
+                    matches!(run.status.code(), Some(3 | 4)),
+                    "launcher code outside the observed {{3, 4}}\n{run}"
+                );
+                for (&rank, &code) in &run.requested {
+                    let observed = if rank == 0 { 3 } else { 4 };
+                    assert_eq!(code, observed, "MPI_Abort code of rank {rank}\n{run}");
+                }
+                if run.requested.contains_key(&0) {
+                    assert!(
+                        run.stderr.contains("LP infeasible at stage 0"),
+                        "rank 0 aborted without its infeasibility diagnostic\n{run}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn exit_code_of_an_infeasible_simulation_lp_under_two_and_four_ranks() {
+            let case = TempDir::new().unwrap();
+            copy_dir_recursive(
+                &case_dir("deterministic/d13-generic-constraint"),
+                case.path(),
+            );
+            let out = TempDir::new().unwrap();
+            run_case(case.path(), out.path());
+            make_training_lp_infeasible(case.path());
+            rewrite_json(&case.path().join("config.json"), |config| {
+                config["training"]["enabled"] = serde_json::json!(false);
+                config["simulation"]["enabled"] = serde_json::json!(true);
+            });
+
+            for ranks in [2, 4] {
+                let run = run_under_mpiexec(ranks, case.path(), out.path());
+                assert_eq!(run.status.code(), Some(3), "launcher code\n{run}");
+                for (&rank, &code) in &run.requested {
+                    assert_eq!(code, 3, "MPI_Abort code of rank {rank}\n{run}");
+                }
+                if !run.requested.is_empty() {
+                    assert!(
+                        run.stderr.contains("LP infeasible at scenario"),
+                        "a rank aborted without its simulation infeasibility diagnostic\n{run}"
+                    );
+                }
+            }
+        }
+    }
 }
