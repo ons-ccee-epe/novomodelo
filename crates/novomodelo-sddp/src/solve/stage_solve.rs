@@ -118,8 +118,6 @@ pub(crate) fn run_stage_solve_over<'ws, 'c, S: SolverInterface>(
         )?;
         ws.basis_reconstructions += 1;
 
-        ws.solver.record_reconstruction_stats();
-
         ws.solver.solve(Some(&ws.scratch_basis))
     } else {
         ws.solver.solve(None)
@@ -938,12 +936,11 @@ mod tests {
     }
 
     /// Wraps [`ActiveSolver`] with a fixed `warm_starts()` answer, recording each
-    /// `solve`'s basis argument and each `record_reconstruction_stats` call.
+    /// `solve`'s basis argument.
     struct WarmStartProbe {
         inner: ActiveSolver,
         warm: bool,
         offered: Vec<bool>,
-        reconstructions_recorded: usize,
     }
 
     impl WarmStartProbe {
@@ -952,7 +949,6 @@ mod tests {
                 inner: ActiveSolver::new().expect("ActiveSolver::new()"),
                 warm,
                 offered: Vec::new(),
-                reconstructions_recorded: 0,
             }
         }
     }
@@ -999,10 +995,6 @@ mod tests {
         fn solver_name_version(&self) -> String {
             self.inner.solver_name_version()
         }
-        fn record_reconstruction_stats(&mut self) {
-            self.reconstructions_recorded += 1;
-            self.inner.record_reconstruction_stats();
-        }
     }
 
     /// A node-matching, well-formed stored basis for `make_template()`.
@@ -1023,8 +1015,8 @@ mod tests {
 
     /// Solves once through the interior entry and once through the
     /// terminal-static entry with a valid same-node stored basis, returning
-    /// the probe's recorded `(offered, reconstructions_recorded)`.
-    fn probe_both_entries(warm: bool) -> (Vec<bool>, usize, SolverWorkspace<WarmStartProbe>) {
+    /// the probe's recorded `offered` and the workspace.
+    fn probe_both_entries(warm: bool) -> (Vec<bool>, SolverWorkspace<WarmStartProbe>) {
         let template = make_template();
         let templates = std::slice::from_ref(&template);
         let geometry = equipment_free_geometry(&[0]);
@@ -1051,19 +1043,19 @@ mod tests {
             .expect("terminal-static solve must succeed");
 
         let probe = ws.solver.inner();
-        (probe.offered.clone(), probe.reconstructions_recorded, ws)
+        (probe.offered.clone(), ws)
     }
 
     #[test]
     fn run_stage_solve_cold_profile_skips_reconstruction() {
-        let (offered, reconstructions, ws) = probe_both_entries(false);
+        let (offered, ws) = probe_both_entries(false);
         assert_eq!(
             offered,
             vec![false, false],
             "a cold solver must receive solve(None) on both entries"
         );
         assert_eq!(
-            reconstructions, 0,
+            ws.basis_reconstructions, 0,
             "a cold solver must never record a reconstruction"
         );
         assert!(
@@ -1074,10 +1066,10 @@ mod tests {
 
     #[test]
     fn run_stage_solve_warm_profile_offers_the_stored_basis() {
-        let (offered, reconstructions, _) = probe_both_entries(true);
+        let (offered, ws) = probe_both_entries(true);
         assert_eq!(offered, vec![true, true]);
         assert_eq!(
-            reconstructions, 1,
+            ws.basis_reconstructions, 1,
             "only the interior entry reconstructs; terminal-static copies 1:1"
         );
     }

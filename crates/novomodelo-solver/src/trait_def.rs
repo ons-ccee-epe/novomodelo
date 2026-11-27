@@ -211,11 +211,6 @@ pub trait SolverInterface: Send {
     /// See Solver Interface Trait SS2.9.
     fn solver_name_version(&self) -> String;
 
-    /// Record that `reconstruct_basis` applied a stored basis via slot reconciliation.
-    /// Default no-op; `HighsSolver` overrides to increment
-    /// `SolverStatistics::basis_reconstructions`.
-    fn record_reconstruction_stats(&mut self) {}
-
     /// Reset the solver's internal working state to a clean baseline between
     /// independent solve sequences (e.g. between unrelated batches of models on
     /// the same handle), discarding any simplex state — factorization and,

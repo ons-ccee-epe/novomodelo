@@ -224,7 +224,6 @@ impl SolverInterface for MockSolver {
     fn get_basis(&mut self, out: &mut Basis) {
         novomodelo_sddp::test_support::fill_consistent_basis(out);
     }
-    fn record_reconstruction_stats(&mut self) {}
     fn statistics(&self) -> SolverStatistics {
         SolverStatistics::default()
     }

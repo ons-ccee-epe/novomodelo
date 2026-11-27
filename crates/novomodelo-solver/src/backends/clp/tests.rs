@@ -497,7 +497,6 @@ fn test_clp_statistics_into_equals_statistics() {
         buf.total_basis_set_time_seconds,
         owned.total_basis_set_time_seconds
     );
-    assert_eq!(buf.basis_reconstructions, owned.basis_reconstructions);
     assert_eq!(buf.retry_level_histogram, owned.retry_level_histogram);
 }
 

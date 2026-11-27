@@ -174,7 +174,6 @@ struct MockSolver {
     solve_count: usize,
     solve_with_basis_count: usize,
     recorded_basis: Option<Basis>,
-    reconstruction_counter: u32,
 }
 
 impl MockSolver {
@@ -195,7 +194,6 @@ impl MockSolver {
             solve_count: 0,
             solve_with_basis_count: 0,
             recorded_basis: None,
-            reconstruction_counter: 0,
         }
     }
 
@@ -253,9 +251,6 @@ impl SolverInterface for MockSolver {
     }
     fn get_basis(&mut self, out: &mut Basis) {
         crate::test_support::fill_consistent_basis(out);
-    }
-    fn record_reconstruction_stats(&mut self) {
-        self.reconstruction_counter += 1;
     }
     fn statistics(&self) -> SolverStatistics {
         SolverStatistics::default()
@@ -2103,7 +2098,6 @@ mod anticipated_ring_matches_forward_propagation {
         fn get_basis(&mut self, out: &mut Basis) {
             crate::test_support::fill_consistent_basis(out);
         }
-        fn record_reconstruction_stats(&mut self) {}
         fn statistics(&self) -> SolverStatistics {
             SolverStatistics::default()
         }

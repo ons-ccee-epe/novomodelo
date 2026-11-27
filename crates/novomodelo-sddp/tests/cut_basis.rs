@@ -939,9 +939,6 @@ mod basis_reconstruct_churn {
 
         let fwd = sum_forward_deltas(&result.solver_stats_log);
 
-        // basis_reconstructions is excluded from forward-log MPI packing, so it is
-        // always 0 in these entries; basis_consistency_failures == 0 is the proxy
-        // for "reconstruction is active and producing valid bases".
         assert_eq!(
             fwd.basis_consistency_failures, 0,
             "basis_reconstruct_churn: expected 0 basis rejections, got {} \
@@ -1016,9 +1013,6 @@ mod basis_reconstruct_churn {
 
         let fwd = sum_forward_deltas(&result.solver_stats_log);
 
-        // basis_reconstructions is excluded from forward-log MPI packing (always 0
-        // here); basis_consistency_failures == 0 is the proxy for "reconstruction is
-        // active and producing valid bases".
         assert_eq!(
             fwd.basis_consistency_failures, 0,
             "no_churn: expected 0 basis rejections, got {}",
@@ -1038,10 +1032,10 @@ mod basis_reconstruct_churn {
 
     /// Full-churn edge case: every iteration-1 cut deactivated before the
     /// iteration-2 forward pass, so the reconstruction path meets an empty FCF.
-    /// Phase 2 rebuilds a fresh cold-start `setup2` with no stored basis, so
-    /// `basis_reconstructions == 0` is expected and the classification assertion is
-    /// dropped on purpose; the safety goal is that an empty FCF neither panics nor
-    /// produces an invalid basis (`basis_consistency_failures == 0`).
+    /// Phase 2 rebuilds a fresh cold-start `setup2` with no stored basis, so no
+    /// reconstruction runs (`SolverWorkspace::basis_reconstructions` stays 0); the
+    /// safety goal is that an empty FCF neither panics nor produces an invalid basis
+    /// (`basis_consistency_failures == 0`).
     #[test]
     fn test_basis_reconstruct_full_churn_no_rows_preserved() {
         let case_dir = d01_case_dir();

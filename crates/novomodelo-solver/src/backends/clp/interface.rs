@@ -564,9 +564,6 @@ impl SolverInterface for ClpSolver {
     fn solver_name_version(&self) -> String {
         format!("CLP {}", clp_version())
     }
-
-    // `record_reconstruction_stats` is intentionally NOT overridden — CLP has no
-    // slot-reconciliation basis reconstruction, so the trait default no-op holds.
 }
 
 impl ClpSolver {

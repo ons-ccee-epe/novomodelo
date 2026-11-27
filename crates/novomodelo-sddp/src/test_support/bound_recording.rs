@@ -313,10 +313,6 @@ impl<S: SolverInterface> SolverInterface for BoundRecordingSolver<S> {
         self.inner.solver_name_version()
     }
 
-    fn record_reconstruction_stats(&mut self) {
-        self.inner.record_reconstruction_stats();
-    }
-
     fn reset_solver_state(&mut self) {
         self.inner.reset_solver_state();
     }
@@ -564,10 +560,6 @@ impl<S: SolverInterface> SolverInterface for CutRowPushRecorder<S> {
 
     fn solver_name_version(&self) -> String {
         self.inner.solver_name_version()
-    }
-
-    fn record_reconstruction_stats(&mut self) {
-        self.inner.record_reconstruction_stats();
     }
 
     fn reset_solver_state(&mut self) {
