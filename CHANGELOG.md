@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `slurm_job_id` was missing from `training/metadata.json` and
   `simulation/metadata.json`, and the run summary had no `SLURM:` line, when
   `novomodelo run` ran on MPI ranks under SLURM.
+- `training/solver/retry_histogram.parquet` and
+  `simulation/solver/retry_histogram.parquet` were always empty in a CLP
+  build; they now count the solves recovered by a retry, per `retry_level`.
 
 ## [0.22.0] - 2026-11-24
 

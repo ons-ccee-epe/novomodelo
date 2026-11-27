@@ -184,9 +184,9 @@ pub struct SolverStatistics {
     /// excess exceeds [`ROW_VIOLATION_RELATIVE_ALLOWANCE`](crate::ROW_VIOLATION_RELATIVE_ALLOWANCE).
     pub row_violations: u64,
 
-    /// Per-level retry success histogram. Length depends on the solver backend
-    /// (e.g. 12 for `HiGHS`). `retry_level_histogram[k]` counts how many solves
-    /// were recovered at retry level `k`. The sum equals
+    /// Per-level retry success histogram, one level per retry step of the
+    /// backend, sized at construction. `retry_level_histogram[k]` counts how many
+    /// solves were recovered at retry level `k`. The sum equals
     /// `success_count - first_try_successes`.
     pub retry_level_histogram: Vec<u64>,
 }
