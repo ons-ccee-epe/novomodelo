@@ -13,8 +13,8 @@
 //! - **`mpi`** — MPI collectives via [ferrompi](https://github.com/cobre-rs/ferrompi)
 //!   (Cargo feature). Provides the [`FerrompiBackend`] and the [`CommBackend`]
 //!   enum-dispatched wrapper.
-//! - **`numa`** — extends `mpi` with NUMA-aware topology information from the
-//!   ferrompi NUMA extension (Cargo feature; implies `mpi`).
+//! - **`numa`** — alias of `mpi`, kept so builds that enable `numa` keep
+//!   working (Cargo feature).
 //! - **`shared-memory`** — experimental intra-node shared-memory region API
 //!   (Cargo feature, off by default). Exposes [`SharedMemoryProvider`],
 //!   [`SharedRegion`], [`LocalCommunicator`], and [`HeapRegion`]. The current

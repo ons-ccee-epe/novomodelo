@@ -190,7 +190,7 @@ cargo test -p novomodelo-comm --features mpi
 ```
 
 This requires an MPI runtime (`libmpich-dev` on Debian/Ubuntu, `mpich` on
-Fedora or macOS Homebrew). CI runs tests without the `mpi` feature by default.
+Fedora or macOS Homebrew).
 
 Integration coverage lives in `tests/local_conformance.rs` (the
 backend-agnostic `Communicator` / `SharedMemoryProvider` / `LocalCommunicator`
