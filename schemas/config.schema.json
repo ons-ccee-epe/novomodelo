@@ -429,7 +429,7 @@
     },
     "PhaseSolverProfileConfig": {
       "additionalProperties": false,
-      "description": "Per-phase LP solver profile (`config.json → training.solver.backward` /\n`.forward`, and `simulation.solver`).\n\nBackend-agnostic. Every field is optional: an absent field leaves the\ncorresponding option at the phase's built-in tuned-profile value.",
+      "description": "Per-phase LP solver profile (`config.json → training.solver.backward` /\n`.forward`, and `simulation.solver`).\n\nApplied by the `HiGHS` backend; a CLP build refuses a profile that sets any\nfield. Every field is optional: an absent field leaves the corresponding\noption at the phase's built-in tuned-profile value.",
       "properties": {
         "cost_perturbation": {
           "default": null,
@@ -1281,7 +1281,7 @@
     },
     "TrainingSolverConfig": {
       "additionalProperties": false,
-      "description": "LP solver settings (`config.json → training.solver`): retry policy plus\noptional per-phase solver profiles.",
+      "description": "LP solver settings (`config.json → training.solver`): reserved retry fields\nplus optional per-phase solver profiles.",
       "properties": {
         "backward": {
           "anyOf": [
@@ -1309,14 +1309,14 @@
         },
         "retry_max_attempts": {
           "default": 5,
-          "description": "Maximum solver retry attempts before propagating a hard error.",
+          "description": "Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "retry_time_budget_seconds": {
           "default": 30.0,
-          "description": "Total time budget in seconds across all retry attempts for one solve.",
+          "description": "Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.",
           "format": "double",
           "type": "number"
         }

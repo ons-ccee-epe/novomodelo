@@ -514,16 +514,16 @@ fn deserialize_max_added_per_round<'de, D: Deserializer<'de>>(
     )
 }
 
-/// LP solver settings (`config.json → training.solver`): retry policy plus
-/// optional per-phase solver profiles.
+/// LP solver settings (`config.json → training.solver`): reserved retry fields
+/// plus optional per-phase solver profiles.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TrainingSolverConfig {
-    /// Maximum solver retry attempts before propagating a hard error.
+    /// Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.
     pub retry_max_attempts: u32,
 
-    /// Total time budget in seconds across all retry attempts for one solve.
+    /// Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.
     pub retry_time_budget_seconds: f64,
 
     /// Backward-pass solver profile. Absent leaves the phase's built-in
@@ -551,8 +551,9 @@ impl Default for TrainingSolverConfig {
 /// Per-phase LP solver profile (`config.json → training.solver.backward` /
 /// `.forward`, and `simulation.solver`).
 ///
-/// Backend-agnostic. Every field is optional: an absent field leaves the
-/// corresponding option at the phase's built-in tuned-profile value.
+/// Applied by the `HiGHS` backend; a CLP build refuses a profile that sets any
+/// field. Every field is optional: an absent field leaves the corresponding
+/// option at the phase's built-in tuned-profile value.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

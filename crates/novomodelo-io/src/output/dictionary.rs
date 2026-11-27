@@ -1184,7 +1184,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "retry_histogram",
         "retry_level",
-        "Retry escalation level (0-based)",
+        "Retry level in the solver backend's own numbering (0-based)",
     ),
     (
         "retry_histogram",
