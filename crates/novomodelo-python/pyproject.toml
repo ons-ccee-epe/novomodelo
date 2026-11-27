@@ -84,7 +84,7 @@ explicit-preview-rules = true
 [tool.ruff.lint.isort]
 # `novomodelo._native` is a compiled module, so ruff cannot find it on disk and would
 # otherwise file it as third-party.
-known-first-party = ["novomodelo", "_novomodelo_cli"]
+known-first-party = ["novomodelo", "_novomodelo_cli", "_output_compare"]
 
 [tool.ruff.lint.pycodestyle]
 # The formatter wraps at 88; E501 catches only what it cannot wrap.
