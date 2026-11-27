@@ -1,9 +1,9 @@
 # novomodelo-solver
 
-LP/MIP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo)
+LP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo)
 power systems ecosystem.
 
-Defines a backend-agnostic `SolverInterface` trait for LP and MIP problem
+Defines a backend-agnostic `SolverInterface` trait for LP problem
 construction, solving, dual extraction, and basis warm-starting. The default
 backend is [HiGHS](https://highs.dev), a production-grade open-source solver
 well-suited to the iterative LP workloads of power system optimization. The
