@@ -114,6 +114,9 @@ jobs:
       - run: cargo test --workspace --features "${{ env.NON_SOLVER_FEATURES }}"
       - name: MPI world-size gates under mpiexec
         run: TEST_FEATURES="$NON_SOLVER_FEATURES" bash scripts/ci/run-mpi-launcher-gates.sh
+      # Not NON_SOLVER_FEATURES: its numa hides a metadata loss under mpi alone.
+      - name: SLURM job metadata with the mpi feature the CLI ships
+        run: cargo test -p novomodelo-comm --features mpi --test slurm_topology -- --test-threads=1
 
   clippy:
     name: Clippy (HiGHS)
