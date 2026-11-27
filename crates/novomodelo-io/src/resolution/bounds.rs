@@ -85,9 +85,6 @@ pub struct BoundsOverrides<'a> {
 ///
 /// # Arguments
 ///
-/// * `k_max` — maximum lead-stages across anticipated thermals; extends the
-///   thermal stage axis to `n_stages + k_max`. Pass `0` when no anticipated
-///   thermals are present (the padded region is then empty)
 /// * `blocks_per_stage` — per-stage block count, study-stage-ordered; sizes the
 ///   per-block overlay's block axis and bounds `block_id` validity
 ///
@@ -186,7 +183,6 @@ pub struct BoundsOverrides<'a> {
 ///         contracts: &[],
 ///     },
 ///     3,
-///     0,
 ///     &stage_index,
 ///     &BoundsOverrides {
 ///         hydro: &[override_row],
@@ -217,7 +213,6 @@ pub struct BoundsOverrides<'a> {
 pub fn resolve_bounds(
     entities: &BoundsEntitySlices<'_>,
     n_stages: usize,
-    k_max: usize,
     stage_index: &HashMap<i32, usize>,
     overrides: &BoundsOverrides<'_>,
     blocks_per_stage: &[usize],
@@ -322,7 +317,6 @@ pub fn resolve_bounds(
             n_pumping: entities.pumping_stations.len(),
             n_contracts: entities.contracts.len(),
             n_stages: alloc_stages,
-            k_max,
         },
         &novomodelo_core::BoundsDefaults {
             hydro: hydro_default,
@@ -347,12 +341,9 @@ pub fn resolve_bounds(
         }
     }
 
-    // Padded cells [n_stages, n_stages + k_max) carry each thermal's own base values
-    // so LP lookups at delivery stage t + K_i (anticipated thermals) stay in range.
-    let thermal_axis = n_stages + k_max;
     for (entity_idx, thermal) in entities.thermals.iter().enumerate() {
         let base_block = thermal_base_block_bounds(thermal);
-        for stage_idx in 0..thermal_axis {
+        for stage_idx in 0..n_stages {
             *table.thermal_block_base_mut(entity_idx, stage_idx) = base_block;
         }
     }
@@ -863,7 +854,6 @@ mod tests {
         pumping_stations: &[PumpingStation],
         contracts: &[EnergyContract],
         n_stages: usize,
-        k_max: usize,
         hydro_overrides: &[HydroBoundsRow],
         thermal_overrides: &[ThermalBoundsRow],
         line_overrides: &[LineBoundsRow],
@@ -880,7 +870,6 @@ mod tests {
                 contracts,
             },
             n_stages,
-            k_max,
             &si(n_stages),
             &super::BoundsOverrides {
                 hydro: hydro_overrides,
@@ -996,7 +985,6 @@ mod tests {
             &pumpings,
             &contracts,
             3,
-            0,
             &[],
             &[],
             &[],
@@ -1078,7 +1066,6 @@ mod tests {
             &[],
             &[],
             3,
-            0,
             &[override_row],
             &[],
             &[],
@@ -1118,21 +1105,7 @@ mod tests {
             Some(filling),
         )];
 
-        let result = resolve_bounds(
-            &hydros,
-            &[],
-            &[],
-            &[],
-            &[],
-            2,
-            0,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
+        let result = resolve_bounds(&hydros, &[], &[], &[], &[], 2, &[], &[], &[], &[], &[], &[]);
 
         let b = result.hydro_bounds(0, 0);
         assert_eq!(result.hydro_block_base(0, 0).max_diversion_m3s, Some(50.0));
@@ -1161,7 +1134,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[override_row],
             &[],
             &[],
@@ -1182,21 +1154,7 @@ mod tests {
     fn test_hydro_without_diversion() {
         let hydros = vec![make_hydro(0, 10.0, 100.0, None, None, None)];
 
-        let result = resolve_bounds(
-            &hydros,
-            &[],
-            &[],
-            &[],
-            &[],
-            2,
-            0,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
+        let result = resolve_bounds(&hydros, &[], &[], &[], &[], 2, &[], &[], &[], &[], &[], &[]);
 
         let b = result.hydro_bounds(0, 0);
         assert_eq!(result.hydro_block_base(0, 0).max_diversion_m3s, Some(0.0));
@@ -1228,7 +1186,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &[override_row],
             &[],
@@ -1263,7 +1220,6 @@ mod tests {
             &[],
             &[],
             3,
-            0,
             &[],
             &[],
             &[override_row],
@@ -1303,7 +1259,6 @@ mod tests {
             &pumpings,
             &[],
             2,
-            0,
             &[],
             &[],
             &[],
@@ -1341,7 +1296,6 @@ mod tests {
             &[],
             &contracts,
             3,
-            0,
             &[],
             &[],
             &[],
@@ -1379,7 +1333,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[override_row],
             &[],
             &[],
@@ -1417,7 +1370,6 @@ mod tests {
             &[],
             &[],
             3,
-            0,
             &[],
             &[override_row],
             &[],
@@ -1427,9 +1379,6 @@ mod tests {
         );
 
         assert_eq!(result.n_stages(), 3);
-        // `k_max == 0` parity at the resolver entry point: thermal stage axis
-        // matches `n_stages` when no anticipated thermals are present.
-        assert_eq!(result.thermal_stage_axis_len(), 3);
         // No thermal dimension to query — verifying no panic above is sufficient.
     }
 
@@ -1452,7 +1401,6 @@ mod tests {
             &[],
             &[],
             3,
-            0,
             &[override_row],
             &[],
             &[],
@@ -1492,7 +1440,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &[override_row],
             &[],
@@ -1516,21 +1463,7 @@ mod tests {
         };
         let hydros = vec![make_hydro(0, 10.0, 100.0, None, Some(diversion), None)];
 
-        let result = resolve_bounds(
-            &hydros,
-            &[],
-            &[],
-            &[],
-            &[],
-            1,
-            0,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
+        let result = resolve_bounds(&hydros, &[], &[], &[], &[], 1, &[], &[], &[], &[], &[], &[]);
 
         let b = result.hydro_bounds(0, 0);
         assert_eq!(result.hydro_block_base(0, 0).max_diversion_m3s, Some(50.0));
@@ -1556,7 +1489,6 @@ mod tests {
             &pumpings,
             &contracts,
             2,
-            0,
             &[],
             &[],
             &[],
@@ -1606,7 +1538,6 @@ mod tests {
             &[],
             &contracts,
             3,
-            0,
             &[],
             &[],
             &[],
@@ -1638,7 +1569,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[override_row],
             &[],
             &[],
@@ -1684,7 +1614,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &overrides,
             &[],
@@ -1718,7 +1647,6 @@ mod tests {
             &[],
             &[],
             3,
-            0,
             &[],
             &[],
             &[],
@@ -1756,7 +1684,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &[override_row],
             &[],
@@ -1787,7 +1714,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &[],
             &[],
@@ -1804,117 +1730,19 @@ mod tests {
         }
     }
 
-    // ── Tests: padded thermal region (k_max > 0) ──────────────────────────────
-
-    /// Given two thermals with distinct base values, `n_stages = 3`, and
-    /// `k_max = 2`, every padded cell `[3, 5)` for each thermal contains
-    /// that thermal's *own* base values — not a uniform default and not
-    /// thermal 0's values overwriting thermal 1's.
-    #[test]
-    fn test_padded_region_uses_per_thermal_base_values() {
-        let mut t0 = make_thermal(0, 0.0, 100.0);
-        t0.cost_per_mwh = 50.0;
-        let mut t1 = make_thermal(1, 10.0, 200.0);
-        t1.cost_per_mwh = 80.0;
-        let thermals = vec![t0, t1];
-
-        let result = resolve_bounds(
-            &[],
-            &thermals,
-            &[],
-            &[],
-            &[],
-            3,
-            2,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
-
-        // Study-horizon cells [0, 3): each thermal's own base values.
-        for stage in 0..3 {
-            let b0 = result.thermal_block_base(0, stage);
-            assert!((b0.min_generation_mw - 0.0).abs() < f64::EPSILON);
-            assert!((b0.max_generation_mw - 100.0).abs() < f64::EPSILON);
-            assert!((result.thermal_block_base(0, stage).cost_per_mwh - 50.0).abs() < f64::EPSILON);
-            let b1 = result.thermal_block_base(1, stage);
-            assert!((b1.min_generation_mw - 10.0).abs() < f64::EPSILON);
-            assert!((b1.max_generation_mw - 200.0).abs() < f64::EPSILON);
-            assert!((result.thermal_block_base(1, stage).cost_per_mwh - 80.0).abs() < f64::EPSILON);
-        }
-
-        // Padded cells [3, 5): each thermal still carries its own base values.
-        for stage in 3..5 {
-            let b0 = result.thermal_block_base(0, stage);
-            assert!((b0.min_generation_mw - 0.0).abs() < f64::EPSILON);
-            assert!((b0.max_generation_mw - 100.0).abs() < f64::EPSILON);
-            assert!((result.thermal_block_base(0, stage).cost_per_mwh - 50.0).abs() < f64::EPSILON);
-            let b1 = result.thermal_block_base(1, stage);
-            assert!((b1.min_generation_mw - 10.0).abs() < f64::EPSILON);
-            assert!((b1.max_generation_mw - 200.0).abs() < f64::EPSILON);
-            assert!((result.thermal_block_base(1, stage).cost_per_mwh - 80.0).abs() < f64::EPSILON);
-        }
-    }
-
-    /// Given `k_max == 0`, behavior is bit-identical to the baseline before
-    /// padding support was added: the fill loop iterates `0..n_stages` and no
-    /// padding cells exist.
-    #[test]
-    fn test_k_max_zero_preserves_existing_behavior() {
-        let mut t0 = make_thermal(0, 0.0, 100.0);
-        t0.cost_per_mwh = 50.0;
-        let thermals = vec![t0];
-
-        let result = resolve_bounds(
-            &[],
-            &thermals,
-            &[],
-            &[],
-            &[],
-            3,
-            0,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
-
-        for stage in 0..3 {
-            let b = result.thermal_block_base(0, stage);
-            assert!((b.min_generation_mw - 0.0).abs() < f64::EPSILON);
-            assert!((b.max_generation_mw - 100.0).abs() < f64::EPSILON);
-            assert!((result.thermal_block_base(0, stage).cost_per_mwh - 50.0).abs() < f64::EPSILON);
-        }
-    }
-
-    /// Given zero thermals and `k_max > 0`, `resolve_bounds` does not panic
-    /// and the thermal stage axis is `n_stages + k_max`.
-    #[test]
-    fn test_padded_region_with_zero_thermals() {
-        let result = resolve_bounds(&[], &[], &[], &[], &[], 4, 3, &[], &[], &[], &[], &[], &[]);
-        assert_eq!(result.thermal_stage_axis_len(), 4 + 3);
-    }
-
-    // ── Thermal padding boundary tests (resolver) ─────────────────────────────
+    // ── Tests: per-thermal base fill at the stride boundary ──────────────────
     //
-    // These tests pin down the per-thermal base-fill semantics of the resolver
-    // at the four boundary stage indices that LP-template consumers exercise.
-    // The accessor-only invariants (uniform-default fill, `n_stages()`
-    // unchanged, `thermal_stage_axis_len()` extended) live in `novomodelo-core`'s
-    // `ResolvedBounds` tests.
+    // The accessor-only invariants (uniform-default fill, the stride, the
+    // out-of-range debug panic) live in `novomodelo-core`'s `ResolvedBounds`
+    // tests.
 
-    /// Two thermals with distinct `(min, max, cost)` bases, `n_stages = 4`,
-    /// `k_max = 2`, no overrides. The last study stage and both padded stages
-    /// must return each thermal's *own* base values — never the uniform
-    /// `BoundsDefaults.thermal_block` fallback and never thermal 0's values
-    /// overwriting thermal 1's.
+    /// Two thermals with distinct `(min, max, cost)` bases, `n_stages = 4`, no
+    /// overrides. Thermal 0's last study stage and thermal 1's first stage are
+    /// adjacent cells, and each returns its own plant's base values — never the
+    /// uniform `BoundsDefaults.thermal_block` fallback and never the other
+    /// thermal's.
     #[test]
-    fn test_resolve_bounds_thermal_padded_uses_plant_base() {
+    fn test_resolve_bounds_thermal_uses_plant_base_at_the_stride_boundary() {
         let mut t0 = make_thermal(0, 0.0, 100.0);
         t0.cost_per_mwh = 50.0;
         let mut t1 = make_thermal(1, 10.0, 200.0);
@@ -1928,7 +1756,6 @@ mod tests {
             &[],
             &[],
             4,
-            2,
             &[],
             &[],
             &[],
@@ -1937,38 +1764,23 @@ mod tests {
             &[],
         );
 
-        // Last study stage (T - 1 == 3): no override → thermal 0 base.
         let b0_last_study = result.thermal_block_base(0, 3);
         assert!((b0_last_study.min_generation_mw - 0.0).abs() < f64::EPSILON);
         assert!((b0_last_study.max_generation_mw - 100.0).abs() < f64::EPSILON);
-        assert!((result.thermal_block_base(0, 3).cost_per_mwh - 50.0).abs() < f64::EPSILON);
+        assert!((b0_last_study.cost_per_mwh - 50.0).abs() < f64::EPSILON);
 
-        // First padded stage (T == 4): thermal 0 base.
-        let b0_first_pad = result.thermal_block_base(0, 4);
-        assert!((b0_first_pad.min_generation_mw - 0.0).abs() < f64::EPSILON);
-        assert!((b0_first_pad.max_generation_mw - 100.0).abs() < f64::EPSILON);
-        assert!((result.thermal_block_base(0, 4).cost_per_mwh - 50.0).abs() < f64::EPSILON);
-
-        // Last padded stage (T + K - 1 == 5): thermal 0 base.
-        let b0_last_pad = result.thermal_block_base(0, 5);
-        assert!((b0_last_pad.min_generation_mw - 0.0).abs() < f64::EPSILON);
-        assert!((b0_last_pad.max_generation_mw - 100.0).abs() < f64::EPSILON);
-        assert!((result.thermal_block_base(0, 5).cost_per_mwh - 50.0).abs() < f64::EPSILON);
-
-        // First padded stage for thermal 1 must NOT pick up thermal 0's base.
-        let b1_first_pad = result.thermal_block_base(1, 4);
+        let b1_first = result.thermal_block_base(1, 0);
         assert!(
-            (b1_first_pad.min_generation_mw - 10.0).abs() < f64::EPSILON,
-            "thermal 1 padded min must be 10.0, not 0.0 (thermal 0) or 0.0 (uniform default)"
+            (b1_first.min_generation_mw - 10.0).abs() < f64::EPSILON,
+            "thermal 1's first stage must carry its own min 10.0, not thermal 0's 0.0"
         );
-        assert!((b1_first_pad.max_generation_mw - 200.0).abs() < f64::EPSILON);
-        assert!((result.thermal_block_base(1, 4).cost_per_mwh - 80.0).abs() < f64::EPSILON);
+        assert!((b1_first.max_generation_mw - 200.0).abs() < f64::EPSILON);
+        assert!((b1_first.cost_per_mwh - 80.0).abs() < f64::EPSILON);
     }
 
-    /// One thermal, `n_stages = 4`, `k_max = 2`, override row at the *last*
-    /// study stage (`stage_id = 3`). The override applies at that stage only;
-    /// the padded cells at `T == 4` and `T + 1 == 5` must contain the entity
-    /// base value, not the override (overrides must not leak into padding).
+    /// One thermal, `n_stages = 4`, override row at the last study stage
+    /// (`stage_id = 3`): the override applies there and the stage before it
+    /// keeps the entity base value.
     #[test]
     fn test_resolve_bounds_override_at_t_minus_1_applied() {
         let thermals = vec![make_thermal(0, 0.0, 100.0)];
@@ -1988,7 +1800,6 @@ mod tests {
             &[],
             &[],
             4,
-            2,
             &[],
             &[override_row],
             &[],
@@ -1997,57 +1808,14 @@ mod tests {
             &[],
         );
 
-        // Override applies at T - 1 == 3.
         assert!(
             (result.thermal_block_base(0, 3).max_generation_mw - 999.0).abs() < f64::EPSILON,
             "override at stage_id=3 must be applied"
         );
-        // Padded cells at T == 4 and T + 1 == 5 carry the entity base value.
         assert!(
-            (result.thermal_block_base(0, 4).max_generation_mw - 100.0).abs() < f64::EPSILON,
-            "override must NOT leak into first padded stage (T == 4)"
+            (result.thermal_block_base(0, 2).max_generation_mw - 100.0).abs() < f64::EPSILON,
+            "override at stage_id=3 must not reach stage 2"
         );
-        assert!(
-            (result.thermal_block_base(0, 5).max_generation_mw - 100.0).abs() < f64::EPSILON,
-            "override must NOT leak into last padded stage (T + 1 == 5)"
-        );
-    }
-
-    /// `k_max == 0`: the thermal stage axis equals `n_stages` exactly and
-    /// there are no padded cells. Reading at `stage_index == n_stages` panics
-    /// in debug builds (gated by `#[cfg(debug_assertions)]` because release
-    /// builds may silently read adjacent memory via `Vec` indexing).
-    #[test]
-    fn test_resolve_bounds_k_max_zero_no_padded_cells() {
-        let thermals = vec![make_thermal(0, 0.0, 100.0)];
-        let result = resolve_bounds(
-            &[],
-            &thermals,
-            &[],
-            &[],
-            &[],
-            3,
-            0,
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-        );
-
-        assert_eq!(result.thermal_stage_axis_len(), 3);
-
-        #[cfg(debug_assertions)]
-        {
-            let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = result.thermal_block_base(0, 3);
-            }));
-            assert!(
-                panic_result.is_err(),
-                "thermal_block_base(0, 3) must panic in debug builds when n_stages=3, k_max=0"
-            );
-        }
     }
 
     // ── Tests: hydro per-block overlay activation ─────────────────────────────
@@ -2077,7 +1845,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[stage_wide_row, block_row],
             &[],
             &[],
@@ -2122,7 +1889,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[block_row],
             &[],
             &[],
@@ -2168,7 +1934,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[block_row],
             &[],
             &[],
@@ -2199,7 +1964,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             rows,
             &[],
             &[],
@@ -2305,7 +2069,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[],
             &[override_row],
             &[],
@@ -2350,7 +2113,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[],
             &[stage_wide_row, block_row],
             &[],
@@ -2399,7 +2161,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[],
             &[block_row],
             &[],
@@ -2446,7 +2207,6 @@ mod tests {
             &[],
             &[],
             2,
-            0,
             &[],
             &thermal_cost_table_rows(),
             &[],
@@ -2501,7 +2261,6 @@ mod tests {
                     &[],
                     &[],
                     2,
-                    0,
                     &[],
                     rows,
                     &[],
@@ -2553,7 +2312,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[],
             &[too_large_row, negative_row],
             &[],
@@ -2596,7 +2354,6 @@ mod tests {
             &[],
             &[],
             1,
-            0,
             &[],
             &[stage_wide_row],
             &[],
@@ -2650,7 +2407,6 @@ mod tests {
             &pumpings,
             &contracts,
             1,
-            0,
             &[],
             &[],
             &[line_block_row],
@@ -2708,7 +2464,6 @@ mod tests {
             &[],
             &contracts,
             1,
-            0,
             &[],
             &[],
             &[],

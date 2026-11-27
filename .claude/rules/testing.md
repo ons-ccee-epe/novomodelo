@@ -188,8 +188,7 @@ Rules that follow:
 - **`make` runs twice**: once to build a probe `System`, once for the final one. Fixture
   arguments taken by value are cloned into each build, so `clippy::needless_pass_by_value`
   is answered with `#[expect(clippy::needless_pass_by_value, reason = "...")]`, never with
-  a signature change. Thermal tables span `thermal_stage_axis_len()` (the study stages
-  plus the anticipated lead stages), so a restoring write covers the whole axis.
+  a signature change.
 - **Explicit oracle.** Every value an assertion depends on is written at the call site: a
   `Spec` field, a post-build write, or a restoring write in `adjust`. A value that differs
   from the home default, or from what the resolver derives, is written explicitly and

@@ -178,7 +178,6 @@ fn one_bus_system(n_stages: usize) -> novomodelo_core::System {
             n_pumping: 0,
             n_contracts: 0,
             n_stages: n_st,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {

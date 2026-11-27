@@ -200,7 +200,6 @@ fn minimal_system_with_policy_graph(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: n_st,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: default_hydro_bounds(),
@@ -3206,7 +3205,7 @@ fn system_with_anticipated_thermals(
         },
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -3352,7 +3351,7 @@ fn system_with_two_anticipated_thermals_staggered_dates(
         },
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -5439,7 +5438,7 @@ fn minimal_system_with_anticipated_and_commitments(
         },
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -7483,7 +7482,6 @@ fn test_contract_prices_per_block_are_uniform_without_overlay() {
             n_pumping: 0,
             n_contracts,
             n_stages: blocks_per_stage.len(),
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );
@@ -7532,7 +7530,6 @@ fn test_contract_price_table_carries_per_block_override() {
             n_pumping: 0,
             n_contracts: 2,
             n_stages: 1,
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );

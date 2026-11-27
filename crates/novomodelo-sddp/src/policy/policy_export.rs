@@ -951,7 +951,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1368,7 +1368,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max: 0,
             },
             &bounds_defaults(),
         );
@@ -1628,7 +1627,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1657,7 +1656,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1691,7 +1690,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1742,7 +1741,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1792,7 +1791,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1836,7 +1835,7 @@ mod tests {
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }

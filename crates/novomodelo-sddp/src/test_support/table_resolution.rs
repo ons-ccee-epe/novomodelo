@@ -31,7 +31,6 @@ pub fn resolved_tables(system: &System) -> (ResolvedBounds, ResolvedPenalties) {
             contracts: system.contracts(),
         },
         n_stages,
-        0,
         stage_index,
         &BoundsOverrides {
             hydro: &[],
@@ -219,7 +218,6 @@ mod tests {
                 contracts: system.contracts(),
             },
             2,
-            0,
             &stage_index,
             &BoundsOverrides {
                 hydro: &[],

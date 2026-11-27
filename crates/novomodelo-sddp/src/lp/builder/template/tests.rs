@@ -164,7 +164,7 @@ fn system_with_thermals(thermals: Vec<Thermal>) -> novomodelo_core::System {
         },
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -1084,7 +1084,6 @@ fn build_template_build_ctx_contract_count_divergence_panics() {
             n_pumping: 0,
             n_contracts: 0,
             n_stages: 1,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: default_hydro_bounds(),
@@ -2427,7 +2426,7 @@ fn system_with_anticipated_thermals_and_post_study(
         },
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -3818,7 +3817,7 @@ fn system_with_contracts_filling_and_anticipated() -> novomodelo_core::System {
         },
         |system, bounds, penalties| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -4577,7 +4576,7 @@ fn anticipated_lead_config_system(
         },
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }

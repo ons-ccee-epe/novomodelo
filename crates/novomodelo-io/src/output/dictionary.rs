@@ -2209,7 +2209,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2265,7 +2264,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2337,7 +2335,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2464,7 +2461,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 2,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2696,7 +2692,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -2782,7 +2777,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -3549,7 +3543,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),

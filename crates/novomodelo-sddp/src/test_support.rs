@@ -712,9 +712,8 @@ pub fn geometry(
     let anticipated_lead_stages = vec![dims.lead_stages; dims.n_anticipated];
 
     // Delivery axis wide enough to cover stage 0 + the widest declared lead,
-    // matching state_layout_with_transit_buckets's own margin (mirrors
-    // AntFixtures::bounds_with_n_stages's widening in entries.rs) — otherwise
-    // a genuinely-reachable delivery stage indexes past CtxFixture::default's
+    // matching state_layout_with_transit_buckets's own margin — otherwise a
+    // genuinely-reachable delivery stage indexes past CtxFixture::default's
     // 1-long bounds/time_value axis.
     let delivery_axis_len = anticipated_lead_stages.iter().copied().max().unwrap_or(0) + 2;
     let bounds = ResolvedBounds::new(
@@ -725,7 +724,6 @@ pub fn geometry(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: delivery_axis_len,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {

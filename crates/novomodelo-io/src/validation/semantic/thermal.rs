@@ -262,7 +262,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
 
 /// The thermal-only resolved bounds table `check_committed_value_bounds` reads
 /// each covered delivery stage's box from, via `stage_resolver.index_map()`
-/// (`n_stages`, `k_max`, and `blocks_per_stage` mirror `pipeline.rs`'s own
+/// (`n_stages` and `blocks_per_stage` mirror `pipeline.rs`'s own
 /// `resolve_bounds` call).
 fn build_thermal_delivery_bounds(
     data: &ParsedData,
@@ -271,13 +271,6 @@ fn build_thermal_delivery_bounds(
     study_stage_ids: &[i32],
 ) -> ResolvedBounds {
     let stage_resolver = StageIdResolver::from_study_stage_ids(study_stage_ids);
-    let k_max: usize = data
-        .thermals
-        .iter()
-        .filter_map(|t| t.anticipated_config.as_ref())
-        .map(|c| usize::try_from(c.lead_stages().unwrap_or(0)).unwrap_or(usize::MAX))
-        .max()
-        .unwrap_or(0);
     let blocks_per_stage: Vec<usize> = study_stages.iter().map(|s| s.blocks.len()).collect();
     resolve_bounds(
         &BoundsEntitySlices {
@@ -288,7 +281,6 @@ fn build_thermal_delivery_bounds(
             contracts: &[],
         },
         n_stages,
-        k_max,
         stage_resolver.index_map(),
         &BoundsOverrides {
             hydro: &[],

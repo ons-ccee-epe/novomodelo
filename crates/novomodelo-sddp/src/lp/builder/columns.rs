@@ -2972,7 +2972,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: K_MAX,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3099,7 +3098,6 @@ mod anticipated_objective_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -3261,10 +3259,9 @@ mod anticipated_objective_tests {
         base: CtxFixture,
     }
 
-    /// The fixture's `ResolvedBounds` table, sized `n_stages + k_max` per
-    /// [`BoundsCountsSpec::k_max`]'s contract; only `PSA_IN_STUDY`'s in-study
+    /// The fixture's `ResolvedBounds` table; only `PSA_IN_STUDY`'s in-study
     /// cells are populated.
-    fn psa_bounds(k_max: usize) -> ResolvedBounds {
+    fn psa_bounds() -> ResolvedBounds {
         let mut bounds = ResolvedBounds::new(
             &BoundsCountsSpec {
                 n_hydros: 0,
@@ -3273,7 +3270,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: PSA_N_STAGES,
-                k_max,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3384,8 +3380,7 @@ mod anticipated_objective_tests {
                     post_study_stage_hours: &post_study_stage_hours,
                 },
             );
-            let k_max = resolution.anchored_depth();
-            let bounds = psa_bounds(k_max);
+            let bounds = psa_bounds();
 
             let study_hours = [PSA_STUDY_HOURS; PSA_N_STAGES];
             let mut study_discount = Vec::with_capacity(PSA_N_STAGES);
@@ -3752,7 +3747,6 @@ mod block_family_slack_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: zero_hydro_stage_bounds(),
@@ -4340,7 +4334,6 @@ mod contract_column_tests {
                 n_pumping: 0,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -4544,7 +4537,6 @@ mod thermal_block_bound_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5037,7 +5029,6 @@ mod line_contract_pumping_block_bound_tests {
                 n_pumping,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {

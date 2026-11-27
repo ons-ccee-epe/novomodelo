@@ -2249,23 +2249,15 @@ mod zero_cost_tests {
     }
 
     impl AntFixtures {
-        /// Build a minimal `ResolvedBounds` with the given thermal count,
-        /// `n_stages`, and `k_max` (all other entity counts zero).
+        /// Build a minimal `ResolvedBounds` with the given thermal count and
+        /// `n_stages` (all other entity counts zero).
         ///
         /// `n_stages` must exceed the queried `stage_idx` so the anticipated
         /// layout the fixture builds places every plant inside the study horizon
-        /// `[0, n_stages)`. `k_max` sizes the thermal-bounds stage axis: it must
-        /// be large enough that every delivery stage `stage_idx + K_i` the test
-        /// accesses falls within `[0, n_stages + k_max)` (callers whose
-        /// deliveries all fall strictly inside `[0, n_stages)` pass `0`).
-        /// `n_thermals` sizes the thermal slot axis: tests that read or mutate
+        /// `[0, n_stages)`. `n_thermals` sizes the thermal slot axis: tests that read or mutate
         /// `thermal_block_base(t_idx, …)` for an active anticipated plant must size it
         /// to cover every `t_idx` they touch; pure state-out/row tests pass `0`.
-        fn bounds_with_n_stages(
-            n_stages: usize,
-            k_max: usize,
-            n_thermals: usize,
-        ) -> ResolvedBounds {
+        fn bounds_with_n_stages(n_stages: usize, n_thermals: usize) -> ResolvedBounds {
             ResolvedBounds::new(
                 &BoundsCountsSpec {
                     n_hydros: 0,
@@ -2274,7 +2266,6 @@ mod zero_cost_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -2380,9 +2371,9 @@ mod zero_cost_tests {
         ];
 
         let mut fixtures = AntFixtures::new();
-        // 10 stages, k_max=1; seed each thermal's resolved per-stage cost so the
+        // 10 stages; seed each thermal's resolved per-stage cost so the
         // objective write (when not skipped) is non-zero.
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 1, 2);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 2);
         for stage in 0..10 {
             fixtures
                 .base
@@ -2458,7 +2449,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_rows_fill_all_plants() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0);
         let ctx = fixtures.make_ctx(5, vec![1, 5], &[0, 1], 2);
         let stage = two_block_stage(2, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 2);
@@ -2500,7 +2491,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_rows_always_active_stage_zero() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0);
         let ctx = fixtures.make_ctx(5, vec![1, 5], &[0, 1], 2);
         let stage = two_block_stage(0, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 0);
@@ -2573,7 +2564,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_fill_on_an_empty_ring_does_not_divide_by_zero() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(1, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(1, 1);
         let ctx = fixtures.make_ctx(0, vec![0], &[0], 1);
         let stage = two_block_stage(0, [372.0, 372.0]);
         assert_eq!(
@@ -2608,12 +2599,11 @@ mod zero_cost_tests {
     /// and `fill_anticipated_state_out_def_entries`.
     fn build_anticipated_ctx_n_stages_6() -> (AntFixtures, Stage) {
         let mut fixtures = AntFixtures::new();
-        // Override bounds with a 6-stage, 2-thermal table; k_max = 3 matches the
-        // anticipated config the state-out tests pass to `make_ctx`. The two
-        // thermal slots back the active anticipated plants' delivery-stage bound
-        // reads in `fill_anticipated_columns`; the row/def tests sharing this
-        // fixture leave them unread.
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 3, 2);
+        // Override bounds with a 6-stage, 2-thermal table. The two thermal slots
+        // back the active anticipated plants' delivery-stage bound reads in
+        // `fill_anticipated_columns`; the row/def tests sharing this fixture
+        // leave them unread.
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 2);
         let stage = two_block_stage(0, [372.0, 372.0]);
         (fixtures, stage)
     }
@@ -2808,7 +2798,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_slot_masking_ships_row_cap_and_column_freeze_together() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 3, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 1);
         let ctx = fixtures.make_ctx(3, vec![3], &[0], 1);
         let stage = two_block_stage(4, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 4);
@@ -2949,7 +2939,7 @@ mod zero_cost_tests {
     #[test]
     fn k0_sub_stage_lead_emits_no_anticipated_rows_or_fishing_coupling() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = AnticipatedResolution::resolve(
             &[LeadTime::Time(720.0)],
             DeliveryAxis {
@@ -3020,7 +3010,7 @@ mod zero_cost_tests {
     #[test]
     fn empty_ring_collapses_all_three_anticipated_row_families() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(2, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(2, 1);
         let ctx = fixtures.make_ctx(0, vec![0], &[0], 1);
         let stage = two_block_stage(0, [372.0, 372.0]);
         assert_eq!(
@@ -3074,7 +3064,7 @@ mod zero_cost_tests {
     #[test]
     fn deposit_and_carry_never_share_an_outgoing_column() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 3, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = AnticipatedResolution::resolve(
             &[LeadTime::Time(350.0)],
             DeliveryAxis {
@@ -3125,7 +3115,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_targets_the_raw_residue_on_an_identity_axis() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(8, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(8, 0);
         let ctx = fixtures.make_ctx(4, vec![3, 4], &[0, 1], 0);
         let stage = two_block_stage(0, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 0);
@@ -3194,7 +3184,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_targets_the_ring_axis_residue_across_an_excised_window() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 0);
         let time_value = TimeValue::from_parts(
@@ -3245,7 +3235,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_and_carry_never_share_an_outgoing_column() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 0);
         let time_value = TimeValue::from_parts(
@@ -3291,7 +3281,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_fishing_slot_is_unchanged_by_an_excised_window() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 1);
         let time_value = TimeValue::from_parts(

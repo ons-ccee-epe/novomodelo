@@ -6340,7 +6340,7 @@ mod anticipated_ring_axis_regressions {
                     .post_study_stages(Some(post_study.clone()))
             },
             |_, bounds, _| {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds
                         .thermal_block_base_mut(THERMAL_IDX_BACKUP, s)
                         .cost_per_mwh = BACKUP_COST;
@@ -6369,7 +6369,7 @@ mod anticipated_ring_axis_regressions {
                     })
             },
             |_, bounds, _| {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds
                         .thermal_block_base_mut(THERMAL_IDX_BACKUP, s)
                         .cost_per_mwh = BACKUP_COST;

@@ -121,21 +121,6 @@ pub(crate) fn run_pipeline_with_artifacts(
         },
     );
 
-    let k_max: usize = data
-        .thermals
-        .iter()
-        .filter_map(|t| t.anticipated_config.as_ref())
-        .map(|c| {
-            // A LeadTime plant contributes 0 here: this crate cannot compute the
-            // resolver-derived ring depth (that's downstream, solver-side state), and
-            // the delivery-anchored ring only ever reads a plant's bounds at
-            // delivery_stage < n_stages, so the padded [n_stages, n_stages + k_max)
-            // region resolve_bounds sizes from this value is unread for anticipated
-            // plants regardless of lead mode.
-            usize::try_from(c.lead_stages().unwrap_or(0)).unwrap_or(usize::MAX)
-        })
-        .max()
-        .unwrap_or(0);
     let blocks_per_stage: Vec<usize> = study_stages.iter().map(|s| s.blocks.len()).collect();
     let mut bounds = resolve_bounds(
         &BoundsEntitySlices {
@@ -146,7 +131,6 @@ pub(crate) fn run_pipeline_with_artifacts(
             contracts: &data.energy_contracts,
         },
         n_stages,
-        k_max,
         stage_index,
         &BoundsOverrides {
             hydro: &data.hydro_bounds,
