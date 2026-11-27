@@ -1266,7 +1266,7 @@ mod tests {
                 let stats = ws.solver.statistics();
                 (
                     o + stats.basis_offered,
-                    r + stats.basis_reconstructions,
+                    r + ws.basis_reconstructions,
                     f + stats.basis_consistency_failures,
                 )
             })

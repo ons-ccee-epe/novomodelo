@@ -1135,6 +1135,7 @@ mod tests {
                 ..ScratchBuffers::for_test(state.hydro_count)
             },
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         }

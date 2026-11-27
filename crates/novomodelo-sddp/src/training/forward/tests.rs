@@ -507,6 +507,7 @@ fn single_workspace(solver: MockSolver, state: &StateSpace) -> SolverWorkspace<M
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(state.hydro_count),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
@@ -2402,6 +2403,7 @@ fn forward_pass_load_noise_positive_realization() {
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2513,6 +2515,7 @@ fn forward_pass_load_noise_clamped_to_zero() {
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };

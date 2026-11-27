@@ -613,6 +613,7 @@ fn single_workspace<S: SolverInterface + Send>(
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
@@ -643,6 +644,7 @@ fn transit_bucket_only_workspace(
         current_state: Vec::new(),
         scratch: ScratchBuffers::for_test(0),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
@@ -2301,6 +2303,7 @@ fn test_backward_pass_parallel_cut_determinism() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }];
@@ -2368,6 +2371,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -2664,6 +2668,7 @@ fn backward_pass_load_patches_applied() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2792,6 +2797,7 @@ fn backward_pass_no_load_buses_patches_only_inflow_rows() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2921,6 +2927,7 @@ fn backward_pass_cut_coefficients_unaffected() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -3607,6 +3614,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -3927,6 +3935,7 @@ fn allgatherv_single_rank_two_workers_stage_stats_has_per_worker_entries() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4111,6 +4120,7 @@ fn allgatherv_dual_rank_stub_stage_stats_contains_both_ranks() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4806,6 +4816,7 @@ fn handshake_passes_with_local_backend() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })

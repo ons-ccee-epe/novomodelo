@@ -116,6 +116,7 @@ pub(crate) fn run_stage_solve_over<'ws, 'c, S: SolverInterface>(
             num_row_for_invariant,
             base_row_for_invariant,
         )?;
+        ws.basis_reconstructions += 1;
 
         ws.solver.record_reconstruction_stats();
 
@@ -825,9 +826,8 @@ mod tests {
     /// The terminal-static entry applies a node-matching stored basis
     /// verbatim — `ws.scratch_basis` ends up byte-identical to the stored
     /// `col_status`/`row_status` — and never calls `reconstruct_basis`:
-    /// `basis_reconstructions` (incremented only by `record_reconstruction_stats`,
-    /// which `run_stage_solve`'s reconstruct branch calls and
-    /// `run_stage_solve_terminal_static` does not) stays at zero.
+    /// `SolverWorkspace::basis_reconstructions` (incremented only in
+    /// `run_stage_solve`'s reconstruct branch) stays at zero.
     #[test]
     fn run_stage_solve_terminal_static_applies_basis_1to1_without_reconstruct_basis() {
         let template = make_template();
@@ -863,15 +863,8 @@ mod tests {
             node_id: NodeId(5),
         };
 
-        // `basis_reconstructions` is HiGHS-only telemetry (CLP's
-        // `SolverInterface` never overrides `record_reconstruction_stats`), so
-        // it is meaningful only under the `highs` backend; the backend-agnostic
-        // proof that no reconstruction happened is the byte-for-byte copy
-        // assertion below, which runs under both backends.
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "sanity: a fresh workspace starts with no reconstructions"
         );
 
@@ -888,20 +881,15 @@ mod tests {
             ws.scratch_basis.row_status, captured.basis.row_status,
             "terminal-static must copy row_status verbatim, never reconstruct it"
         );
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "run_stage_solve_terminal_static must never invoke reconstruct_basis"
         );
     }
 
     /// Interior (non-terminal) warm starts still go through `reconstruct_basis`:
-    /// `basis_reconstructions` increments by exactly one, unlike the
-    /// terminal-static entry above. HiGHS-only: CLP's `SolverInterface` never
-    /// overrides `record_reconstruction_stats`, so the counter would stay `0`
-    /// there regardless of whether `reconstruct_basis` ran.
-    #[cfg(feature = "highs")]
+    /// `SolverWorkspace::basis_reconstructions` increments by exactly one, unlike
+    /// the terminal-static entry above.
     #[test]
     fn run_stage_solve_interior_warm_start_invokes_reconstruct_basis() {
         let template = make_template();
@@ -944,8 +932,7 @@ mod tests {
             "interior warm start should succeed: {result:?}"
         );
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            1,
+            ws.basis_reconstructions, 1,
             "run_stage_solve's slot-identity path must invoke reconstruct_basis"
         );
     }
