@@ -6,18 +6,27 @@
 # the parity hashes of the golden cases under HiGHS and under CLP, and the CLI
 # outputs of the golden cases and examples/4ree under HiGHS.
 #
-# Usage: run-differential.sh --base REV --head REV [--out DIR] [--synthetic-fact-change]
+# Usage: run-differential.sh --base REV --head REV [--out DIR] [--remap FILE]
+#                           [--synthetic-fact-change]
 #
 # The base tree is the merge base of the two revisions. Each tree is checked out
 # as a detached worktree under <out>/worktrees/, its submodules cloned from this
 # repository's .git/modules with a URL rewrite given on the command line only (no
 # network, no git configuration written), and built in its own directory, with
-# the toolchain its rust-toolchain.toml pins, into <out>/target-<tree>. The
-# emitter test and the parity-hash helpers of the head are copied over the base,
-# so both trees write one format. Each tree's artifacts go to <out>/<tree>, the
-# head's differential_compare.py compares them into <out>/report, and
-# <out>/report/environment.txt records the two commits, each tree's toolchain,
-# the interpreter and the time of each phase.
+# the toolchain its rust-toolchain.toml pins, into <out>/target-<tree>. Before
+# any build, the head's emitter test and parity-hash helpers are copied over the
+# base, so both trees write one format, and so is every path the head's
+# differential_compare.py --list-overlays prints: a change to the test-support
+# API the emitter uses declares the head files the base needs to build with
+# `overlay <path>` lines in the head's scripts/ci/differential-remap.txt. Each
+# tree's artifacts go to <out>/<tree>, the head's differential_compare.py
+# compares them into <out>/report, and <out>/report/environment.txt records the
+# two commits, the remap declaration read, the paths copied over the base, each
+# tree's toolchain, the interpreter and the time of each phase.
+#
+# --remap FILE reads the remap declaration from FILE instead of the head's
+# scripts/ci/differential-remap.txt, both to list the overlays and to compare,
+# so a declaration can be tried before it is committed.
 #
 # --synthetic-fact-change raises the cost of thermal 0 of examples/1dtoy in the
 # head from 5.0 to 6.0: a known fact change the comparison must report.
@@ -34,13 +43,14 @@
 # Exit codes:
 #   0 — the comparator found no difference.
 #   1 — the comparator found a difference, or a layer compared nothing.
-#   2 — bad invocation, a missing tool, a failed phase (named on stderr and in
-#       environment.txt), or the comparator's own exit 2.
+#   2 — bad invocation, a missing tool, an invalid remap declaration or a
+#       declared overlay that is not a file of the head, a failed phase (named
+#       on stderr and in environment.txt), or the comparator's own exit 2.
 #   129, 130, 143 — interrupted by SIGHUP, SIGINT or SIGTERM.
 
 set -euo pipefail
 
-readonly USAGE="usage: $0 --base REV --head REV [--out DIR] [--synthetic-fact-change]"
+readonly USAGE="usage: $0 --base REV --head REV [--out DIR] [--remap FILE] [--synthetic-fact-change]"
 readonly TREES=(base head)
 readonly OVERLAYS=(
     crates/novomodelo-sddp/tests/template_facts_emit.rs
@@ -74,6 +84,7 @@ refuse() {
 base_rev=""
 head_rev=""
 out="$ROOT/target/differential"
+remap=""
 synthetic=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -92,6 +103,11 @@ while [[ $# -gt 0 ]]; do
             out="$2"
             shift 2
             ;;
+        --remap)
+            [[ $# -ge 2 && -n "$2" ]] || refuse "--remap needs a file ($USAGE)"
+            remap="$2"
+            shift 2
+            ;;
         --synthetic-fact-change)
             synthetic=yes
             shift
@@ -100,6 +116,16 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 [[ -n "$base_rev" && -n "$head_rev" ]] || refuse "--base and --head are required ($USAGE)"
+
+REMAP_ARGS=()
+REMAP_SOURCE="scripts/ci/differential-remap.txt of the head"
+if [[ -n "$remap" ]]; then
+    [[ -f "$remap" ]] || refuse "--remap $remap is not a file"
+    remap="$(cd "$(dirname -- "$remap")" && pwd -P)/$(basename -- "$remap")"
+    REMAP_ARGS=(--remap "$remap")
+    REMAP_SOURCE="$remap (--remap, in place of the head's scripts/ci/differential-remap.txt)"
+fi
+readonly REMAP_ARGS REMAP_SOURCE
 
 PY="${DIFFERENTIAL_PYTHON:-python3}"
 readonly PY
@@ -138,6 +164,7 @@ declare -A WT=([base]="$OUT/worktrees/base" [head]="$OUT/worktrees/head")
 readonly SHA WT
 
 created=()
+overlaid=()
 toolchains=()
 phase_times=()
 phase=""
@@ -183,6 +210,10 @@ write_environment() {
         echo "base: $base_sha (merge base of $base_rev and $head_rev)"
         echo "head: $head_sha ($head_rev)"
         echo "synthetic fact change: $synthetic"
+        echo "remap declaration: $REMAP_SOURCE"
+        if [[ ${#overlaid[@]} -gt 0 ]]; then
+            printf 'base overlay: %s\n' "${overlaid[@]}"
+        fi
         if [[ ${#toolchains[@]} -gt 0 ]]; then
             printf '%s\n' "${toolchains[@]}"
         fi
@@ -195,6 +226,17 @@ write_environment() {
         echo "outcome: $1"
     } >"$tmp"
     mv -f "$tmp" "$REPORT/environment.txt"
+}
+
+is_build_phase() {
+    [[ "$1" == emitter-build-* || "$1" == cli-build ]]
+}
+
+explain_base_build_failure() {
+    echo "The base was built with these head files copied over it:"
+    printf '  %s\n' "${overlaid[@]}"
+    echo "A change that breaks the test-support API the emitter uses declares each other head file"
+    echo "the base needs with an 'overlay <path>' line in scripts/ci/differential-remap.txt of the head."
 }
 
 on_signal() {
@@ -214,6 +256,9 @@ on_exit() {
     else
         outcome="$(current_phase) failed with status $status"
         echo "FAIL: $outcome" >&2
+        if [[ "$phase_tree" == base ]] && is_build_phase "$phase"; then
+            explain_base_build_failure >&2
+        fi
         status=2
     fi
     write_environment "$outcome" || echo "WARN: cannot write $REPORT/environment.txt" >&2
@@ -250,6 +295,34 @@ init_submodules() {
     done < <(git config -f "$wt/.gitmodules" --get-regexp '^submodule\..*\.path$')
     git -C "$wt" "${rewrites[@]}" -c protocol.allow=never -c protocol.file.allow=always \
         submodule update --init --recursive
+}
+
+is_listed() {
+    local needle="$1" item
+    shift
+    for item in "$@"; do
+        [[ "$item" == "$needle" ]] && return 0
+    done
+    return 1
+}
+
+overlay_base() {
+    local listing path
+    local -a paths=("${OVERLAYS[@]}")
+    listing="$("$PY" "${WT[head]}/scripts/ci/differential_compare.py" --list-overlays "${REMAP_ARGS[@]}")" \
+        || refuse "the head's differential_compare.py refused the remap declaration in $REMAP_SOURCE"
+    if [[ -n "$listing" ]]; then
+        while IFS= read -r path; do
+            [[ -f "${WT[head]}/$path" ]] \
+                || refuse "the overlay '$path' declared in $REMAP_SOURCE is not a file of the head tree"
+            is_listed "$path" "${paths[@]}" || paths+=("$path")
+        done <<<"$listing"
+    fi
+    for path in "${paths[@]}"; do
+        mkdir -p "$(dirname "${WT[base]}/$path")"
+        cp "${WT[head]}/$path" "${WT[base]}/$path"
+        overlaid+=("$path")
+    done
 }
 
 raise_synthetic_thermal_cost() {
@@ -342,6 +415,10 @@ for tree in "${TREES[@]}"; do
 done
 end_phase
 
+begin_phase overlay base
+overlay_base
+end_phase
+
 for tree in "${TREES[@]}"; do
     begin_phase toolchain "$tree"
     record_toolchain "$tree"
@@ -350,13 +427,6 @@ for tree in "${TREES[@]}"; do
     init_submodules "${WT[$tree]}"
     end_phase
 done
-
-begin_phase overlay base
-for path in "${OVERLAYS[@]}"; do
-    mkdir -p "$(dirname "${WT[base]}/$path")"
-    cp "${WT[head]}/$path" "${WT[base]}/$path"
-done
-end_phase
 
 if [[ "$synthetic" == yes ]]; then
     begin_phase synthetic-fact-change head
@@ -373,7 +443,7 @@ done
 begin_phase compare
 status=0
 "$PY" "${WT[head]}/scripts/ci/differential_compare.py" \
-    --base "$OUT/base" --head "$OUT/head" --out "$REPORT" || status=$?
+    --base "$OUT/base" --head "$OUT/head" --out "$REPORT" "${REMAP_ARGS[@]}" || status=$?
 compare_status="$status"
 end_phase
 exit "$compare_status"
