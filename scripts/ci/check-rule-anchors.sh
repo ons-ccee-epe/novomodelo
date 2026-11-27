@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 #
-# check-rule-anchors.sh — the code citations of a rules file resolve.
+# check-rule-anchors.sh — the code citations of a rules file resolve, and its
+# paths frontmatter is the one its Read clauses generate.
 #
 # The contracts of .claude/rules/sddp.md name the code that holds them in
 # Read clauses (paths) and Pinned-by passages (paths and test names). A
 # citation that no longer resolves makes a contract look pinned by code that
 # does not exist. The gate fails on every cited path that does not resolve,
 # every bare file name, every Pinned-by name that is neither defined nor
-# allowlisted, and every allowlist row that exempts nothing.
+# allowlisted, every allowlist row that exempts nothing, and a paths
+# frontmatter that is not the generated one.
 #
-# Usage: check-rule-anchors.sh [--verify] [--rules FILE] [--root DIR]
-#   --root   the tree to resolve against; default: the repository root.
-#   --rules  the rules file; default: <root>/.claude/rules/sddp.md.
+# Usage: check-rule-anchors.sh [--verify | --write-paths] [--rules FILE] [--root DIR]
+#   --root         the tree to resolve against; default: the repository root.
+#   --rules        the rules file; default: <root>/.claude/rules/sddp.md.
+#   --write-paths  write the generated paths block into the rules file instead
+#                  of checking it.
 #
 # Blank lines separate paragraphs. A paragraph is read as one text whose line
 # breaks are spaces, so a phrase or a backticked span may wrap.
@@ -36,6 +40,17 @@
 # A name resolves as "fn NAME" or "mod NAME" in a .rs file under crates/, or
 # "def NAME" in a .py file under crates/ or scripts/.
 #
+# The frontmatter runs from a first line "---" to the next "---" line; its
+# paths block is a "paths:" line and the indented lines that follow it. The
+# generated block lists "crates/novomodelo-sddp/**/*.rs", then every path a
+# Read-clause span resolves to outside crates/novomodelo-sddp/, once each, in
+# byte order, each in double quotes. A path of a Pinned-by passage outside any
+# Read clause is not in it. The check reports a block that differs from the
+# generated one as "<rules>:1: stale paths frontmatter (run --write-paths)".
+# --write-paths replaces the block, and nothing else, through a temporary file
+# beside the rules file and mv; it writes nothing and exits 1 when a
+# Read-clause path does not resolve or is bare.
+#
 # Allowlist: scripts/ci/rule-anchors-allowlist.txt under <root>, one
 #   name  # class
 # row per Pinned-by name that is not a fn, mod or def (a field, a label). A row
@@ -44,17 +59,21 @@
 #
 # --verify writes a fixture tree and rules file under $TMPDIR holding every
 # resolution kind, a Pinned-by marker split across lines, the defect kinds (a
-# bare path, an unresolved path in a mid-paragraph Read line, an unresolved
-# name in a lowercase pinned-by passage, a stale row of each kind) and spans
-# that must not be reported (a formula, a label and a glob, a name before the
-# passage, a path outside any clause, a name after "unpinned by"), and fails
-# unless exactly the expected defects are reported. The fixture is always
-# removed.
+# stale paths frontmatter, a bare path, an unresolved path in a mid-paragraph
+# Read line, an unresolved name in a lowercase pinned-by passage, a stale row
+# of each kind) and spans that must not be reported (a formula, a label and a
+# glob, a name before the passage, a path outside any clause, a name after
+# "unpinned by"), and fails unless exactly the expected defects are reported,
+# --write-paths refuses that rules file and leaves it unchanged, and two
+# --write-paths runs on a second rules file each give its expected text. The
+# fixture is always removed.
 #
 # Exit codes:
-#   0 — Pass (or --verify succeeded).
-#   1 — Fail: at least one defect (or --verify misreported).
-#   2 — Script error (bad invocation, rules file or root missing).
+#   0 — Pass (or --verify succeeded, or --write-paths wrote the block).
+#   1 — Fail: at least one defect (or --verify misreported, or --write-paths
+#       found a Read path that does not resolve).
+#   2 — Script error (bad invocation, rules file or root missing, no
+#       frontmatter or no paths block in it).
 
 set -euo pipefail
 
@@ -64,9 +83,17 @@ readonly REPO_ROOT
 readonly RULES_REL=".claude/rules/sddp.md"
 readonly ALLOWLIST_REL="scripts/ci/rule-anchors-allowlist.txt"
 readonly CRATE_REL="crates/novomodelo-sddp"
+readonly CRATE_GLOB="$CRATE_REL/**/*.rs"
 
-# Emits one "P<TAB>line<TAB>span" row per path and one "N<TAB>line<TAB>name"
-# row per name, in file order; line is the line of the span's opening backtick.
+CLEANUP=()
+cleanup() {
+    [[ ${#CLEANUP[@]} -eq 0 ]] || rm -rf -- "${CLEANUP[@]}"
+}
+trap cleanup EXIT
+
+# Emits one "R<TAB>line<TAB>span" row per path of a Read clause, one
+# "P<TAB>line<TAB>span" row per other path and one "N<TAB>line<TAB>name" row per
+# name, in file order; line is the line of the span's opening backtick.
 EXTRACT_AWK="$(cat <<'AWK'
 function line_of(pos,    i, ln) {
     ln = lnum[1]
@@ -114,7 +141,7 @@ function flush(    t, i, readpos, pinpos, base, rest, s, e, pos, a, b, span, ln,
         span = substr(t, a + 1, b - a - 1)
         gsub(/[ \t]+/, " ", span)
         ln = line_of(a)
-        if (is_path(span)) print "P\t" ln "\t" span
+        if (is_path(span)) print (readpos > 0 && a > readpos ? "R" : "P") "\t" ln "\t" span
         if (pinpos > 0 && a > pinpos) { name = name_of(span); if (name != "") print "N\t" ln "\t" name }
     }
     n = 0
@@ -125,6 +152,34 @@ END { flush() }
 AWK
 )"
 readonly EXTRACT_AWK
+
+# Run with mode=get, prints the paths block of the frontmatter; with mode=put,
+# prints the file with that block replaced by ENVIRON["PATHS_BLOCK"]. Exits 3
+# without a frontmatter, 4 when it is not closed, 5 without a paths block.
+FRONTMATTER_AWK="$(cat <<'AWK'
+NR == 1 && $0 != "---" { failed = 3; exit }
+NR == 1 { state = 1; if (mode == "put") print; next }
+state == 1 && inblock && /^[ \t]/ { if (mode == "get") print; next }
+state == 1 && inblock { inblock = 0 }
+state == 1 && $0 == "---" {
+    if (!found) { failed = 5; exit }
+    state = 2
+}
+state == 1 && !found && /^paths:[ \t]*$/ {
+    found = 1
+    inblock = 1
+    print (mode == "get" ? $0 : ENVIRON["PATHS_BLOCK"])
+    next
+}
+mode == "put" { print }
+END {
+    if (failed) exit failed
+    if (state == 0) exit 3
+    if (state == 1) exit 4
+}
+AWK
+)"
+readonly FRONTMATTER_AWK
 
 # definitions <root>
 #
@@ -159,6 +214,62 @@ path_target() {
     esac
 }
 
+# path_defect <root> <label> <line> <span>
+#
+# Sets DEFECT to the defect of a cited path, or to "" when it resolves.
+path_defect() {
+    local root="$1" label="$2" lineno="$3" span="$4"
+    DEFECT=""
+    if path_target "$span"; then
+        [[ -e "$root/$TARGET" ]] \
+            || DEFECT="${label}:${lineno}: unresolved Read path '${span}' (looked for ${TARGET})"
+    else
+        DEFECT="${label}:${lineno}: bare path '${span}'"
+    fi
+}
+
+# extract <rules>
+#
+# Prints the citation rows of the rules file.
+extract() {
+    awk "$EXTRACT_AWK" "$1" \
+        || { echo "FATAL: extracting the citations of $1 failed." >&2; return 2; }
+}
+
+# frontmatter <get|put> <rules> [block]
+#
+# get prints the paths block of the rules file's frontmatter; put prints the
+# rules file with that block replaced by <block>. Returns 2, with a FATAL line,
+# when the file has no frontmatter or the frontmatter has no paths block.
+frontmatter() {
+    local mode="$1" rules="$2" status=0
+    PATHS_BLOCK="${3:-}" awk -v mode="$mode" "$FRONTMATTER_AWK" "$rules" || status=$?
+    case "$status" in
+        0) return 0 ;;
+        3) echo "FATAL: $rules has no frontmatter: its first line is not ---." >&2 ;;
+        4) echo "FATAL: the frontmatter of $rules has no closing --- line." >&2 ;;
+        5) echo "FATAL: the frontmatter of $rules has no paths: block." >&2 ;;
+        *) echo "FATAL: reading the frontmatter of $rules failed." >&2 ;;
+    esac
+    return 2
+}
+
+# paths_block <extracted>
+#
+# Prints the paths block the Read-clause rows of <extracted> generate.
+paths_block() {
+    local kind span
+    echo "paths:"
+    echo "  - \"$CRATE_GLOB\""
+    while IFS=$'\t' read -r kind _ span; do
+        [[ "$kind" == R ]] || continue
+        path_target "$span" || continue
+        [[ "$TARGET" == "$CRATE_REL"/* ]] || echo "$TARGET"
+    done <<<"$1" | LC_ALL=C sort -u | while IFS= read -r span; do
+        echo "  - \"$span\""
+    done
+}
+
 # scan <root> <rules> <label>
 #
 # Populates DEFECTS with one line per defect: the rules file's in line order,
@@ -167,11 +278,15 @@ scan() {
     local root="$1" rules="$2" label="$3"
     DEFECTS=()
 
-    local defs extracted
+    local defs extracted current generated
     defs="$(definitions "$root")" \
         || { echo "FATAL: indexing the definitions under $root failed." >&2; exit 2; }
-    extracted="$(awk "$EXTRACT_AWK" "$rules")" \
-        || { echo "FATAL: extracting the citations of $rules failed." >&2; exit 2; }
+    extracted="$(extract "$rules")" || exit 2
+    current="$(frontmatter get "$rules")" || exit 2
+    generated="$(paths_block "$extracted")" \
+        || { echo "FATAL: generating the paths block of $rules failed." >&2; exit 2; }
+    [[ "$current" == "$generated" ]] \
+        || DEFECTS+=("${label}:1: stale paths frontmatter (run --write-paths)")
 
     local -A defined=() allowed=() cited=()
     local -a row_names=() row_lines=()
@@ -196,13 +311,9 @@ scan() {
     local kind span
     while IFS=$'\t' read -r kind lineno span; do
         case "$kind" in
-            P)
-                if path_target "$span"; then
-                    [[ -e "$root/$TARGET" ]] \
-                        || DEFECTS+=("${label}:${lineno}: unresolved Read path '${span}' (looked for ${TARGET})")
-                else
-                    DEFECTS+=("${label}:${lineno}: bare path '${span}'")
-                fi
+            P | R)
+                path_defect "$root" "$label" "$lineno" "$span"
+                [[ -z "$DEFECT" ]] || DEFECTS+=("$DEFECT")
                 ;;
             N)
                 cited["$span"]=1
@@ -232,8 +343,44 @@ render_failures() {
         echo "Point a renamed or removed test at its successor (git log -S'<name>'),"
         echo "give a bare file name its directory, and give a cited field or label that"
         echo "is not a fn, mod or def a 'name  # class' row in ${ALLOWLIST_REL}."
-        echo "Delete stale rows."
+        echo "Delete stale rows, and regenerate a stale paths frontmatter with --write-paths."
     } >&2
+}
+
+# write_paths <root> <rules> <label>
+#
+# Writes the generated paths block into the rules file. Returns 1, writing
+# nothing, when a Read-clause path does not resolve.
+write_paths() {
+    local root="$1" rules="$2" label="$3"
+    local extracted generated kind lineno span tmp
+    local -a dead=()
+
+    extracted="$(extract "$rules")" || exit 2
+    frontmatter get "$rules" >/dev/null || exit 2
+
+    while IFS=$'\t' read -r kind lineno span; do
+        [[ "$kind" == R ]] || continue
+        path_defect "$root" "$label" "$lineno" "$span"
+        [[ -z "$DEFECT" ]] || dead+=("$DEFECT")
+    done <<<"$extracted"
+    if [[ ${#dead[@]} -gt 0 ]]; then
+        printf '%s\n' "${dead[@]}"
+        echo "FAIL: ${label} not written: ${#dead[@]} Read path(s) do not resolve." >&2
+        return 1
+    fi
+
+    generated="$(paths_block "$extracted")" \
+        || { echo "FATAL: generating the paths block of $rules failed." >&2; exit 2; }
+    tmp="$(mktemp "$(dirname "$rules")/.$(basename "$rules").XXXXXX")" \
+        || { echo "FATAL: creating a temporary file beside $rules failed." >&2; exit 2; }
+    CLEANUP+=("$tmp")
+    if ! { cp -p "$rules" "$tmp" && frontmatter put "$rules" "$generated" >"$tmp" \
+        && mv -f "$tmp" "$rules"; }; then
+        echo "FATAL: writing $rules failed." >&2
+        exit 2
+    fi
+    echo "OK: wrote the paths frontmatter of ${label}."
 }
 
 # write_fixture <dir>
@@ -265,6 +412,11 @@ retired_sweep_label  # label
 promoted_to_a_function  # field
 TXT
     cat >"$d/rules.md" <<'MD'
+---
+paths:
+  - "crates/novomodelo-sddp/**/*.rs"
+---
+
 # Fixture rules
 
 Read: `lp/layout.rs` (`resolved_fn_name`, the field `prose_only_name`),
@@ -280,13 +432,42 @@ Read: `examples/missing_case`.
 The record is pinned by the `undefined_regression_test` gate of
 `resolved_fn_name`.
 MD
+    cat >"$d/fresh.md" <<'MD'
+---
+description: fixture
+paths:
+  - "crates/novomodelo-sddp/**/*.rs"
+  - "scripts/retired.sh"
+globs: kept
+---
+
+Read: `scripts/tool.py`, `lp/layout.rs` and `DEBT.md`. Pinned by
+`resolved_fn_name` (`tests/suite.rs`, `examples/case`) and `DEBT.md`.
+
+Pinned by `resolved_module` (`scripts/pinned_only.sh`).
+MD
+    cat >"$d/fresh.expected" <<'MD'
+---
+description: fixture
+paths:
+  - "crates/novomodelo-sddp/**/*.rs"
+  - "DEBT.md"
+  - "examples/case"
+  - "scripts/tool.py"
+globs: kept
+---
+
+Read: `scripts/tool.py`, `lp/layout.rs` and `DEBT.md`. Pinned by
+`resolved_fn_name` (`tests/suite.rs`, `examples/case`) and `DEBT.md`.
+
+Pinned by `resolved_module` (`scripts/pinned_only.sh`).
+MD
 }
 
 run_verify() {
     local fixture
     fixture="$(mktemp -d -t rule_anchors_gate.XXXXXX)"
-    # shellcheck disable=SC2064
-    trap "rm -rf '${fixture}'" EXIT
+    CLEANUP+=("$fixture")
 
     write_fixture "$fixture"
     if scan "$fixture" "$fixture/rules.md" "rules.md"; then
@@ -295,10 +476,14 @@ run_verify() {
     fi
 
     local expected actual
+    local -a dead_read_paths=(
+        "rules.md:10: bare path 'layout.rs'"
+        "rules.md:16: unresolved Read path 'examples/missing_case' (looked for examples/missing_case)"
+    )
     expected="$(printf '%s\n' \
-        "rules.md:5: bare path 'layout.rs'" \
-        "rules.md:11: unresolved Read path 'examples/missing_case' (looked for examples/missing_case)" \
-        "rules.md:13: unresolved Pinned-by name 'undefined_regression_test'" \
+        "rules.md:1: stale paths frontmatter (run --write-paths)" \
+        "${dead_read_paths[@]}" \
+        "rules.md:18: unresolved Pinned-by name 'undefined_regression_test'" \
         "allowlist:3: stale row 'retired_sweep_label'" \
         "allowlist:4: stale row 'promoted_to_a_function'")"
     actual="$(printf '%s\n' "${DEFECTS[@]}")"
@@ -309,35 +494,60 @@ run_verify() {
         return 1
     fi
 
-    echo "OK: --verify passed (5 defects reported, no negative)."
+    local status=0 refused
+    cp "$fixture/rules.md" "$fixture/rules.before"
+    refused="$(write_paths "$fixture" "$fixture/rules.md" "rules.md" 2>/dev/null)" || status=$?
+    if [[ $status -ne 1 || "$refused" != "$(printf '%s\n' "${dead_read_paths[@]}")" ]] \
+        || ! cmp -s "$fixture/rules.md" "$fixture/rules.before"; then
+        echo "FAIL: --verify: --write-paths exited $status on rules.md, reporting:"
+        printf '%s\n' "$refused"
+        echo "Expected 1, the dead Read paths and the file unchanged."
+        return 1
+    fi
+
+    local run
+    for run in 1 2; do
+        status=0
+        (write_paths "$fixture" "$fixture/fresh.md" "fresh.md") >/dev/null 2>&1 || status=$?
+        if [[ $status -ne 0 ]] || ! cmp -s "$fixture/fresh.md" "$fixture/fresh.expected"; then
+            echo "FAIL: --verify: --write-paths run $run on fresh.md exited $status:"
+            diff "$fixture/fresh.expected" "$fixture/fresh.md" || true
+            return 1
+        fi
+    done
+
+    echo "OK: --verify passed (6 defects reported, no negative; --write-paths refused dead"
+    echo "Read paths and rewrote a stale paths block to the same text twice)."
     return 0
 }
 
 usage() {
     {
-        echo "Usage: $0 [--verify] [--rules FILE] [--root DIR]"
+        echo "Usage: $0 [--verify | --write-paths] [--rules FILE] [--root DIR]"
         echo ""
-        echo "  (no args)     Check the citations of $RULES_REL against the repository."
-        echo "  --rules FILE  The rules file to check (default: <root>/$RULES_REL)."
-        echo "  --root DIR    The tree the citations resolve against (default: the repository root)."
-        echo "  --verify      Run the self-test against a synthetic fixture; takes no other option."
+        echo "  (no args)      Check the citations and the paths frontmatter of $RULES_REL."
+        echo "  --rules FILE   The rules file (default: <root>/$RULES_REL)."
+        echo "  --root DIR     The tree the citations resolve against (default: the repository root)."
+        echo "  --write-paths  Write the generated paths block into the rules file's frontmatter."
+        echo "  --verify       Run the self-test against a synthetic fixture; takes no other option."
     } >&2
     exit 2
 }
 
-verify=0
+mode=check
 rules=""
 root=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --verify) verify=1; shift ;;
+        --verify) [[ $mode != write ]] || usage; mode=verify; shift ;;
+        --write-paths) [[ $mode != verify ]] || usage; mode=write; shift ;;
         --rules) [[ $# -ge 2 && -n "$2" ]] || usage; rules="$2"; shift 2 ;;
         --root) [[ $# -ge 2 && -n "$2" ]] || usage; root="$2"; shift 2 ;;
         *) usage ;;
     esac
 done
 
-if [[ $verify -eq 1 ]]; then
+if [[ $mode == verify ]]; then
     [[ -z "$rules" && -z "$root" ]] || usage
     run_verify
     exit
@@ -350,8 +560,14 @@ rules="${rules:-$root/$RULES_REL}"
 [[ -f "$rules" ]] || { echo "FATAL: rules file not found: $rules" >&2; exit 2; }
 label="${rules#"$root"/}"
 
+if [[ $mode == write ]]; then
+    write_paths "$root" "$rules" "$label"
+    exit
+fi
+
 if scan "$root" "$rules" "$label"; then
-    echo "OK: every Read path, Pinned-by name and allowlist row of ${label} resolves."
+    echo "OK: every Read path, Pinned-by name and allowlist row of ${label} resolves, and"
+    echo "its paths frontmatter is the generated one."
     exit 0
 fi
 render_failures "$label"
