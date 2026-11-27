@@ -6,7 +6,7 @@ use chrono::NaiveDate;
 
 use super::System;
 use super::validate::{
-    CrossRefEntities, build_index, build_stage_index, check_duplicate_stages, check_duplicates,
+    CrossRefEntities, HasId, build_index, build_stage_index, check_duplicate_ids,
     validate_cross_references, validate_filling_configs,
 };
 use crate::{
@@ -371,18 +371,29 @@ impl SystemBuilder {
         self.generic_constraints.sort_by_key(|c| c.id.0);
 
         let mut errors: Vec<ValidationError> = Vec::new();
-        check_duplicates(&self.buses, "Bus", &mut errors);
-        check_duplicates(&self.lines, "Line", &mut errors);
-        check_duplicates(&self.hydros, "Hydro", &mut errors);
-        check_duplicates(&self.thermals, "Thermal", &mut errors);
-        check_duplicates(&self.pumping_stations, "PumpingStation", &mut errors);
-        check_duplicates(&self.contracts, "EnergyContract", &mut errors);
-        check_duplicates(
-            &self.non_controllable_sources,
-            "NonControllableSource",
+        check_duplicate_ids(&self.buses, "Bus", HasId::entity_id, &mut errors);
+        check_duplicate_ids(&self.lines, "Line", HasId::entity_id, &mut errors);
+        check_duplicate_ids(&self.hydros, "Hydro", HasId::entity_id, &mut errors);
+        check_duplicate_ids(&self.thermals, "Thermal", HasId::entity_id, &mut errors);
+        check_duplicate_ids(
+            &self.pumping_stations,
+            "PumpingStation",
+            HasId::entity_id,
             &mut errors,
         );
-        check_duplicate_stages(&self.stages, &mut errors);
+        check_duplicate_ids(
+            &self.contracts,
+            "EnergyContract",
+            HasId::entity_id,
+            &mut errors,
+        );
+        check_duplicate_ids(
+            &self.non_controllable_sources,
+            "NonControllableSource",
+            HasId::entity_id,
+            &mut errors,
+        );
+        check_duplicate_ids(&self.stages, "Stage", |s| EntityId(s.id), &mut errors);
         check_canonical_order(
             &self.inflow_models,
             |m| (m.hydro_id.0, m.stage_id),
@@ -524,7 +535,9 @@ pub(crate) fn check_canonical_order<T, K: Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{BusSpec, HydroSpec, MirrorUnitGroup, make_bus, make_hydro};
+    use crate::test_support::{
+        BusSpec, HydroSpec, MirrorUnitGroup, ThermalSpec, date, make_bus, make_hydro, make_thermal,
+    };
     use crate::{
         Block, BlockMode, DeficitSegment, HydroPenalties, NoiseMethod, ScenarioSourceConfig,
         StageRiskConfig, StageStateConfig,
@@ -660,6 +673,33 @@ mod tests {
             errors[0],
             ValidationError::MissingUnitGroups {
                 hydro_id: EntityId(2)
+            }
+        ));
+    }
+
+    #[test]
+    fn duplicate_thermal_ids_apart_in_canonical_order_are_refused() {
+        let thermal = |id, month| {
+            make_thermal(ThermalSpec {
+                id,
+                name: format!("thermal-{id}"),
+                operational_start_date: date(2024, month, 1),
+                ..Default::default()
+            })
+        };
+
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .thermals(vec![thermal(1, 1), thermal(2, 2), thermal(1, 3)])
+            .build()
+            .expect_err("a repeated thermal id must be refused");
+
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            ValidationError::DuplicateId {
+                entity_type: "Thermal",
+                id: EntityId(1)
             }
         ));
     }
