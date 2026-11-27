@@ -1781,8 +1781,12 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
     for stage_idx in [0_usize, 2, 3] {
         let stage = study_stages[stage_idx];
 
-        let tpl_a = super::build_single_stage_template(&ctx_a, stage, stage_idx).template;
-        let tpl_b = super::build_single_stage_template(&ctx_b, stage, stage_idx).template;
+        let tpl_a = super::build_single_stage_template(&ctx_a, stage, stage_idx)
+            .expect("the stage LP fits the solver i32 indices")
+            .template;
+        let tpl_b = super::build_single_stage_template(&ctx_b, stage, stage_idx)
+            .expect("the stage LP fits the solver i32 indices")
+            .template;
 
         // Both templates share num_cols/num_rows: the layout depends only on
         // n_anticipated and k_max, unchanged by the swap.
@@ -2016,7 +2020,8 @@ fn built_stage_templates_carry_the_one_step_discount_on_theta() {
         &layout.state,
         &topology,
         inputs,
-    );
+    )
+    .expect("build_stage_templates: valid system");
 
     let discount_factors = time_value.discount_factors();
     assert!(
@@ -2110,6 +2115,7 @@ fn theta_discount_lands_on_the_state_theta_column_with_anticipated_thermals() {
             &topology,
             inputs,
         )
+        .expect("build_stage_templates: valid system")
     };
 
     let discount_factors = [0.6_f64, 0.3_f64];
@@ -2825,7 +2831,9 @@ fn build_active_violations_layout_and_template() -> (StageLayout<'static>, Stage
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     (layout, template)
 }
@@ -3272,7 +3280,9 @@ fn block_template(block_mode: BlockMode, n_blks: usize) -> StageTemplate {
         &inputs,
     );
     let stage = &system.stages()[0];
-    super::build_single_stage_template(&ctx, stage, 0).template
+    super::build_single_stage_template(&ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template
 }
 
 /// `K = 1` chronological build collapses to the parallel LP: the interior
@@ -3369,7 +3379,9 @@ fn block_layout_and_template(
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     let tau: Vec<f64> = stage
         .blocks
@@ -4359,7 +4371,9 @@ fn filling_block_layout_and_template(
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     (layout, template, (*ctx.filling_v_target).clone())
 }
@@ -4796,7 +4810,8 @@ fn build_stage_templates_never_emits_k0_advisory_itself() {
             &layout.state,
             &topology,
             inputs,
-        );
+        )
+        .expect("build_stage_templates: valid system");
     });
 
     let recorded = messages.lock().unwrap();

@@ -895,7 +895,9 @@ fn build_ncs_entity_data(
 ///
 /// # Errors
 ///
-/// [`SddpError::Validation`] when the post-processed template list is empty.
+/// [`SddpError::Validation`] when the post-processed template list is empty;
+/// [`SddpError::LpIndexOverflow`] when a stage LP does not fit the solver's `i32`
+/// indices.
 fn build_postprocessed_templates(
     system: &System,
     stochastic: &StochasticContext,
@@ -916,7 +918,7 @@ fn build_postprocessed_templates(
         state,
         topology,
         inputs,
-    );
+    )?;
 
     let scaling_report = template_postprocess::postprocess_templates(
         &mut stage_templates,

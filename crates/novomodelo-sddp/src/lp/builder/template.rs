@@ -7,6 +7,7 @@ use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::normal::precompute::PrecomputedNormal;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 
+use crate::SddpError;
 use crate::bucket_topology::TransitBucketTopology;
 use crate::hydro_models::{EvaporationModelSet, ProductionModelSet};
 
@@ -170,11 +171,16 @@ pub(super) struct StageBuildOutput {
 }
 
 /// Construct the [`StageBuildOutput`] for a single study stage.
+///
+/// # Errors
+///
+/// [`SddpError::LpIndexOverflow`] when the stage LP does not fit the solver's `i32`
+/// indices.
 pub(super) fn build_single_stage_template(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
     stage_idx: usize,
-) -> StageBuildOutput {
+) -> Result<StageBuildOutput, SddpError> {
     let layout = StageLayout::new(ctx, stage, stage_idx);
 
     let (col_lower, mut col_upper, mut objective) =
@@ -209,7 +215,7 @@ pub(super) fn build_single_stage_template(
         col_entry_vec.sort_unstable_by_key(|&(row, _)| row);
     }
 
-    let (col_starts, row_indices, values) = entries::assemble_csc(&col_entries);
+    let (col_starts, row_indices, values) = entries::assemble_csc(&col_entries, stage.id)?;
 
     let template = StageTemplate {
         num_cols: layout.num_cols,
@@ -230,14 +236,14 @@ pub(super) fn build_single_stage_template(
     #[cfg(any(test, feature = "test-support"))]
     let row_families = layout.row_families();
 
-    StageBuildOutput {
+    Ok(StageBuildOutput {
         template,
         gc_entries: layout.generic_constraint_rows,
         equipment_geometry: layout.geometry,
         inflow_coupling,
         #[cfg(any(test, feature = "test-support"))]
         row_families,
-    }
+    })
 }
 
 /// Turn the stage's raw costs into its final objective: every coefficient but
@@ -375,7 +381,11 @@ pub(crate) fn models_from_normal<M>(
 /// 0.0; the violation slacks carry the evaporation penalty.  One equality
 /// constraint row is added per evaporation hydro with
 /// `row_lower == row_upper == intercept_m3s`.
-#[must_use]
+///
+/// # Errors
+///
+/// [`SddpError::LpIndexOverflow`] when a stage LP does not fit the solver's `i32`
+/// indices.
 pub(crate) fn build_stage_templates(
     system: &System,
     par_lp: &PrecomputedPar,
@@ -384,7 +394,7 @@ pub(crate) fn build_stage_templates(
     state_layout: &StateSpace,
     topology: &TransitBucketTopology,
     inputs: LpBuildInputs<'_>,
-) -> StageTemplates {
+) -> Result<StageTemplates, SddpError> {
     let study_stages: Vec<_> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let n_hydros = system.hydros().len();
 
@@ -399,7 +409,9 @@ pub(crate) fn build_stage_templates(
     );
 
     if study_stages.is_empty() {
-        return StageTemplates::empty(inputs.resolved_parameters.cost_scale_factor);
+        return Ok(StageTemplates::empty(
+            inputs.resolved_parameters.cost_scale_factor,
+        ));
     }
 
     let ctx = build_template_build_ctx(
@@ -415,16 +427,16 @@ pub(crate) fn build_stage_templates(
         .iter()
         .enumerate()
         .map(|(stage_idx, stage)| build_single_stage_template(&ctx, stage, stage_idx))
-        .collect();
+        .collect::<Result<_, _>>()?;
 
-    assemble_stage_templates_output(
+    Ok(assemble_stage_templates_output(
         stage_outputs,
         inputs.load_bus_indices,
         inputs.diversion_upstream,
         inputs.hydro_productivities_per_stage,
         &study_stages,
         inputs.resolved_parameters.cost_scale_factor,
-    )
+    ))
 }
 
 /// Build the [`TemplateBuildCtx`] shared across all per-stage builds from

@@ -23,6 +23,7 @@ use novomodelo_sddp::SddpError::CheckpointWrite;
 use novomodelo_sddp::SddpError::Communication;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
+use novomodelo_sddp::SddpError::LpIndexOverflow;
 use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
 use novomodelo_sddp::SddpError::Solver;
@@ -292,9 +293,10 @@ impl From<novomodelo_sddp::SddpError> for CliError {
                 "wire format version mismatch: encoded={encoded}, expected={expected}; \
                  restart all ranks with the same binary"
             ),
-            other @ (Stochastic(_) | BasisShapeMismatch { .. } | PolicySoftwareMismatch { .. }) => {
-                other.to_string()
-            }
+            other @ (Stochastic(_)
+            | BasisShapeMismatch { .. }
+            | PolicySoftwareMismatch { .. }
+            | LpIndexOverflow { .. }) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -667,6 +669,11 @@ mod tests {
                 context: "no data".to_string(),
             }),
             Validation("bad config".to_string()),
+            LpIndexOverflow {
+                stage_id: 0,
+                dimension: "row index",
+                value: i32::MAX as usize + 1,
+            },
             Io(LoadError::parse("config.json", "unexpected end of input")),
             Io(LoadError::SchemaError {
                 path: PathBuf::from("system/buses.json"),

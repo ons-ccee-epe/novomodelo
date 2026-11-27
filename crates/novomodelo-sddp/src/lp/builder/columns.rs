@@ -1393,6 +1393,7 @@ mod interior_storage_bound_tests {
         let layout = StageLayout::new(&ctx, &chrono_stage, STAGE_IDX);
         let template =
             super::super::template::build_single_stage_template(&ctx, &chrono_stage, STAGE_IDX)
+                .expect("the stage LP fits the solver i32 indices")
                 .template;
         let col_scale = super::super::compute_col_scale(
             template.num_cols,
@@ -1431,6 +1432,7 @@ mod interior_storage_bound_tests {
                 &parallel_stage,
                 STAGE_IDX,
             )
+            .expect("the stage LP fits the solver i32 indices")
             .template
         };
         let tpl_a = build_parallel();

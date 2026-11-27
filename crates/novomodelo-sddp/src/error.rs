@@ -50,6 +50,17 @@ pub enum SddpError {
     #[error("configuration validation error: {0}")]
     Validation(String),
 
+    /// A stage LP is too large for the solver's `i32` row and offset indices.
+    #[error("stage {stage_id} LP {dimension} {value} exceeds the solver's i32 index limit")]
+    LpIndexOverflow {
+        /// Domain id of the stage whose LP overflowed.
+        stage_id: i32,
+        /// The index that overflowed: `"row index"` or `"nonzero count"`.
+        dimension: &'static str,
+        /// The value that does not fit in an `i32`.
+        value: usize,
+    },
+
     /// An LP subproblem was provably infeasible after all recourse actions —
     /// distinct from [`SddpError::Solver`] (numerical/timeout failure). A hard stop.
     #[error("infeasible subproblem at stage {stage}, iteration {iteration}, scenario {scenario}")]
@@ -168,6 +179,7 @@ impl SddpError {
                 | StochasticError::MissingScenarioSource { .. },
             )
             | Self::Validation(_)
+            | Self::LpIndexOverflow { .. }
             | Self::Io(
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
@@ -547,6 +559,14 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
+                SddpError::LpIndexOverflow {
+                    stage_id: 3,
+                    dimension: "row index",
+                    value: i32::MAX as usize + 1,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
                 SddpError::Io(LoadError::ParseError {
                     path: PathBuf::from("config.json"),
                     message: "unexpected end of input".to_string(),
@@ -666,6 +686,19 @@ mod tests {
             err.to_string(),
             "checkpoint write at iteration 7 failed: I/O error accessing out/policy.staging: \
              no space left on device"
+        );
+    }
+
+    #[test]
+    fn lp_index_overflow_display_names_the_stage_the_dimension_and_the_value() {
+        let err = SddpError::LpIndexOverflow {
+            stage_id: 3,
+            dimension: "nonzero count",
+            value: i32::MAX as usize + 1,
+        };
+        assert_eq!(
+            err.to_string(),
+            "stage 3 LP nonzero count 2147483648 exceeds the solver's i32 index limit"
         );
     }
 }
