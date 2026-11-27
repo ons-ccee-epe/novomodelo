@@ -175,9 +175,6 @@ fn sanitize_library_version(raw: &str) -> String {
     first_line.to_string()
 }
 
-/// With the `numa` feature enabled, reads SLURM job metadata from the topology.
-/// Without the feature, always returns `None` (env-var reads are not available).
-#[cfg(feature = "numa")]
 fn convert_slurm_info(topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
     topo.slurm().map(|s| SlurmJobInfo {
         job_id: s.job_id.clone(),
@@ -185,12 +182,6 @@ fn convert_slurm_info(topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
         #[allow(clippy::cast_sign_loss)]
         cpus_per_task: s.cpus_per_task.map(|v| v as u32),
     })
-}
-
-/// Without the `numa` feature, SLURM information is not available.
-#[cfg(not(feature = "numa"))]
-fn convert_slurm_info(_topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
-    None
 }
 
 impl crate::TopologyProvider for FerrompiBackend {

@@ -41,8 +41,8 @@ new backend.
 
 | Feature         | Default | Description                                                                                                                                          |
 | --------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mpi`           | off     | Enables `FerrompiBackend` and the `ferrompi` dependency (gates `dep:ferrompi`)                                                                       |
-| `numa`          | off     | Extends `mpi` with NUMA-aware topology information from the ferrompi NUMA extension (implies `mpi`)                                                  |
+| `mpi`           | off     | Enables `FerrompiBackend` and the `ferrompi` dependency; `ExecutionTopology::slurm` carries the SLURM job metadata when `SLURM_JOB_ID` is set        |
+| `numa`          | off     | Alias of `mpi`, kept so builds that enable `numa` keep working                                                                                       |
 | `shared-memory` | off     | Experimental intra-node shared-memory region API (`SharedMemoryProvider`, `SharedRegion`, `LocalCommunicator`, `HeapRegion`). Composable with `mpi`. |
 
 Without any feature flags, only `LocalBackend`, the trait definitions, and the
@@ -96,10 +96,10 @@ Construction (`FerrompiBackend::new`) calls `MPI_Init_thread` with
 `ThreadLevel::Funneled`, matching the Novomodelo execution model where only the
 main thread issues MPI calls; rank/size/topology are cached at construction
 so the hot path never re-queries them. When `FerrompiBackend` is dropped, the
-RAII guard calls `MPI_Finalize` automatically — field declaration order is
-load-bearing (Rust drops fields in reverse declaration order), so the `Mpi`
-guard is declared first in the struct to be dropped _last_, after all derived
-communicator handles.
+`Mpi` RAII guard calls `MPI_Finalize` automatically. Rust drops fields in
+declaration order, so the guard, declared first, finalizes MPI before the
+communicator handles drop; ferrompi makes a handle that outlives the guard skip
+its MPI call.
 
 `ferrompi::Mpi` is `!Send + !Sync` by design (a `PhantomData<*const ()>`
 marker forces `MPI_Init`/`MPI_Finalize` onto the same thread). `FerrompiBackend`
