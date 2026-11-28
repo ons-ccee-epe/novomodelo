@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `novomodelo run` and `novomodelo validate` warn when only part of a group in
+  `scenarios/correlation.json` carries noise; the group is still ignored.
+
 ### Fixed
 
 - A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`

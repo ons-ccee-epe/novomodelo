@@ -294,6 +294,11 @@ impl DecomposedCorrelation {
             Self::resolve_into(group_factors, load_order, EntityClass::Load);
             Self::resolve_into(group_factors, ncs_order, EntityClass::Ncs);
         }
+        warn_partially_resolved_groups(model, &factors, |class| match class {
+            EntityClass::Inflow => inflow_order,
+            EntityClass::Load => load_order,
+            EntityClass::Ncs => ncs_order,
+        });
 
         Ok(Self {
             factors,
@@ -421,6 +426,48 @@ fn active_groups(groups: &[GroupFactor], class: EntityClass) -> impl Iterator<It
     })
 }
 
+/// Emits at most one `tracing::warn!` naming every group that resolves some but
+/// not all of its entities, which [`active_groups`] then skips.
+fn warn_partially_resolved_groups<'a>(
+    model: &CorrelationModel,
+    factors: &BTreeMap<String, Vec<GroupFactor>>,
+    class_order: impl Fn(EntityClass) -> &'a [EntityId],
+) {
+    let mut partial: Vec<String> = Vec::new();
+    for (profile_name, profile) in &model.profiles {
+        let Some(group_factors) = factors.get(profile_name) else {
+            continue;
+        };
+        for (group, gf) in profile.groups.iter().zip(group_factors) {
+            let resolved = gf.class_positions.len();
+            if resolved == 0 || resolved == gf.factor.dim() {
+                continue;
+            }
+            let order = class_order(gf.entity_type);
+            let missing: Vec<i32> = gf
+                .entity_ids
+                .iter()
+                .filter(|id| !order.contains(id))
+                .map(|id| id.0)
+                .collect();
+            partial.push(format!(
+                "'{}' of profile '{}' ({} id(s) {missing:?} carry no noise)",
+                group.name,
+                profile_name,
+                gf.entity_type.as_str(),
+            ));
+        }
+    }
+    if partial.is_empty() {
+        return;
+    }
+    let groups = partial.join(", ");
+    tracing::warn!(
+        "correlation group(s) {groups} resolve only part of their entities and are ignored; \
+         their resolved entities draw uncorrelated noise"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -434,7 +481,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::correlation::spectral::jacobi_eigen;
+    use crate::{correlation::spectral::jacobi_eigen, test_support::WarnRecorder};
 
     // -----------------------------------------------------------------------
     // Helpers
@@ -1206,5 +1253,62 @@ mod tests {
                 n_ncs: 0,
             },
         );
+    }
+
+    fn build_with_one_load_bus_of_two(
+        model: &CorrelationModel,
+    ) -> Result<DecomposedCorrelation, StochasticError> {
+        DecomposedCorrelation::build(
+            model,
+            &[EntityId(1), EntityId(2), EntityId(7)],
+            ClassDimensions {
+                n_hydros: 2,
+                n_load_buses: 1,
+                n_ncs: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn partially_resolved_group_warns_once_naming_group_profile_and_unresolved_ids() {
+        let model = single_profile_model(
+            "default",
+            vec![
+                identity_group("hydros", &[1, 2]),
+                make_group_with_type("south_loads", &[7, 8], 0.5, "load"),
+            ],
+        );
+        let (subscriber, messages) = WarnRecorder::new();
+        let dc = tracing::subscriber::with_default(subscriber, || {
+            build_with_one_load_bus_of_two(&model).unwrap()
+        });
+        let recorded = messages.lock().unwrap();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "expected exactly one WARN, got: {recorded:?}"
+        );
+        let message = &recorded[0];
+        assert!(message.contains("south_loads"), "message: {message}");
+        assert!(message.contains("default"), "message: {message}");
+        assert!(message.contains("[8]"), "message: {message}");
+        assert!(!message.contains("hydros"), "message: {message}");
+        assert_eq!(dc.factors["default"][1].class_positions.as_ref(), &[0]);
+    }
+
+    #[test]
+    fn fully_resolved_and_absent_groups_build_without_warning() {
+        let model = single_profile_model(
+            "default",
+            vec![
+                identity_group("hydros", &[1, 2]),
+                make_group_with_type("north_loads", &[8, 9], 0.5, "load"),
+            ],
+        );
+        let (subscriber, messages) = WarnRecorder::new();
+        tracing::subscriber::with_default(subscriber, || {
+            build_with_one_load_bus_of_two(&model).unwrap();
+        });
+        assert!(messages.lock().unwrap().is_empty());
     }
 }
