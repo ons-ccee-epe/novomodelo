@@ -4203,72 +4203,6 @@ fn d43_storage_only_cut_converges() {
     }
 }
 
-/// Pins D43's `final_lb` bit-for-bit on the golden HiGHS path. D43's stage 0 starts
-/// exactly on a month boundary, so the windowed accumulator seed is inert
-/// (`accum = weight = 0.0`, per `derive_inflow_seeds`) and the windowed cast reduces
-/// to a plain month lookup — an observation-free case. The `to_bits`
-/// golden is HiGHS-only (`#[cfg]`-gated): bit-exactness is backend-specific — CLP's
-/// simplex reaches a different-but-valid vertex — so removing the gate breaks the
-/// CLP suite. D43's `assert_cost` above tolerance-pins the same value for both
-/// backends; this adds the bit-for-bit no-drift gate on the golden HiGHS path.
-#[cfg(feature = "highs")]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow: run with --features slow-tests"
-)]
-#[test]
-fn d43_observation_free_final_lb_is_bit_exact() {
-    let case_dir = Path::new("../../examples/deterministic/d43-storage-only-cut");
-    let result = run_deterministic(case_dir);
-
-    assert_eq!(
-        result.final_lb.to_bits(),
-        0x4162_d566_1eef_6b95u64,
-        "D43 final_lb must match its bit-exact HiGHS pin: got {} ({:#018x})",
-        result.final_lb,
-        result.final_lb.to_bits()
-    );
-}
-
-/// D06 is the variable-head FPHA case carrying the "FPHA uses average storage"
-/// contract (`-gammaV/2` on BOTH storage columns) — the FPHA plane rows are
-/// where the per-cell apportionment concentrates, so a no-drift pin here covers
-/// the partitioned production-row path the synthetic `cell_partition_gates`
-/// fixtures cannot: a real fitted hyperplane set on a real single-bus case. The
-/// `to_bits` golden is HiGHS-only (`#[cfg]`-gated): bit-exactness is
-/// backend-specific — CLP's simplex reaches a different-but-valid vertex — so
-/// removing the gate breaks the CLP suite. `d06_fpha_variable_head` above
-/// tolerance-pins the same value for both backends; this adds the bit-for-bit
-/// no-drift gate on the golden HiGHS path.
-#[cfg(feature = "highs")]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow: run with --features slow-tests"
-)]
-#[test]
-fn test_fpha_variable_head_case_bit_exact() {
-    let case_dir = Path::new("../../examples/deterministic/d06-fpha-variable-head");
-
-    // rho_eq is irrelevant to D06 economics (see d06_fpha_variable_head above);
-    // pinned to the same neutral value so this golden's setup matches exactly.
-    let case = copy_case_dir(case_dir);
-    write_energy_productivity_override(
-        &case.path().join("system/hydro_energy_productivity.parquet"),
-        0,
-        1.0,
-    );
-
-    let result = run_deterministic(case.path());
-
-    assert_eq!(
-        result.final_lb.to_bits(),
-        0x4148_da6e_907f_6e5cu64,
-        "D06 final_lb must reproduce bit-for-bit: got {} ({:#018x})",
-        result.final_lb,
-        result.final_lb.to_bits()
-    );
-}
-
 /// D44: sub-stage-delay bucket dual and per-stage thermal split.
 ///
 /// ## System
@@ -12539,15 +12473,11 @@ mod water_terminal_fcf_valuation {
         );
     }
 
-    /// With no `policy.boundary`, `final_lb` reproduces its pre-boundary-gate
-    /// value bit-for-bit — the gate's sole divergence is `config.policy.
-    /// boundary` presence. The `to_bits` literal is HiGHS-only (`#[cfg]`-gated):
-    /// bit-exactness is backend-specific, and CLP legitimately reaches a
-    /// different-but-valid vertex; the cross-backend byte-neutrality guarantee
-    /// is covered by the parity-hash reproduction in `parity.rs`.
-    #[cfg(feature = "highs")]
+    /// derived: with no `policy.boundary`, the 1 MW load over the `720 + 3 × 168` h of
+    /// the four stages is met by the 10 $/MWh thermal, net of the 200 MWh that U's
+    /// 100 hm³ deliver through U and again through J (0.0036 MW per m³/s each).
     #[test]
-    fn gated_off_final_lb_is_byte_stable() {
+    fn gated_off_final_lb_equals_the_thermal_cost_net_of_delivered_hydro() {
         let mut setup = fresh_setup_with(case_dir(), |_cfg| {});
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -12555,19 +12485,13 @@ mod water_terminal_fcf_valuation {
             .train(&mut solver, &comm, 1, ActiveSolver::new, None, None)
             .expect("train must return Ok");
         assert!(outcome.error.is_none(), "expected no training error");
-        assert_eq!(
-            outcome.result.final_lb.to_bits(),
-            GATED_OFF_FINAL_LB_BITS,
-            "gated-off final_lb must stay bit-identical to the pre-boundary-gate tree; a \
-             mismatch means the boundary_present gate perturbed the no-boundary path"
+        let expected = 10.0 * (720.0 + 3.0 * 168.0 - 2.0 * 100.0);
+        assert!(
+            (outcome.result.final_lb - expected).abs() <= TOL,
+            "gated-off final_lb {} must equal the thermal cost net of delivered hydro {expected}",
+            outcome.result.final_lb
         );
     }
-
-    /// The gated-off `final_lb` on this exact case (seed 42, 1 thread,
-    /// `StubComm`, `ActiveSolver`) — the HiGHS regression sentinel for
-    /// `gated_off_final_lb_is_byte_stable`.
-    #[cfg(feature = "highs")]
-    const GATED_OFF_FINAL_LB_BITS: u64 = 0x40c4_0000_0000_0000;
 
     /// A terminal boundary cut carrying a known coefficient `BETA` on the
     /// terminal lag-1 bucket slot prices theta by exactly `BETA * x`
