@@ -82,11 +82,11 @@ pub(crate) use scaling::{
     compute_row_scale,
 };
 pub(crate) use state_box::build_state_box;
-pub(crate) use template::canonical::template_digest;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use template::canonical::{
-    FactGroups, encode_stage_templates_facts, encode_time_value_facts,
-};
+pub(crate) use template::canonical::digest_fact_groups;
+pub(crate) use template::canonical::template_digest;
+#[cfg(test)]
+pub(crate) use template::canonical::{FactGroups, encode_time_value_facts};
 pub(crate) use template::{build_stage_templates, models_from_normal};
 
 // ---------------------------------------------------------------------------

@@ -31,8 +31,6 @@ use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::template_fact_groups;
 #[cfg(feature = "test-support")]
 use novomodelo_sddp::{PrepareStochasticResult, StudySetup};
-#[cfg(feature = "test-support")]
-use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 #[cfg(not(feature = "test-support"))]
 fn main() -> ExitCode {
@@ -109,15 +107,8 @@ fn template_bytes(setup: &StudySetup) -> usize {
 }
 
 #[cfg(feature = "test-support")]
-fn digest(setup: &StudySetup) -> (u64, usize) {
-    template_fact_groups(setup)
-        .iter()
-        .fold((FNV1A_OFFSET, 0), |(hash, bytes), (key, value)| {
-            let hash = fnv1a_fold(hash, &(key.len() as u64).to_le_bytes());
-            let hash = fnv1a_fold(hash, key.as_bytes());
-            let hash = fnv1a_fold(hash, &(value.len() as u64).to_le_bytes());
-            (fnv1a_fold(hash, value), bytes + value.len())
-        })
+fn fact_bytes(setup: &StudySetup) -> usize {
+    template_fact_groups(setup).values().map(Vec::len).sum()
 }
 
 #[cfg(feature = "test-support")]
@@ -125,8 +116,12 @@ fn census() {
     for deck in committed_decks() {
         match build(&deck.dir) {
             Ok(setup) => {
-                let (_, fact_bytes) = digest(&setup);
-                println!("{}\t{}\t{fact_bytes}", deck.key, template_bytes(&setup));
+                println!(
+                    "{}\t{}\t{}",
+                    deck.key,
+                    template_bytes(&setup),
+                    fact_bytes(&setup)
+                );
             }
             Err(message) => println!("{}\tSKIP\t{message}", deck.key),
         }
@@ -140,9 +135,12 @@ fn measure(mode: &str, case: &Path) -> Result<(), String> {
     let setup_s = start.elapsed().as_secs_f64();
     let digest_fields = if mode == "digest" {
         let start = Instant::now();
-        let (hash, fact_bytes) = digest(&setup);
+        let hash = setup.template_digest();
         let digest_s = start.elapsed().as_secs_f64();
-        format!(" digest_s={digest_s:.6} fact_bytes={fact_bytes} digest={hash:#018x}")
+        format!(
+            " digest_s={digest_s:.6} fact_bytes={} digest={hash:#018x}",
+            fact_bytes(&setup)
+        )
     } else {
         String::new()
     };

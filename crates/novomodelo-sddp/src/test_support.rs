@@ -71,8 +71,8 @@ use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
 use crate::lower_bound::{LbEvalScratch, LbEvalScratchBundle, evaluate_lower_bound};
 use crate::lp::builder::inflow_coupling::InflowCouplingSink;
 use crate::lp::builder::{
-    FactGroups, InflowCoupling, PatchBuffer, StageGeometry, StageLayout, StageTemplates, StateBox,
-    encode_stage_templates_facts, encode_time_value_facts,
+    InflowCoupling, PatchBuffer, StageGeometry, StageLayout, StageTemplates, StateBox,
+    digest_fact_groups,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockRowFamily, ChainRuleSlots, ClosingCoefficients, CutStateProjection,
@@ -5383,14 +5383,12 @@ pub fn trunk_fan_setup(
 /// group name, for the plan safety net's per-deck snapshot.
 #[must_use]
 pub fn template_fact_groups(setup: &StudySetup) -> BTreeMap<&'static str, Vec<u8>> {
-    let mut groups = FactGroups::new();
-    encode_stage_templates_facts(
-        &setup.inputs.stage_data.stage_templates,
-        &setup.inputs.stage_data.state,
-        &mut groups,
-    );
-    encode_time_value_facts(&setup.inputs.stage_data.time_value, &mut groups);
-    groups
+    let stage_data = &setup.inputs.stage_data;
+    digest_fact_groups(
+        &stage_data.stage_templates,
+        &stage_data.state,
+        &stage_data.time_value,
+    )
 }
 
 /// Asserts `a` and `b` are the same LP; every `f64` compares by `to_bits()`, so
