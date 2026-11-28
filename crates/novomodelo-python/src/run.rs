@@ -7,10 +7,11 @@
 //!
 //! ## Signal handling and Ctrl-C
 //!
-//! While the GIL is released, Python's signal machinery cannot deliver
-//! `SIGINT`. If the user presses Ctrl-C during a long training run, the
-//! interrupt will be queued and delivered only after the current iteration
-//! completes and control returns to the Python interpreter.
+//! Training runs on a worker thread while the calling thread runs the Python
+//! signal handlers, so a `SIGINT` (Ctrl-C) stops training at the next iteration
+//! boundary: the partial outputs are written, then the handler's exception
+//! (`KeyboardInterrupt` for Ctrl-C) is raised. Outside training, a signal waits
+//! until the call returns to Python.
 //!
 //! ## Single-process only
 //!
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -276,6 +278,48 @@ where
     Ok(pool.install(|| f(n)))
 }
 
+/// How often [`run_watching_signals`] runs the Python signal handlers.
+const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Runs `work` on a scoped thread while the calling thread runs the Python
+/// signal handlers every [`SIGNAL_POLL_INTERVAL`].
+///
+/// `CPython` runs signal handlers only on its main thread, so this call stays on
+/// the thread that entered the extension. The first exception a handler
+/// raises (`KeyboardInterrupt` for Ctrl-C) raises `shutdown_flag` to the signal
+/// level and is returned once `work` has finished.
+pub(crate) fn run_watching_signals<T: Send>(
+    shutdown_flag: &AtomicUsize,
+    work: impl FnOnce() -> T + Send,
+) -> (T, Option<PyErr>) {
+    let mut interrupt = None;
+    let value = std::thread::scope(|scope| {
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker = scope.spawn(move || {
+            let value = work();
+            let _ = done_tx.send(());
+            value
+        });
+        loop {
+            match done_rx.recv_timeout(SIGNAL_POLL_INTERVAL) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if interrupt.is_none() {
+                interrupt = Python::attach(|py| py.check_signals().err());
+                if interrupt.is_some() {
+                    shutdown_flag.fetch_max(ShutdownSource::Signal.level(), Ordering::Relaxed);
+                }
+            }
+        }
+        match worker.join() {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    });
+    (value, interrupt)
+}
+
 pub(crate) fn resolved_thread_count(threads: Option<u32>) -> usize {
     threads.map_or(1, |t| t as usize)
 }
@@ -388,7 +432,7 @@ pub(crate) fn run_training_phase_py(
 /// # Errors
 ///
 /// Returns `Err(String)` on `HiGHS` init failure, a `train` error, or a drain
-/// thread panic. A captured callback `PyErr` (or `KeyboardInterrupt`) is NOT an
+/// thread panic. A captured callback `PyErr` is NOT an
 /// error here — it is returned alongside the phase result so the caller can
 /// propagate it *after* writing artifacts.
 pub(crate) fn run_training_phase_py_streaming(
@@ -445,7 +489,7 @@ pub(crate) fn run_training_phase_py_streaming(
 }
 
 /// Drain-thread body: collect every event, forward boundary summaries to the
-/// Python callback under the GIL, and honor early-stop / Ctrl-C / raising-callback
+/// Python callback under the GIL, and honor early-stop and raising-callback
 /// requests via the shared `shutdown_flag`.
 ///
 /// Returns the complete event collection (for `build_training_output` parity)
@@ -471,30 +515,25 @@ fn drain_training_events(
         // acquire/release synchronization is needed.
         if shutdown_flag.load(Ordering::Relaxed) == 0 {
             Python::attach(|py| {
-                let mut request_stop = |source: ShutdownSource, err: Option<PyErr>| {
-                    shutdown_flag.fetch_max(source.level(), Ordering::Relaxed);
+                let mut request_stop = |err: Option<PyErr>| {
+                    shutdown_flag.fetch_max(ShutdownSource::Cooperative.level(), Ordering::Relaxed);
                     if let Some(err) = err {
                         captured_pyerr.get_or_insert(err);
                     }
                 };
 
-                if let Err(err) = py.check_signals() {
-                    request_stop(ShutdownSource::Signal, Some(err));
-                    return;
-                }
-
                 match iteration_summary_to_dict(py, &event) {
                     Ok(Some(dict)) => match on_iteration.bind(py).call1((dict,)) {
                         Ok(ret) => match ret.is_truthy() {
-                            Ok(true) => request_stop(ShutdownSource::Cooperative, None),
+                            Ok(true) => request_stop(None),
                             Ok(false) => {}
-                            Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                            Err(err) => request_stop(Some(err)),
                         },
-                        Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                        Err(err) => request_stop(Some(err)),
                     },
                     Ok(None) => {}
                     // Surface a conversion failure rather than silently dropping it.
-                    Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                    Err(err) => request_stop(Some(err)),
                 }
             });
         }
@@ -1171,7 +1210,7 @@ pub(crate) fn run_via_study(
                 })?;
             }
             let shutdown_flag = Arc::new(AtomicUsize::new(0));
-            let policy = study.train_native(on_iteration, &shutdown_flag)?;
+            let (policy, interrupt) = study.train_native(on_iteration, &shutdown_flag)?;
 
             let simulation = match PostTrainingSimulation::resolve(
                 should_simulate,
@@ -1184,6 +1223,9 @@ pub(crate) fn run_via_study(
                 }
                 PostTrainingSimulation::NotRequested => None,
             };
+            if let Some(err) = interrupt {
+                return Err(RunError::Callback(err));
+            }
 
             let result = policy.training_result();
             Ok(RunSummary {
