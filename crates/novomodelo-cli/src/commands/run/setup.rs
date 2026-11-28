@@ -128,8 +128,7 @@ fn load_case_and_config(
         seed,
         &bcast.training_source,
         bcast.boundary.inflow_lag_depth(),
-    )
-    .map_err(CliError::from)?;
+    )?;
     timings.stochastic_fit_seconds = stochastic_start.elapsed().as_secs_f64();
 
     let mut hydro_timings = HydroFitTimings::default();
@@ -138,8 +137,7 @@ fn load_case_and_config(
         &artifacts,
         config.exports.fpha_deviation_points,
         Some(&mut hydro_timings),
-    )
-    .map_err(CliError::from)?;
+    )?;
     timings.production_fit_seconds = hydro_timings.production_fit_seconds;
     timings.evaporation_fit_seconds = hydro_timings.evaporation_fit_seconds;
 
@@ -586,14 +584,14 @@ fn run_root_exports(
     root_correlation_origin: Option<CorrelationOrigin>,
 ) -> Result<(), CliError> {
     if root_config.is_some_and(|c| c.training.enabled) {
-        remove_success_marker(&ctx.output_dir.join("training")).map_err(CliError::from)?;
+        remove_success_marker(&ctx.output_dir.join("training"))?;
     }
     if setup.simulation_config.n_scenarios > 0 {
-        remove_success_marker(&ctx.output_dir.join("simulation")).map_err(CliError::from)?;
-        remove_simulation_outputs(&ctx.output_dir).map_err(CliError::from)?;
+        remove_success_marker(&ctx.output_dir.join("simulation"))?;
+        remove_simulation_outputs(&ctx.output_dir)?;
     }
     if root_config.is_some_and(|c| c.training.enabled) {
-        remove_conditional_training_outputs(&ctx.output_dir).map_err(CliError::from)?;
+        remove_conditional_training_outputs(&ctx.output_dir)?;
     }
 
     // Built regardless of `quiet`: it feeds the `training/hydro_models.json`

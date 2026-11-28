@@ -13,7 +13,7 @@
 
 mod helpers;
 
-use novomodelo_core::EntityId;
+use novomodelo_core::{EntityId, System};
 use novomodelo_io::load_case;
 use tempfile::TempDir;
 
@@ -170,8 +170,7 @@ fn make_shuffled_multi_entity_case(dir: &TempDir) {
 
 // ── test_bus_ordering_invariance ──────────────────────────────────────────────
 
-#[test]
-fn test_bus_ordering_invariance() {
+fn load_canonical_and_shuffled() -> (System, System) {
     let canonical_dir = TempDir::new().unwrap();
     helpers::make_multi_entity_case(&canonical_dir);
 
@@ -183,6 +182,13 @@ fn test_bus_ordering_invariance() {
 
     let shuffled = load_case(shuffled_dir.path())
         .unwrap_or_else(|e| panic!("shuffled case should load successfully, got: {e}"));
+
+    (canonical, shuffled)
+}
+
+#[test]
+fn test_bus_ordering_invariance() {
+    let (canonical, shuffled) = load_canonical_and_shuffled();
 
     assert_eq!(
         canonical.n_buses(),
@@ -224,17 +230,7 @@ fn test_bus_ordering_invariance() {
 
 #[test]
 fn test_stage_ordering_invariance() {
-    let canonical_dir = TempDir::new().unwrap();
-    helpers::make_multi_entity_case(&canonical_dir);
-
-    let shuffled_dir = TempDir::new().unwrap();
-    make_shuffled_multi_entity_case(&shuffled_dir);
-
-    let canonical = load_case(canonical_dir.path())
-        .unwrap_or_else(|e| panic!("canonical case should load successfully, got: {e}"));
-
-    let shuffled = load_case(shuffled_dir.path())
-        .unwrap_or_else(|e| panic!("shuffled case should load successfully, got: {e}"));
+    let (canonical, shuffled) = load_canonical_and_shuffled();
 
     assert_eq!(
         canonical.n_stages(),
@@ -270,17 +266,7 @@ fn test_stage_ordering_invariance() {
 
 #[test]
 fn test_full_case_ordering_invariance() {
-    let canonical_dir = TempDir::new().unwrap();
-    helpers::make_multi_entity_case(&canonical_dir);
-
-    let shuffled_dir = TempDir::new().unwrap();
-    make_shuffled_multi_entity_case(&shuffled_dir);
-
-    let canonical = load_case(canonical_dir.path())
-        .unwrap_or_else(|e| panic!("canonical case should load successfully, got: {e}"));
-
-    let shuffled = load_case(shuffled_dir.path())
-        .unwrap_or_else(|e| panic!("shuffled case should load successfully, got: {e}"));
+    let (canonical, shuffled) = load_canonical_and_shuffled();
 
     assert_eq!(
         canonical, shuffled,
