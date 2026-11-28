@@ -406,12 +406,35 @@ pub(super) fn broadcast_and_build_setup(
 }
 
 /// Entry `i` names element `i` of [`rank_checked_fingerprints`].
-const RANK_CHECKED_ARTIFACTS: [&str; 2] = ["opening tree", "PAR model"];
+const RANK_CHECKED_ARTIFACTS: [&str; 7] = [
+    "opening tree",
+    "PAR model",
+    "hydro model set",
+    "load model",
+    "non-controllable source model",
+    "training historical inflow library",
+    "simulation historical inflow library",
+];
 
 fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+    let stochastic = &setup.inputs.stochastic;
+    let libraries = &setup.inputs.scenario_libraries;
     [
-        setup.inputs.stochastic.opening_tree().fingerprint(),
-        setup.inputs.stochastic.par().fingerprint(),
+        stochastic.opening_tree().fingerprint(),
+        stochastic.par().fingerprint(),
+        setup.hydro_models.fingerprint(),
+        stochastic.normal().fingerprint(),
+        stochastic.ncs_normal().fingerprint(),
+        libraries
+            .training
+            .historical
+            .as_ref()
+            .map_or(0, HistoricalScenarioLibrary::fingerprint),
+        libraries
+            .simulation
+            .historical
+            .as_ref()
+            .map_or(0, HistoricalScenarioLibrary::fingerprint),
     ]
 }
 
@@ -430,7 +453,7 @@ fn refuse_rank_disagreement<C: Communicator, const N: usize>(
     Err(CliError::Internal {
         message: format!(
             "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
-             every rank must build the same {what} from the broadcast inputs"
+             every rank must build the same {what} from the same inputs"
         ),
     })
 }
@@ -677,7 +700,6 @@ fn run_root_exports(
 #[cfg(test)]
 mod tests {
     use std::any::Any;
-    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -692,6 +714,7 @@ mod tests {
     use novomodelo_core::System;
     use novomodelo_io::BroadcastScalarParameter;
     use novomodelo_sddp::PrepareStochasticResult;
+    use novomodelo_sddp::StudySetup;
     use novomodelo_sddp::cut::CutSet;
     use novomodelo_sddp::prepare_hydro_models;
     use novomodelo_sddp::setup::study_stage_noise_group_ids;
@@ -701,7 +724,7 @@ mod tests {
     use novomodelo_stochastic::context::OpeningTree;
 
     use super::{
-        RANK_CHECKED_ARTIFACTS, build_study_setup, load_case_and_config,
+        RANK_CHECKED_ARTIFACTS, build_study_setup, load_case_and_config, rank_checked_fingerprints,
         reconstruct_stochastic_context_non_root, refuse_rank_disagreement,
         user_supplied_opening_tree,
     };
@@ -899,87 +922,83 @@ mod tests {
         })
     }
 
+    /// Rank 0's and a non-root rank's `StudySetup` of `deck`, in that order.
+    fn rank_0_and_non_root_setups(deck: &Deck) -> Result<[StudySetup; 2], CliError> {
+        let args = RunArgs {
+            case_dir: deck.dir.clone(),
+            output: None,
+            quiet: true,
+            threads: None,
+            comm_backend: CommBackendArg::Local,
+        };
+        let (prepared, hydro_models, mut bcast, _config, scalars, _timings) = load_case_and_config(
+            &args,
+            &resolve_output_dir(&args.case_dir, None),
+            true,
+            &Term::stderr(),
+        )?;
+
+        let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
+        let bcast_params: Vec<BroadcastScalarParameter> =
+            scalars.iter().map(BroadcastScalarParameter::from).collect();
+
+        let PrepareStochasticResult {
+            system, stochastic, ..
+        } = prepared;
+
+        // Encode/decode every payload before rank 0's build_study_setup
+        // takes fields from bcast and consumes stochastic.
+        let non_root_system = broadcast_round_trip(&system)?;
+        let mut non_root_bcast = broadcast_round_trip(&bcast)?;
+        let non_root_tree: Option<BroadcastOpeningTree> = broadcast_round_trip(&bcast_tree)?;
+        let non_root_params: Vec<BroadcastScalarParameter> = broadcast_round_trip(&bcast_params)?;
+
+        let user_tree: Option<OpeningTree> =
+            non_root_tree.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
+        let non_root_stochastic = reconstruct_stochastic_context_non_root(
+            &non_root_system,
+            &non_root_bcast,
+            user_tree,
+            non_root_bcast.seed,
+            &deck.dir,
+        )?;
+        assert_same_tree(
+            stochastic.opening_tree(),
+            non_root_stochastic.opening_tree(),
+            &deck.key,
+        );
+        let non_root_hydro_models = prepare_hydro_models(&non_root_system, &deck.dir, false)
+            .map_err(|e| CliError::Internal {
+                message: format!("hydro model preprocessing error on non-root rank: {e}"),
+            })?;
+        let non_root_scalars: Vec<ScalarParameter> = non_root_params
+            .into_iter()
+            .map(ScalarParameter::from)
+            .collect();
+        let non_root_setup = build_study_setup(
+            &non_root_system,
+            &mut non_root_bcast,
+            non_root_stochastic,
+            non_root_hydro_models,
+            non_root_scalars,
+        )?;
+
+        let rank0_scalars: Vec<ScalarParameter> = bcast_params
+            .into_iter()
+            .map(ScalarParameter::from)
+            .collect();
+        let rank0_setup =
+            build_study_setup(&system, &mut bcast, stochastic, hydro_models, rank0_scalars)?;
+
+        Ok([rank0_setup, non_root_setup])
+    }
+
     /// A non-root rank rebuilds the stochastic context and hydro models from
     /// the case directory instead of rank 0's broadcast/artifact path, and
     /// this must produce byte-identical stage-LP template facts on every
     /// committed deck.
     #[test]
     fn non_root_rebuild_matches_rank_0_template_facts_on_every_committed_deck() {
-        let build_both = |deck: &Deck| -> Result<[BTreeMap<&'static str, Vec<u8>>; 2], CliError> {
-            let args = RunArgs {
-                case_dir: deck.dir.clone(),
-                output: None,
-                quiet: true,
-                threads: None,
-                comm_backend: CommBackendArg::Local,
-            };
-            let (prepared, hydro_models, mut bcast, _config, scalars, _timings) =
-                load_case_and_config(
-                    &args,
-                    &resolve_output_dir(&args.case_dir, None),
-                    true,
-                    &Term::stderr(),
-                )?;
-
-            let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
-            let bcast_params: Vec<BroadcastScalarParameter> =
-                scalars.iter().map(BroadcastScalarParameter::from).collect();
-
-            let PrepareStochasticResult {
-                system, stochastic, ..
-            } = prepared;
-
-            // Encode/decode every payload before rank 0's build_study_setup
-            // takes fields from bcast and consumes stochastic.
-            let non_root_system = broadcast_round_trip(&system)?;
-            let mut non_root_bcast = broadcast_round_trip(&bcast)?;
-            let non_root_tree: Option<BroadcastOpeningTree> = broadcast_round_trip(&bcast_tree)?;
-            let non_root_params: Vec<BroadcastScalarParameter> =
-                broadcast_round_trip(&bcast_params)?;
-
-            let user_tree: Option<OpeningTree> = non_root_tree
-                .map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
-            let non_root_stochastic = reconstruct_stochastic_context_non_root(
-                &non_root_system,
-                &non_root_bcast,
-                user_tree,
-                non_root_bcast.seed,
-                &deck.dir,
-            )?;
-            assert_same_tree(
-                stochastic.opening_tree(),
-                non_root_stochastic.opening_tree(),
-                &deck.key,
-            );
-            let non_root_hydro_models = prepare_hydro_models(&non_root_system, &deck.dir, false)
-                .map_err(|e| CliError::Internal {
-                    message: format!("hydro model preprocessing error on non-root rank: {e}"),
-                })?;
-            let non_root_scalars: Vec<ScalarParameter> = non_root_params
-                .into_iter()
-                .map(ScalarParameter::from)
-                .collect();
-            let non_root_setup = build_study_setup(
-                &non_root_system,
-                &mut non_root_bcast,
-                non_root_stochastic,
-                non_root_hydro_models,
-                non_root_scalars,
-            )?;
-
-            let rank0_scalars: Vec<ScalarParameter> = bcast_params
-                .into_iter()
-                .map(ScalarParameter::from)
-                .collect();
-            let rank0_setup =
-                build_study_setup(&system, &mut bcast, stochastic, hydro_models, rank0_scalars)?;
-
-            Ok([
-                template_fact_groups(&rank0_setup),
-                template_fact_groups(&non_root_setup),
-            ])
-        };
-
         let slow_tests_enabled = cfg!(feature = "slow-tests");
         let mut failures: Vec<String> = Vec::new();
         let mut compared = 0_usize;
@@ -991,10 +1010,11 @@ mod tests {
                 continue;
             }
             let deck_key = deck.key.as_str();
-            match build_both(&deck) {
+            match rank_0_and_non_root_setups(&deck) {
                 Err(e) => failures.push(format!("{deck_key}: {e}")),
-                Ok([rank_0, non_root]) => {
+                Ok(setups) => {
                     compared += 1;
+                    let [rank_0, non_root] = setups.each_ref().map(template_fact_groups);
                     if rank_0.is_empty() {
                         failures.push(format!("{deck_key}: rank 0 has no template fact groups"));
                     }
@@ -1038,6 +1058,48 @@ mod tests {
         assert!(
             failures.is_empty(),
             "non-root setup diverges from rank 0 on {} item(s):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn non_root_rebuild_matches_rank_0_fingerprints_on_every_committed_deck() {
+        let slow_tests_enabled = cfg!(feature = "slow-tests");
+        let mut failures: Vec<String> = Vec::new();
+        let mut compared = 0_usize;
+        let mut skipped = 0_usize;
+
+        for deck in committed_decks() {
+            if !slow_tests_enabled && SLOW_DECKS.contains(&deck.key.as_str()) {
+                skipped += 1;
+                continue;
+            }
+            let deck_key = deck.key.as_str();
+            match rank_0_and_non_root_setups(&deck) {
+                Err(e) => failures.push(format!("{deck_key}: {e}")),
+                Ok(setups) => {
+                    compared += 1;
+                    let [rank_0, non_root] = setups.each_ref().map(rank_checked_fingerprints);
+                    if let Some(first) = rank_0.iter().zip(&non_root).position(|(a, b)| a != b) {
+                        failures.push(format!(
+                            "{deck_key}: {} differs (rank 0 {:#018x}, non-root {:#018x})",
+                            RANK_CHECKED_ARTIFACTS[first], rank_0[first], non_root[first]
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(compared > 0, "no committed deck was compared");
+        assert_eq!(
+            compared,
+            committed_decks().len() - skipped,
+            "every committed deck (minus SLOW_DECKS skips) must be compared"
+        );
+        assert!(
+            failures.is_empty(),
+            "non-root fingerprints diverge from rank 0 on {} deck(s):\n{}",
             failures.len(),
             failures.join("\n")
         );
@@ -1224,7 +1286,17 @@ mod tests {
         }
     }
 
-    fn assert_refuses_with(local: [u64; 2], peer: [u64; 2], expected: &str) {
+    fn fingerprints_starting_with(leading: &[u64]) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+        let mut fingerprints = [0x0000_0000_0000_0100; RANK_CHECKED_ARTIFACTS.len()];
+        fingerprints[..leading.len()].copy_from_slice(leading);
+        fingerprints
+    }
+
+    fn assert_refuses_with(
+        local: [u64; RANK_CHECKED_ARTIFACTS.len()],
+        peer: [u64; RANK_CHECKED_ARTIFACTS.len()],
+        expected: &str,
+    ) {
         let err = refuse_rank_disagreement(
             &TwoRankComm::with_peer(&peer),
             &RANK_CHECKED_ARTIFACTS,
@@ -1239,7 +1311,8 @@ mod tests {
 
     #[test]
     fn refuse_rank_disagreement_passes_when_every_rank_agrees() {
-        let fingerprints = [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa];
+        let fingerprints =
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]);
         let comm = TwoRankComm::with_peer(&fingerprints);
         refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
             .expect("ranks holding the same fingerprints must pass");
@@ -1249,37 +1322,57 @@ mod tests {
     fn refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ() {
         let expected = "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
                         0x00000000000000bb); every rank must build the same PAR model from the \
-                        broadcast inputs";
+                        same inputs";
         for (local, peer) in [
             (0x0000_0000_0000_00aa, 0x0000_0000_0000_00bb),
             (0x0000_0000_0000_00bb, 0x0000_0000_0000_00aa),
         ] {
             let tree = 0x0000_0000_0000_0011;
-            assert_refuses_with([tree, local], [tree, peer], expected);
+            assert_refuses_with(
+                fingerprints_starting_with(&[tree, local]),
+                fingerprints_starting_with(&[tree, peer]),
+                expected,
+            );
         }
     }
 
     #[test]
     fn refuse_rank_disagreement_names_the_first_artifact_that_differs() {
         assert_refuses_with(
-            [0x0000_0000_0000_0001, 0x0000_0000_0000_00aa],
-            [0x0000_0000_0000_0002, 0x0000_0000_0000_00bb],
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
+            fingerprints_starting_with(&[0x0000_0000_0000_0002, 0x0000_0000_0000_00bb]),
             "opening tree differs across MPI ranks (fingerprints 0x0000000000000001 to \
              0x0000000000000002); every rank must build the same opening tree from the \
-             broadcast inputs",
+             same inputs",
         );
         assert_refuses_with(
-            [0x0000_0000_0000_0001, 0x0000_0000_0000_00aa],
-            [0x0000_0000_0000_0001, 0x0000_0000_0000_00bb],
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00bb]),
             "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
              0x00000000000000bb); every rank must build the same PAR model from the \
-             broadcast inputs",
+             same inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_the_hydro_model_set_when_only_it_differs() {
+        const HYDRO_MODEL_SET: usize = 2;
+        let local = fingerprints_starting_with(&[]);
+        let mut peer = local;
+        peer[HYDRO_MODEL_SET] = 0x0000_0000_0000_0200;
+        assert_refuses_with(
+            local,
+            peer,
+            "hydro model set differs across MPI ranks (fingerprints 0x0000000000000100 to \
+             0x0000000000000200); every rank must build the same hydro model set from the same \
+             inputs",
         );
     }
 
     #[test]
     fn refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective() {
-        let fingerprints = [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa];
+        let fingerprints =
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]);
         let comm = TwoRankComm::with_peer(&fingerprints);
         refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
             .expect("one exchange of the whole vector must pass");
@@ -1291,7 +1384,7 @@ mod tests {
         let err = refuse_rank_disagreement(
             &TwoRankComm::failing(),
             &RANK_CHECKED_ARTIFACTS,
-            [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa],
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]),
         )
         .expect_err("a failed exchange must refuse");
         assert!(
