@@ -15,9 +15,9 @@ pub enum SimulationError {
     /// defect or a degenerate system, not normal operation.
     #[error("LP infeasible at scenario {scenario_id}, stage {stage_id}: {solver_message}")]
     LpInfeasible {
-        /// 0-based scenario identifier.
+        /// Global scenario index (0-based).
         scenario_id: u32,
-        /// 0-based stage identifier.
+        /// Declared `id` of the study stage.
         stage_id: u32,
         /// Solver-provided diagnostic message.
         solver_message: String,
@@ -27,9 +27,9 @@ pub enum SimulationError {
     /// unbounded). Includes solver-specific diagnostics.
     #[error("solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}")]
     SolverError {
-        /// 0-based scenario identifier.
+        /// Global scenario index (0-based).
         scenario_id: u32,
-        /// 0-based stage identifier.
+        /// Declared `id` of the study stage.
         stage_id: u32,
         /// Solver-provided diagnostic message.
         solver_message: String,

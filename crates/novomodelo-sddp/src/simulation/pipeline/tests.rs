@@ -13,15 +13,19 @@ use novomodelo_solver::{
 };
 use novomodelo_stochastic::StochasticContext;
 
-use super::SimulationOutputSpec;
+use super::{SimStageIds, SimulationOutputSpec, map_sim_solver_error};
 use crate::{
+    SddpError,
     context::{StageContext, TrainingContext},
     cut::{CutSet, FutureCostFunction, row::build_cut_row_batch},
     energy_conversion::EnergyConversionSet,
     horizon_mode::HorizonMode,
     inflow_method::InflowNonNegativityMethod,
     lp::builder::PatchBuffer,
-    setup::{NodeId, node_graph::Traversal},
+    setup::{
+        NodeId, NodePos,
+        node_graph::{StageIdx, Traversal},
+    },
     simulation::{
         config::SimulationConfig,
         error::SimulationError,
@@ -2457,4 +2461,75 @@ fn simulation_node_pin_is_none_for_generated_and_declared_column_for_external() 
 
     assert_eq!(ng.node_pinned_scenario(NodePos(0)), Some(5));
     assert_eq!(ng.node_pinned_scenario(NodePos(1)), None);
+}
+
+fn ids_declared_apart_from_position() -> SimStageIds {
+    SimStageIds {
+        t: StageIdx(1),
+        stage_id_u32: 20,
+        scenario_id: 7,
+        node: NodePos(1),
+        node_id: NodeId(1),
+    }
+}
+
+#[test]
+fn map_sim_solver_error_infeasible_reports_the_declared_ids() {
+    let err = map_sim_solver_error(
+        SddpError::Infeasible {
+            stage: 1,
+            iteration: 0,
+            scenario: 3,
+        },
+        &ids_declared_apart_from_position(),
+    );
+    assert!(
+        matches!(
+            err,
+            SimulationError::LpInfeasible {
+                scenario_id: 7,
+                stage_id: 20,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn map_sim_solver_error_solver_failure_reports_the_declared_ids() {
+    let err = map_sim_solver_error(
+        SddpError::Solver(SolverError::Unbounded),
+        &ids_declared_apart_from_position(),
+    );
+    assert!(
+        matches!(
+            err,
+            SimulationError::SolverError {
+                scenario_id: 7,
+                stage_id: 20,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn map_sim_solver_error_other_error_reports_the_declared_ids() {
+    let err = map_sim_solver_error(
+        SddpError::Validation("bad input".to_string()),
+        &ids_declared_apart_from_position(),
+    );
+    assert!(
+        matches!(
+            err,
+            SimulationError::SolverError {
+                scenario_id: 7,
+                stage_id: 20,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
 }

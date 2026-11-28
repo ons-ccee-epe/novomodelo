@@ -349,19 +349,11 @@ impl SimLookups {
 /// lazy modes of [`StageOpeningSolver`] so both report failures identically.
 fn map_sim_solver_error(e: SddpError, ids: &SimStageIds) -> SimulationError {
     match e {
-        Infeasible {
-            stage, scenario, ..
-        } => {
-            #[allow(clippy::cast_possible_truncation)]
-            let scenario_id = scenario as u32;
-            #[allow(clippy::cast_possible_truncation)]
-            let stage_id = stage as u32;
-            SimulationError::LpInfeasible {
-                scenario_id,
-                stage_id,
-                solver_message: "LP infeasible".to_string(),
-            }
-        }
+        Infeasible { .. } => SimulationError::LpInfeasible {
+            scenario_id: ids.scenario_id,
+            stage_id: ids.stage_id_u32,
+            solver_message: "LP infeasible".to_string(),
+        },
         Solver(other) => SimulationError::SolverError {
             scenario_id: ids.scenario_id,
             stage_id: ids.stage_id_u32,

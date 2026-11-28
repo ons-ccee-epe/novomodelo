@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
   "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
   its MPI error code and message or the real sizes.
+- The simulation's `LP infeasible at scenario …, stage …` error of
+  `novomodelo run` named the stage by its position, not by its `id` in
+  `stages.json`; the two differ when the ids are not 0, 1, 2, ….
 - `slurm_job_id` was missing from `training/metadata.json` and
   `simulation/metadata.json`, and the run summary had no `SLURM:` line, when
   `novomodelo run` ran on MPI ranks under SLURM.
