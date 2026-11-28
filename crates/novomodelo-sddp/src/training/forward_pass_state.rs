@@ -892,9 +892,8 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
             #[allow(clippy::cast_possible_truncation)]
             let (i32, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
 
-            let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-
             if t.0 == 0 {
+                let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
                 let class_req = ClassSampleRequest {
                     iteration: i32,
                     scenario: s32,

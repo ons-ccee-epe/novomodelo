@@ -622,10 +622,8 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
 
         #[allow(clippy::cast_possible_truncation)]
         let (i32_it, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
-        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-        let pinned_scenario = node_graph.node_pinned_scenario(node);
-
         if parent_node.is_none() {
+            let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
             let class_req = ClassSampleRequest {
                 iteration: i32_it,
                 scenario: s32,
@@ -635,7 +633,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
                 noise_group_id: 0,
                 node_opening_offset,
                 node_opening_len,
-                pinned_scenario,
+                pinned_scenario: node_graph.node_pinned_scenario(node),
             };
             params.sampler.apply_initial_state(
                 &class_req,

@@ -400,7 +400,6 @@ mod tests {
             "patch_buf upper length must equal M*B + shifted rows regardless of A*K",
         );
 
-        // forward_patch_count is 0 before any load or inflow-shift patch has been filled.
         assert_eq!(
             scratch.patch_buf.forward_patch_count(),
             0,

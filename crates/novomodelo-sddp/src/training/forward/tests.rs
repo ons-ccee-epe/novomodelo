@@ -1371,7 +1371,7 @@ fn sync_forward_exact_single_path_returns_cost_with_zero_ci() {
 /// - `Expectation` collapses to `Σ wᵢ·total = 75`, matching a plain weighted sum.
 #[test]
 fn nested_ub_recursion_is_nested_not_end_of_horizon() {
-    use super::stats_aggregation::nested_ub_recursion;
+    use super::stats_aggregation::{NestedUbRecursionScratch, nested_ub_recursion};
     use crate::setup::node_graph::{NestedUbTopology, NodePos, TypedVec};
 
     // parent map: 0=root; 1,2 = stage-1 children of 0; 3,4 = leaves of 1; 5,6 = leaves of 2.
@@ -1402,7 +1402,7 @@ fn nested_ub_recursion_is_nested_not_end_of_horizon() {
         alpha: 0.5,
         lambda: 1.0,
     };
-    let mut scratch = super::stats_aggregation::NestedUbRecursionScratch::default();
+    let mut scratch = NestedUbRecursionScratch::default();
     let nested = nested_ub_recursion(&topology, &global, 3, &cum_d, cvar, &mut scratch);
     assert!(
         (nested - 200.0).abs() < 1e-12,

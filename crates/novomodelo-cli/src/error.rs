@@ -288,11 +288,8 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             Communication(comm_err) => comm_err.to_string(),
             Validation(msg) => msg,
             Simulation(sim) => sim.to_string(),
-            WireVersionMismatch { encoded, expected } => format!(
-                "wire format version mismatch: encoded={encoded}, expected={expected}; \
-                 restart all ranks with the same binary"
-            ),
             other @ (Stochastic(_)
+            | WireVersionMismatch { .. }
             | BasisShapeMismatch { .. }
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }) => other.to_string(),
