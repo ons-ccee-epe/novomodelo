@@ -406,7 +406,7 @@ pub(super) fn broadcast_and_build_setup(
 }
 
 /// Entry `i` names element `i` of [`rank_checked_fingerprints`].
-const RANK_CHECKED_ARTIFACTS: [&str; 7] = [
+const RANK_CHECKED_ARTIFACTS: [&str; 8] = [
     "opening tree",
     "PAR model",
     "hydro model set",
@@ -414,6 +414,7 @@ const RANK_CHECKED_ARTIFACTS: [&str; 7] = [
     "non-controllable source model",
     "training historical inflow library",
     "simulation historical inflow library",
+    "stage LP template set",
 ];
 
 fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
@@ -435,6 +436,7 @@ fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS
             .historical
             .as_ref()
             .map_or(0, HistoricalScenarioLibrary::fingerprint),
+        setup.template_digest(),
     ]
 }
 
@@ -1106,6 +1108,18 @@ mod tests {
     }
 
     #[test]
+    fn rank_fingerprints_end_with_the_template_digest() {
+        let deck = Deck {
+            key: "examples/deterministic/d29-weekly-par-noise-sharing".to_owned(),
+            dir: d29_case_dir(),
+        };
+        let [rank_0, _] = rank_0_and_non_root_setups(&deck).expect("D29 must build on both ranks");
+        let fingerprints = rank_checked_fingerprints(&rank_0);
+        assert_eq!(fingerprints.len(), RANK_CHECKED_ARTIFACTS.len());
+        assert_eq!(fingerprints.last(), Some(&rank_0.template_digest()));
+    }
+
+    #[test]
     fn non_root_rebuild_carries_the_simulation_cut_set() {
         let case_dir = d29_case_dir();
         let args = RunArgs {
@@ -1366,6 +1380,20 @@ mod tests {
             "hydro model set differs across MPI ranks (fingerprints 0x0000000000000100 to \
              0x0000000000000200); every rank must build the same hydro model set from the same \
              inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_the_stage_lp_templates_when_only_they_differ() {
+        let local = fingerprints_starting_with(&[]);
+        let mut peer = local;
+        peer[RANK_CHECKED_ARTIFACTS.len() - 1] = 0x0000_0000_0000_0200;
+        assert_refuses_with(
+            local,
+            peer,
+            "stage LP template set differs across MPI ranks (fingerprints 0x0000000000000100 to \
+             0x0000000000000200); every rank must build the same stage LP template set from the \
+             same inputs",
         );
     }
 

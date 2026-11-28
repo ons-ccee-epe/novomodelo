@@ -43,7 +43,8 @@ run time, so a rank holding a different copy goes undetected.
 | Stochastic context, load normal (`PrecomputedNormal`): built by `build_stochastic_context` (`crates/novomodelo-stochastic/src/context.rs`) from the load models or external load scenarios of `System` and the entries of `scenarios/load_factors.json` | Rebuilt from broadcast inputs, with the load factors re-read (the `scenarios/load_factors.json` row) | yes: `PrecomputedNormal::fingerprint` (`crates/novomodelo-stochastic/src/normal/precompute.rs`) of `StochasticContext::normal` |
 | Stochastic context, NCS normal (`PrecomputedNormal`): built by `build_stochastic_context` (`crates/novomodelo-stochastic/src/context.rs`) from the NCS models or external NCS scenarios of `System` and the entries `build_ncs_factor_entries` (`crates/novomodelo-sddp/src/setup/stochastic_pipeline.rs`) takes from its resolved NCS factors | Rebuilt from broadcast inputs | yes: `PrecomputedNormal::fingerprint` (`crates/novomodelo-stochastic/src/normal/precompute.rs`) of `StochasticContext::ncs_normal` |
 | `StudySetup`, historical inflow libraries (`HistoricalScenarioLibrary`): the training and simulation libraries that `build_scenario_libraries` (`crates/novomodelo-sddp/src/setup/mod.rs`) builds inside `StudySetup::from_broadcast_params` for an inflow scheme of `historical`. The simulation library is absent when the simulation shares the training scheme | Rebuilt from broadcast inputs | yes: `HistoricalScenarioLibrary::fingerprint` (`crates/novomodelo-stochastic/src/sampling/historical.rs`), one element per phase, an absent library giving 0 |
-| `StudySetup`: the stage LP templates, the external scenario libraries (from `build_scenario_libraries`), the node graph and the future cost function. Built by `build_study_setup` (`crates/novomodelo-cli/src/commands/run/setup.rs`) through `StudySetup::from_broadcast_params` (`crates/novomodelo-sddp/src/setup/mod.rs`) from `System`, the stochastic context, the hydro models and `BroadcastConfig` | Rebuilt from broadcast inputs, with the hydro models re-read (the hydro models row) | no |
+| `StudySetup`, stage LP templates: the stage templates and the time-value facts that `StudySetup::from_broadcast_params` (`crates/novomodelo-sddp/src/setup/mod.rs`) builds from `System`, the stochastic context, the hydro models and `BroadcastConfig` | Rebuilt from broadcast inputs, with the hydro models re-read (the hydro models row) | yes: `StudySetup::template_digest` (`crates/novomodelo-sddp/src/setup/mod.rs`), over their canonical fact groups |
+| `StudySetup`: the external scenario libraries (from `build_scenario_libraries`), the node graph and the future cost function. Built by `build_study_setup` (`crates/novomodelo-cli/src/commands/run/setup.rs`) through `StudySetup::from_broadcast_params` (`crates/novomodelo-sddp/src/setup/mod.rs`) from `System`, the stochastic context, the hydro models and `BroadcastConfig` | Rebuilt from broadcast inputs, with the hydro models re-read (the hydro models row) | no |
 | `scenarios/load_factors.json`: read by `load_load_factors_for_stochastic` (`crates/novomodelo-sddp/src/setup/stochastic_pipeline.rs`) inside `build_stochastic_context_for_study`; an absent file gives no entries | Re-read from the case directory | no; its entries reach the load normal's fingerprint |
 | Hydro production and evaporation models (`PrepareHydroModelsResult`): built on a non-root rank by `prepare_hydro_models` (`crates/novomodelo-sddp/src/production/hydro_models/mod.rs`), which reads the `system/` hydro files through `load_artifacts_for_hydro_models`, and on rank 0 by `prepare_hydro_models_from_artifacts` (see "Loader asymmetry") | Re-read from the case directory | yes: `PrepareHydroModelsResult::fingerprint` (`crates/novomodelo-sddp/src/production/hydro_models/types.rs`) |
 
@@ -86,11 +87,13 @@ rank, `broadcast_and_build_setup` calls `refuse_rank_disagreement`
 artifact together. The constant `RANK_CHECKED_ARTIFACTS` holds the artifacts'
 names, in this order: `opening tree`, `PAR model`, `hydro model set`,
 `load model`, `non-controllable source model`,
-`training historical inflow library` and
-`simulation historical inflow library`. `rank_checked_fingerprints` reads their
-fingerprints on this rank from the `StudySetup`, in the same order. Both are
-arrays of one length, so the compiler refuses a name without a fingerprint and a
-fingerprint without a name.
+`training historical inflow library`,
+`simulation historical inflow library` and `stage LP template set`.
+`rank_checked_fingerprints` reads their fingerprints on this rank from the
+`StudySetup`, in the same order. Both are arrays of one length, so the compiler
+refuses a name without a fingerprint and a fingerprint without a name. The stage
+LP templates come last, so a run whose ranks built different models, and from
+them different templates, is refused naming the model.
 The "Checked across ranks" column names each checked artifact and the function
 that computes its fingerprint.
 
@@ -108,9 +111,12 @@ A fingerprint is a 64-bit FNV-1a hash over the artifact's dimensions and the bit
 patterns of its values. The documentation of each fingerprint function lists what
 it hashes. Unequal fingerprints prove that the ranks hold different artifacts.
 Equal ones do not prove that they hold the same artifact, since a 64-bit hash can
-collide. The stage LP templates do not enter this check, and
-`crates/novomodelo-sddp/examples/template_digest_cost.rs` measures what folding
-their canonical fact groups would cost against the time to build the setup.
+collide. The stage LP templates enter through `StudySetup::template_digest`, a
+64-bit FNV-1a hash over the canonical bytes of their fact groups, each framed by
+its key and length, so the digest does not depend on the order the entities are
+declared in.
+`crates/novomodelo-sddp/examples/template_digest_cost.rs` measures the cost of
+that digest against the time to build the setup.
 
 When the smallest and largest fingerprints of some artifact differ, every rank
 returns a `CliError::Internal` for the first such artifact in the order of
@@ -131,8 +137,10 @@ The tests that pin this behavior:
   `refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ`,
   `refuse_rank_disagreement_names_the_first_artifact_that_differs`,
   `refuse_rank_disagreement_names_the_hydro_model_set_when_only_it_differs`,
-  `refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective` and
-  `refuse_rank_disagreement_reports_a_failed_exchange`;
+  `refuse_rank_disagreement_names_the_stage_lp_templates_when_only_they_differ`,
+  `refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective`,
+  `refuse_rank_disagreement_reports_a_failed_exchange` and
+  `rank_fingerprints_end_with_the_template_digest`;
 - in `crates/novomodelo-comm/src/lib.rs`:
   `min_max_across_ranks_on_one_rank_returns_the_values`,
   `min_max_across_ranks_reports_a_disagreeing_peer` and
@@ -150,6 +158,12 @@ The tests that pin this behavior:
   `fingerprint_changes_with_one_ulp_in_each_lp_input`, and in
   `crates/novomodelo-sddp/src/production/energy_conversion/productivity_override.rs`:
   `fingerprint_is_independent_of_insertion_order`;
+- the template digest, in
+  `crates/novomodelo-sddp/src/lp/builder/template/canonical.rs`:
+  `template_digest_frames_each_group_by_key_and_length` and
+  `template_digest_changes_with_one_byte_of_one_group`, and in
+  `crates/novomodelo-sddp/tests/template_permutation.rs`:
+  `every_deck_template_digest_is_invariant_to_declaration_order`;
 - the non-root rebuild of rank 0's opening tree, in `setup.rs`: the
   `non_root_opening_tree_matches_rank_0_*` tests, and of every checked
   artifact on every committed deck:
@@ -252,8 +266,9 @@ sends what it derives from them:
 - Which route does the artifact take: broadcast, rebuilt from broadcast inputs, or
   re-read from the case directory? Its row in the Artifacts table records it.
 - If ranks build or read the artifact on their own, can they end up with different
-  values, and does a fingerprint refuse that? A checked artifact has a
-  `fingerprint` function, a name in `RANK_CHECKED_ARTIFACTS` and, at the same
+  values, and does a fingerprint refuse that? A checked artifact has a function
+  that computes its fingerprint (`StudySetup::template_digest` for the stage LP
+  templates), a name in `RANK_CHECKED_ARTIFACTS` and, at the same
   position, an element of `rank_checked_fingerprints`.
 - Does a non-root rank read the artifact from the case directory? Then it rests on
   the shared-filesystem assumption, and the Assumptions section says what a rank
