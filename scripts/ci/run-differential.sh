@@ -14,12 +14,13 @@
 # repository's .git/modules with a URL rewrite given on the command line only (no
 # network, no git configuration written), and built in its own directory, with
 # the toolchain its rust-toolchain.toml pins, into <out>/target-<tree>. Before
-# any build, the head's emitter test and parity-hash helpers are copied over the
-# base, so both trees write one format, and so is every path the head's
-# differential_compare.py --list-overlays prints: a change to the test-support
-# API the emitter uses declares the head files the base needs to build with
-# `overlay <path>` lines in the head's scripts/ci/differential-remap.txt. Each
-# tree's artifacts go to <out>/<tree>, the head's differential_compare.py
+# any build, the head's emitter test is copied over the base, so both trees
+# write one format; each tree builds its own tests/common/ helpers against its
+# own API. A base that lacks a helper the emitter calls, or a test-support API
+# it uses, receives the head's file from an `overlay <path>` line in the head's
+# scripts/ci/differential-remap.txt: every path the head's
+# differential_compare.py --list-overlays prints is copied over the base too.
+# Each tree's artifacts go to <out>/<tree>, the head's differential_compare.py
 # compares them into <out>/report, and <out>/report/environment.txt records the
 # two commits, the remap declaration read, the paths copied over the base, each
 # tree's toolchain, the interpreter and the time of each phase.
@@ -52,10 +53,7 @@ set -euo pipefail
 
 readonly USAGE="usage: $0 --base REV --head REV [--out DIR] [--remap FILE] [--synthetic-fact-change]"
 readonly TREES=(base head)
-readonly OVERLAYS=(
-    crates/novomodelo-sddp/tests/template_facts_emit.rs
-    crates/novomodelo-sddp/tests/common/parity_hash.rs
-)
+readonly OVERLAYS=(crates/novomodelo-sddp/tests/template_facts_emit.rs)
 readonly CLI_DECKS=(
     examples/deterministic/d06-fpha-variable-head
     examples/deterministic/d15-non-controllable-source
