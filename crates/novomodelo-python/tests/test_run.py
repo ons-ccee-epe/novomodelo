@@ -211,9 +211,11 @@ def test_run_dict_keys_stable(tmp_path: pathlib.Path) -> None:
         f"run() dict key set must be exactly {expected_keys}, got {set(result.keys())}"
     )
 
-    assert result["simulation"] == {"n_scenarios": 100, "completed": 100}, (
-        "simulation block must report all 100 scenarios completed"
-    )
+    assert result["simulation"] == {
+        "n_scenarios": 100,
+        "completed": 100,
+        "failed": 0,
+    }, "simulation block must report all 100 scenarios completed"
 
 
 def test_correlation_source_is_reported_for_an_estimated_correlation(

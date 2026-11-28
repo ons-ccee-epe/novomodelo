@@ -231,6 +231,7 @@ pub(crate) struct RunSummary {
 pub(crate) struct SimSummary {
     pub(crate) n_scenarios: u32,
     pub(crate) completed: u32,
+    pub(crate) failed: u32,
 }
 
 /// Validate that `threads`, when given, is >= 1.
@@ -784,6 +785,7 @@ pub(crate) fn run_simulation_phase_py(
     Ok(SimSummary {
         n_scenarios: sim_out.n_scenarios,
         completed: sim_out.completed,
+        failed: sim_out.failed,
     })
 }
 
@@ -813,6 +815,7 @@ pub(crate) fn write_skipped_simulation_py(
     Ok(SimSummary {
         n_scenarios,
         completed: 0,
+        failed: 0,
     })
 }
 
@@ -1475,6 +1478,7 @@ pub fn run(
                     let sim_dict = PyDict::new(py);
                     sim_dict.set_item("n_scenarios", sim.n_scenarios)?;
                     sim_dict.set_item("completed", sim.completed)?;
+                    sim_dict.set_item("failed", sim.failed)?;
                     sim_dict.into()
                 } else {
                     py.None()
@@ -1843,7 +1847,10 @@ mod tests {
         let summary = write_skipped_simulation_py(output.path(), 100, 1)
             .expect("the skipped-simulation writer must succeed");
 
-        assert_eq!((summary.n_scenarios, summary.completed), (100, 0));
+        assert_eq!(
+            (summary.n_scenarios, summary.completed, summary.failed),
+            (100, 0, 0)
+        );
         let sim_dir = output.path().join("simulation");
         novomodelo_io::read_simulation_metadata(&sim_dir.join("metadata.json"))
             .expect("simulation/metadata.json must decode");

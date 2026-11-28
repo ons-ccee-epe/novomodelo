@@ -730,7 +730,7 @@ impl Study {
 
     /// Run the simulation phase against this study's in-memory [`StudySetup`]
     /// using the supplied [`Policy`], writing the `simulation/` artifacts and
-    /// returning a `{"n_scenarios", "completed"}` dict.
+    /// returning a `{"n_scenarios", "completed", "failed"}` dict.
     ///
     /// The policy's FCF is installed into the study via
     /// [`StudySetup::replace_fcf`] before simulating, so a trained `Policy` (from
@@ -791,6 +791,7 @@ impl Study {
         let dict = PyDict::new(py);
         dict.set_item("n_scenarios", summary.n_scenarios)?;
         dict.set_item("completed", summary.completed)?;
+        dict.set_item("failed", summary.failed)?;
         Ok(dict.into())
     }
 }
