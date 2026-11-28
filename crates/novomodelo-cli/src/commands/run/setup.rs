@@ -383,13 +383,8 @@ pub(super) fn broadcast_and_build_setup(
     if ctx.comm.size() > 1 {
         refuse_rank_disagreement(
             &ctx.comm,
-            "opening tree",
-            setup.inputs.stochastic.opening_tree().fingerprint(),
-        )?;
-        refuse_rank_disagreement(
-            &ctx.comm,
-            "PAR model",
-            setup.inputs.stochastic.par().fingerprint(),
+            &RANK_CHECKED_ARTIFACTS,
+            rank_checked_fingerprints(&setup),
         )?;
     }
 
@@ -410,23 +405,34 @@ pub(super) fn broadcast_and_build_setup(
     })
 }
 
-fn refuse_rank_disagreement<C: Communicator>(
+/// Entry `i` names element `i` of [`rank_checked_fingerprints`].
+const RANK_CHECKED_ARTIFACTS: [&str; 2] = ["opening tree", "PAR model"];
+
+fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+    [
+        setup.inputs.stochastic.opening_tree().fingerprint(),
+        setup.inputs.stochastic.par().fingerprint(),
+    ]
+}
+
+fn refuse_rank_disagreement<C: Communicator, const N: usize>(
     comm: &C,
-    what: &str,
-    fingerprint: u64,
+    labels: &[&str; N],
+    fingerprints: [u64; N],
 ) -> Result<(), CliError> {
-    let (min, max) = min_max_across_ranks(comm, fingerprint).map_err(|e| CliError::Internal {
-        message: format!("{what} fingerprint exchange failed: {e}"),
+    let ranges = min_max_across_ranks(comm, &fingerprints).map_err(|e| CliError::Internal {
+        message: format!("rank fingerprint exchange failed: {e}"),
     })?;
-    if min != max {
-        return Err(CliError::Internal {
-            message: format!(
-                "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
-                 every rank must build the same {what} from the broadcast inputs"
-            ),
-        });
-    }
-    Ok(())
+    let Some(first) = ranges.iter().position(|(min, max)| min != max) else {
+        return Ok(());
+    };
+    let (what, (min, max)) = (labels[first], ranges[first]);
+    Err(CliError::Internal {
+        message: format!(
+            "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
+             every rank must build the same {what} from the broadcast inputs"
+        ),
+    })
 }
 
 fn user_supplied_opening_tree(
@@ -674,6 +680,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use console::Term;
     use serde::Serialize;
@@ -694,8 +701,9 @@ mod tests {
     use novomodelo_stochastic::context::OpeningTree;
 
     use super::{
-        build_study_setup, load_case_and_config, reconstruct_stochastic_context_non_root,
-        refuse_rank_disagreement, user_supplied_opening_tree,
+        RANK_CHECKED_ARTIFACTS, build_study_setup, load_case_and_config,
+        reconstruct_stochastic_context_non_root, refuse_rank_disagreement,
+        user_supplied_opening_tree,
     };
     use crate::commands::broadcast::BroadcastOpeningTree;
     use crate::commands::resolve_output_dir;
@@ -1126,16 +1134,23 @@ mod tests {
     }
 
     struct TwoRankComm {
-        peer: Option<u64>,
+        peer: Option<Vec<u64>>,
+        allreduce_calls: AtomicUsize,
     }
 
     impl TwoRankComm {
-        fn with_peer(peer: u64) -> Self {
-            Self { peer: Some(peer) }
+        fn with_peer(peer: &[u64]) -> Self {
+            Self {
+                peer: Some(peer.to_vec()),
+                allreduce_calls: AtomicUsize::new(0),
+            }
         }
 
         fn failing() -> Self {
-            Self { peer: None }
+            Self {
+                peer: None,
+                allreduce_calls: AtomicUsize::new(0),
+            }
         }
     }
 
@@ -1164,13 +1179,19 @@ mod tests {
             recv: &mut [T],
             op: ReduceOp,
         ) -> Result<(), CommError> {
-            let Some(peer) = self.peer else {
+            self.allreduce_calls.fetch_add(1, Ordering::Relaxed);
+            let Some(peer) = &self.peer else {
                 return Err(refused("allreduce"));
             };
-            if op != ReduceOp::Max || send.len() != 2 || recv.len() != 2 {
+            let theirs: Vec<u64> = peer
+                .iter()
+                .map(|&v| !v)
+                .chain(peer.iter().copied())
+                .collect();
+            if op != ReduceOp::Max || send.len() != theirs.len() || recv.len() != theirs.len() {
                 return Err(refused("allreduce"));
             }
-            for ((mine, out), theirs) in send.iter().zip(recv.iter_mut()).zip([!peer, peer]) {
+            for ((mine, out), theirs) in send.iter().zip(recv.iter_mut()).zip(theirs) {
                 let (Some(&mine), Some(out)) = (
                     (mine as &dyn Any).downcast_ref::<u64>(),
                     (out as &mut dyn Any).downcast_mut::<u64>(),
@@ -1203,11 +1224,25 @@ mod tests {
         }
     }
 
+    fn assert_refuses_with(local: [u64; 2], peer: [u64; 2], expected: &str) {
+        let err = refuse_rank_disagreement(
+            &TwoRankComm::with_peer(&peer),
+            &RANK_CHECKED_ARTIFACTS,
+            local,
+        )
+        .expect_err("ranks holding different fingerprints must refuse");
+        assert!(
+            matches!(&err, CliError::Internal { message } if message == expected),
+            "local {local:x?}, peer {peer:x?}: got {err:?}"
+        );
+    }
+
     #[test]
     fn refuse_rank_disagreement_passes_when_every_rank_agrees() {
-        let comm = TwoRankComm::with_peer(0x0000_0000_0000_00aa);
-        refuse_rank_disagreement(&comm, "PAR model", 0x0000_0000_0000_00aa)
-            .expect("ranks holding the same fingerprint must pass");
+        let fingerprints = [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa];
+        let comm = TwoRankComm::with_peer(&fingerprints);
+        refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
+            .expect("ranks holding the same fingerprints must pass");
     }
 
     #[test]
@@ -1219,25 +1254,51 @@ mod tests {
             (0x0000_0000_0000_00aa, 0x0000_0000_0000_00bb),
             (0x0000_0000_0000_00bb, 0x0000_0000_0000_00aa),
         ] {
-            let err = refuse_rank_disagreement(&TwoRankComm::with_peer(peer), "PAR model", local)
-                .expect_err("ranks holding different fingerprints must refuse");
-            assert!(
-                matches!(&err, CliError::Internal { message } if message == expected),
-                "local {local:#x}, peer {peer:#x}: got {err:?}"
-            );
+            let tree = 0x0000_0000_0000_0011;
+            assert_refuses_with([tree, local], [tree, peer], expected);
         }
     }
 
     #[test]
+    fn refuse_rank_disagreement_names_the_first_artifact_that_differs() {
+        assert_refuses_with(
+            [0x0000_0000_0000_0001, 0x0000_0000_0000_00aa],
+            [0x0000_0000_0000_0002, 0x0000_0000_0000_00bb],
+            "opening tree differs across MPI ranks (fingerprints 0x0000000000000001 to \
+             0x0000000000000002); every rank must build the same opening tree from the \
+             broadcast inputs",
+        );
+        assert_refuses_with(
+            [0x0000_0000_0000_0001, 0x0000_0000_0000_00aa],
+            [0x0000_0000_0000_0001, 0x0000_0000_0000_00bb],
+            "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
+             0x00000000000000bb); every rank must build the same PAR model from the \
+             broadcast inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective() {
+        let fingerprints = [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa];
+        let comm = TwoRankComm::with_peer(&fingerprints);
+        refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
+            .expect("one exchange of the whole vector must pass");
+        assert_eq!(comm.allreduce_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn refuse_rank_disagreement_reports_a_failed_exchange() {
-        let err =
-            refuse_rank_disagreement(&TwoRankComm::failing(), "PAR model", 0x0000_0000_0000_00aa)
-                .expect_err("a failed exchange must refuse");
+        let err = refuse_rank_disagreement(
+            &TwoRankComm::failing(),
+            &RANK_CHECKED_ARTIFACTS,
+            [0x0000_0000_0000_0011, 0x0000_0000_0000_00aa],
+        )
+        .expect_err("a failed exchange must refuse");
         assert!(
             matches!(
                 &err,
                 CliError::Internal { message }
-                    if message.starts_with("PAR model fingerprint exchange failed: ")
+                    if message.starts_with("rank fingerprint exchange failed: ")
             ),
             "got {err:?}"
         );

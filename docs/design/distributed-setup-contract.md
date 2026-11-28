@@ -80,18 +80,23 @@ computed during training, passes every setup check.
 
 After `build_study_setup` returns, and when the communicator has more than one
 rank, `broadcast_and_build_setup` calls `refuse_rank_disagreement`
-(`crates/novomodelo-cli/src/commands/run/setup.rs`) once per checked artifact. It
-passes the artifact's name and its fingerprint on this rank. The "Checked across
-ranks" column names each checked artifact and the function that computes its
-fingerprint. Each call is a collective, so every rank makes the same calls in the
-same order.
+(`crates/novomodelo-cli/src/commands/run/setup.rs`) once, for every checked
+artifact together. The constant `RANK_CHECKED_ARTIFACTS` holds the artifacts'
+names, and `rank_checked_fingerprints` reads their fingerprints on this rank from
+the `StudySetup`, in the same order. Both are arrays of one length, so the
+compiler refuses a name without a fingerprint and a fingerprint without a name.
+The "Checked across ranks" column names each checked artifact and the function
+that computes its fingerprint.
 
-`refuse_rank_disagreement` passes the fingerprint to `min_max_across_ranks`
-(`crates/novomodelo-comm/src/lib.rs`). That function makes one `allreduce` under
-`ReduceOp::Max` over the pair `[!v, v]`. The second result is the largest
-fingerprint, and the bitwise complement of the first is the smallest. An integer
-maximum does not depend on the reduction order, so every rank receives the same
-pair. On one rank the function returns `(v, v)` without communicating.
+`refuse_rank_disagreement` passes the fingerprint vector to
+`min_max_across_ranks` (`crates/novomodelo-comm/src/lib.rs`). For `n` values
+`v_0, …, v_{n−1}`, that function makes one `allreduce` under `ReduceOp::Max`
+over `[!v_0, …, !v_{n−1}, v_0, …, v_{n−1}]`. Element `n + i` of the result is the
+largest fingerprint of artifact `i`, and the bitwise complement of element `i` is
+the smallest. An integer maximum does not depend on the reduction order, so every
+rank receives the same pairs. The check is one collective however many artifacts
+it covers, and every rank passes the same number of fingerprints. On one rank the
+function returns `(v, v)` for each value without communicating.
 
 A fingerprint is a 64-bit FNV-1a hash over the artifact's dimensions and the bit
 patterns of its values. The documentation of each fingerprint function lists what
@@ -101,11 +106,13 @@ collide. The stage LP templates do not enter this check, and
 `crates/novomodelo-sddp/examples/template_digest_cost.rs` measures what folding
 their canonical fact groups would cost against the time to build the setup.
 
-When the smallest and largest fingerprints differ, every rank returns a
-`CliError::Internal`. Its message names the artifact, gives the smallest and
+When the smallest and largest fingerprints of some artifact differ, every rank
+returns a `CliError::Internal` for the first such artifact in the order of
+`RANK_CHECKED_ARTIFACTS`. Its message names that artifact, gives its smallest and
 largest fingerprints in hexadecimal, and says that every rank must build the same
 artifact from the broadcast inputs. A failed exchange also returns a
-`CliError::Internal`, naming the artifact and carrying the communication error.
+`CliError::Internal`, carrying the communication error; it names no artifact,
+since the one exchange carries them all.
 `execute` (`crates/novomodelo-cli/src/commands/run/mod.rs`) prints the rank and
 the error, then aborts the communicator with the error's exit code
 (`CliError::exit_code` in `crates/novomodelo-cli/src/error.rs`). The user-facing
@@ -115,11 +122,14 @@ The tests that pin this behavior:
 
 - in `crates/novomodelo-cli/src/commands/run/setup.rs`:
   `refuse_rank_disagreement_passes_when_every_rank_agrees`,
-  `refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ` and
+  `refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ`,
+  `refuse_rank_disagreement_names_the_first_artifact_that_differs`,
+  `refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective` and
   `refuse_rank_disagreement_reports_a_failed_exchange`;
 - in `crates/novomodelo-comm/src/lib.rs`:
-  `min_max_across_ranks_on_one_rank_returns_the_value` and
-  `min_max_across_ranks_reports_a_disagreeing_peer`;
+  `min_max_across_ranks_on_one_rank_returns_the_values`,
+  `min_max_across_ranks_reports_a_disagreeing_peer` and
+  `min_max_across_ranks_reduces_every_element_in_one_allreduce`;
 - the fingerprints, in `crates/novomodelo-stochastic/src/tree/opening_tree.rs`:
   `fingerprint_changes_with_data_and_partition` and
   `fingerprint_changes_with_solve_order`;
@@ -224,8 +234,8 @@ sends what it derives from them:
   re-read from the case directory? Its row in the Artifacts table records it.
 - If ranks build or read the artifact on their own, can they end up with different
   values, and does a fingerprint refuse that? A checked artifact has a
-  `fingerprint` function and its own `refuse_rank_disagreement` call in
-  `broadcast_and_build_setup`, which every rank makes in the same order.
+  `fingerprint` function, a name in `RANK_CHECKED_ARTIFACTS` and, at the same
+  position, an element of `rank_checked_fingerprints`.
 - Does a non-root rank read the artifact from the case directory? Then it rests on
   the shared-filesystem assumption, and the Assumptions section says what a rank
   that sees other contents does.
