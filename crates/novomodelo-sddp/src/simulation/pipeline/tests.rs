@@ -846,6 +846,99 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
     );
 }
 
+/// Each stage result carries the declared id of its study position, not the
+/// position itself.
+#[test]
+fn simulation_reports_the_declared_stage_ids_of_the_study() {
+    let n_stages = 2;
+    let templates = vec![test_support::hydro_only_bus_template(); n_stages];
+    let stochastic = make_stochastic_context(n_stages);
+    let state = test_support::state_layout(1, 0);
+    let fcf = FutureCostFunction::new(n_stages, 1, 1, 10, &vec![0; n_stages]);
+    let config = SimulationConfig {
+        n_scenarios: 1,
+        io_channel_capacity: 4,
+        profile: Phase::Simulation.profile(),
+        forward_seed: None,
+    };
+    let horizon = HorizonMode::Finite {
+        num_stages: n_stages,
+    };
+    let initial_state = vec![50.0_f64];
+
+    let solver = MockSolver::always_ok(test_support::hydro_only_bus_solution(100.0, 30.0));
+    let comm = StubComm { rank: 0, size: 1 };
+    let entity_counts = entity_counts_1_hydro();
+    let (tx, rx) = mpsc::sync_channel(4);
+    let mut workspaces = single_workspace(solver);
+
+    let hprod = hydro_productivities_1hydro(n_stages);
+    let ec = zero_energy_conversion(1, n_stages);
+    let geometry_per_stage = vec![test_support::hydro_only_bus_geometry(); n_stages];
+    let state_boxes = permissive_state_boxes(state.n_state, n_stages);
+    run_simulate(
+        &mut workspaces,
+        &StageContextFixture::new(&templates, &state_boxes, &geometry_per_stage)
+            .without_inflow_entries(1)
+            .study_stage_ids(&[10, 20])
+            .ctx(),
+        &fcf,
+        &TrainingContext {
+            node_graph: &crate::test_support::chain_node_graph(&stochastic),
+            horizon: &horizon,
+            state: &state,
+            cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
+            study_dims: &test_support::study_dims(),
+            inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
+            stochastic: &stochastic,
+            initial_state: &initial_state,
+            inflow_scheme: SamplingScheme::InSample,
+            load_scheme: SamplingScheme::InSample,
+            ncs_scheme: SamplingScheme::InSample,
+            stages: &[],
+            historical_library: None,
+            external_inflow_library: None,
+            external_load_library: None,
+            external_ncs_library: None,
+            lag_accum_seed: &[],
+            lag_weight_seed: &[],
+            dcs: None,
+        },
+        &config,
+        SimulationOutputSpec {
+            result_tx: &tx,
+            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+            block_hours_per_stage: &[vec![1.0], vec![1.0]],
+            entity_counts: &entity_counts,
+            generic_constraint_row_entries: &[Vec::new(), Vec::new()],
+            pumping_consumption_mw_per_m3s: &[],
+            contract_prices_per_stage: &[Vec::new(), Vec::new()],
+            contract_slots: &[],
+            diversion_upstream: &HashMap::new(),
+            tailrace: &SimulationTailrace::default(),
+            hydro_productivities_per_stage: &hprod,
+            energy_conversion: &ec,
+            hydro_min_storage_hm3: &[0.0],
+            event_sender: None,
+            extended_delivery_anchors: &[],
+            transit_seed_arcs: &[],
+            past_defluences: &[],
+            study_stage_dates: &[],
+        },
+        None,
+        &[],
+        &comm,
+        &Traversal::default(),
+    )
+    .unwrap();
+
+    let scenarios: Vec<_> = rx.try_iter().collect();
+    assert_eq!(scenarios.len(), 1);
+    let stage_ids: Vec<u32> = scenarios[0].stages.iter().map(|s| s.stage_id).collect();
+    assert_eq!(stage_ids, [10, 20]);
+}
+
 /// A profile installed via `set_profile` before `run()` is the one
 /// `ProfiledSolver::current_profile()` reports afterwards.
 #[test]

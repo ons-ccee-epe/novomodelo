@@ -225,10 +225,7 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
 
         let pool_id = node_graph.nodes[node].pool_id;
         let node_id = node_graph.node_ids[node];
-        let output_stage_id = params
-            .ctx
-            .study_stage_id(t)
-            .unwrap_or_else(|| i32::try_from(t.0).unwrap_or(i32::MAX));
+        let output_stage_id = params.ctx.study_stage_id(t);
         #[allow(clippy::cast_sign_loss)]
         let stage_id_u32 = output_stage_id as u32;
 

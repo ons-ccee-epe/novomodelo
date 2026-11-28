@@ -931,8 +931,9 @@ pub fn hydro_only_bus_solution(objective: f64, theta_val: f64) -> LpSolution {
     }
 }
 
-/// Test-only [`StageContext`] builder. Slice fields default to `&[]`; a
-/// setter exists only for a field some literal in the crate sets away from
+/// Test-only [`StageContext`] builder. Slice fields default to `&[]`, except
+/// `study_stage_ids`, which defaults to the positional ids `0..templates.len()`;
+/// a setter exists only for a field some literal in the crate sets away from
 /// that default.
 pub struct StageContextFixture<'a> {
     templates: &'a [StageTemplate],
@@ -949,6 +950,7 @@ pub struct StageContextFixture<'a> {
     discount_factors: &'a [f64],
     cumulative_discount_factors: &'a [f64],
     study_stage_ids: &'a [i32],
+    positional_study_stage_ids: Vec<i32>,
     anticipated_windows: &'a [(Option<i32>, Option<i32>)],
     stage_lag_transitions: &'a [StageLagTransition],
     noise_group_ids: &'a [u32],
@@ -986,6 +988,7 @@ impl<'a> StageContextFixture<'a> {
             discount_factors: &[],
             cumulative_discount_factors: &[],
             study_stage_ids: &[],
+            positional_study_stage_ids: (0_i32..).take(templates.len()).collect(),
             anticipated_windows: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
@@ -1085,6 +1088,7 @@ impl<'a> StageContextFixture<'a> {
     #[must_use]
     pub fn study_stage_ids(mut self, v: &'a [i32]) -> Self {
         self.study_stage_ids = v;
+        self.positional_study_stage_ids.clear();
         self
     }
 
@@ -1126,7 +1130,11 @@ impl<'a> StageContextFixture<'a> {
             ncs_stochastic_dense_col: self.ncs_stochastic_dense_col,
             ncs_stochastic_windows: self.ncs_stochastic_windows,
             anticipated_windows: self.anticipated_windows,
-            study_stage_ids: self.study_stage_ids,
+            study_stage_ids: if self.positional_study_stage_ids.is_empty() {
+                self.study_stage_ids
+            } else {
+                &self.positional_study_stage_ids
+            },
             ncs_max_gen: self.ncs_max_gen,
             ncs_allow_curtailment: self.ncs_allow_curtailment,
             discount_factors: self.discount_factors,

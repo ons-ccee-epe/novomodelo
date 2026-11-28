@@ -144,12 +144,15 @@ impl StageContext<'_> {
             .unwrap_or(1.0)
     }
 
-    /// Declared study `stage_id` at position `t`, or `None` if `study_stage_ids`
-    /// is shorter than the study (never in production).
+    /// Declared study `stage_id` at position `t`.
+    ///
+    /// # Panics
+    /// Panics if `t` is past `study_stage_ids`, which setup fills with one id
+    /// per study stage.
     #[inline]
     #[must_use]
-    pub fn study_stage_id(&self, t: StageIdx) -> Option<i32> {
-        self.study_stage_ids.get(t.0).copied()
+    pub fn study_stage_id(&self, t: StageIdx) -> i32 {
+        self.study_stage_ids[t.0]
     }
 
     /// Precomputed lag accumulation weights and period-finalization flags for

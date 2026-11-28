@@ -445,14 +445,7 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
         load_spec.cut_set,
         &opening_solver,
     );
-    // stage_id (the commissioning key the dormancy predicate compares NCS windows
-    // against), NOT the stage index `t`: they differ when negative-id placeholder
-    // stages are filtered out.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    let stage_id = training_ctx
-        .stages
-        .get(t.0)
-        .map_or(t.0 as i32, |stage| stage.id);
+    let stage_id = ctx.study_stage_id(t);
     let n_stochastic_ncs = stochastic.n_stochastic_ncs();
 
     // mem::take (capacity retained) so these can be filled from `view` slices tied
@@ -813,12 +806,7 @@ pub(crate) fn process_scenario_stages<S: SolverInterface>(
         // declared domain id, resolved by position from the ordered study ids.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stage_seed = t.0 as u32;
-        // Domain id by position; falls back to the positional index only if a
-        // caller supplies a short study_stage_ids (never in production, where it
-        // has one entry per study stage).
-        let output_stage_id = ctx
-            .study_stage_id(t)
-            .unwrap_or_else(|| i32::try_from(t.0).unwrap_or(i32::MAX));
+        let output_stage_id = ctx.study_stage_id(t);
         let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
         let noise = ids.sampler.sample(SampleRequest {
             iteration: SIMULATION_ITERATION,
