@@ -134,7 +134,8 @@ impl PyLine {
         self.line().reverse_capacity_mw
     }
 
-    /// Transmission losses as percentage (e.g., 2.5 means 2.5%).
+    /// Transmission losses as a percentage of the flow (2.5 means 2.5 %). Not modeled in
+    /// the dispatch; only the simulation exchange output reports them.
     #[getter]
     fn losses_percent(&self) -> f64 {
         self.line().losses_percent

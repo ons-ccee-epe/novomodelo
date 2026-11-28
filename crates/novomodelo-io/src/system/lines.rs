@@ -95,7 +95,9 @@ pub(crate) struct RawLine {
     /// When absent, falls back to `line.exchange_cost` in `penalties.json`.
     #[serde(default)]
     exchange_cost: Option<f64>,
-    /// Transmission losses as percentage. Defaults to 0.0 when absent.
+    /// Transmission losses as a percentage of the flow (2.5 means 2.5 %); 0.0 when absent.
+    /// The dispatch does not model them: they only set the `losses_mw` and `losses_mwh`
+    /// columns of the `simulation/exchanges` output.
     #[serde(default)]
     losses_percent: f64,
 }
