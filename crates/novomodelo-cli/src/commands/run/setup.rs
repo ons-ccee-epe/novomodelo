@@ -109,10 +109,8 @@ fn load_case_and_config(
         .check_dir(&config_path, output_dir, config.policy_dir_intent())?;
     timings.load_seconds = load_start.elapsed().as_secs_f64();
 
-    // Resolve the boundary-derived state requirements once (rank 0, the sole
-    // reader of the case dir) and carry them on the broadcast config, so both the
-    // state layout and the boundary-load reject see the identical requirements on
-    // every rank.
+    // Resolved once on rank 0 and carried on the broadcast config, so the state
+    // layout and the boundary-load reject see identical requirements on every rank.
     let boundary_requirements = resolve_boundary_state_requirements(&args.case_dir, &config)?;
     if !quiet && let Some(d) = boundary_requirements.inflow_lag_depth() {
         let _ = out.write_line(&format!("Boundary policy: inflow-lag depth {d}"));
