@@ -1,11 +1,12 @@
-//! CLP determinism harness — declaration-order invariance and bit-for-bit
-//! re-solve reproducibility for the CLP backend.
+//! Solver determinism harness: declaration-order invariance and bit-for-bit
+//! re-solve reproducibility for the active backend (`HiGHS` by default, CLP with
+//! `--no-default-features --features clp`).
 //!
 //! Determinism is the property under test, so every comparison is **bit-for-bit**
 //! via [`f64::to_bits`], never a tolerance — a tolerance would mask exactly the
 //! drift this harness exists to catch.
 //!
-//! Two preconditions hold this together: the active solver disables perturbation
+//! On CLP two preconditions hold this together: the solver disables perturbation
 //! (without which CLP injects pseudo-random bound perturbations and no re-solve is
 //! bit-reproducible), and it forwards row prices with no negation (so duals
 //! compare directly).
@@ -13,7 +14,6 @@
 //! Fixtures are re-declared locally because an integration test cannot import the
 //! `#[cfg(test)]` builders from `src`.
 
-#![cfg(feature = "clp")]
 #![cfg_attr(
     test,
     allow(
@@ -24,7 +24,7 @@
     )
 )]
 
-use novomodelo_solver::{ClpProfile, ClpSolver, RowBatch, SolverInterface, StageTemplate};
+use novomodelo_solver::{ActiveSolver, RowBatch, SolverInterface, StageTemplate};
 
 // ─── Shared fixtures (re-declared locally; see module docs) ──────────────────
 
@@ -116,8 +116,8 @@ impl SolveBits {
     }
 }
 
-fn run_sequence(
-    mut solver: ClpSolver,
+fn run_sequence<S: SolverInterface>(
+    mut solver: S,
     base: &StageTemplate,
     steps: &[MutationStep],
 ) -> Vec<SolveBits> {
@@ -167,8 +167,8 @@ fn assert_bits_eq(label: &str, a: &[SolveBits], b: &[SolveBits]) {
 /// any `Solve` step fails to reach optimality, or if `steps` contains no `Solve`
 /// step.
 #[must_use]
-pub fn assert_solve_sequence_deterministic(
-    build: impl Fn() -> ClpSolver,
+pub fn assert_solve_sequence_deterministic<S: SolverInterface>(
+    build: impl Fn() -> S,
     base: &StageTemplate,
     steps: &[MutationStep],
 ) -> Vec<SolveBits> {
@@ -193,8 +193,8 @@ pub fn assert_solve_sequence_deterministic(
     run1
 }
 
-fn run_sequence_in_place(
-    solver: &mut ClpSolver,
+fn run_sequence_in_place<S: SolverInterface>(
+    solver: &mut S,
     base: &StageTemplate,
     steps: &[MutationStep],
 ) -> Vec<SolveBits> {
@@ -303,7 +303,7 @@ pub fn inverse_permutation(perm: &[usize]) -> Vec<usize> {
 fn declaration_order_invariance_ss1_2() {
     let base = merged_ss1_2_template();
 
-    let mut solver = ClpSolver::new().expect("ClpSolver::new must succeed");
+    let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
     solver.load_model(&base);
     let ref_view = solver.solve(None).expect("reference solve must succeed");
     let ref_objective = ref_view.objective.to_bits();
@@ -317,7 +317,7 @@ fn declaration_order_invariance_ss1_2() {
     let inverse = inverse_permutation(&perm);
     let permuted = permute_rows(&base, &perm);
 
-    let mut psolver = ClpSolver::new().expect("ClpSolver::new must succeed");
+    let mut psolver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
     psolver.load_model(&permuted);
     let pview = psolver.solve(None).expect("permuted solve must succeed");
 
@@ -374,7 +374,7 @@ fn cross_instance_resolve_reproducibility() {
     ];
 
     let captured = assert_solve_sequence_deterministic(
-        || ClpSolver::new().expect("ClpSolver::new must succeed"),
+        || ActiveSolver::new().expect("ActiveSolver::new must succeed"),
         &base,
         &steps,
     );
@@ -433,7 +433,7 @@ fn native_mutation_sequence_is_deterministic_and_order_invariant() {
     ];
 
     let reference = assert_solve_sequence_deterministic(
-        || ClpSolver::new().expect("ClpSolver::new must succeed"),
+        || ActiveSolver::new().expect("ActiveSolver::new must succeed"),
         &base,
         &steps,
     );
@@ -473,7 +473,7 @@ fn native_mutation_sequence_is_deterministic_and_order_invariant() {
         MutationStep::Solve,
     ];
     let permuted = assert_solve_sequence_deterministic(
-        || ClpSolver::new().expect("ClpSolver::new must succeed"),
+        || ActiveSolver::new().expect("ActiveSolver::new must succeed"),
         &permuted_base,
         &permuted_steps,
     );
@@ -527,167 +527,270 @@ fn merged_ss1_2_template() -> StageTemplate {
     }
 }
 
+// ─── Same-instance alternation ───────────────────────────────────────────────
+
+fn transport_template(costs: &[[f64; 7]; 5], supply: [f64; 5], demand: [f64; 7]) -> StageTemplate {
+    let mut col_starts = vec![0_i32];
+    let mut row_indices = Vec::new();
+    let mut values = Vec::new();
+    let mut objective = Vec::new();
+    for (i, row) in costs.iter().enumerate() {
+        for (j, &c) in row.iter().enumerate() {
+            row_indices.push(i32::try_from(i).unwrap());
+            row_indices.push(i32::try_from(5 + j).unwrap());
+            values.extend([1.0, 1.0]);
+            col_starts.push(i32::try_from(row_indices.len()).unwrap());
+            objective.push(c);
+        }
+    }
+    let mut row_lower = vec![f64::NEG_INFINITY; 5];
+    let mut row_upper = supply.to_vec();
+    row_lower.extend(demand);
+    row_upper.extend([f64::INFINITY; 7]);
+    StageTemplate {
+        num_cols: 35,
+        num_rows: 12,
+        num_nz: values.len(),
+        col_starts,
+        row_indices,
+        values,
+        col_lower: vec![0.0; 35],
+        col_upper: vec![f64::INFINITY; 35],
+        objective,
+        row_lower,
+        row_upper,
+        col_scale: Vec::new(),
+        row_scale: Vec::new(),
+    }
+}
+
+fn transport_a() -> StageTemplate {
+    transport_template(
+        &[
+            [2.0, 2.0, 3.0, 2.0, 2.0, 2.0, 1.0],
+            [1.0, 3.0, 2.0, 1.0, 1.0, 2.0, 3.0],
+            [1.0, 3.0, 1.0, 2.0, 1.0, 2.0, 3.0],
+            [3.0, 2.0, 1.0, 3.0, 1.0, 3.0, 2.0],
+            [1.0, 3.0, 2.0, 1.0, 3.0, 3.0, 1.0],
+        ],
+        [7.0, 5.0, 7.0, 6.0, 5.0],
+        [3.0, 4.0, 5.0, 3.0, 4.0, 4.0, 3.0],
+    )
+}
+
+fn transport_b() -> StageTemplate {
+    transport_template(
+        &[
+            [2.0, 1.0, 2.0, 2.0, 3.0, 1.0, 1.0],
+            [3.0, 2.0, 2.0, 1.0, 2.0, 1.0, 1.0],
+            [1.0, 2.0, 1.0, 2.0, 2.0, 3.0, 3.0],
+            [3.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
+            [1.0, 3.0, 3.0, 1.0, 3.0, 2.0, 2.0],
+        ],
+        [9.0, 7.0, 7.0, 8.0, 6.0],
+        [5.0, 2.0, 5.0, 5.0, 4.0, 3.0, 3.0],
+    )
+}
+
+fn solve_bits<S: SolverInterface>(solver: &mut S, template: &StageTemplate) -> SolveBits {
+    solver.load_model(template);
+    let view = solver.solve(None).expect("solve must reach optimality");
+    SolveBits::capture(view.objective, view.primal, view.reduced_costs, view.dual)
+}
+
+#[test]
+fn a_model_solved_after_another_on_the_same_instance_reproduces_its_fresh_solve() {
+    let (a, b) = (transport_a(), transport_b());
+    let fresh = solve_bits(&mut ActiveSolver::new().expect("new"), &a);
+    let mut solver = ActiveSolver::new().expect("new");
+    let first = solve_bits(&mut solver, &a);
+    solver.reset_solver_state();
+    let other = solve_bits(&mut solver, &b);
+    assert_ne!(
+        other.primal, fresh.primal,
+        "the interleaved model must land on another vertex"
+    );
+    solver.reset_solver_state();
+    let again = solve_bits(&mut solver, &a);
+    assert_bits_eq(
+        "first solve on the shared instance",
+        &[first],
+        std::slice::from_ref(&fresh),
+    );
+    assert_bits_eq("A after B on the shared instance", &[again], &[fresh]);
+}
+
 // ─── Wired-knob determinism (DSE pricing, refactor cadence) ──────────────────
 
-/// The mutate-then-solve sequence shared by the wired-knob determinism tests:
-/// solve `SS1.1` cold, append the two `SS1.2` rows, solve, tighten a column
-/// bound, solve — exercising the knob across a re-solve sequence, not one solve.
-fn knob_step_sequence() -> Vec<MutationStep> {
-    vec![
-        MutationStep::Solve,
-        MutationStep::AddRows(make_fixture_row_batch()),
-        MutationStep::Solve,
-        MutationStep::SetColBounds {
-            indices: vec![2],
-            lower: vec![0.0],
-            upper: vec![8.0],
-        },
-        MutationStep::Solve,
-    ]
-}
+#[cfg(feature = "clp")]
+mod clp_profiles {
+    use novomodelo_solver::{ClpProfile, ClpSolver, SolverInterface};
 
-/// **Wired knob — dual-steepest-edge pricing.** A profile pinning full DSE
-/// (`dual_pricing_mode = 1`, the backward-pass tuned value) driven through
-/// `apply_profile` must yield a bit-for-bit reproducible, declaration-order
-/// invariant solve sequence — never a hot-vs-cold check.
-#[test]
-fn dse_pricing_profile_is_deterministic_and_order_invariant() {
-    let dse_profile = ClpProfile {
-        dual_pricing_mode: 1,
-        ..ClpProfile::default()
-    };
-    let build = move || {
-        let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
-        s.apply_profile(&dse_profile);
-        s
+    use super::{
+        MutationStep, SolveBits, assert_solve_sequence_deterministic, inverse_permutation,
+        make_fixture_row_batch, make_fixture_stage_template, permute_rows,
     };
 
-    let base = make_fixture_stage_template();
-    let steps = knob_step_sequence();
-    let reference = assert_solve_sequence_deterministic(build, &base, &steps);
-    assert_eq!(reference.len(), 3, "expected three Solve captures");
-    assert_eq!(
-        f64::from_bits(reference[0].objective),
-        100.0,
-        "DSE cold solve must hit the SS1.1 optimum"
-    );
-    assert_eq!(
-        f64::from_bits(reference[1].objective),
-        162.0,
-        "DSE post-add_rows solve must hit the SS1.2 optimum"
-    );
+    /// The mutate-then-solve sequence shared by the wired-knob determinism tests:
+    /// solve `SS1.1` cold, append the two `SS1.2` rows, solve, tighten a column
+    /// bound, solve — exercising the knob across a re-solve sequence, not one solve.
+    fn knob_step_sequence() -> Vec<MutationStep> {
+        vec![
+            MutationStep::Solve,
+            MutationStep::AddRows(make_fixture_row_batch()),
+            MutationStep::Solve,
+            MutationStep::SetColBounds {
+                indices: vec![2],
+                lower: vec![0.0],
+                upper: vec![8.0],
+            },
+            MutationStep::Solve,
+        ]
+    }
 
-    assert_knob_sequence_order_invariant(&build, &reference, &steps);
-}
+    /// **Wired knob — dual-steepest-edge pricing.** A profile pinning full DSE
+    /// (`dual_pricing_mode = 1`, the backward-pass tuned value) driven through
+    /// `apply_profile` must yield a bit-for-bit reproducible, declaration-order
+    /// invariant solve sequence — never a hot-vs-cold check.
+    #[test]
+    fn dse_pricing_profile_is_deterministic_and_order_invariant() {
+        let dse_profile = ClpProfile {
+            dual_pricing_mode: 1,
+            ..ClpProfile::default()
+        };
+        let build = move || {
+            let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
+            s.apply_profile(&dse_profile);
+            s
+        };
 
-/// **Wired knob — refactorization cadence.** A profile setting
-/// `factorization_frequency = 200` (the backward-pass tuned value) is driven
-/// through `apply_profile`, which issues the shim factorization-frequency
-/// setter. The solve sequence must be bit-for-bit reproducible and
-/// declaration-order invariant.
-#[test]
-fn factorization_frequency_profile_is_deterministic_and_order_invariant() {
-    let factfreq_profile = ClpProfile {
-        factorization_frequency: 200,
-        ..ClpProfile::default()
-    };
-    let build = move || {
-        let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
-        s.apply_profile(&factfreq_profile);
-        s
-    };
-
-    let base = make_fixture_stage_template();
-    let steps = knob_step_sequence();
-    let reference = assert_solve_sequence_deterministic(build, &base, &steps);
-    assert_eq!(reference.len(), 3, "expected three Solve captures");
-    assert_eq!(
-        f64::from_bits(reference[0].objective),
-        100.0,
-        "refactor-cadence cold solve must hit the SS1.1 optimum"
-    );
-    assert_eq!(
-        f64::from_bits(reference[1].objective),
-        162.0,
-        "refactor-cadence post-add_rows solve must hit the SS1.2 optimum"
-    );
-
-    assert_knob_sequence_order_invariant(&build, &reference, &steps);
-}
-
-/// **Wired knob — the backward-pass tuned profile (DSE + cadence together).**
-/// The `BACKWARD` CLP profile pins both `dual_pricing_mode = 1` and
-/// `factorization_frequency = 200`; this drives both shim setters in one
-/// `apply_profile` and proves the combination is deterministic and
-/// order-invariant — the configuration the backward pass actually applies.
-#[test]
-fn backward_tuned_profile_is_deterministic_and_order_invariant() {
-    let backward_profile = ClpProfile {
-        dual_pricing_mode: 1,
-        factorization_frequency: 200,
-        ..ClpProfile::default()
-    };
-    let build = move || {
-        let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
-        s.apply_profile(&backward_profile);
-        s
-    };
-
-    let base = make_fixture_stage_template();
-    let steps = knob_step_sequence();
-    let reference = assert_solve_sequence_deterministic(build, &base, &steps);
-    assert_eq!(
-        f64::from_bits(reference[0].objective),
-        100.0,
-        "backward-tuned cold solve must hit the SS1.1 optimum"
-    );
-    assert_eq!(
-        f64::from_bits(reference[1].objective),
-        162.0,
-        "backward-tuned post-add_rows solve must hit the SS1.2 optimum"
-    );
-
-    assert_knob_sequence_order_invariant(&build, &reference, &steps);
-}
-
-/// Shared declaration-order-invariance check for the knob sequences: replays the
-/// sequence on a row-permuted `SS1.1` base and asserts objective / primals /
-/// reduced costs match bit-for-bit, and row duals match after inverse-permuting
-/// back into declaration order. The two appended `SS1.2` rows keep positions 2
-/// and 3 (`add_rows` appends after the existing rows regardless of base order);
-/// the two base rows follow the permutation.
-fn assert_knob_sequence_order_invariant(
-    build: &impl Fn() -> ClpSolver,
-    reference: &[SolveBits],
-    steps: &[MutationStep],
-) {
-    let base = make_fixture_stage_template();
-    let perm = [1_usize, 0];
-    let inverse = inverse_permutation(&perm);
-    let permuted_base = permute_rows(&base, &perm);
-    let permuted = assert_solve_sequence_deterministic(build, &permuted_base, steps);
-
-    let full_inverse = [inverse[0], inverse[1], 2_usize, 3];
-    for (i, (r, p)) in reference.iter().zip(&permuted).enumerate() {
+        let base = make_fixture_stage_template();
+        let steps = knob_step_sequence();
+        let reference = assert_solve_sequence_deterministic(build, &base, &steps);
+        assert_eq!(reference.len(), 3, "expected three Solve captures");
         assert_eq!(
-            r.objective, p.objective,
-            "objective bits diverged under row permutation at solve #{i}"
+            f64::from_bits(reference[0].objective),
+            100.0,
+            "DSE cold solve must hit the SS1.1 optimum"
         );
         assert_eq!(
-            r.primal, p.primal,
-            "primal bits diverged under row permutation at solve #{i}"
+            f64::from_bits(reference[1].objective),
+            162.0,
+            "DSE post-add_rows solve must hit the SS1.2 optimum"
+        );
+
+        assert_knob_sequence_order_invariant(&build, &reference, &steps);
+    }
+
+    /// **Wired knob — refactorization cadence.** A profile setting
+    /// `factorization_frequency = 200` (the backward-pass tuned value) is driven
+    /// through `apply_profile`, which issues the shim factorization-frequency
+    /// setter. The solve sequence must be bit-for-bit reproducible and
+    /// declaration-order invariant.
+    #[test]
+    fn factorization_frequency_profile_is_deterministic_and_order_invariant() {
+        let factfreq_profile = ClpProfile {
+            factorization_frequency: 200,
+            ..ClpProfile::default()
+        };
+        let build = move || {
+            let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
+            s.apply_profile(&factfreq_profile);
+            s
+        };
+
+        let base = make_fixture_stage_template();
+        let steps = knob_step_sequence();
+        let reference = assert_solve_sequence_deterministic(build, &base, &steps);
+        assert_eq!(reference.len(), 3, "expected three Solve captures");
+        assert_eq!(
+            f64::from_bits(reference[0].objective),
+            100.0,
+            "refactor-cadence cold solve must hit the SS1.1 optimum"
         );
         assert_eq!(
-            r.reduced_costs, p.reduced_costs,
-            "reduced-cost bits diverged under row permutation at solve #{i}"
+            f64::from_bits(reference[1].objective),
+            162.0,
+            "refactor-cadence post-add_rows solve must hit the SS1.2 optimum"
         );
-        let unpermuted: Vec<u64> = (0..r.dual.len())
-            .map(|row| p.dual[full_inverse[row]])
-            .collect();
+
+        assert_knob_sequence_order_invariant(&build, &reference, &steps);
+    }
+
+    /// **Wired knob — the backward-pass tuned profile (DSE + cadence together).**
+    /// The `BACKWARD` CLP profile pins both `dual_pricing_mode = 1` and
+    /// `factorization_frequency = 200`; this drives both shim setters in one
+    /// `apply_profile` and proves the combination is deterministic and
+    /// order-invariant — the configuration the backward pass actually applies.
+    #[test]
+    fn backward_tuned_profile_is_deterministic_and_order_invariant() {
+        let backward_profile = ClpProfile {
+            dual_pricing_mode: 1,
+            factorization_frequency: 200,
+            ..ClpProfile::default()
+        };
+        let build = move || {
+            let mut s = ClpSolver::new().expect("ClpSolver::new must succeed");
+            s.apply_profile(&backward_profile);
+            s
+        };
+
+        let base = make_fixture_stage_template();
+        let steps = knob_step_sequence();
+        let reference = assert_solve_sequence_deterministic(build, &base, &steps);
         assert_eq!(
-            r.dual, unpermuted,
-            "row-dual bits diverged after inverse permutation at solve #{i} \
+            f64::from_bits(reference[0].objective),
+            100.0,
+            "backward-tuned cold solve must hit the SS1.1 optimum"
+        );
+        assert_eq!(
+            f64::from_bits(reference[1].objective),
+            162.0,
+            "backward-tuned post-add_rows solve must hit the SS1.2 optimum"
+        );
+
+        assert_knob_sequence_order_invariant(&build, &reference, &steps);
+    }
+
+    /// Shared declaration-order-invariance check for the knob sequences: replays the
+    /// sequence on a row-permuted `SS1.1` base and asserts objective / primals /
+    /// reduced costs match bit-for-bit, and row duals match after inverse-permuting
+    /// back into declaration order. The two appended `SS1.2` rows keep positions 2
+    /// and 3 (`add_rows` appends after the existing rows regardless of base order);
+    /// the two base rows follow the permutation.
+    fn assert_knob_sequence_order_invariant(
+        build: &impl Fn() -> ClpSolver,
+        reference: &[SolveBits],
+        steps: &[MutationStep],
+    ) {
+        let base = make_fixture_stage_template();
+        let perm = [1_usize, 0];
+        let inverse = inverse_permutation(&perm);
+        let permuted_base = permute_rows(&base, &perm);
+        let permuted = assert_solve_sequence_deterministic(build, &permuted_base, steps);
+
+        let full_inverse = [inverse[0], inverse[1], 2_usize, 3];
+        for (i, (r, p)) in reference.iter().zip(&permuted).enumerate() {
+            assert_eq!(
+                r.objective, p.objective,
+                "objective bits diverged under row permutation at solve #{i}"
+            );
+            assert_eq!(
+                r.primal, p.primal,
+                "primal bits diverged under row permutation at solve #{i}"
+            );
+            assert_eq!(
+                r.reduced_costs, p.reduced_costs,
+                "reduced-cost bits diverged under row permutation at solve #{i}"
+            );
+            let unpermuted: Vec<u64> = (0..r.dual.len())
+                .map(|row| p.dual[full_inverse[row]])
+                .collect();
+            assert_eq!(
+                r.dual, unpermuted,
+                "row-dual bits diverged after inverse permutation at solve #{i} \
              (declaration-order leak in the wired-knob path)"
-        );
+            );
+        }
     }
 }
