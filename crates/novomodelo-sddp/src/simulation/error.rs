@@ -3,8 +3,6 @@
 //! [`SimulationError`] is returned by the `fn simulate()` entry point; a
 //! `From<SimulationError> for SddpError` conversion unifies it with `SddpError`.
 
-use crate::SddpError;
-
 use novomodelo_stochastic::StochasticError;
 
 /// Errors that can occur during simulation execution.
@@ -56,12 +54,6 @@ pub enum SimulationError {
     /// does not match `num_stages`.
     #[error("invalid simulation configuration: {0}")]
     InvalidConfiguration(String),
-}
-
-impl From<SimulationError> for SddpError {
-    fn from(err: SimulationError) -> Self {
-        Self::Simulation(err.to_string())
-    }
 }
 
 #[cfg(test)]
@@ -181,12 +173,10 @@ mod tests {
 
     #[test]
     fn sddp_error_simulation_variant_display() {
-        let err = SddpError::Simulation("test".to_string());
-        let msg = err.to_string();
-        assert!(
-            msg.contains("simulation"),
-            "display must contain 'simulation': {msg}"
+        let err = SddpError::Simulation(SimulationError::InvalidConfiguration("test".to_string()));
+        assert_eq!(
+            err.to_string(),
+            "simulation error: invalid simulation configuration: test"
         );
-        assert!(msg.contains("test"), "display must contain 'test': {msg}");
     }
 }

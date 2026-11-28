@@ -8,6 +8,7 @@ use novomodelo_io::{
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::StochasticError;
 
+use crate::SimulationError;
 use crate::fpha_fitting::FphaFittingError;
 
 /// Unified error type for SDDP algorithm operations.
@@ -73,10 +74,9 @@ pub enum SddpError {
         scenario: usize,
     },
 
-    /// A simulation phase operation failed; the detailed type is
-    /// [`SimulationError`](crate::SimulationError), stringified here.
+    /// A simulation phase operation failed.
     #[error("simulation error: {0}")]
-    Simulation(String),
+    Simulation(#[from] SimulationError),
 
     /// A reconstructed warm-start basis has fewer basic variables than the LP
     /// has rows, proving the stored basis was captured against a different LP
@@ -170,15 +170,10 @@ impl SddpError {
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {
-            Self::Stochastic(
-                StochasticError::InvalidParParameters { .. }
-                | StochasticError::InvalidCorrelation { .. }
-                | StochasticError::InsufficientData { .. }
-                | StochasticError::UnsupportedNoiseMethod { .. }
-                | StochasticError::DimensionExceedsCapacity { .. }
-                | StochasticError::MissingScenarioSource { .. },
-            )
-            | Self::Validation(_)
+            Self::Stochastic(err) | Self::Simulation(SimulationError::Stochastic(err)) => {
+                stochastic_class(err)
+            }
+            Self::Validation(_)
             | Self::LpIndexOverflow { .. }
             | Self::Io(
                 LoadError::ParseError { .. }
@@ -195,9 +190,17 @@ impl SddpError {
                 source: OutputError::IoError { .. },
                 ..
             } => ErrorClass::Io,
-            Self::Infeasible { .. } | Self::Solver(_) => ErrorClass::Solver,
+            Self::Infeasible { .. }
+            | Self::Solver(_)
+            | Self::Simulation(
+                SimulationError::LpInfeasible { .. } | SimulationError::SolverError { .. },
+            ) => ErrorClass::Solver,
             Self::Communication(_)
-            | Self::Simulation(_)
+            | Self::Simulation(
+                SimulationError::IoError { .. }
+                | SimulationError::ChannelClosed
+                | SimulationError::InvalidConfiguration(_),
+            )
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::CheckpointWrite {
@@ -208,6 +211,17 @@ impl SddpError {
                 ..
             } => ErrorClass::Internal,
         }
+    }
+}
+
+fn stochastic_class(err: &StochasticError) -> ErrorClass {
+    match err {
+        StochasticError::InvalidParParameters { .. }
+        | StochasticError::InvalidCorrelation { .. }
+        | StochasticError::InsufficientData { .. }
+        | StochasticError::UnsupportedNoiseMethod { .. }
+        | StochasticError::DimensionExceedsCapacity { .. }
+        | StochasticError::MissingScenarioSource { .. } => ErrorClass::InvalidInput,
     }
 }
 
@@ -238,6 +252,7 @@ mod tests {
     use novomodelo_stochastic::StochasticError;
     use std::path::PathBuf;
 
+    use crate::SimulationError;
     use crate::fpha_fitting::FphaFittingError;
 
     fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
@@ -461,7 +476,7 @@ mod tests {
                 iteration: 1,
                 scenario: 0,
             },
-            SddpError::Simulation("simulation phase failed".to_string()),
+            SddpError::Simulation(SimulationError::ChannelClosed),
             SddpError::WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -494,7 +509,7 @@ mod tests {
                 iteration: 2,
                 scenario: 3,
             },
-            SddpError::Simulation("test simulation error".to_string()),
+            SddpError::Simulation(SimulationError::ChannelClosed),
             SddpError::WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -618,7 +633,7 @@ mod tests {
                 ErrorClass::Internal,
             ),
             (
-                SddpError::Simulation("output channel closed".to_string()),
+                SddpError::Simulation(SimulationError::ChannelClosed),
                 ErrorClass::Internal,
             ),
             (
@@ -669,6 +684,49 @@ mod tests {
             ),
         ];
         for (err, class) in table {
+            assert_eq!(err.class(), class, "{err}");
+        }
+    }
+
+    #[test]
+    fn simulation_errors_take_the_class_of_their_cause() {
+        let table = [
+            (
+                SimulationError::LpInfeasible {
+                    scenario_id: 5,
+                    stage_id: 3,
+                    solver_message: "primal infeasible".to_string(),
+                },
+                ErrorClass::Solver,
+            ),
+            (
+                SimulationError::SolverError {
+                    scenario_id: 10,
+                    stage_id: 7,
+                    solver_message: "numerical difficulties".to_string(),
+                },
+                ErrorClass::Solver,
+            ),
+            (
+                SimulationError::Stochastic(StochasticError::InsufficientData {
+                    context: "no data".to_string(),
+                }),
+                ErrorClass::InvalidInput,
+            ),
+            (
+                SimulationError::IoError {
+                    message: "disk full".to_string(),
+                },
+                ErrorClass::Internal,
+            ),
+            (SimulationError::ChannelClosed, ErrorClass::Internal),
+            (
+                SimulationError::InvalidConfiguration("slice length".to_string()),
+                ErrorClass::Internal,
+            ),
+        ];
+        for (err, class) in table {
+            let err = SddpError::from(err);
             assert_eq!(err.class(), class, "{err}");
         }
     }

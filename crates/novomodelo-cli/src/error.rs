@@ -31,8 +31,6 @@ use novomodelo_sddp::SddpError::Stochastic;
 use novomodelo_sddp::SddpError::Validation;
 use novomodelo_sddp::SddpError::WireVersionMismatch;
 use novomodelo_sddp::SimulationError;
-use novomodelo_sddp::SimulationError::LpInfeasible;
-use novomodelo_sddp::SimulationError::SolverError;
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
@@ -288,7 +286,8 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             ),
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => comm_err.to_string(),
-            Validation(msg) | Simulation(msg) => msg,
+            Validation(msg) => msg,
+            Simulation(sim) => sim.to_string(),
             WireVersionMismatch { encoded, expected } => format!(
                 "wire format version mismatch: encoded={encoded}, expected={expected}; \
                  restart all ranks with the same binary"
@@ -334,29 +333,7 @@ impl From<FullFcfLoadError> for CliError {
 
 impl From<novomodelo_sddp::SimulationError> for CliError {
     fn from(err: SimulationError) -> Self {
-        match err {
-            LpInfeasible {
-                scenario_id,
-                stage_id,
-                solver_message,
-            } => Self::Solver {
-                message: format!(
-                    "LP infeasible at scenario {scenario_id}, stage {stage_id}: {solver_message}"
-                ),
-            },
-            SolverError {
-                scenario_id,
-                stage_id,
-                solver_message,
-            } => Self::Solver {
-                message: format!(
-                    "solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}"
-                ),
-            },
-            other => Self::Internal {
-                message: other.to_string(),
-            },
-        }
+        Self::from(SddpError::from(err))
     }
 }
 
@@ -365,6 +342,7 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 mod tests {
     use super::*;
     use novomodelo_comm::CommError;
+    use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
 
     fn expected_exit_code(class: ErrorClass) -> i32 {
@@ -698,7 +676,7 @@ mod tests {
             },
             Solver(novomodelo_solver::SolverError::Infeasible),
             Communication(CommError::InvalidCommunicator),
-            Simulation("output channel closed".to_string()),
+            Simulation(SimulationError::ChannelClosed),
             WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -880,7 +858,7 @@ mod tests {
 
     #[test]
     fn from_sddp_error_simulation_maps_to_internal() {
-        let sddp_err = Simulation("output channel closed".to_string());
+        let sddp_err = Simulation(SimulationError::ChannelClosed);
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Internal { .. }),
@@ -902,6 +880,13 @@ mod tests {
             "SimulationError::LpInfeasible must map to CliError::Solver, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 3);
+        let CliError::Solver { message } = cli_err else {
+            unreachable!("checked above")
+        };
+        assert_eq!(
+            message,
+            "LP infeasible at scenario 5, stage 3: primal infeasible"
+        );
     }
 
     #[test]
