@@ -37,12 +37,11 @@ pub const RULE_GAP: &str = "gap";
 /// Rule name for the graceful-shutdown stopping rule.
 pub const RULE_GRACEFUL_SHUTDOWN: &str = "graceful_shutdown";
 
-/// Guarded denominator for the RELATIVE gap: `|lower_bound|` floored at `1.0`.
-/// Both the reported gap ([`crate::ConvergenceMonitor::gap`]) and the
-/// [`StoppingRule::Gap`] relative arm divide by this — normalized by the LOWER
-/// bound, never the upper, so the two never disagree on what "relative gap"
-/// means. The floor only matters near startup / a zero-cost study; a converged
-/// lower bound is far larger than `1.0`.
+/// Guarded denominator for the relative gap: `|lower_bound|` floored at `1.0`,
+/// never `|upper_bound|`, shared by [`crate::ConvergenceMonitor::gap`] and the
+/// [`StoppingRule::Gap`] relative arm; [`StoppingRule::Gap`] names where the
+/// two still differ. The floor only matters near startup / a zero-cost study; a
+/// converged lower bound is far larger than `1.0`.
 pub(crate) fn relative_gap_denominator(lower_bound: f64) -> f64 {
     lower_bound.abs().max(1.0_f64)
 }
@@ -147,8 +146,10 @@ pub enum StoppingRule {
         tolerance: Option<f64>,
 
         /// Relative gap tolerance in PERCENT: stops when
-        /// `100·gap / max(1, |LB|) ≤ relative_tolerance`. A value of `0.01` means
-        /// 0.01%, directly comparable to the reported `gap_percent`.
+        /// `100·gap / max(1, |LB|) ≤ relative_tolerance`, with `gap` clamped at 0.
+        /// It reads like the reported `gap_percent` only while `LB > 0` and
+        /// `UB ≥ LB`: `gap_percent` is null at `LB ≤ 0` and negative when
+        /// `LB > UB`.
         relative_tolerance: Option<f64>,
     },
 }
@@ -215,9 +216,9 @@ impl StoppingRule {
     /// `UB_exact − LB` against the disjunction of the configured tolerance arms
     /// (`gap ≤ tolerance` OR `100·gap / max(1, |LB|) ≤ relative_tolerance`). The
     /// relative arm normalizes by the LOWER bound
-    /// ([`relative_gap_denominator`]) and is expressed in percent, the same
-    /// convention the reported `gap_percent` uses. A small negative gap (float
-    /// noise at a closed gap) is clamped to `0` before comparing.
+    /// ([`relative_gap_denominator`]) and is expressed in percent. A small
+    /// negative gap (float noise at a closed gap) is clamped to `0` before
+    /// comparing.
     fn gap_triggered(
         state: &MonitorState,
         tolerance: Option<f64>,

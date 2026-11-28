@@ -1119,7 +1119,7 @@
           "properties": {
             "relative_tolerance": {
               "default": null,
-              "description": "Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared\nagainst `100·gap / max(1, |lower_bound|)` — the same convention the\nreported `gap_percent` uses.",
+              "description": "Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared\nagainst `100·max(0, upper_bound − lower_bound) / max(1, |lower_bound|)`.\nThe reported `gap_percent` matches it only while `lower_bound > 0` and\n`upper_bound ≥ lower_bound`: it is null at `lower_bound ≤ 0` and\nnegative when `lower_bound > upper_bound`.",
               "format": "double",
               "type": [
                 "number",

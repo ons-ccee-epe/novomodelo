@@ -754,8 +754,10 @@ pub enum StoppingRuleConfig {
         #[serde(default)]
         tolerance: Option<f64>,
         /// Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared
-        /// against `100·gap / max(1, |lower_bound|)` — the same convention the
-        /// reported `gap_percent` uses.
+        /// against `100·max(0, upper_bound − lower_bound) / max(1, |lower_bound|)`.
+        /// The reported `gap_percent` matches it only while `lower_bound > 0` and
+        /// `upper_bound ≥ lower_bound`: it is null at `lower_bound ≤ 0` and
+        /// negative when `lower_bound > upper_bound`.
         #[serde(default)]
         relative_tolerance: Option<f64>,
     },
