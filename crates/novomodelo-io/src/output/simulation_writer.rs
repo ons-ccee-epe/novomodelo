@@ -1947,9 +1947,9 @@ fn build_buses_batch<'a>(
 /// holding per-block `block_duration_hours`, so the two duration-scaled columns
 /// are derived here, **never** at extraction:
 ///
-/// - `pumped_volume_hm3 = pumped_flow_m3s * block_duration_hours * 3600.0 / 1e6`
-///   — do **not** substitute `M3S_TO_HM3`, which carries its own duration factor
-///   and would double-count it.
+/// - `pumped_volume_hm3 = pumped_flow_m3s * block_duration_hours * 3600.0 / 1e6`,
+///   in this association order: the per-hour factor `3600 / 1e6` applied first
+///   rounds differently and can change the last bits of the published column.
 /// - `energy_consumption_mwh = power_consumption_mw * block_duration_hours`.
 ///
 /// `power_consumption_mw` and `pumping_cost` are **not** recomputed here —
