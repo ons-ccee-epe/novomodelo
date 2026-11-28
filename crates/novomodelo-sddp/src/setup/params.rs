@@ -141,7 +141,7 @@ pub struct StudyParams {
     /// [`cut_set`](novomodelo_io::config::SimulationConfig::cut_set).
     pub simulation_cut_set: CutSet,
     /// Buffer capacity for the simulation output channel.
-    pub io_channel_capacity: usize,
+    pub io_channel_capacity: u32,
     /// Policy directory path string.
     pub policy_path: String,
     /// Inflow non-negativity enforcement method.
@@ -292,9 +292,6 @@ impl StudyParams {
             SimulationRowSet::Active => CutSet::Active,
         };
 
-        let io_channel_capacity =
-            usize::try_from(config.simulation.io_channel_capacity).unwrap_or(64);
-
         let policy_path = config.policy.path.clone();
 
         let inflow_method = InflowNonNegativityMethod::from(&config.modeling.inflow_non_negativity);
@@ -354,7 +351,7 @@ impl StudyParams {
             n_scenarios,
             simulation_enumerated,
             simulation_cut_set,
-            io_channel_capacity,
+            io_channel_capacity: config.simulation.io_channel_capacity,
             policy_path,
             inflow_method,
             inflow_residual,

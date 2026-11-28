@@ -486,7 +486,7 @@ fn build_study_setup(
         n_scenarios: bcast_config.n_scenarios,
         simulation_enumerated: bcast_config.simulation_enumerated,
         simulation_cut_set: bcast_config.simulation_cut_set,
-        io_channel_capacity: usize::try_from(bcast_config.io_channel_capacity).unwrap_or(64),
+        io_channel_capacity: bcast_config.io_channel_capacity,
         policy_path: bcast_config.policy_path.clone(),
         inflow_method: bcast_config.inflow_method,
         inflow_residual: bcast_config.inflow_residual,
@@ -1079,6 +1079,50 @@ mod tests {
 
             assert_eq!(setup.simulation_cut_set, cut_set);
         }
+    }
+
+    #[test]
+    fn non_root_rebuild_carries_the_io_channel_capacity() {
+        let case_dir = d29_case_dir();
+        let args = RunArgs {
+            case_dir: case_dir.clone(),
+            output: None,
+            quiet: true,
+            threads: None,
+            comm_backend: CommBackendArg::Local,
+        };
+        let (prepared, _hydro_models, mut bcast, _config, scalars, _timings) =
+            load_case_and_config(
+                &args,
+                &resolve_output_dir(&args.case_dir, None),
+                true,
+                &Term::stderr(),
+            )
+            .expect("D29 must load on rank 0");
+        let system = broadcast_round_trip(&prepared.system).expect("system round trip");
+
+        bcast.io_channel_capacity = 7;
+        let mut non_root_bcast = broadcast_round_trip(&bcast).expect("config round trip");
+        let stochastic = reconstruct_stochastic_context_non_root(
+            &system,
+            &non_root_bcast,
+            None,
+            non_root_bcast.seed,
+            &case_dir,
+        )
+        .expect("non-root reconstruction must succeed for D29");
+        let hydro_models = prepare_hydro_models(&system, &case_dir, false)
+            .expect("hydro model preprocessing must succeed for D29");
+        let setup = build_study_setup(
+            &system,
+            &mut non_root_bcast,
+            stochastic,
+            hydro_models,
+            scalars,
+        )
+        .expect("non-root setup must build for D29");
+
+        assert_eq!(setup.simulation_config().io_channel_capacity, 7);
     }
 
     struct TwoRankComm {

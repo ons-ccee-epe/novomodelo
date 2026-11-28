@@ -201,7 +201,7 @@ impl BroadcastConfig {
             n_scenarios: params.n_scenarios,
             simulation_enumerated: params.simulation_enumerated,
             simulation_cut_set: params.simulation_cut_set,
-            io_channel_capacity: u32::try_from(params.io_channel_capacity).unwrap_or(64),
+            io_channel_capacity: params.io_channel_capacity,
             policy_path: params.policy_path,
             inflow_method: params.inflow_method,
             inflow_residual: params.inflow_residual,
@@ -835,6 +835,25 @@ mod tests {
         let decoded: BroadcastConfig =
             postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
         assert_eq!(decoded.simulation_cut_set, CutSet::Active);
+    }
+
+    #[test]
+    fn broadcast_config_carries_the_io_channel_capacity() {
+        use super::BroadcastConfig;
+
+        let json = r#"{
+            "training": {
+                "stopping_rules": [{ "type": "iteration_limit", "limit": 10 }]
+            },
+            "simulation": { "io_channel_capacity": 7 }
+        }"#;
+        let config: novomodelo_io::Config = serde_json::from_str(json).unwrap();
+        let original = BroadcastConfig::from_config(&config).unwrap();
+
+        let bytes = postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+        let decoded: BroadcastConfig =
+            postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+        assert_eq!(decoded.io_channel_capacity, 7);
     }
 
     #[test]

@@ -9,6 +9,8 @@ use super::training::PhaseSolverProfileConfig;
 /// the value; the count resolver reads it.
 pub(crate) const DEFAULT_NUM_SCENARIOS: u32 = 2000;
 
+const DEFAULT_IO_CHANNEL_CAPACITY: u32 = 64;
+
 /// Post-training simulation settings (`config.json → simulation`).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -63,7 +65,7 @@ impl Default for SimulationConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            io_channel_capacity: 64,
+            io_channel_capacity: DEFAULT_IO_CHANNEL_CAPACITY,
             scenario_source: None,
             solver: None,
             selection: None,

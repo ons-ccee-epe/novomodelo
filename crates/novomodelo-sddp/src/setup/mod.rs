@@ -1756,7 +1756,8 @@ fn build_checked_node_graph(
 /// Propagates [`resolve_enumerated_training_count`]'s and
 /// [`resolve_enumerated_simulation_count`]'s admissibility and overflow errors,
 /// and [`max_iterations_from_rules`]'s error for a rule set with no
-/// `IterationLimit` rule.
+/// `IterationLimit` rule; returns [`SddpError::Validation`] for an
+/// `io_channel_capacity` that does not fit `usize`.
 fn resolve_phase_configs(
     node_graph: &NodeGraph,
     config: &StudyParams,
@@ -1786,6 +1787,12 @@ fn resolve_phase_configs(
         SimulationEnumeratedRequest::Sampled => config.n_scenarios,
     };
     let max_iterations = max_iterations_from_rules(&config.stopping_rule_set)?;
+    let io_channel_capacity = usize::try_from(config.io_channel_capacity).map_err(|_| {
+        SddpError::Validation(format!(
+            "simulation.io_channel_capacity {} does not fit this platform's usize",
+            config.io_channel_capacity
+        ))
+    })?;
     let storage_grid = match config.first_iteration_trial_storage {
         FirstIterationTrialStorage::Forward => None,
         FirstIterationTrialStorage::StorageGrid => Some(StorageGrid::new(hydros, study_stage_ids)),
@@ -1804,7 +1811,7 @@ fn resolve_phase_configs(
         },
         SimulationConfig {
             n_scenarios,
-            io_channel_capacity: config.io_channel_capacity,
+            io_channel_capacity,
             profile: simulation_profile,
             forward_seed: simulation_forward_seed,
         },
