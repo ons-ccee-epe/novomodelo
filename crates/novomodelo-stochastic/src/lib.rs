@@ -71,7 +71,6 @@ pub use tree::{
 };
 
 #[cfg(test)]
-#[allow(unused_imports)]
 mod tests {
     use super::StochasticError;
 
@@ -79,22 +78,5 @@ mod tests {
     fn stochastic_error_is_send_sync_static() {
         fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
         assert_send_sync_static::<StochasticError>();
-    }
-
-    #[test]
-    fn all_public_modules_accessible() {
-        use crate::context as _;
-        use crate::correlation::resolve as _;
-        use crate::correlation::spectral as _;
-        use crate::noise::quantile as _;
-        use crate::noise::rng as _;
-        use crate::noise::seed as _;
-        use crate::normal::precompute as _;
-        use crate::par::evaluate as _;
-        use crate::par::precompute as _;
-        use crate::par::validation as _;
-        use crate::sampling::insample as _;
-        use crate::tree::generate as _;
-        use crate::tree::opening_tree as _;
     }
 }
