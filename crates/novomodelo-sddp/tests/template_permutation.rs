@@ -31,22 +31,26 @@ use common::{
 
 const SEED: u64 = 0x5EED_C0BE_5EED_C0BE;
 
+fn permuted_committed_decks() -> impl Iterator<Item = (String, StudySetup, StudySetup)> {
+    let slow_tests_enabled = cfg!(feature = "slow-tests");
+    committed_decks()
+        .into_iter()
+        .filter(move |deck| slow_tests_enabled || !SLOW_DECKS.contains(&deck.key.as_str()))
+        .map(|deck| {
+            let base_setup = fresh_setup_with(&deck.dir, |_| {});
+            let permuted_dir = permute_case(&deck.dir, SEED);
+            let permuted_setup = fresh_setup_with(permuted_dir.path(), |_| {});
+            (deck.key, base_setup, permuted_setup)
+        })
+}
+
 #[test]
 fn every_deck_template_is_invariant_to_declaration_order() {
-    let slow_tests_enabled = cfg!(feature = "slow-tests");
     let mut mismatches: Vec<(String, String)> = Vec::new();
 
-    for deck in committed_decks() {
-        if !slow_tests_enabled && SLOW_DECKS.contains(&deck.key.as_str()) {
-            continue;
-        }
-
-        let base_setup = fresh_setup_with(&deck.dir, |_| {});
-        let permuted_dir = permute_case(&deck.dir, SEED);
-        let permuted_setup = fresh_setup_with(permuted_dir.path(), |_| {});
-
-        for group in mismatched_groups(&base_setup, &permuted_setup, &deck.key) {
-            mismatches.push((deck.key.clone(), group));
+    for (key, base_setup, permuted_setup) in permuted_committed_decks() {
+        for group in mismatched_groups(&base_setup, &permuted_setup, &key) {
+            mismatches.push((key.clone(), group));
         }
     }
 
@@ -58,6 +62,21 @@ fn every_deck_template_is_invariant_to_declaration_order() {
             .map(|(deck, group)| format!("  {deck}\t{group}"))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+#[test]
+fn every_deck_template_digest_is_invariant_to_declaration_order() {
+    let mismatches: Vec<String> = permuted_committed_decks()
+        .filter(|(_, base_setup, permuted_setup)| {
+            base_setup.template_digest() != permuted_setup.template_digest()
+        })
+        .map(|(key, _, _)| key)
+        .collect();
+
+    assert!(
+        mismatches.is_empty(),
+        "template digest differs under declaration-order permutation for decks: {mismatches:?}"
     );
 }
 

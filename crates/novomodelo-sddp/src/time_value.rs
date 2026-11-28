@@ -93,7 +93,6 @@ impl PostStudyThermalLookup {
 
     /// The one field, for the canonical byte-encoding snapshot — the
     /// no-`..` destructure fails to compile the moment a field is added.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> &[PostStudyThermalBound] {
         let Self { bounds } = self;
         bounds
@@ -134,7 +133,6 @@ pub(crate) struct PostStudyResolved {
 /// Return type of [`PostStudyResolved::canonical_fields`] — a `type` alias
 /// rather than a struct, since the fields are consumed positionally by the
 /// one encoder call site.
-#[cfg(any(test, feature = "test-support"))]
 type PostStudyResolvedCanonicalFields<'a> = (
     &'a [f64],
     &'a PostStudyThermalLookup,
@@ -166,7 +164,6 @@ impl PostStudyResolved {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> PostStudyResolvedCanonicalFields<'_> {
         let Self {
             cumulative_discount_factors,
@@ -411,7 +408,6 @@ impl DeliveryCalendar {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> (&[f64], &[Stage]) {
         let Self {
             total_hours,
@@ -632,7 +628,6 @@ impl TimeValue {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(
         &self,
     ) -> (

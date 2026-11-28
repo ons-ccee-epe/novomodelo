@@ -18,7 +18,6 @@ use super::layout::{ResolvedTables, StageGeometry, StageLayout, TemplateBuildCtx
 use super::{GenericConstraintRowEntry, LpBuildInputs, StateBox, columns, entries, rows, scaling};
 use crate::lp::indexer::StateSpace;
 
-#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod canonical;
 
 /// Outcome of [`build_stage_templates`]: one [`StageTemplate`] per study stage

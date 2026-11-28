@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, SlackConfig};
 use novomodelo_solver::StageTemplate;
+use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
 use crate::lp::indexer::{
@@ -353,8 +354,10 @@ pub(crate) fn encode_stage_templates_facts(
     let StageTemplates {
         templates,
         state_boxes,
-        pre_scaling_templates: _,
-        row_families: _,
+        #[cfg(any(test, feature = "test-support"))]
+            pre_scaling_templates: _,
+        #[cfg(any(test, feature = "test-support"))]
+            row_families: _,
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,
@@ -552,11 +555,42 @@ pub(crate) fn encode_time_value_facts(time_value: &TimeValue, groups: &mut FactG
     put_usize(buf, anticipated_bounds_stride);
 }
 
+/// The fact groups [`template_digest`] folds: every fact of `templates` and
+/// of `time_value`.
+pub(crate) fn digest_fact_groups(
+    templates: &StageTemplates,
+    state: &StateSpace,
+    time_value: &TimeValue,
+) -> FactGroups {
+    let mut groups = FactGroups::new();
+    encode_stage_templates_facts(templates, state, &mut groups);
+    encode_time_value_facts(time_value, &mut groups);
+    groups
+}
+
+fn fold_fact_groups(groups: &FactGroups) -> u64 {
+    groups.iter().fold(FNV1A_OFFSET, |hash, (key, bytes)| {
+        let hash = fnv1a_fold(hash, &(key.len() as u64).to_le_bytes());
+        let hash = fnv1a_fold(hash, key.as_bytes());
+        let hash = fnv1a_fold(hash, &(bytes.len() as u64).to_le_bytes());
+        fnv1a_fold(hash, bytes)
+    })
+}
+
+/// 64-bit FNV-1a digest of [`digest_fact_groups`].
+pub(crate) fn template_digest(
+    templates: &StageTemplates,
+    state: &StateSpace,
+    time_value: &TimeValue,
+) -> u64 {
+    fold_fact_groups(&digest_fact_groups(templates, state, time_value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         EntityId, FactGroups, StageTemplate, StageTemplates, encode_lp_facts,
-        encode_stage_templates_facts, encode_time_value_facts,
+        encode_stage_templates_facts, encode_time_value_facts, fold_fact_groups,
     };
     use crate::test_support::state_layout;
     use crate::time_value::{PostStudyResolved, TimeValue};
@@ -740,5 +774,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn template_digest_frames_each_group_by_key_and_length() {
+        let digest = |groups: &[(&'static str, Vec<u8>)]| {
+            fold_fact_groups(&groups.iter().cloned().collect::<FactGroups>())
+        };
+        assert_ne!(digest(&[("a", vec![0])]), digest(&[("a\u{1}", vec![])]));
+        let mut framed_c = 1_u64.to_le_bytes().to_vec();
+        framed_c.push(b'c');
+        assert_ne!(
+            digest(&[("a", vec![]), ("c", vec![])]),
+            digest(&[("a", framed_c)])
+        );
+    }
+
+    #[test]
+    fn template_digest_changes_with_one_byte_of_one_group() {
+        let mut template = StageTemplate::empty();
+        template.values = vec![1.0];
+        let groups = one_stage(template);
+        let mut moved = groups.clone();
+        *moved
+            .get_mut("lp.values")
+            .and_then(|bytes| bytes.last_mut())
+            .expect("lp.values holds the value") ^= 1;
+        assert_eq!(fold_fact_groups(&groups), fold_fact_groups(&groups.clone()));
+        assert_ne!(fold_fact_groups(&groups), fold_fact_groups(&moved));
     }
 }

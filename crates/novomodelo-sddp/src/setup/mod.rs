@@ -53,6 +53,7 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
+use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficients;
 use crate::resolved_parameters::{ResolvedParameters, build_resolved_parameters};
 use crate::scaling_report::ScalingReport;
@@ -540,6 +541,19 @@ impl StudySetup {
             loaded: LoadedPolicy::default(),
             boundary_requirements: config.boundary,
         })
+    }
+
+    /// 64-bit FNV-1a digest of the stage LP templates and the time-value facts
+    /// in canonical byte order: setups built from the same inputs give the same
+    /// digest whatever order their entities are declared in.
+    #[must_use]
+    pub fn template_digest(&self) -> u64 {
+        let stage_data = &self.inputs.stage_data;
+        template_digest(
+            &stage_data.stage_templates,
+            &stage_data.state,
+            &stage_data.time_value,
+        )
     }
 }
 
