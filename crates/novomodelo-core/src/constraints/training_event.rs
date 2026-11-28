@@ -289,7 +289,9 @@ pub enum TrainingEvent {
         upper_bound: f64,
         /// Standard deviation of the upper bound estimate.
         upper_bound_std: f64,
-        /// Relative optimality gap: `(upper_bound - lower_bound) / |upper_bound|`.
+        /// Relative optimality gap
+        /// `(upper_bound − lower_bound) / max(1, |lower_bound|)`, unclamped:
+        /// negative when the lower bound exceeds the upper.
         gap: f64,
     },
 
@@ -312,7 +314,9 @@ pub enum TrainingEvent {
         lower_bound: f64,
         /// Current upper bound.
         upper_bound: f64,
-        /// Relative optimality gap: `(upper_bound - lower_bound) / |upper_bound|`.
+        /// Relative optimality gap
+        /// `(upper_bound − lower_bound) / max(1, |lower_bound|)`, unclamped:
+        /// negative when the lower bound exceeds the upper.
         gap: f64,
         /// Cumulative wall-clock time since training started, in milliseconds.
         wall_time_ms: u64,

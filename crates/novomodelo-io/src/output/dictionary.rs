@@ -863,7 +863,8 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "convergence",
         "gap_percent",
-        "Relative optimality gap in percent (nullable)",
+        "Relative optimality gap in percent, 100 * (UB - LB) / max(1, |LB|); \
+         negative when LB > UB, null when LB <= 0",
     ),
     ("convergence", "cuts_added", "Cuts added in this iteration"),
     (
