@@ -1,15 +1,7 @@
 //! CLI error type with exit code mapping and terminal formatting.
 //!
-//! [`CliError`] is the single error type returned by all subcommand functions.
-//!
-//! # Exit codes
-//!
-//! | Code | Variant | Cause |
-//! |------|---------|-------|
-//! | 1 | [`CliError::Validation`] | Case directory failed validation |
-//! | 2 | [`CliError::Io`] | File missing, permission denied, disk full |
-//! | 3 | [`CliError::Solver`] | LP infeasible or solver error during training/simulation |
-//! | 4 | [`CliError::Internal`] | Communication failure, unexpected state, channel crash |
+//! [`CliError`] is the single error type returned by all subcommand functions;
+//! [`ExitCode`] owns every process exit code.
 
 use console::Term;
 
@@ -35,9 +27,60 @@ use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
 
+/// Every way a command ends, with the code the process exits with. The exit
+/// code table of the crate README lists the same codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitCode {
+    /// The command completed without errors.
+    Success,
+    /// [`CliError::Validation`].
+    Validation,
+    /// [`CliError::Io`].
+    Io,
+    /// [`CliError::Solver`].
+    Solver,
+    /// [`CliError::Internal`].
+    Internal,
+    /// A signal stopped `novomodelo run` at an iteration boundary.
+    StoppedOnRequest,
+    /// A panic: the code Rust exits a panicking process with, and the one a
+    /// panicking rank aborts an MPI job with.
+    Panic,
+}
+
+impl ExitCode {
+    const ALL: [Self; 7] = [
+        Self::Success,
+        Self::Validation,
+        Self::Io,
+        Self::Solver,
+        Self::Internal,
+        Self::StoppedOnRequest,
+        Self::Panic,
+    ];
+
+    /// The process exit code.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Success => 0,
+            Self::Validation => 1,
+            Self::Io => 2,
+            Self::Solver => 3,
+            Self::Internal => 4,
+            Self::StoppedOnRequest => 5,
+            Self::Panic => 101,
+        }
+    }
+
+    fn from_code(code: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|exit| exit.code() == code)
+    }
+}
+
 /// Errors that can occur during CLI command execution.
 ///
-/// Each variant maps to a specific exit code (see the module-level table).
+/// Each variant maps to an [`ExitCode`].
 ///
 /// # Examples
 ///
@@ -108,11 +151,12 @@ impl CliError {
     /// ```
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::Validation { .. } => 1,
-            Self::Io { .. } => 2,
-            Self::Solver { .. } => 3,
-            Self::Internal { .. } => 4,
+            Self::Validation { .. } => ExitCode::Validation,
+            Self::Io { .. } => ExitCode::Io,
+            Self::Solver { .. } => ExitCode::Solver,
+            Self::Internal { .. } => ExitCode::Internal,
         }
+        .code()
     }
 
     /// The error a rank returns for a failure code agreed from rank 0's writes;
@@ -120,16 +164,16 @@ impl CliError {
     pub(crate) fn for_peer_failure(exit_code: i32) -> Self {
         const MESSAGE: &str =
             "rank 0 failed to write the run outputs; failing on every rank in lockstep";
-        match exit_code {
-            1 => Self::Validation {
+        match ExitCode::from_code(exit_code) {
+            Some(ExitCode::Validation) => Self::Validation {
                 report: MESSAGE.to_string(),
                 already_rendered: false,
             },
-            2 => Self::Io {
+            Some(ExitCode::Io) => Self::Io {
                 source: Error::other(MESSAGE),
                 context: "rank 0".into(),
             },
-            3 => Self::Solver {
+            Some(ExitCode::Solver) => Self::Solver {
                 message: MESSAGE.to_string(),
             },
             _ => Self::Internal {
@@ -341,6 +385,7 @@ mod tests {
     use novomodelo_comm::CommError;
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
+    use std::collections::BTreeSet;
 
     fn expected_exit_code(class: ErrorClass) -> i32 {
         match class {
@@ -416,6 +461,42 @@ mod tests {
             message: "channel closed unexpectedly".to_string(),
         };
         assert_eq!(err.exit_code(), 4);
+    }
+
+    #[test]
+    fn exit_codes_are_pinned() {
+        let codes: Vec<(ExitCode, i32)> = ExitCode::ALL
+            .iter()
+            .map(|&exit| (exit, exit.code()))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                (ExitCode::Success, 0),
+                (ExitCode::Validation, 1),
+                (ExitCode::Io, 2),
+                (ExitCode::Solver, 3),
+                (ExitCode::Internal, 4),
+                (ExitCode::StoppedOnRequest, 5),
+                (ExitCode::Panic, 101),
+            ]
+        );
+    }
+
+    #[test]
+    fn readme_exit_code_table_lists_every_exit_code() {
+        let readme = include_str!("../README.md");
+        let (_, section) = readme
+            .split_once("## Exit Code Contract")
+            .expect("the README has an exit code section");
+        let listed: BTreeSet<i32> = section
+            .lines()
+            .take_while(|line| !line.starts_with("## "))
+            .filter_map(|line| line.strip_prefix("| `")?.split_once('`'))
+            .filter_map(|(code, _)| code.parse().ok())
+            .collect();
+        let expected: BTreeSet<i32> = ExitCode::ALL.iter().map(|exit| exit.code()).collect();
+        assert_eq!(listed, expected, "README exit code table against ExitCode");
     }
 
     #[test]
