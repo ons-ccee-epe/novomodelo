@@ -271,6 +271,8 @@ jobs:
           python-version: "3.12"
       # cargo metadata, for the MPI SLURM paths-filter gate.
       - uses: dtolnay/rust-toolchain@stable
+      - name: Infra genericity gate self-test
+        run: bash scripts/ci/check-infra-genericity.sh --verify
       - name: Infra genericity gate
         run: bash scripts/ci/check-infra-genericity.sh
       - name: Lint table drift gate
