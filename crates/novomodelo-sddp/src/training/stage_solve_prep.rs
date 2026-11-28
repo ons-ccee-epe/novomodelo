@@ -452,20 +452,13 @@ impl StageSolvePrep {
                 &mut scratch.ncs_col_lower_buf,
                 &mut scratch.ncs_col_upper_buf,
             );
-            // Stage id is the dormancy key (NOT the index `stage`; filtered
-            // placeholder stages can shift the id off the index).
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            let stage_id = training_ctx
-                .stages
-                .get(stage.0)
-                .map_or(stage.0 as i32, |s| s.id);
             apply_ncs_col_bounds(
                 solver,
                 scratch,
                 &ctx.geometry_per_stage[stage.0],
                 ctx.ncs_stochastic_dense_col,
                 ctx.ncs_stochastic_windows,
-                stage_id,
+                ctx.study_stage_id(stage),
             );
         }
 
