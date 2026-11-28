@@ -9134,6 +9134,7 @@ fn lag_seed(weight: &[f64], accum: &[f64]) -> DerivedInflowSeeds {
         lag_values: vec![0.0; weight.len()],
         accum: accum.to_vec(),
         weight: weight.to_vec(),
+        ..DerivedInflowSeeds::zero(weight.len(), 1)
     }
 }
 
