@@ -587,9 +587,7 @@ mod tests {
         "semantic.5b.50",
     ];
 
-    // Spelled from chars so the source grep in `tests/genericity_gate.rs` does not match this file.
-    const BANNED_WORDS: [&[char]; 2] =
-        [&['s', 'd', 'd', 'p'], &['b', 'e', 'n', 'd', 'e', 'r', 's']];
+    const BANNED_WORDS: [&str; 2] = ["sddp", "benders"];
 
     fn layer_of_namespace(namespace: &str) -> Option<ValidationLayer> {
         match namespace {
@@ -697,9 +695,8 @@ mod tests {
                 problems.push(format!("{}: summary has surrounding whitespace", rule.id));
             }
             let lowered = summary.to_lowercase();
-            for chars in BANNED_WORDS {
-                let banned: String = chars.iter().collect();
-                if lowered.contains(&banned) {
+            for banned in BANNED_WORDS {
+                if lowered.contains(banned) {
                     problems.push(format!("{}: summary names '{banned}'", rule.id));
                 }
             }

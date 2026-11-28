@@ -94,9 +94,8 @@ No external dependencies or system libraries are required — everything
 covers unit tests, a PAR(p) conformance suite (`tests/conformance.rs`, verified
 against hand-computed AR(0)/AR(1) fixtures), a reproducibility suite
 (`tests/reproducibility.rs`, covering seed determinism, opening-tree seed
-sensitivity, declaration-order invariance, and an infrastructure-genericity
-grep gate that fails CI if algorithm-specific references leak into this crate),
-and doc-tests for all public types.
+sensitivity and declaration-order invariance), and doc-tests for all public
+types.
 
 ## Links
 
