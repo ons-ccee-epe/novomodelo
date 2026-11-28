@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use novomodelo_core::{EntityId, StageId};
 use novomodelo_io::{HydroEnergyProductivityRow, LoadError};
+use novomodelo_stochastic::fnv1a_fold;
 
 /// Per-`(hydro, stage)` override table loaded from
 /// `system/hydro_energy_productivity.parquet`.
@@ -87,6 +88,43 @@ impl HydroEnergyProductivityOverride {
     ) -> Option<f64> {
         self.specific_productivity(hydro, stage).or(entity_default)
     }
+
+    /// Folds the eight tables into `hash` in field order, each as its length then
+    /// its entries in ascending key order, so the value does not depend on the
+    /// iteration order of a `HashMap`.
+    pub(crate) fn fold_fingerprint(&self, hash: u64) -> u64 {
+        let hash = fold_sorted_by_hydro_stage(hash, &self.rho_eq_per_hydro_stage);
+        let hash = fold_sorted_by_hydro(hash, &self.rho_eq_per_hydro_default);
+        let hash = fold_sorted_by_hydro_stage(hash, &self.q_ref_per_hydro_stage);
+        let hash = fold_sorted_by_hydro(hash, &self.q_ref_per_hydro_default);
+        let hash = fold_sorted_by_hydro_stage(hash, &self.rho_esp_per_hydro_stage);
+        let hash = fold_sorted_by_hydro(hash, &self.rho_esp_per_hydro_default);
+        let hash = fold_sorted_by_hydro_stage(hash, &self.integrated_rho_eq_per_hydro_stage);
+        fold_sorted_by_hydro(hash, &self.integrated_rho_eq_per_hydro_default)
+    }
+}
+
+fn fold_sorted_by_hydro(hash: u64, table: &HashMap<EntityId, f64>) -> u64 {
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_unstable_by_key(|&(hydro, _)| *hydro);
+    let hash = fnv1a_fold(hash, &(entries.len() as u64).to_le_bytes());
+    entries.into_iter().fold(hash, |hash, (hydro, value)| {
+        let hash = fnv1a_fold(hash, &hydro.0.to_le_bytes());
+        fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+    })
+}
+
+fn fold_sorted_by_hydro_stage(hash: u64, table: &HashMap<(EntityId, i32), f64>) -> u64 {
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_unstable_by_key(|&(key, _)| *key);
+    let hash = fnv1a_fold(hash, &(entries.len() as u64).to_le_bytes());
+    entries
+        .into_iter()
+        .fold(hash, |hash, ((hydro, stage), value)| {
+            let hash = fnv1a_fold(hash, &hydro.0.to_le_bytes());
+            let hash = fnv1a_fold(hash, &stage.to_le_bytes());
+            fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+        })
 }
 
 /// Build a [`HydroEnergyProductivityOverride`] from parsed rows.
@@ -166,6 +204,7 @@ pub fn build_hydro_energy_productivity_override(
 mod tests {
     use novomodelo_core::EntityId;
     use novomodelo_io::HydroEnergyProductivityRow;
+    use novomodelo_stochastic::FNV1A_OFFSET;
 
     use super::*;
 
@@ -324,6 +363,44 @@ mod tests {
             None,
             "None when neither source supplies a value"
         );
+    }
+
+    fn insertion_order_rows() -> Vec<HydroEnergyProductivityRow> {
+        (0..16)
+            .flat_map(|hydro| {
+                [Some(0), Some(1), None].map(|stage_id| {
+                    let tag = f64::from(hydro) * 10.0 + stage_id.map_or(5.0, f64::from);
+                    HydroEnergyProductivityRow {
+                        hydro_id: EntityId(hydro),
+                        stage_id,
+                        equivalent_productivity_mw_per_m3s: Some(tag + 0.1),
+                        reference_outflow_m3s: Some(tag + 0.2),
+                        specific_productivity_mw_per_m3s_per_m: Some(tag + 0.3),
+                        integrated_equivalent_productivity_mw_per_m3s: Some(tag + 0.4),
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn folded(rows: &[HydroEnergyProductivityRow]) -> u64 {
+        build_hydro_energy_productivity_override(rows)
+            .expect("override builds")
+            .fold_fingerprint(FNV1A_OFFSET)
+    }
+
+    #[test]
+    fn fingerprint_is_independent_of_insertion_order() {
+        let rows = insertion_order_rows();
+        let reversed: Vec<_> = rows.iter().rev().cloned().collect();
+        let base = folded(&rows);
+        assert_eq!(base, folded(&reversed));
+
+        let mut bumped = rows;
+        bumped[20].reference_outflow_m3s = bumped[20]
+            .reference_outflow_m3s
+            .map(|value| f64::from_bits(value.to_bits() + 1));
+        assert_ne!(base, folded(&bumped));
     }
 
     #[test]
