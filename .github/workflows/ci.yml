@@ -280,6 +280,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # cargo metadata, for the MPI SLURM paths-filter gate.
+      - uses: dtolnay/rust-toolchain@stable
       - name: Infra genericity gate
         run: bash scripts/ci/check-infra-genericity.sh
       - name: Lint table drift gate
@@ -326,6 +328,10 @@ jobs:
         run: bash scripts/ci/check-rule-anchors.sh --verify
       - name: Rule-anchor gate
         run: bash scripts/ci/check-rule-anchors.sh
+      - name: MPI SLURM paths-filter gate self-test
+        run: bash scripts/ci/check-mpi-slurm-paths.sh --verify
+      - name: MPI SLURM paths-filter gate
+        run: bash scripts/ci/check-mpi-slurm-paths.sh
       - name: Check Python parity
         run: python3 scripts/ci/check_python_parity.py --max 0
       - name: Check Python binding version lockstep

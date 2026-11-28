@@ -61,6 +61,7 @@ still carry the canonical boundary regex).
 | `check-allow-rationale.sh`           | Every `#[allow]` carries a `// Rationale:` (E4; diff-scoped via `BASE_REF`).                               |
 | `check-fixture-tables.sh`            | No hand-built bounds/penalties table in `novomodelo-sddp` test code outside its allowlist (`--verify`).    |
 | `check-infra-genericity.sh`          | No algorithm-specific vocabulary in the infrastructure crates.                                             |
+| `check-mpi-slurm-paths.sh`           | The MPI SLURM workflow's paths filter holds every crate `novomodelo-cli` is built from and the root build inputs (`--verify`). |
 | `check-cut-selection-determinism.sh` | No fast-math, runtime CPU detection or target feature/cpu flag in own or build-read code; see `deny.toml`. |
 | `check-deny.sh`                      | cargo-deny on the workspace and on `crates/novomodelo-python` (all checks on both), at the version it pins (`--print-version`). |
 | `check-release-kernel.sh`            | A built x86_64 Linux binary, archive or wheel has no packed FMA instruction (run on the release builds).   |
