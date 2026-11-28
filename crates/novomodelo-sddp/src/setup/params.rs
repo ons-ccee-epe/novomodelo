@@ -193,7 +193,9 @@ impl StudyParams {
     ///
     /// # Errors
     ///
-    /// - [`SddpError::Validation`] if cut selection config is invalid.
+    /// - [`SddpError::Validation`] if cut selection config is invalid, or a
+    ///   `bound_stalling` rule has `iterations` of 0 or a negative or
+    ///   non-finite `tolerance`.
     /// - [`SddpError::Io`] if `policy.checkpointing` is enabled without an
     ///   interval of at least 1.
     pub fn from_config(
@@ -227,10 +229,24 @@ impl StudyParams {
                 StoppingRuleConfig::BoundStalling {
                     iterations,
                     tolerance,
-                } => Ok(StoppingRule::BoundStalling {
-                    iterations: u64::from(iterations),
-                    tolerance,
-                }),
+                } => {
+                    if iterations == 0 {
+                        return Err(SddpError::Validation(format!(
+                            "bound_stalling stopping rule requires iterations >= 1, \
+                             got {iterations}"
+                        )));
+                    }
+                    if !tolerance.is_finite() || tolerance < 0.0 {
+                        return Err(SddpError::Validation(format!(
+                            "bound_stalling stopping rule requires tolerance to be finite \
+                             and >= 0, got {tolerance}"
+                        )));
+                    }
+                    Ok(StoppingRule::BoundStalling {
+                        iterations: u64::from(iterations),
+                        tolerance,
+                    })
+                }
                 StoppingRuleConfig::Gap {
                     tolerance,
                     relative_tolerance,
@@ -474,6 +490,18 @@ mod tests {
             StoppingRuleConfig::BoundStalling {
                 iterations: 7,
                 tolerance: 0.5,
+            },
+        ]);
+        config
+    }
+
+    fn config_with_bound_stalling(iterations: u32, tolerance: f64) -> Config {
+        let mut config = base_test_config();
+        config.training.stopping_rules = Some(vec![
+            StoppingRuleConfig::IterationLimit { limit: 1 },
+            StoppingRuleConfig::BoundStalling {
+                iterations,
+                tolerance,
             },
         ]);
         config
@@ -801,6 +829,68 @@ mod tests {
                 } if *tolerance == 0.5 && *iterations == 7
             ),
             "the user's BoundStalling values must survive: {rules:?}"
+        );
+    }
+
+    #[test]
+    fn from_config_rejects_a_bound_stalling_rule_with_an_empty_window() {
+        let err = StudyParams::from_config(&config_with_bound_stalling(0, 0.01), Vec::new())
+            .expect_err("a zero-iteration window must be rejected");
+        assert!(
+            matches!(
+                err,
+                crate::SddpError::Validation(ref msg)
+                    if msg.contains("bound_stalling") && msg.contains("iterations")
+            ),
+            "expected a Validation error naming bound_stalling and iterations, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_config_rejects_a_bound_stalling_rule_with_a_negative_tolerance() {
+        let err = StudyParams::from_config(&config_with_bound_stalling(2, -0.5), Vec::new())
+            .expect_err("a negative tolerance must be rejected");
+        assert!(
+            matches!(
+                err,
+                crate::SddpError::Validation(ref msg)
+                    if msg.contains("bound_stalling")
+                        && msg.contains("tolerance")
+                        && msg.contains("-0.5")
+            ),
+            "expected a Validation error naming bound_stalling, tolerance and -0.5, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_config_rejects_a_bound_stalling_rule_with_a_non_finite_tolerance() {
+        let err = StudyParams::from_config(&config_with_bound_stalling(2, f64::NAN), Vec::new())
+            .expect_err("a NaN tolerance must be rejected");
+        assert!(
+            matches!(
+                err,
+                crate::SddpError::Validation(ref msg)
+                    if msg.contains("bound_stalling")
+                        && msg.contains("tolerance")
+                        && msg.contains("NaN")
+            ),
+            "expected a Validation error naming bound_stalling, tolerance and NaN, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn from_config_accepts_a_bound_stalling_rule_with_a_one_iteration_window() {
+        use crate::stopping_rule::StoppingRule;
+
+        let params = StudyParams::from_config(&config_with_bound_stalling(1, 0.0), Vec::new())
+            .expect("a one-iteration window with a zero tolerance is valid");
+        let rules = &params.stopping_rule_set.rules;
+        assert!(
+            rules.iter().any(|r| matches!(
+                r,
+                StoppingRule::BoundStalling { iterations: 1, tolerance } if *tolerance == 0.0
+            )),
+            "the bound_stalling rule must survive unchanged: {rules:?}"
         );
     }
 

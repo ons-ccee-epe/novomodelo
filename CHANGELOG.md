@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`
+  aborted `novomodelo run` with a panic after the first iteration. It is now
+  refused by `novomodelo run` and `novomodelo validate`, as is a negative
+  `tolerance`, which never stopped the run.
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
   "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
   its MPI error code and message or the real sizes.

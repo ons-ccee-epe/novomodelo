@@ -129,11 +129,11 @@ pub enum StoppingRule {
     /// `Δ = (lb_current - lb_window_start) / max(1.0, |lb_current|)`.
     /// Triggers when `|Δ| < tolerance`.
     BoundStalling {
-        /// Relative improvement tolerance. Triggers when relative improvement
-        /// over the window is below this value.
+        /// Relative improvement tolerance, finite and >= 0. Triggers when
+        /// relative improvement over the window is below this value.
         tolerance: f64,
 
-        /// Number of past iterations over which to measure improvement (τ).
+        /// Number of past iterations over which to measure improvement (τ), >= 1.
         iterations: u64,
     },
 
@@ -193,7 +193,8 @@ impl StoppingRule {
 
     /// The [`StoppingRule::BoundStalling`] condition.
     fn bound_stalling_triggered(state: &MonitorState, tolerance: f64, iterations: u64) -> bool {
-        // `iterations` is config-validated <= u32::MAX, so the cast cannot truncate.
+        // `StudyParams::from_config` validates `iterations` as >= 1 and <= u32::MAX, so the
+        // window is never empty and the cast cannot truncate.
         #[allow(clippy::cast_possible_truncation)]
         let window = iterations as usize;
         let history_len = state.lower_bound_history.len();
