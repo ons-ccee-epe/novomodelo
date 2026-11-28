@@ -21,10 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+#### Case files
+
 - A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`
   aborted `novomodelo run` with a panic after the first iteration. It is now
   refused by `novomodelo run` and `novomodelo validate`, as is a negative
   `tolerance`, which never stopped the run.
+
+#### Results and outputs
+
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
   "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
   its MPI error code and message or the real sizes.
@@ -37,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `training/solver/retry_histogram.parquet` and
   `simulation/solver/retry_histogram.parquet` were always empty in a CLP
   build; they now count the solves recovered by a retry, per `retry_level`.
+- `novomodelo run`'s simulation summary counted every scenario as completed,
+  with 0 failed, when some scenario outputs failed to write.
 
 ## [0.22.0] - 2026-11-24
 
