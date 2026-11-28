@@ -7,6 +7,7 @@ use novomodelo_core::{
     EntityId, System,
     scenario::{SamplingScheme, ScenarioSource},
 };
+use novomodelo_io::CaseArtifacts;
 use novomodelo_io::Config;
 use novomodelo_io::LoadError;
 use novomodelo_io::LoadFactorEntry;
@@ -310,7 +311,9 @@ fn compute_external_scenario_counts(
 /// `inflow_lag_depth` is the boundary-inferred lag depth (from
 /// `BoundaryStateRequirements::inflow_lag_depth`), or `None` for a study with no
 /// loaded boundary; it sizes the opening-tree library's lag state to match the
-/// state layout `StudySetup` reserves.
+/// state layout `StudySetup` reserves. `artifacts` are the load's
+/// [`CaseArtifacts`] for `case_dir`, from which the PAR estimation takes its
+/// input path and AR rows.
 ///
 /// # Errors
 ///
@@ -319,6 +322,7 @@ fn compute_external_scenario_counts(
 pub fn prepare_stochastic(
     system: System,
     case_dir: &Path,
+    artifacts: &CaseArtifacts,
     config: &Config,
     seed: u64,
     training_source: &ScenarioSource,
@@ -329,7 +333,7 @@ pub fn prepare_stochastic(
         report: estimation_report,
         path: estimation_path,
         correlation_origin,
-    } = estimate_from_history(system, case_dir, config)?;
+    } = estimate_from_history(system, artifacts, config)?;
 
     let user_opening_tree =
         load_user_opening_tree_inner(case_dir, &system, config, training_source)?;

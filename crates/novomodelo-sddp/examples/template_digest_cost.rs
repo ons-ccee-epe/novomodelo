@@ -71,8 +71,16 @@ fn build(case: &Path) -> Result<StudySetup, String> {
         .map_err(|e| e.to_string())?;
     let PrepareStochasticResult {
         system, stochastic, ..
-    } = prepare_stochastic(loaded.system, case, &config, seed, &source, None)
-        .map_err(|e| e.to_string())?;
+    } = prepare_stochastic(
+        loaded.system,
+        case,
+        &loaded.artifacts,
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .map_err(|e| e.to_string())?;
     let hydro_models = prepare_hydro_models(&system, case, false).map_err(|e| e.to_string())?;
     StudySetup::new(
         &system,

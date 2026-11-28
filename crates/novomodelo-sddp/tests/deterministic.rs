@@ -77,13 +77,22 @@ fn train_case_with(
     let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
     edit_config(&mut config);
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let training_source = config
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
-    let prepare_result = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let prepare_result = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = prepare_result.system;
     let stochastic = prepare_result.stochastic;
 
@@ -143,11 +152,13 @@ fn run_with_simulation(
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -1408,11 +1419,13 @@ fn d12_checkpoint_round_trip() {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -2170,10 +2183,12 @@ fn d18_ncs_commissioning_active_set_varies() {
     let case_dir = Path::new("../../examples/deterministic/d18-ncs-commissioning-window");
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -2235,10 +2250,12 @@ fn d33_per_stage_block_count_varies() {
     let case_dir = Path::new("../../examples/deterministic/d33-per-stage-block-counts");
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -3594,11 +3611,13 @@ fn d26_estimation_entry() -> HydroEstimationEntry {
     let case_dir = Path::new("../../examples/deterministic/d26-estimated-par2");
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -3835,10 +3854,19 @@ fn d29_weekly_par_noise_sharing() {
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
-    let pr = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let pr = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = pr.system;
     let stochastic = pr.stochastic;
 
@@ -3942,10 +3970,19 @@ fn d30_multi_resolution_loads_and_trains() {
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
-    let pr = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let pr = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = pr.system;
     let stochastic = pr.stochastic;
 
@@ -3990,11 +4027,13 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -4127,10 +4166,12 @@ fn d43_storage_only_cut_converges() {
     // while the lag-enabled pools carry storage + lags.
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -4255,10 +4296,12 @@ fn d44_travel_time_substage_transit_bucket_dual() {
 
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -10055,10 +10098,19 @@ mod nonzero_stage_fpha_override_regression {
     fn train_and_simulate_setup(dir: &Path) -> (StudySetup, Vec<SimulationScenarioResult>) {
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -10082,11 +10134,11 @@ mod nonzero_stage_fpha_override_regression {
 /// month must still resolve evaporation by the TRUE calendar month derived from
 /// `start_date`, and a `Weekly`-cycle evaporating stage (`season_id >= 12`) must
 /// not hard-error at setup. Both fixtures route through the full
-/// `novomodelo_io::load_case` -> `prepare_stochastic` -> `prepare_hydro_models`
-/// pipeline every other deterministic case uses — the season-parsing path the
-/// fix's own unit tests (`model/temporal/stage_key.rs` in `novomodelo-core`,
-/// `hydro_models/evaporation.rs`) construct `Stage` values directly and never
-/// exercise.
+/// `novomodelo_io::load_case_with_artifacts` -> `prepare_stochastic` ->
+/// `prepare_hydro_models` pipeline every other deterministic case uses — the
+/// season-parsing path the fix's own unit tests (`model/temporal/stage_key.rs`
+/// in `novomodelo-core`, `hydro_models/evaporation.rs`) construct `Stage` values
+/// directly and never exercise.
 mod custom_weekly_evaporation_regression {
     use std::path::{Path, PathBuf};
 
@@ -10105,7 +10157,7 @@ mod custom_weekly_evaporation_regression {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/weekly_cycle_evaporation")
     }
 
-    /// Run `dir` through the same `load_case` -> `prepare_stochastic` ->
+    /// Run `dir` through the same `load_case_with_artifacts` -> `prepare_stochastic` ->
     /// `prepare_hydro_models` pipeline `run_deterministic` uses internally, and
     /// return the resolved evaporation models. Without the calendar-month
     /// derivation, the Weekly fixture panics here (`season_id >= 12` ->
@@ -10113,9 +10165,18 @@ mod custom_weekly_evaporation_regression {
     fn resolve_evaporation(dir: &Path) -> EvaporationModelSet {
         let config =
             novomodelo_io::parse_config(&dir.join("config.json")).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let hydro_models = prepare_hydro_models(&pr.system, dir, false)
             .expect("prepare_hydro_models must succeed (season_id >= 12 must resolve)");
         hydro_models.evaporation
@@ -13275,13 +13336,21 @@ mod security_curve_integrated_productivity_equivalence {
 
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let prepare_result =
-            prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-                .expect("prepare_stochastic must succeed");
+        let prepare_result = prepare_stochastic(
+            system,
+            case_dir,
+            &artifacts,
+            &config,
+            42,
+            &training_source,
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = prepare_result.system;
         let stochastic = prepare_result.stochastic;
         let hydro_models = prepare_hydro_models(&system, case_dir, false)
@@ -13536,10 +13605,19 @@ mod stored_energy_columns_determinism {
     fn train_and_simulate(dir: &Path) -> Vec<SimulationScenarioResult> {
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 

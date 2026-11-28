@@ -99,14 +99,15 @@ fn run_probe(config_path: &Path) -> Result<(), ExitCode> {
         limit: PROBE_MAX_ITERATIONS,
     }]);
 
-    let system = novomodelo_io::load_case(&case_dir).map_err(|e| {
-        eprintln!("error: load_case failed: {e}");
+    let loaded = novomodelo_io::load_case_with_artifacts(&case_dir).map_err(|e| {
+        eprintln!("error: load_case_with_artifacts failed: {e}");
         ExitCode::from(1)
     })?;
 
     let prepared = prepare_stochastic(
-        system,
+        loaded.system,
         &case_dir,
+        &loaded.artifacts,
         &config,
         42,
         &ScenarioSource::default(),

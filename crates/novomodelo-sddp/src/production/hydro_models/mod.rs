@@ -192,6 +192,7 @@ fn load_artifacts_for_hydro_models(case_dir: &Path) -> Result<CaseArtifacts, Sdd
         fpha_hyperplanes: load_fpha_hyperplanes(fpha_path.as_deref())?,
         scalar_parameters: Vec::new(),
         tailrace_curves: load_tailrace_curves(tailrace_path.as_deref())?,
+        inflow_ar_coefficients: Vec::new(),
     })
 }
 

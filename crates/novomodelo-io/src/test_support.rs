@@ -41,14 +41,17 @@ use novomodelo_core::{
 };
 
 use crate::{
-    CheckpointManifest, FORMAT_VERSION, GraphManifest, InflowArCoefficientRow, InflowHistoryRow,
-    LoadError, OwnedPolicyCutRecord, PolicyCutRecord, ProducerBlock, SOFTWARE_NAME,
-    SOFTWARE_VERSION, STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL, STAGE_CUTS_NODE_ID_SENTINEL,
-    STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest, StageCutsPayload, StateHistory,
+    CaseArtifacts, CheckpointManifest, FORMAT_VERSION, GraphManifest, InflowArCoefficientRow,
+    InflowHistoryRow, LoadError, OwnedPolicyCutRecord, PolicyCutRecord, ProducerBlock,
+    SOFTWARE_NAME, SOFTWARE_VERSION, STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL,
+    STAGE_CUTS_NODE_ID_SENTINEL, STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest,
+    StageCutsPayload, StateHistory, ValidationContext,
     config::Config,
     extensions::{FphaHyperplaneRow, HydroGeometryRow},
-    parse_config,
+    parse_config, parse_inflow_ar_coefficients,
+    scenarios::EstimationPath,
     stages::StagesData,
+    validate_structure,
 };
 #[cfg(test)]
 use crate::{
@@ -1270,6 +1273,35 @@ pub fn make_ar_row(hydro_id: i32, stage_id: i32, lag: i32) -> InflowArCoefficien
         stage_id,
         lag,
         coefficient: 0.5,
+    }
+}
+
+/// The artifacts of a fixture case dir, with AR rows parsed only on `UserArHistoryStats`, the
+/// one path that reads them, since fixtures write a `b""` AR placeholder on paths that do not.
+///
+/// # Panics
+///
+/// If `case_dir` is not structurally valid or its AR file does not parse.
+#[must_use]
+#[allow(clippy::expect_used)]
+// Rationale: the case dir is the fixture's own, so a failure here is a fixture
+// defect, not a runtime condition.
+pub fn case_artifacts_for_partial_case(case_dir: &Path) -> CaseArtifacts {
+    let mut ctx = ValidationContext::new();
+    let file_manifest = validate_structure(case_dir, &mut ctx);
+    ctx.into_result()
+        .expect("fixture case dir is structurally valid");
+    let inflow_ar_coefficients =
+        if EstimationPath::resolve(&file_manifest) == EstimationPath::UserArHistoryStats {
+            parse_inflow_ar_coefficients(&case_dir.join("scenarios/inflow_ar_coefficients.parquet"))
+                .expect("fixture AR coefficients parse")
+        } else {
+            Vec::new()
+        };
+    CaseArtifacts {
+        file_manifest,
+        inflow_ar_coefficients,
+        ..Default::default()
     }
 }
 

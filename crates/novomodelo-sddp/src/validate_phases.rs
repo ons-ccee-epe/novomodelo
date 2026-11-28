@@ -462,6 +462,7 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
     let prepared = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         config,
         params.seed,
         &training_source,

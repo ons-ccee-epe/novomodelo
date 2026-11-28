@@ -406,10 +406,19 @@ mod self_reproducibility_regression {
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -649,12 +658,21 @@ mod b6a_hydro_inflow_parity {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
         assert_cascade_inflow_constraint(&system);
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -2200,12 +2218,13 @@ mod water_travel_time_no_arc_byte_identity {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
         let prep_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let pr = prepare_stochastic(system, &dir, &config, 42, &prep_source, None)
+        let pr = prepare_stochastic(system, &dir, &artifacts, &config, 42, &prep_source, None)
             .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
@@ -2661,7 +2680,8 @@ mod moment_matched_opening_tree {
     fn prepare_case(case_dir: &Path) -> PrepareStochasticResult {
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
@@ -2669,6 +2689,7 @@ mod moment_matched_opening_tree {
         prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             &config,
             42,
             &training_source,

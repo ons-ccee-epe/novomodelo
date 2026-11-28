@@ -11,7 +11,9 @@
 )]
 
 use super::*;
-use crate::test_support::{date, make_bus_with_deficit, penalties_all};
+use crate::test_support::{
+    case_artifacts_for_partial_case, date, make_bus_with_deficit, penalties_all,
+};
 use novomodelo_core::scenario::{CorrelationModel, InflowModel};
 use novomodelo_core::{Bus, EntityId, Hydro, SeasonMap, Stage, SystemBuilder};
 use novomodelo_stochastic::PrecomputedPar;
@@ -144,7 +146,7 @@ fn test_estimate_explicit_stats_returns_unchanged() {
         system: result,
         report,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
 
     assert_eq!(
         result.inflow_models().len(),
@@ -183,7 +185,7 @@ fn test_estimate_no_history_returns_unchanged() {
         system: result,
         report,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
 
     assert_eq!(
         result.inflow_models().len(),
@@ -493,7 +495,8 @@ fn test_partial_estimation_preserves_user_stats() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     assert_eq!(
         path,
@@ -547,7 +550,7 @@ fn estimated_correlation_keeps_every_history_record() {
         ..
     } = estimate_from_history(
         build_system_with_user_stats(N_YEARS, history),
-        case_dir,
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -601,8 +604,12 @@ fn estimation_keeps_the_correlation_when_correlation_json_is_present() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &default_config())
-        .expect("partial estimation must succeed");
+    } = estimate_from_history(
+        system,
+        &case_artifacts_for_partial_case(case_dir),
+        &default_config(),
+    )
+    .expect("partial estimation must succeed");
 
     assert_eq!(path, EstimationPath::PartialEstimation);
     assert_eq!(updated.correlation(), &input_correlation);
@@ -689,7 +696,7 @@ fn correlation_origin_is_user_file_when_correlation_json_is_present_on_an_estima
         ..
     } = estimate_from_history(
         build_system_with_user_stats(N_YEARS, history),
-        case_dir,
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -717,7 +724,7 @@ fn correlation_origin_is_user_file_when_correlation_json_is_present_on_the_deter
         ..
     } = estimate_from_history(
         build_system_with_user_stats(1, Vec::new()),
-        case_dir,
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("deterministic pass-through must succeed");
@@ -741,7 +748,7 @@ fn correlation_origin_is_estimated_without_correlation_json_on_an_estimating_pat
         ..
     } = estimate_from_history(
         build_system_with_user_stats(N_YEARS, history),
-        case_dir,
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -764,7 +771,7 @@ fn correlation_origin_is_not_applicable_without_correlation_or_history() {
         ..
     } = estimate_from_history(
         build_system_with_user_stats(1, Vec::new()),
-        case_dir,
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("deterministic pass-through must succeed");
@@ -791,7 +798,8 @@ fn test_partial_estimation_populates_closure_derived_ratio() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
     assert_eq!(
         path,
         EstimationPath::PartialEstimation,
@@ -845,7 +853,8 @@ fn test_partial_estimation_returns_report() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     let report = report.expect("PartialEstimation must return Some(EstimationReport)");
 
@@ -947,7 +956,7 @@ fn test_partial_estimation_partial_year_study_orders_canonically() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("partial estimation over a genuine partial-year study must succeed");
 
     assert_eq!(
@@ -1452,7 +1461,7 @@ fn test_user_ar_estimation_preserves_ar_coefficients() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1514,7 +1523,7 @@ fn test_user_ar_estimation_estimates_stats_from_history() {
         report: _report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     let models = updated.inflow_models();
@@ -1564,7 +1573,7 @@ fn history_years_limit_the_estimation_and_leave_the_system_history_whole() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
     assert_eq!(path, EstimationPath::FullEstimation);
 
     let (obs_s0, _) = simulate_two_season_par2(0.7, 0.15, N_YEARS, 99);
@@ -1609,7 +1618,7 @@ fn test_user_ar_estimation_returns_user_provided_report() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     let report = report.expect("UserArHistoryStats must return Some(EstimationReport)");
@@ -1737,7 +1746,7 @@ fn test_partial_estimation_direction_a_missing_stats() {
     );
 
     let config = default_config();
-    let result = estimate_from_history(system, case_dir, &config);
+    let result = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config);
 
     assert!(
         result.is_err(),
@@ -1785,7 +1794,7 @@ fn test_partial_estimation_direction_b_white_noise_fallback() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("Direction B must succeed (not an error)");
 
     assert_eq!(
@@ -1838,7 +1847,8 @@ fn test_partial_estimation_exact_coverage_no_fallback() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("exact coverage must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("exact coverage must succeed");
 
     let report = report.expect("PartialEstimation must return Some(EstimationReport)");
 
@@ -1873,7 +1883,8 @@ fn test_full_estimation_report_has_empty_fallbacks() {
 
     let config = default_config();
     let HistoryEstimate { report, path, .. } =
-        estimate_from_history(system, case_dir, &config).expect("FullEstimation must succeed");
+        estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+            .expect("FullEstimation must succeed");
 
     assert_eq!(
         path,
@@ -2109,7 +2120,7 @@ fn estimate_from_history_pacf_annual_populates_annual_field() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full estimation with PacfAnnual must succeed");
 
     assert_eq!(
@@ -2153,7 +2164,7 @@ fn estimate_from_history_pacf_classical_keeps_annual_none() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full estimation with Pacf must succeed");
 
     assert_eq!(
@@ -2759,14 +2770,22 @@ fn test_conditioning_window_does_not_change_fitted_statistics() {
         system: updated_without,
         path: path_a,
         ..
-    } = estimate_from_history(system_without_conditioning, case_dir_a, &config)
-        .expect("estimation without conditioning must succeed");
+    } = estimate_from_history(
+        system_without_conditioning,
+        &case_artifacts_for_partial_case(case_dir_a),
+        &config,
+    )
+    .expect("estimation without conditioning must succeed");
     let HistoryEstimate {
         system: updated_with,
         path: path_b,
         ..
-    } = estimate_from_history(system_with_conditioning, case_dir_b, &config)
-        .expect("estimation with conditioning must succeed");
+    } = estimate_from_history(
+        system_with_conditioning,
+        &case_artifacts_for_partial_case(case_dir_b),
+        &config,
+    )
+    .expect("estimation with conditioning must succeed");
 
     assert_eq!(path_a, EstimationPath::FullEstimation);
     assert_eq!(path_b, EstimationPath::FullEstimation);
@@ -2905,8 +2924,9 @@ fn partial_annual_estimation_checks_the_residual_variance_with_the_supplied_stds
     let mut config = default_config();
     config.estimation.order_selection = OrderSelectionMethod::PacfAnnual;
 
-    let estimate = estimate_from_history(system, case_dir, &config)
-        .expect("the fit must reduce a season the assembled model would reject");
+    let estimate =
+        estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+            .expect("the fit must reduce a season the assembled model would reject");
 
     let report = estimate.report.expect("partial estimation reports");
     assert!(

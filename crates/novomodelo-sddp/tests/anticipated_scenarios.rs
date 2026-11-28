@@ -2071,10 +2071,12 @@ mod d37_anticipated_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),

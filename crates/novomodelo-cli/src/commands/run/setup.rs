@@ -124,6 +124,7 @@ fn load_case_and_config(
     let prepared = prepare_stochastic(
         system,
         &args.case_dir,
+        &artifacts,
         &config,
         seed,
         &bcast.training_source,

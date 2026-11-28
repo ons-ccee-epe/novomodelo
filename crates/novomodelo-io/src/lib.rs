@@ -193,6 +193,9 @@ pub struct CaseArtifacts {
 
     /// Rows from `system/tailrace_curves.parquet`.
     pub tailrace_curves: Vec<extensions::TailraceCurveRow>,
+
+    /// Rows from `scenarios/inflow_ar_coefficients.parquet`.
+    pub inflow_ar_coefficients: Vec<InflowArCoefficientRow>,
 }
 
 /// Fully-loaded case bundle: the validated [`System`] plus the auxiliary
@@ -287,12 +290,36 @@ pub fn validate_case_with_artifacts(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use crate::CaseArtifacts;
+    use std::path::{Path, PathBuf};
+
+    use crate::{CaseArtifacts, load_case_with_artifacts, parse_inflow_ar_coefficients};
+
+    fn deterministic_deck(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic")
+            .join(name)
+    }
 
     #[test]
     fn case_artifacts_plane_reduction_defaults_to_none() {
         let artifacts = CaseArtifacts::default();
         assert!(artifacts.plane_reduction.is_none());
+    }
+
+    #[test]
+    fn case_artifacts_carry_the_inflow_ar_coefficient_rows() {
+        let deck = deterministic_deck("d16-par1-lag-shift");
+        let loaded = load_case_with_artifacts(&deck).unwrap();
+        let file_rows =
+            parse_inflow_ar_coefficients(&deck.join("scenarios/inflow_ar_coefficients.parquet"))
+                .unwrap();
+        assert!(!loaded.artifacts.inflow_ar_coefficients.is_empty());
+        assert_eq!(loaded.artifacts.inflow_ar_coefficients, file_rows);
+
+        let without_ar =
+            load_case_with_artifacts(&deterministic_deck("d01-thermal-dispatch")).unwrap();
+        assert!(without_ar.artifacts.inflow_ar_coefficients.is_empty());
     }
 }

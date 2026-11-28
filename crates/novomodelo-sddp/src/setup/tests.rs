@@ -16,7 +16,7 @@ use crate::test_support::builders::{
     self, BusSpec, ContractSpec, HydroSpec, NcsSpec, StageSpec, ThermalSpec,
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
-use novomodelo_io::test_support::owned_piece_defaults;
+use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
 use novomodelo_stochastic::ExternalScenarioLibrary;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
@@ -1632,8 +1632,16 @@ fn prepare_stochastic_no_history_no_tree_returns_none_report_and_generated_prove
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed with no optional files");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed with no optional files");
 
     assert!(
         result.estimation_report.is_none(),
@@ -1675,8 +1683,16 @@ fn prepare_stochastic_with_stats_file_present_skips_estimation() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed when stats file is present");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed when stats file is present");
 
     assert!(
         result.estimation_report.is_none(),
@@ -1708,8 +1724,16 @@ fn prepare_stochastic_no_opening_tree_gives_non_user_supplied_provenance() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 0, &source, None)
-        .expect("prepare_stochastic must succeed with no opening tree file");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        0,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with no opening tree file");
 
     assert_ne!(
         result.stochastic.provenance().opening_tree,
@@ -1857,8 +1881,16 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 42, &source, None)
-        .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        42,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
 
     assert_eq!(
         result.stochastic.opening_tree().n_stages(),

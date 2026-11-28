@@ -154,10 +154,12 @@ mod boundary_cuts {
         case_dir: &Path,
         config: &novomodelo_io::Config,
     ) -> (StudySetup, novomodelo_core::System) {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let prep = prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -850,10 +852,12 @@ mod basis_reconstruct_churn {
         // forward passes of one iteration, the floor.
         config.training.cut_selection.max_active_per_stage = Some(3);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -973,10 +977,12 @@ mod basis_reconstruct_churn {
         config.training.cut_selection.selection = None;
         config.training.cut_selection.max_active_per_stage = None;
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1049,10 +1055,13 @@ mod basis_reconstruct_churn {
             StoppingRuleConfig::IterationLimit { limit: 2 },
             StoppingRuleConfig::IterationLimit { limit: 1 },
         ]);
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case phase1 must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir)
+                .expect("load_case phase1 must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1124,11 +1133,15 @@ mod basis_reconstruct_churn {
         // phase-1 setup with the new stopping rule: rebuild a fresh setup from the same
         // system and transplant the fully-deactivated FCF into it.
         {
-            let system2 =
-                novomodelo_io::load_case(&case_dir).expect("load_case phase2 must succeed");
+            let novomodelo_io::LoadedCase {
+                system: system2,
+                artifacts: artifacts2,
+            } = novomodelo_io::load_case_with_artifacts(&case_dir)
+                .expect("load_case phase2 must succeed");
             let prepare2 = prepare_stochastic(
                 system2,
                 &case_dir,
+                &artifacts2,
                 &config,
                 42,
                 &ScenarioSource::default(),
@@ -1230,10 +1243,12 @@ mod basis_reconstruct_churn {
         config.simulation.enabled = true;
         config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 2 });
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1392,10 +1407,12 @@ mod selection_in_a_training_run {
         }]);
         configure(&mut config);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepared = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -3168,10 +3185,12 @@ mod warm_start {
     }
 
     fn build_setup(case_dir: &Path, config: &novomodelo_io::Config) -> StudySetup {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let prep = prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -3610,10 +3629,12 @@ mod test_backward_cache_reduces_pivots {
         config.training.cut_selection.selection = None;
         config.training.cut_selection.max_active_per_stage = None;
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -3799,10 +3820,12 @@ mod group_state_invariance {
         system: System,
         config: &novomodelo_io::Config,
         case_dir: &Path,
+        artifacts: &novomodelo_io::CaseArtifacts,
     ) -> (StudySetup, System) {
         let prepare_result = prepare_stochastic(
             system,
             case_dir,
+            artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -3907,12 +3930,17 @@ mod group_state_invariance {
         let config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
 
-        let two_bus_system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase {
+            system: two_bus_system,
+            artifacts,
+        } = novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let mirror_groups = single_mirror_group(&two_bus_system, 0);
         let mirror_system = rebuild_with_hydro0_groups(&two_bus_system, mirror_groups);
 
-        let (setup_two_bus, system_two_bus) = train_short_run(two_bus_system, &config, &case_dir);
-        let (setup_mirror, system_mirror) = train_short_run(mirror_system, &config, &case_dir);
+        let (setup_two_bus, system_two_bus) =
+            train_short_run(two_bus_system, &config, &case_dir, &artifacts);
+        let (setup_mirror, system_mirror) =
+            train_short_run(mirror_system, &config, &case_dir, &artifacts);
 
         let cells_two_bus = n_cells_h0(&system_two_bus);
         let cells_mirror = n_cells_h0(&system_mirror);
@@ -3953,16 +3981,20 @@ mod group_state_invariance {
         let config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
 
-        let base_system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase {
+            system: base_system,
+            artifacts,
+        } = novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
 
         let same_bus_groups_h0 = same_bus_groups(&base_system);
         let same_bus_system = rebuild_with_hydro0_groups(&base_system, same_bus_groups_h0);
         let (setup_same_bus, system_same_bus) =
-            train_short_run(same_bus_system, &config, &case_dir);
+            train_short_run(same_bus_system, &config, &case_dir, &artifacts);
 
         let mirror_groups = single_mirror_group(&base_system, 0);
         let mirror_system = rebuild_with_hydro0_groups(&base_system, mirror_groups);
-        let (setup_mirror, system_mirror) = train_short_run(mirror_system, &config, &case_dir);
+        let (setup_mirror, system_mirror) =
+            train_short_run(mirror_system, &config, &case_dir, &artifacts);
 
         assert_eq!(
             n_cells_h0(&system_same_bus),
@@ -4890,8 +4922,8 @@ mod range_warm_start_determinism {
     /// `generic_constraints.json`'s 3 constraints (including `band`, the range
     /// one) produces a bit-identical LP (`frozen_templates`' CSC arrays and row
     /// bounds) and a bit-identical result (`final_lb`) through the real
-    /// `novomodelo_io::load_case -> train` pipeline. Gated behind `slow-tests`: it
-    /// builds and trains 6 full case directories.
+    /// `novomodelo_io::load_case_with_artifacts -> train` pipeline. Gated behind
+    /// `slow-tests`: it builds and trains 6 full case directories.
     #[test]
     #[cfg_attr(
         not(feature = "slow-tests"),
@@ -4914,7 +4946,8 @@ mod range_warm_start_determinism {
             let dir = tmp.path();
 
             let config = novomodelo_io::parse_config(&dir.join("config.json")).expect("config");
-            let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+            let novomodelo_io::LoadedCase { system, artifacts } =
+                novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
             let ids: Vec<i32> = system
                 .generic_constraints()
@@ -4928,8 +4961,16 @@ mod range_warm_start_determinism {
                  of generic_constraints.json's declared order {order:?}"
             );
 
-            let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-                .expect("prepare_stochastic must succeed");
+            let pr = prepare_stochastic(
+                system,
+                dir,
+                &artifacts,
+                &config,
+                42,
+                &ScenarioSource::default(),
+                None,
+            )
+            .expect("prepare_stochastic must succeed");
             let system = pr.system;
             let stochastic = pr.stochastic;
             let hydro_models = prepare_hydro_models(&system, dir, false)
@@ -5136,10 +5177,12 @@ mod simulation_cut_set {
         });
         configure(&mut config);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepared = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),

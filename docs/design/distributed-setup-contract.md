@@ -208,7 +208,7 @@ which:
 - loads `system/hydro_energy_productivity.parquet` with
   `load_hydro_energy_productivity` when the file exists, a test on the path
   rather than on the manifest;
-- leaves `scalar_parameters` empty;
+- leaves `scalar_parameters` and `inflow_ar_coefficients` empty;
 - runs none of the content validation layers.
 
 These loaders parse each file with the parsers the root load uses. Both routes
@@ -236,19 +236,19 @@ inputs again in `load_case_and_config` and `prepare_stochastic`:
 
 - `config.json`, through `parse_config` (`crates/novomodelo-io/src/config/mod.rs`).
   `validate_schema` already parsed it during the root load.
-- The directory layout. `estimate_from_history`
-  (`crates/novomodelo-io/src/scenarios/estimation.rs`) runs `validate_structure`
-  again to resolve its `EstimationPath` from the manifest. The estimation reads
-  its observations from the inflow history of `System`, not from the case
-  directory.
-- `scenarios/inflow_ar_coefficients.parquet`, which the root load also parsed. On
-  `EstimationPath::UserArHistoryStats`, `run_user_ar_estimation` reads it again
-  with `parse_inflow_ar_coefficients`.
 - `scenarios/load_factors.json`, which the root load resolved into `System`.
   `load_load_factors_for_stochastic` reads it again inside
   `build_stochastic_context_for_study`, the route non-root ranks take. The load
   normal reads these entries, while the stage-LP builder reads the resolved factors
   that `System` carries.
+
+The estimation reads no case-directory input. Like
+`prepare_hydro_models_from_artifacts`, `estimate_from_history`
+(`crates/novomodelo-io/src/scenarios/estimation.rs`), inside `prepare_stochastic`,
+consumes the `CaseArtifacts` of the root load: their manifest resolves its
+`EstimationPath`, and their `inflow_ar_coefficients` carry the rows of
+`scenarios/inflow_ar_coefficients.parquet`. It reads its observations from the
+inflow history of `System`.
 
 Outside the root load, rank 0 also reads inputs that no other rank reads, and
 sends what it derives from them:

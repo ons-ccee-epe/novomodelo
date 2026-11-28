@@ -170,6 +170,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         &data.stages.stages,
     );
 
+    let inflow_ar_coefficients = data.inflow_ar_coefficients.clone();
     let mut inflow_models = assemble_inflow_models(
         data.inflow_seasonal_stats,
         data.inflow_ar_coefficients,
@@ -200,6 +201,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         fpha_hyperplanes: data.fpha_hyperplanes,
         scalar_parameters: data.scalar_parameters,
         tailrace_curves,
+        inflow_ar_coefficients,
     };
 
     let system = SystemBuilder::new()

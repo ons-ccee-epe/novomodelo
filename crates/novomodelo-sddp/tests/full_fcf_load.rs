@@ -59,10 +59,12 @@ fn build_setup_with(forward_passes: u32, iteration_limit: u32) -> (StudySetup, S
     config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
         limit: iteration_limit,
     }]);
-    let system = novomodelo_io::load_case(&case_dir).expect("load_case");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case");
     let prep = prepare_stochastic(
         system,
         &case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),

@@ -55,7 +55,6 @@
 //! YW system.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
 
 use chrono::{Datelike, Months, NaiveDate};
 use novomodelo_core::{EntityId, SeasonMap, Stage, System, ValidationError};
@@ -75,15 +74,13 @@ use novomodelo_stochastic::{
 
 use crate::LoadError::ConstraintError;
 use crate::{
-    Config, FileManifest, InputFile, LoadError, OrderSelectionMethod, ValidationContext,
+    CaseArtifacts, Config, FileManifest, InputFile, LoadError, OrderSelectionMethod,
     config::HistoricalYearRange,
-    parse_inflow_ar_coefficients,
     scenarios::{
         InflowAnnualComponentRow, InflowArCoefficientRow, InflowHistoryRow, InflowSeasonalStatsRow,
         assemble_inflow_models, populate_derived_residual_ratios,
         residual_derivation::season_dense_index, resolve_stage_seasons,
     },
-    validate_structure,
 };
 
 // `EstimationReport` lives in `novomodelo_stochastic::par::fitting`; re-exported here
@@ -164,7 +161,7 @@ pub enum CorrelationOrigin {
 /// Errors that can occur during the automatic estimation pipeline.
 #[derive(Debug, thiserror::Error)]
 pub enum EstimationError {
-    /// File read or parse failure during estimation.
+    /// An input constraint violation or an inflow-model assembly failure.
     #[error("load error: {0}")]
     Load(#[from] LoadError),
 
@@ -193,32 +190,28 @@ pub struct HistoryEstimate {
 
 /// Estimate or load PAR(p) model parameters based on the input file manifest.
 ///
-/// Resolves the [`EstimationPath`] and the [`CorrelationOrigin`] for `case_dir` and
-/// dispatches to the matching `run_*` pipeline; pass-through paths return `system`
-/// unchanged with `None` report. The estimating paths fit the observations of
-/// [`System::inflow_history`].
+/// Resolves the [`EstimationPath`] and the [`CorrelationOrigin`] from the file
+/// manifest of the load's [`CaseArtifacts`] and dispatches to the matching `run_*`
+/// pipeline; pass-through paths return `system` unchanged with `None` report. The
+/// estimating paths fit the observations of [`System::inflow_history`], and the
+/// user-AR path takes its AR rows from [`CaseArtifacts::inflow_ar_coefficients`].
 ///
 /// # Errors
 ///
-/// - [`EstimationError::Load`] -- file read, parse, or validation failure.
+/// - [`EstimationError::Load`] -- an input constraint violation or an
+///   inflow-model assembly failure.
 /// - [`EstimationError::Stochastic`] -- insufficient observations for any
 ///   `(entity, season)` group during AR or stats estimation.
 /// - [`EstimationError::Validation`] -- the estimated `inflow_models` table is
 ///   not canonically ordered.
 pub fn estimate_from_history(
     system: System,
-    case_dir: &Path,
+    artifacts: &CaseArtifacts,
     config: &Config,
 ) -> Result<HistoryEstimate, EstimationError> {
-    let mut ctx = ValidationContext::new();
-    let manifest = validate_structure(case_dir, &mut ctx);
-
-    let path = if ctx.into_result().is_ok() {
-        EstimationPath::resolve(&manifest)
-    } else {
-        EstimationPath::Deterministic
-    };
-    let correlation_origin = resolve_correlation_origin(&manifest, path, &system);
+    let manifest = &artifacts.file_manifest;
+    let path = EstimationPath::resolve(manifest);
+    let correlation_origin = resolve_correlation_origin(manifest, path, &system);
 
     match path {
         EstimationPath::Deterministic
@@ -253,7 +246,7 @@ pub fn estimate_from_history(
 
         EstimationPath::UserArHistoryStats => {
             let (system, report) =
-                run_user_ar_estimation(system, case_dir, config, correlation_origin)?;
+                run_user_ar_estimation(system, artifacts, config, correlation_origin)?;
             Ok(HistoryEstimate {
                 system,
                 report: Some(report),
@@ -651,8 +644,7 @@ fn occurrence_containing(
 /// Emit one aggregate info-level diagnostic summarizing partial-coverage
 /// occurrences skipped during estimation observation loading; a
 /// no-op when nothing was skipped. Estimation's `run_*` pipelines carry no
-/// `ValidationContext` (that lives only in [`estimate_from_history`]'s
-/// structural pre-check), so `tracing::info!` is the channel already used for
+/// `ValidationContext`, so `tracing::info!` is the channel already used for
 /// this file's other estimation-time diagnostics (see
 /// [`validate_partial_estimation_coverage`]'s `tracing::warn!`).
 fn log_skipped_partial_occurrences(skipped_partial: &BTreeMap<EntityId, usize>) {
@@ -742,7 +734,7 @@ fn validate_partial_estimation_coverage(
 /// `"user_provided"` to signal that no AR estimation ran.
 fn run_user_ar_estimation(
     system: System,
-    case_dir: &Path,
+    artifacts: &CaseArtifacts,
     config: &Config,
     correlation_origin: CorrelationOrigin,
 ) -> Result<(System, EstimationReport), EstimationError> {
@@ -769,10 +761,6 @@ fn run_user_ar_estimation(
     let seasonal_stats =
         estimate_seasonal_stats_with_season_map(&observations, extended, &hydro_ids, season_map)?;
 
-    // Read AR from file: system.inflow_models() is empty on this path (no user stats).
-    let ar_path = case_dir.join("scenarios/inflow_ar_coefficients.parquet");
-    let user_ar_rows = parse_inflow_ar_coefficients(&ar_path)?;
-
     let correlation = if correlation_origin == CorrelationOrigin::UserFile {
         system.correlation().clone()
     } else {
@@ -789,7 +777,9 @@ fn run_user_ar_estimation(
     // (residual_std_ratio is derived below, not read from the user file).
     let stats_rows = seasonal_stats_to_rows(&seasonal_stats, extended);
 
-    let mut inflow_models = assemble_inflow_models(stats_rows, user_ar_rows, vec![])?;
+    // system.inflow_models() is empty on this path (no user stats).
+    let mut inflow_models =
+        assemble_inflow_models(stats_rows, artifacts.inflow_ar_coefficients.clone(), vec![])?;
     // `extended` includes prestudy (see synthesize_prestudy_stages doc).
     let (stage_to_season, n_seasons) = resolve_stage_seasons(extended, season_map);
     populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;

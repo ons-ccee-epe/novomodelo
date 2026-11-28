@@ -35,7 +35,7 @@ use novomodelo_core::{
         StageStateConfig,
     },
 };
-use novomodelo_io::{Config, parse_inflow_history};
+use novomodelo_io::{Config, parse_inflow_history, test_support::case_artifacts_for_partial_case};
 use novomodelo_sddp::{EstimationPath, HistoryEstimate, estimate_from_history};
 use parquet::arrow::ArrowWriter;
 use tempfile::TempDir;
@@ -331,7 +331,7 @@ fn test_estimate_from_history_fixed_order() {
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("estimation should succeed with 15 years of monthly data");
 
     // Per-season estimates are expanded to every stage sharing the same season_id,
@@ -392,7 +392,7 @@ fn test_estimate_from_history_aic_order() {
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("AIC estimation should succeed with 15 years of monthly data");
 
     let models = updated.inflow_models();
@@ -711,7 +711,7 @@ fn test_estimation_round_trip_par1() {
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("PAR(1) estimation with N=200 per season should succeed");
 
     let n_stages_rt = N_OBS_PER_SEASON * N_SEASONS_RT;
@@ -884,7 +884,8 @@ fn test_partial_estimation_end_to_end() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     assert_eq!(
         path,
@@ -950,7 +951,7 @@ fn test_estimation_round_trip_two_hydros() {
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("PAR(1) estimation with 2 hydros should succeed");
 
     let models = updated.inflow_models();
@@ -1207,7 +1208,7 @@ fn user_ar_prestudy_synthesizes_history_derived_lag_stats() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1259,7 +1260,7 @@ fn user_ar_prestudy_full_year_study_synthesizes_nothing() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full-year UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1325,7 +1326,7 @@ fn user_ar_prestudy_correlation_uses_extended_stages() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(

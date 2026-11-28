@@ -1039,6 +1039,7 @@ pub(crate) fn build_study_setup(
     let result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         seed,
         &training_source,
@@ -2000,7 +2001,8 @@ mod tests {
     fn prepare_stochastic_succeeds_for_d01_case_via_python_path() {
         let case_dir = example_case_dir("examples/deterministic/d01-thermal-dispatch");
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed for D01");
+        let loaded = novomodelo_io::load_case_with_artifacts(&case_dir)
+            .expect("load_case_with_artifacts must succeed for D01");
         let config = novomodelo_io::parse_config(&case_dir.join("config.json"))
             .expect("parse_config must succeed for D01");
 
@@ -2010,7 +2012,15 @@ mod tests {
             .training_scenario_source(&case_dir.join("config.json"))
             .expect("training_scenario_source must succeed for D01");
 
-        let result = prepare_stochastic(system, &case_dir, &config, seed, &training_source, None);
+        let result = prepare_stochastic(
+            loaded.system,
+            &case_dir,
+            &loaded.artifacts,
+            &config,
+            seed,
+            &training_source,
+            None,
+        );
         assert!(
             result.is_ok(),
             "prepare_stochastic failed for D01 via Python path: {:?}",
