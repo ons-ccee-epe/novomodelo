@@ -346,13 +346,7 @@ pub(super) fn broadcast_and_build_setup(
     } else {
         let user_tree: Option<OpeningTree> =
             tree_result?.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
-        reconstruct_stochastic_context_non_root(
-            &system,
-            &bcast_config,
-            user_tree,
-            seed,
-            &args.case_dir,
-        )?
+        reconstruct_stochastic_context_non_root(&system, &bcast_config, user_tree, seed)?
     };
 
     let hydro_models = if ctx.is_root {
@@ -480,11 +474,9 @@ fn reconstruct_stochastic_context_non_root(
     bcast_config: &BroadcastConfig,
     user_tree: Option<OpeningTree>,
     seed: u64,
-    case_dir: &Path,
 ) -> Result<novomodelo_stochastic::StochasticContext, CliError> {
     build_stochastic_context_for_study(
         system,
-        case_dir,
         seed,
         &bcast_config.training_source,
         bcast_config.boundary.inflow_lag_depth(),
@@ -831,7 +823,6 @@ mod tests {
             &non_root_bcast,
             user_tree,
             non_root_bcast.seed,
-            case_dir,
         )
         .expect("non-root reconstruction must succeed");
         (system, stochastic, non_root)
@@ -963,7 +954,6 @@ mod tests {
             &non_root_bcast,
             user_tree,
             non_root_bcast.seed,
-            &deck.dir,
         )?;
         assert_same_tree(
             stochastic.opening_tree(),
@@ -1148,7 +1138,6 @@ mod tests {
                 &non_root_bcast,
                 None,
                 non_root_bcast.seed,
-                &case_dir,
             )
             .expect("non-root reconstruction must succeed for D29");
             let hydro_models = prepare_hydro_models(&system, &case_dir, false)
@@ -1193,7 +1182,6 @@ mod tests {
             &non_root_bcast,
             None,
             non_root_bcast.seed,
-            &case_dir,
         )
         .expect("non-root reconstruction must succeed for D29");
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
