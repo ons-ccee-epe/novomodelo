@@ -278,6 +278,31 @@ where
     Ok(pool.install(|| f(n)))
 }
 
+/// Severity of a diagnostic sent to the `novomodelo` Python logger.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DiagnosticLevel {
+    Info,
+    Warning,
+}
+
+/// Logs `message` on `logging.getLogger("novomodelo")`; an exception the
+/// logging call raises goes to `sys.unraisablehook`, since no caller handles it.
+pub(crate) fn log_diagnostic(level: DiagnosticLevel, message: &str) {
+    let method = match level {
+        DiagnosticLevel::Info => "info",
+        DiagnosticLevel::Warning => "warning",
+    };
+    Python::attach(|py| {
+        let logged = py
+            .import("logging")
+            .and_then(|logging| logging.call_method1("getLogger", ("novomodelo",)))
+            .and_then(|logger| logger.call_method1(method, (message,)));
+        if let Err(err) = logged {
+            err.write_unraisable(py, None);
+        }
+    });
+}
+
 /// How often [`run_watching_signals`] runs the Python signal handlers.
 const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -689,7 +714,10 @@ pub(crate) fn run_simulation_phase_py(
         let mut failed: u32 = 0;
         for scenario_result in result_rx {
             if let Err(e) = writer.write_scenario(ScenarioWritePayload::from(scenario_result)) {
-                eprintln!("novomodelo-python: simulation write warning: {e}");
+                log_diagnostic(
+                    DiagnosticLevel::Warning,
+                    &format!("simulation write warning: {e}"),
+                );
                 failed += 1;
             }
         }
@@ -953,7 +981,8 @@ pub(crate) struct LoadedStudy {
 /// [`StudySetup`] and the provenance/summary carriers, and write the front-half
 /// sidecar artifacts.
 ///
-/// Python-free, and the ONLY place the front half runs: both [`run_via_study`]
+/// Takes no GIL token (it attaches Python only to log a stochastic export
+/// warning), and is the ONLY place the front half runs: both [`run_via_study`]
 /// and the `Study` pyclass call it, so there is a single load path with no
 /// divergence.
 ///
@@ -1070,7 +1099,10 @@ pub(crate) fn build_study_setup(
 
     if config.exports.stochastic {
         let mut on_warning = |msg: &str| {
-            eprintln!("novomodelo-python: stochastic export warning: {msg}");
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!("stochastic export warning: {msg}"),
+            );
         };
         export_stochastic_artifacts(
             output_dir,
@@ -1120,8 +1152,9 @@ pub(crate) fn build_study_setup(
 /// Apply the configured policy mode (warm-start / resume / boundary cuts) to
 /// `setup` BEFORE training.
 ///
-/// Shared by the monolithic `run` path and `Study::train` (no divergence), and
-/// Python-free. The default mode with no boundary cuts is a no-op.
+/// Shared by the monolithic `run` path and `Study::train` (no divergence). Takes
+/// no GIL token and attaches Python only to log a policy validation warning or the
+/// boundary cut summary. The default mode with no boundary cuts is a no-op.
 ///
 /// # Errors
 ///
@@ -1144,7 +1177,10 @@ pub(crate) fn apply_training_policy_mode(
     if let Some(kind) = kind {
         let policy_dir = locate_policy_dir(kind, output_dir, setup)?;
         let checked = check_full_fcf_load(kind, &policy_dir, system, setup, &mut |msg| {
-            eprintln!("novomodelo-python: policy validation warning: {msg}");
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!("policy validation warning: {msg}"),
+            );
         })?;
         checked.apply_to_training(setup);
     }
@@ -1157,12 +1193,15 @@ pub(crate) fn apply_training_policy_mode(
             reconcile_boundary_policy(setup, system, bp, case_dir).map_err(boundary_phase_error)?;
         inject_boundary_cuts(setup, &recon.cuts).map_err(boundary_phase_error)?;
         let cut_count = recon.cuts.len();
-        eprintln!(
-            "novomodelo-python: boundary cuts: {cut_count} loaded from {} (priced at {})",
-            recon.checkpoint_path.display(),
-            recon.boundary_date
+        log_diagnostic(
+            DiagnosticLevel::Info,
+            &format!(
+                "boundary cuts: {cut_count} loaded from {} (priced at {})",
+                recon.checkpoint_path.display(),
+                recon.boundary_date
+            ),
         );
-        eprintln!("novomodelo-python: {}", recon.cuts.report().summary_line());
+        log_diagnostic(DiagnosticLevel::Info, &recon.cuts.report().summary_line());
     }
 
     Ok(())
@@ -1466,11 +1505,9 @@ fn iteration_summary_to_dict<'py>(
 /// drain thread under the GIL — never in the solver's hot loop. When `None`
 /// (the default), the run is bit-identical to the no-callback path.
 ///
-/// Warning diagnostics (simulation write warnings, policy validation warnings,
-/// and boundary reconciliation summaries) are written directly to standard error
-/// from Rust, with no parameter to suppress them. These diagnostics are emitted to
-/// file descriptor 2 and are **not** captured by `contextlib.redirect_stderr` or
-/// pytest's `capsys`.
+/// Diagnostics go to the `novomodelo` logger of the `logging` module: simulation
+/// write, stochastic export and policy validation warnings at `WARNING`, the
+/// boundary cut summary at `INFO`.
 // needless_pass_by_value: PyO3's from-Python extraction hands over owned values,
 // so the `PathBuf`/`Py<PyAny>` arguments cannot be borrowed at this boundary.
 #[allow(clippy::needless_pass_by_value)]
@@ -1604,8 +1641,9 @@ mod tests {
             .join(relative)
     }
 
-    /// `build_study_setup` is Python-free, so its happy path can be exercised
-    /// without a GIL token. It must load `examples/1dtoy`, resolve the effective
+    /// `build_study_setup` attaches Python only to log a stochastic export warning,
+    /// so its happy path on a case that raises none can be exercised without a GIL
+    /// token. It must load `examples/1dtoy`, resolve the effective
     /// config, build a fully prepared `StudySetup`, and return populated
     /// summaries — the single load path both `run_via_study` and `Study::__new__`
     /// rely on.
@@ -1662,10 +1700,10 @@ mod tests {
         std::fs::remove_dir_all(&output_dir).ok();
     }
 
-    /// `apply_training_policy_mode` is Python-free: under the default
-    /// `PolicyMode` (no warm-start/resume) and no boundary cuts, it must be a
-    /// no-op that returns `Ok(())` and leaves the freshly built FCF untouched.
-    /// No GIL token is required (no `Python::initialize()`).
+    /// Under the default `PolicyMode` (no warm-start/resume) and no boundary cuts,
+    /// `apply_training_policy_mode` touches no Python: it must be a no-op that
+    /// returns `Ok(())` and leaves the freshly built FCF untouched. No GIL token
+    /// is required (no `Python::initialize()`).
     #[test]
     fn apply_training_policy_mode_default_mode_is_noop() {
         let case_dir = example_case_dir("examples/1dtoy");

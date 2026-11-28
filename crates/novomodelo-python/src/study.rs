@@ -37,10 +37,11 @@ use crate::errors::{ErrorSource, OUTPUT_WRITE_ERROR_PREFIX, convert_error};
 use crate::io::{ValidateFailure, build_validation_report};
 use crate::model::PySystem;
 use crate::run::{
-    LoadedStudy, PhaseError, RunError, SimSummary, TrainingPhaseResult, apply_training_policy_mode,
-    build_study_setup, resolved_thread_count, run_in_scoped_pool, run_simulation_phase_py,
-    run_training_phase_py, run_training_phase_py_streaming, run_watching_signals,
-    write_skipped_simulation_py, write_training_outputs,
+    DiagnosticLevel, LoadedStudy, PhaseError, RunError, SimSummary, TrainingPhaseResult,
+    apply_training_policy_mode, build_study_setup, log_diagnostic, resolved_thread_count,
+    run_in_scoped_pool, run_simulation_phase_py, run_training_phase_py,
+    run_training_phase_py_streaming, run_watching_signals, write_skipped_simulation_py,
+    write_training_outputs,
 };
 
 /// Map a [`PhaseError`] to a Python exception through the single
@@ -440,7 +441,10 @@ impl Study {
         let policy_dir = locate_policy_dir(kind, &out_dir, setup)?;
         let (fcf, training_result) =
             check_full_fcf_load(kind, &policy_dir, system, setup, &mut |msg| {
-                eprintln!("novomodelo-python: policy validation warning: {msg}");
+                log_diagnostic(
+                    DiagnosticLevel::Warning,
+                    &format!("policy validation warning: {msg}"),
+                );
             })?
             .into_simulation_policy();
         Ok(Policy {
@@ -663,10 +667,8 @@ impl Study {
     /// [`Study::load_policy`] to load a previously trained policy from disk before
     /// calling [`Study::simulate`].
     ///
-    /// Policy validation warnings and boundary reconciliation summaries are
-    /// written directly to standard error from Rust, with no parameter to
-    /// suppress them. They go to file descriptor 2 and are **not** captured by
-    /// `contextlib.redirect_stderr` or pytest's `capsys`.
+    /// Policy validation warnings go to the `novomodelo` logger of the `logging`
+    /// module at `WARNING`, and the boundary cut summary at `INFO`.
     ///
     /// # Arguments
     ///
@@ -769,10 +771,8 @@ impl Study {
     /// [`crate::run::run_via_study`], invoking the same writers; byte-identity
     /// is not yet asserted by a test.
     ///
-    /// Simulation write warnings are written directly to standard error from
-    /// Rust, with no parameter to suppress them. They go to file descriptor 2
-    /// and are **not** captured by `contextlib.redirect_stderr` or pytest's
-    /// `capsys`.
+    /// Simulation write warnings go to the `novomodelo` logger of the `logging`
+    /// module at `WARNING`.
     ///
     /// # Errors
     ///
