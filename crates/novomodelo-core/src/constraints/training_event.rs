@@ -15,9 +15,7 @@
 //!   allocates either way. When `Some(sender)`, events are moved into the channel
 //!   at each lifecycle step boundary.
 //! - **No per-event timestamps.** Consumers capture wall-clock time upon receipt.
-//!   This avoids `clock_gettime` syscall overhead on the hot path. The single
-//!   exception is [`TrainingEvent::TrainingStarted::timestamp`], which records the
-//!   run-level start time once at entry.
+//!   This avoids `clock_gettime` syscall overhead on the hot path.
 //! - **Consumer-agnostic.** This module is defined in `novomodelo-core` (not in the
 //!   algorithm crate) so that interface crates (`novomodelo-cli`, `novomodelo-tui`)
 //!   can consume events without depending on the algorithm crate.
@@ -359,8 +357,6 @@ pub enum TrainingEvent {
     // ── Lifecycle events ─────────────────────────────────────────────────────
     /// Emitted once when the training loop begins.
     TrainingStarted {
-        /// Case study name from the input data directory.
-        case_name: String,
         /// Total number of stages in the optimization horizon.
         stages: u32,
         /// Number of hydro plants in the system.
@@ -371,9 +367,6 @@ pub enum TrainingEvent {
         ranks: u32,
         /// Number of threads per rank.
         threads_per_rank: u32,
-        /// Wall-clock time at training start as an ISO 8601 string
-        /// (run-level metadata, not a per-event timestamp).
-        timestamp: String,
     },
 
     /// Emitted once when the training loop exits (converged or limit reached).
@@ -396,8 +389,6 @@ pub enum TrainingEvent {
     /// Emitted once per rank when the simulation loop begins, before any
     /// scenario runs.
     SimulationStarted {
-        /// Case study name from the input data directory.
-        case_name: String,
         /// Total number of simulation scenarios across all ranks.
         n_scenarios: u32,
         /// Total number of stages in the optimization horizon.
@@ -406,9 +397,6 @@ pub enum TrainingEvent {
         ranks: u32,
         /// Number of threads per rank.
         threads_per_rank: u32,
-        /// Wall-clock time at simulation start as an ISO 8601 string
-        /// (run-level metadata, not a per-event timestamp).
-        timestamp: String,
     },
 
     /// Emitted periodically during policy simulation (not during training);
@@ -437,8 +425,6 @@ pub enum TrainingEvent {
     SimulationFinished {
         /// Total number of simulation scenarios evaluated.
         scenarios: u32,
-        /// Directory where simulation output files were written.
-        output_dir: String,
         /// Total wall-clock time for the simulation run, in milliseconds.
         elapsed_ms: u64,
     },
@@ -559,13 +545,11 @@ mod tests {
                 lazy_round_cap_hits: 3,
             },
             TrainingEvent::TrainingStarted {
-                case_name: "test_case".to_string(),
                 stages: 60,
                 hydros: 5,
                 thermals: 10,
                 ranks: 4,
                 threads_per_rank: 8,
-                timestamp: "2026-01-01T00:00:00Z".to_string(),
             },
             TrainingEvent::TrainingFinished {
                 reason: "gap_tolerance".to_string(),
@@ -576,12 +560,10 @@ mod tests {
                 total_rows: 2400,
             },
             TrainingEvent::SimulationStarted {
-                case_name: "test_case".to_string(),
                 n_scenarios: 200,
                 n_stages: 60,
                 ranks: 4,
                 threads_per_rank: 8,
-                timestamp: "2026-01-01T00:00:00Z".to_string(),
             },
             TrainingEvent::SimulationProgress {
                 scenarios_complete: 50,
@@ -593,7 +575,6 @@ mod tests {
             },
             TrainingEvent::SimulationFinished {
                 scenarios: 200,
-                output_dir: "/tmp/output".to_string(),
                 elapsed_ms: 20_000,
             },
             TrainingEvent::WorkerTiming {
@@ -693,23 +674,6 @@ mod tests {
         assert_eq!(rows_deactivated, 30);
         assert_eq!(stages_processed, 12);
         assert_eq!(selection_time_ms, 25);
-    }
-
-    #[test]
-    fn training_started_timestamp_field() {
-        let event = TrainingEvent::TrainingStarted {
-            case_name: "hydro_sys".to_string(),
-            stages: 120,
-            hydros: 10,
-            thermals: 20,
-            ranks: 8,
-            threads_per_rank: 4,
-            timestamp: "2026-03-01T08:00:00Z".to_string(),
-        };
-        let TrainingEvent::TrainingStarted { timestamp, .. } = event else {
-            panic!("wrong variant")
-        };
-        assert_eq!(timestamp, "2026-03-01T08:00:00Z");
     }
 
     #[test]

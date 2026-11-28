@@ -258,12 +258,10 @@ impl SimulationState {
         if let Some(sender) = inputs.output.event_sender.as_ref() {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationStarted {
-                case_name: String::new(),
                 n_scenarios: inputs.config.n_scenarios,
                 n_stages: num_stages as u32,
                 ranks: world_size,
                 threads_per_rank: n_workers as u32,
-                timestamp: String::new(),
             });
         }
 
@@ -316,7 +314,6 @@ impl SimulationState {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationFinished {
                 scenarios: inputs.config.n_scenarios,
-                output_dir: String::new(),
                 elapsed_ms: sim_start.elapsed().as_millis() as u64,
             });
         }

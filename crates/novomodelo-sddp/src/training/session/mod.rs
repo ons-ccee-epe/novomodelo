@@ -328,13 +328,11 @@ where
         emit(
             event_sender.as_ref(),
             TrainingEvent::TrainingStarted {
-                case_name: String::new(),
                 stages: num_stages as u32,
                 hydros: state.hydro_count as u32,
                 thermals: 0,
                 ranks: ranks.num_ranks as u32,
                 threads_per_rank: n_threads as u32,
-                timestamp: String::new(),
             },
         );
 
