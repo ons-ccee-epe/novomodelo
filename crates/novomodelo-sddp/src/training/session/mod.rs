@@ -1148,6 +1148,7 @@ where
                     global_n,
                     ForwardBound::Exact {
                         path_weights: &self.scratch.ub_path_weights,
+                        scratch: &mut self.scratch.ub_gather,
                     },
                 )
             } else {
@@ -1181,7 +1182,9 @@ where
                 forward_result,
                 self.comm,
                 global_n,
-                ForwardBound::Statistical,
+                ForwardBound::Statistical {
+                    scratch: &mut self.scratch.ub_gather,
+                },
             )
         }
     }

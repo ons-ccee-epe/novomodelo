@@ -8105,7 +8105,9 @@ mod chronological_telescoping {
     #[test]
     fn enumerated_count_one_study_reports_exact_bound_with_zero_ci() {
         use novomodelo_io::config::TrainingSelection;
-        use novomodelo_sddp::forward::{ForwardBound, ForwardResult, sync_forward};
+        use novomodelo_sddp::forward::{
+            ForwardBound, ForwardGatherScratch, ForwardResult, sync_forward,
+        };
 
         let system = build_system(BlockMode::Parallel);
         let mut config = build_config();
@@ -8149,6 +8151,7 @@ mod chronological_telescoping {
             1,
             ForwardBound::Exact {
                 path_weights: &[1.0],
+                scratch: &mut ForwardGatherScratch::default(),
             },
         )
         .unwrap();

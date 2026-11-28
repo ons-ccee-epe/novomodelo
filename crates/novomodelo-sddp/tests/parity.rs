@@ -787,7 +787,7 @@ mod determinism {
         context::TrainingContext,
         cut::FutureCostFunction,
         energy_conversion::{EnergyConversion, EnergyConversionSet},
-        forward::{ForwardBound, ForwardResult, sync_forward},
+        forward::{ForwardBound, ForwardGatherScratch, ForwardResult, sync_forward},
         horizon_mode::HorizonMode,
         indexer::{CutStateProjection, StateSpace, StudyDimensions},
         inflow_method::InflowNonNegativityMethod,
@@ -1713,7 +1713,9 @@ mod determinism {
                 &local,
                 &StubComm,
                 TOTAL_FWD_PASSES,
-                ForwardBound::Statistical,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
             )
             .unwrap()
         };
@@ -1730,7 +1732,15 @@ mod determinism {
                 scheduling_overhead_ms: 0,
                 stage_stats: Vec::new(),
             };
-            sync_forward(&local, &comm, TOTAL_FWD_PASSES, ForwardBound::Statistical).unwrap()
+            sync_forward(
+                &local,
+                &comm,
+                TOTAL_FWD_PASSES,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
+            )
+            .unwrap()
         };
 
         let result_4rank = {
@@ -1745,7 +1755,15 @@ mod determinism {
                 scheduling_overhead_ms: 0,
                 stage_stats: Vec::new(),
             };
-            sync_forward(&local, &comm, TOTAL_FWD_PASSES, ForwardBound::Statistical).unwrap()
+            sync_forward(
+                &local,
+                &comm,
+                TOTAL_FWD_PASSES,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
+            )
+            .unwrap()
         };
 
         assert_eq!(

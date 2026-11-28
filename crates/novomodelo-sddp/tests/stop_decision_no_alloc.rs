@@ -1,11 +1,17 @@
 //! Pins the stop decision and the convergence monitor's per-iteration update to
 //! zero heap allocation, for both stopping modes and a rule set holding every
 //! configurable rule kind, and the monitor of a resumed run to the same bound.
+//! It pins the cross-rank upper-bound aggregation of a sampled and of an
+//! enumerated forward to the same bound from its second call on.
+
+#![allow(clippy::expect_used)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
+use novomodelo_comm::LocalBackend;
+use novomodelo_sddp::forward::{ForwardBound, ForwardGatherScratch, ForwardResult, sync_forward};
 use novomodelo_sddp::{
     ConvergenceMonitor, MonitorState, StoppingMode, StoppingRule, StoppingRuleSet, SyncResult,
 };
@@ -112,4 +118,79 @@ fn stop_decision_and_convergence_update_allocate_nothing() {
     }
 
     assert_eq!(alloc_count(), 0, "a resumed monitor must not allocate");
+}
+
+#[test]
+fn upper_bound_aggregation_allocates_nothing_after_the_first_call() {
+    let local = ForwardResult {
+        scenario_costs: vec![100.0, 200.0, 150.0, 175.0, 125.0, 190.0, 160.0, 180.0],
+        elapsed_ms: 0,
+        lp_solves: 0,
+        setup_time_ms: 0,
+        load_imbalance_ms: 0,
+        scheduling_overhead_ms: 0,
+        stage_stats: Vec::new(),
+    };
+    let weights = [0.125_f64; 8];
+    let mut scratch = ForwardGatherScratch::default();
+
+    let sampled = sync_forward(
+        &local,
+        &LocalBackend,
+        8,
+        ForwardBound::Statistical {
+            scratch: &mut scratch,
+        },
+    )
+    .expect("the sampled warm-up call must succeed");
+    let enumerated = sync_forward(
+        &local,
+        &LocalBackend,
+        8,
+        ForwardBound::Exact {
+            path_weights: &weights,
+            scratch: &mut scratch,
+        },
+    )
+    .expect("the enumerated warm-up call must succeed");
+    black_box((sampled.global_ub_mean, enumerated.global_ub_mean));
+
+    reset_alloc_count();
+    for _ in 0..50 {
+        let sync = sync_forward(
+            &local,
+            &LocalBackend,
+            8,
+            ForwardBound::Statistical {
+                scratch: &mut scratch,
+            },
+        )
+        .expect("the sampled upper bound must aggregate");
+        black_box(sync.global_ub_mean);
+    }
+    assert_eq!(
+        alloc_count(),
+        0,
+        "the sampled upper bound must not allocate after its first call"
+    );
+
+    reset_alloc_count();
+    for _ in 0..50 {
+        let sync = sync_forward(
+            &local,
+            &LocalBackend,
+            8,
+            ForwardBound::Exact {
+                path_weights: &weights,
+                scratch: &mut scratch,
+            },
+        )
+        .expect("the enumerated upper bound must aggregate");
+        black_box(sync.global_ub_mean);
+    }
+    assert_eq!(
+        alloc_count(),
+        0,
+        "the enumerated upper bound must not allocate after its first call"
+    );
 }
