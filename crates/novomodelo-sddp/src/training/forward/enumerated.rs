@@ -20,14 +20,12 @@ use std::time::Instant;
 
 use novomodelo_core::{TrainingEvent, WorkerTimingPhase};
 use novomodelo_solver::{SolverInterface, StageTemplate};
-use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, SampleRequest,
-};
+use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 use crate::{
     claim_scatter::{ClaimCursor, canonical_scatter},
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     cut::FutureCostFunction,
     dcs::DcsParams,
     error::SddpError,
@@ -646,20 +644,19 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             );
         }
 
-        let noise = params.sampler.sample(SampleRequest {
-            iteration: i32_it,
-            scenario: s32,
-            stage: t32,
-            stage_idx: t.0,
-            noise_buf: &mut raw_noise_buf,
-            corr_scratch: &mut corr_scratch,
-            total_scenarios: total_scenarios_u32,
-            noise_group_id: params.ctx.noise_group_id_at(t),
-            node_opening_offset,
-            node_opening_len,
-            pinned_scenario,
-            tables: params.noise_tables,
-        })?;
+        let noise = params.sampler.sample(params.ctx.sample_request(
+            node_graph,
+            t,
+            node,
+            SampleDraw {
+                iteration: i32_it,
+                scenario: s32,
+                total_scenarios: total_scenarios_u32,
+                tables: params.noise_tables,
+                noise_buf: &mut raw_noise_buf,
+                corr_scratch: &mut corr_scratch,
+            },
+        ))?;
 
         // Reuse the capture slot at `count`, growing only until the widest stage's
         // frontier is covered; every buffer inside is then reused across stages

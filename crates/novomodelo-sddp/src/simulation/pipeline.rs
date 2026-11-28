@@ -12,9 +12,7 @@ use novomodelo_comm::Communicator;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::{ContractType, EntityId, HydroPastDefluence, TrainingEvent};
 use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
-use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, SampleRequest,
-};
+use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
 
 use crate::cut::{CutPool, CutSet};
 use crate::energy_conversion::EnergyConversionSet;
@@ -31,7 +29,7 @@ use crate::stage_solve::fill_unscaled;
 use crate::stage_solve::fill_unscaled_dual;
 use crate::{
     FutureCostFunction, SddpError,
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     lp::indexer::HydroCellIndex,
     setup::node_graph::{NodeId, NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
@@ -807,21 +805,19 @@ pub(crate) fn process_scenario_stages<S: SolverInterface>(
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stage_seed = t.0 as u32;
         let output_stage_id = ctx.study_stage_id(t);
-        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-        let noise = ids.sampler.sample(SampleRequest {
-            iteration: SIMULATION_ITERATION,
-            scenario: ids.global_scenario,
-            stage: stage_seed,
-            stage_idx: t.0,
-            noise_buf: ids.raw_noise_buf,
-            corr_scratch: ids.corr_scratch,
-            total_scenarios: ids.total_scenarios,
-            noise_group_id: ctx.noise_group_id_at(t),
-            node_opening_offset,
-            node_opening_len,
-            pinned_scenario: node_graph.node_pinned_scenario(node),
-            tables: ids.noise_tables,
-        })?;
+        let noise = ids.sampler.sample(ctx.sample_request(
+            node_graph,
+            t,
+            node,
+            SampleDraw {
+                iteration: SIMULATION_ITERATION,
+                scenario: ids.global_scenario,
+                total_scenarios: ids.total_scenarios,
+                tables: ids.noise_tables,
+                noise_buf: ids.raw_noise_buf,
+                corr_scratch: ids.corr_scratch,
+            },
+        ))?;
         let raw_noise = noise.as_slice();
 
         let (cost, result) = solve_simulation_stage(

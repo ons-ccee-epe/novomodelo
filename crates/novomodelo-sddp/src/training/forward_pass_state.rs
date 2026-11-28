@@ -12,7 +12,7 @@ use novomodelo_stochastic::context::ClassSchemes;
 #[cfg(test)]
 use novomodelo_stochastic::select_transition_child;
 use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, SampleRequest,
+    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig,
     build_forward_sampler,
 };
 use rayon::iter::{
@@ -26,7 +26,7 @@ use crate::training_session::rank_distribution::RankDistribution;
 use crate::training_session::runtime::RuntimeHandles;
 use crate::workspace::WorkspacePool;
 use crate::{
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     cut::FutureCostFunction,
     dcs::DcsParams,
     error::SddpError,
@@ -912,20 +912,19 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                     params.training_ctx.state.state_dim_lag_range().start,
                 );
             }
-            let noise = params.sampler.sample(SampleRequest {
-                iteration: i32,
-                scenario: s32,
-                stage: t32,
-                stage_idx: t.0,
-                noise_buf: &mut raw_noise_buf,
-                corr_scratch: &mut corr_scratch,
-                total_scenarios: total_scenarios_u32,
-                noise_group_id: params.ctx.noise_group_id_at(t),
-                node_opening_offset,
-                node_opening_len,
-                pinned_scenario: None,
-                tables: params.noise_tables,
-            })?;
+            let noise = params.sampler.sample(params.ctx.sample_request(
+                node_graph,
+                t,
+                node,
+                SampleDraw {
+                    iteration: i32,
+                    scenario: s32,
+                    total_scenarios: total_scenarios_u32,
+                    tables: params.noise_tables,
+                    noise_buf: &mut raw_noise_buf,
+                    corr_scratch: &mut corr_scratch,
+                },
+            ))?;
             let raw_noise = noise.as_slice();
 
             let key = StageKey {

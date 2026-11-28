@@ -5,7 +5,8 @@ use novomodelo_io::config::InflowResidualDistribution;
 use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::par::resolve_stage_lag_transition;
 use novomodelo_stochastic::{
-    ExternalScenarioLibrary, HistoricalScenarioLibrary, StochasticContext,
+    ExternalScenarioLibrary, ForwardNoiseTables, HistoricalScenarioLibrary, SampleRequest,
+    StochasticContext,
 };
 
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     inflow_method::InflowNonNegativityMethod,
     lp::builder::{InflowCoupling, StageGeometry, StateBox},
     lp::indexer::{CutStateProjection, StateSpace, StudyDimensions},
-    setup::node_graph::{NodeGraph, StageIdx},
+    setup::node_graph::{NodeGraph, NodePos, StageIdx},
 };
 
 /// Immutable per-stage LP layout parameters.
@@ -162,6 +163,54 @@ impl StageContext<'_> {
     pub fn stage_lag(&self, t: StageIdx) -> StageLagTransition {
         resolve_stage_lag_transition(self.stage_lag_transitions, t.0)
     }
+
+    /// The sampler request of `node` at stage `t`; the stage and node fields
+    /// derive here, the sampling loop's own values arrive in `draw`.
+    #[inline]
+    pub(crate) fn sample_request<'b>(
+        &self,
+        node_graph: &NodeGraph,
+        t: StageIdx,
+        node: NodePos,
+        draw: SampleDraw<'b>,
+    ) -> SampleRequest<'b> {
+        let SampleDraw {
+            iteration,
+            scenario,
+            total_scenarios,
+            tables,
+            noise_buf,
+            corr_scratch,
+        } = draw;
+        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
+        // The seed keys off the positional stage index, never the declared stage id.
+        #[allow(clippy::cast_possible_truncation)]
+        let stage = t.0 as u32;
+        SampleRequest {
+            iteration,
+            scenario,
+            stage,
+            stage_idx: t.0,
+            noise_buf,
+            corr_scratch,
+            tables,
+            total_scenarios,
+            noise_group_id: self.noise_group_id_at(t),
+            node_opening_offset,
+            node_opening_len,
+            pinned_scenario: node_graph.node_pinned_scenario(node),
+        }
+    }
+}
+
+/// The sampling loop's own inputs to [`StageContext::sample_request`].
+pub(crate) struct SampleDraw<'b> {
+    pub(crate) iteration: u32,
+    pub(crate) scenario: u32,
+    pub(crate) total_scenarios: u32,
+    pub(crate) tables: &'b ForwardNoiseTables,
+    pub(crate) noise_buf: &'b mut [f64],
+    pub(crate) corr_scratch: &'b mut [f64],
 }
 
 /// Immutable algorithm-level configuration for the training loop.
