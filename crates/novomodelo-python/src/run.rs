@@ -1182,6 +1182,17 @@ pub(crate) fn apply_training_policy_mode(
                 &format!("policy validation warning: {msg}"),
             );
         })?;
+        let completed = checked.completed_iterations();
+        let max_iterations = setup.loop_params.max_iterations;
+        if matches!(kind, FullFcfLoadKind::Resume) && completed >= max_iterations {
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!(
+                    "Checkpoint already completed {completed} iterations \
+                     (max_iterations = {max_iterations}). No additional training will occur."
+                ),
+            );
+        }
         checked.apply_to_training(setup);
     }
 

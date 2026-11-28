@@ -18,6 +18,7 @@ Run with (from the repo root):
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import shutil
 import sys
@@ -403,3 +404,36 @@ def test_warm_start_from_another_version_raises_policy_incompatible(
     message = str(exc_info.value)
     assert message.startswith("policy validation error: "), message
     assert f"written by novomodelo {other_version}" in message, message
+
+
+def test_resume_of_a_completed_checkpoint_warns_that_no_training_remains(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `resume` whose checkpoint already holds `max_iterations` iterations
+    warns once on the `novomodelo` logger that no training remains.
+    """
+    import novomodelo.run
+
+    run_dir = tmp_path / "run"
+    overrides: dict[str, object] = {
+        "training.stopping_rules": [{"type": "iteration_limit", "limit": 2}],
+        "simulation.enabled": False,
+    }
+    novomodelo.run.run(VALID_CASE, output_dir=str(run_dir), config_overrides=overrides)
+    caplog.clear()
+
+    novomodelo.run.run(
+        VALID_CASE,
+        output_dir=str(run_dir),
+        config_overrides={**overrides, "policy.mode": "resume"},
+    )
+
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "novomodelo" and r.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "Checkpoint already completed 2 iterations (max_iterations = 2). "
+        "No additional training will occur."
+    ], warnings
