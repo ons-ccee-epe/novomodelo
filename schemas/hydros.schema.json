@@ -27,6 +27,7 @@
       "description": "The `efficiency` sub-object.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Constant efficiency across all operating points.",
           "properties": {
             "type": {
@@ -183,6 +184,7 @@
       "description": "The `hydraulic_losses` sub-object.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Losses as a fraction of net head.",
           "properties": {
             "type": {
@@ -202,6 +204,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Constant head loss independent of flow or head.",
           "properties": {
             "type": {
@@ -610,6 +613,7 @@
       "description": "The `tailrace` sub-object. The `type` key selects the tailrace model.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "Polynomial tailrace curve.",
           "properties": {
             "coefficients": {
@@ -632,6 +636,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "Piecewise-linear tailrace curve.",
           "properties": {
             "points": {

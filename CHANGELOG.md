@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `novomodelo run` and `novomodelo validate` warn when only part of a group in
   `scenarios/correlation.json` carries noise; the group is still ignored.
 
+### Changed
+
+- **BREAKING:** `system/hydros.json` now refuses an unknown key inside
+  `tailrace`, `hydraulic_losses` or `efficiency`; remove or rename the key.
+
 ### Fixed
 
 - A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`
