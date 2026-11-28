@@ -620,6 +620,223 @@ fn a_model_solved_after_another_on_the_same_instance_reproduces_its_fresh_solve(
     assert_bits_eq("A after B on the shared instance", &[again], &[fresh]);
 }
 
+// ─── Degenerate fixtures ─────────────────────────────────────────────────────
+
+struct DegenerateFixture {
+    template: StageTemplate,
+    optimum: f64,
+    vertices: [Vec<f64>; 2],
+}
+
+fn csc_template(
+    columns: &[&[(i32, f64)]],
+    objective: Vec<f64>,
+    col_bounds: (Vec<f64>, Vec<f64>),
+    row_bounds: (Vec<f64>, Vec<f64>),
+) -> StageTemplate {
+    let mut col_starts = vec![0_i32];
+    let mut row_indices = Vec::new();
+    let mut values = Vec::new();
+    for column in columns {
+        for &(row, value) in *column {
+            row_indices.push(row);
+            values.push(value);
+        }
+        col_starts.push(i32::try_from(row_indices.len()).unwrap());
+    }
+    StageTemplate {
+        num_cols: columns.len(),
+        num_rows: row_bounds.0.len(),
+        num_nz: values.len(),
+        col_starts,
+        row_indices,
+        values,
+        col_lower: col_bounds.0,
+        col_upper: col_bounds.1,
+        objective,
+        row_lower: row_bounds.0,
+        row_upper: row_bounds.1,
+        col_scale: Vec::new(),
+        row_scale: Vec::new(),
+    }
+}
+
+/// derived: min 2x0 + 2x1 + 3x2 s.t. x0 + x1 + x2 >= 4, x0 + x1 <= 3, x in
+/// [0,3]x[0,3]x[0,4]; with s = x0 + x1 the cost is at least 2s + 3(4 - s) = 12 - s
+/// >= 9, reached by every split of s = 3 with x2 = 1.
+fn split_capacity_fixture() -> DegenerateFixture {
+    DegenerateFixture {
+        template: csc_template(
+            &[&[(0, 1.0), (1, 1.0)], &[(0, 1.0), (1, 1.0)], &[(0, 1.0)]],
+            vec![2.0, 2.0, 3.0],
+            (vec![0.0; 3], vec![3.0, 3.0, 4.0]),
+            (vec![4.0, f64::NEG_INFINITY], vec![f64::INFINITY, 3.0]),
+        ),
+        optimum: 9.0,
+        vertices: [vec![3.0, 0.0, 1.0], vec![0.0, 3.0, 1.0]],
+    }
+}
+
+/// derived: min x0 + x1 s.t. x0 + x1 >= 1, x in [0,1]^2; the row bounds the cost
+/// below by 1, reached by both unit vectors.
+fn equal_cost_cover_fixture() -> DegenerateFixture {
+    DegenerateFixture {
+        template: csc_template(
+            &[&[(0, 1.0)], &[(0, 1.0)]],
+            vec![1.0, 1.0],
+            (vec![0.0; 2], vec![1.0; 2]),
+            (vec![1.0], vec![f64::INFINITY]),
+        ),
+        optimum: 1.0,
+        vertices: [vec![1.0, 0.0], vec![0.0, 1.0]],
+    }
+}
+
+fn degenerate_fixtures() -> [(&'static str, DegenerateFixture); 2] {
+    [
+        ("split capacity", split_capacity_fixture()),
+        ("equal-cost cover", equal_cost_cover_fixture()),
+    ]
+}
+
+fn objective_at(t: &StageTemplate, x: &[f64]) -> f64 {
+    t.objective.iter().zip(x).map(|(c, v)| c * v).sum()
+}
+
+fn is_feasible(t: &StageTemplate, x: &[f64]) -> bool {
+    let mut activity = vec![0.0; t.num_rows];
+    for (bounds, &value) in t.col_starts.windows(2).zip(x) {
+        let (s, e) = (
+            usize::try_from(bounds[0]).unwrap(),
+            usize::try_from(bounds[1]).unwrap(),
+        );
+        for (&row, &coef) in t.row_indices[s..e].iter().zip(&t.values[s..e]) {
+            activity[usize::try_from(row).unwrap()] += coef * value;
+        }
+    }
+    let cols_ok = (0..t.num_cols).all(|c| t.col_lower[c] <= x[c] && x[c] <= t.col_upper[c]);
+    let rows_ok =
+        (0..t.num_rows).all(|r| t.row_lower[r] <= activity[r] && activity[r] <= t.row_upper[r]);
+    cols_ok && rows_ok
+}
+
+fn assert_has_two_optimal_vertices(label: &str, f: &DegenerateFixture) {
+    assert_ne!(
+        f.vertices[0], f.vertices[1],
+        "{label}: the two vertices must differ"
+    );
+    for v in &f.vertices {
+        assert!(
+            is_feasible(&f.template, v),
+            "{label}: vertex {v:?} must be feasible"
+        );
+        assert_eq!(
+            objective_at(&f.template, v),
+            f.optimum,
+            "{label}: vertex {v:?} must cost the optimum"
+        );
+    }
+}
+
+fn permute_cols(t: &StageTemplate, perm: &[usize]) -> StageTemplate {
+    let mut col_starts = vec![0_i32];
+    let mut row_indices = Vec::new();
+    let mut values = Vec::new();
+    for &old in perm {
+        let (s, e) = (
+            usize::try_from(t.col_starts[old]).unwrap(),
+            usize::try_from(t.col_starts[old + 1]).unwrap(),
+        );
+        row_indices.extend_from_slice(&t.row_indices[s..e]);
+        values.extend_from_slice(&t.values[s..e]);
+        col_starts.push(i32::try_from(row_indices.len()).unwrap());
+    }
+    let pick = |v: &[f64]| perm.iter().map(|&o| v[o]).collect::<Vec<f64>>();
+    StageTemplate {
+        col_starts,
+        row_indices,
+        values,
+        col_lower: pick(&t.col_lower),
+        col_upper: pick(&t.col_upper),
+        objective: pick(&t.objective),
+        row_lower: t.row_lower.clone(),
+        row_upper: t.row_upper.clone(),
+        col_scale: Vec::new(),
+        row_scale: Vec::new(),
+        ..*t
+    }
+}
+
+fn unpermute(primal_bits: &[u64], perm: &[usize]) -> Vec<f64> {
+    let mut x = vec![0.0; perm.len()];
+    for (new, &old) in perm.iter().enumerate() {
+        x[old] = f64::from_bits(primal_bits[new]);
+    }
+    x
+}
+
+#[test]
+fn a_degenerate_lp_reproduces_its_vertex_across_instances_and_lands_on_an_optimal_one() {
+    for (label, f) in degenerate_fixtures() {
+        assert_has_two_optimal_vertices(label, &f);
+        let run = assert_solve_sequence_deterministic(
+            || ActiveSolver::new().expect("ActiveSolver::new must succeed"),
+            &f.template,
+            &[MutationStep::Solve],
+        );
+        assert_eq!(
+            f64::from_bits(run[0].objective),
+            f.optimum,
+            "{label}: objective"
+        );
+        let landed: Vec<f64> = run[0].primal.iter().map(|b| f64::from_bits(*b)).collect();
+        assert!(
+            f.vertices.contains(&landed),
+            "{label}: landed on {landed:?}, not a hand-derived vertex"
+        );
+    }
+}
+
+#[test]
+fn column_order_keeps_the_objective_and_the_primal_only_where_the_optimum_is_unique() {
+    let perms: [[usize; 3]; 4] = [[1, 0, 2], [2, 1, 0], [2, 0, 1], [0, 2, 1]];
+    let unique = make_fixture_stage_template();
+    for perm in std::iter::once([0, 1, 2]).chain(perms) {
+        let p = solve_bits(
+            &mut ActiveSolver::new().expect("new"),
+            &permute_cols(&unique, &perm),
+        );
+        assert_eq!(
+            f64::from_bits(p.objective),
+            100.0,
+            "SS1.1 objective under {perm:?}"
+        );
+        assert_eq!(
+            unpermute(&p.primal, &perm),
+            [6.0, 0.0, 2.0],
+            "SS1.1 primal under {perm:?}"
+        );
+    }
+    let f = split_capacity_fixture();
+    assert_has_two_optimal_vertices("split capacity", &f);
+    let reference = solve_bits(&mut ActiveSolver::new().expect("new"), &f.template);
+    for perm in perms {
+        let p = solve_bits(
+            &mut ActiveSolver::new().expect("new"),
+            &permute_cols(&f.template, &perm),
+        );
+        assert_eq!(
+            p.objective, reference.objective,
+            "split capacity objective under {perm:?}"
+        );
+        let back = unpermute(&p.primal, &perm);
+        assert!(
+            f.vertices.contains(&back),
+            "split capacity under {perm:?} landed on {back:?}"
+        );
+    }
+}
+
 // ─── Wired-knob determinism (DSE pricing, refactor cadence) ──────────────────
 
 #[cfg(feature = "clp")]
