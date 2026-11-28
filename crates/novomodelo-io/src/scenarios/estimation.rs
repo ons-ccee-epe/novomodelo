@@ -77,7 +77,7 @@ use crate::LoadError::ConstraintError;
 use crate::{
     Config, FileManifest, InputFile, LoadError, OrderSelectionMethod, ValidationContext,
     config::HistoricalYearRange,
-    parse_inflow_ar_coefficients, parse_inflow_history,
+    parse_inflow_ar_coefficients,
     scenarios::{
         InflowAnnualComponentRow, InflowArCoefficientRow, InflowHistoryRow, InflowSeasonalStatsRow,
         assemble_inflow_models, populate_derived_residual_ratios,
@@ -195,7 +195,8 @@ pub struct HistoryEstimate {
 ///
 /// Resolves the [`EstimationPath`] and the [`CorrelationOrigin`] for `case_dir` and
 /// dispatches to the matching `run_*` pipeline; pass-through paths return `system`
-/// unchanged with `None` report.
+/// unchanged with `None` report. The estimating paths fit the observations of
+/// [`System::inflow_history`].
 ///
 /// # Errors
 ///
@@ -231,8 +232,7 @@ pub fn estimate_from_history(
         }),
 
         EstimationPath::PartialEstimation => {
-            let (system, report) =
-                run_partial_estimation(system, case_dir, config, correlation_origin)?;
+            let (system, report) = run_partial_estimation(system, config, correlation_origin)?;
             Ok(HistoryEstimate {
                 system,
                 report: Some(report),
@@ -242,7 +242,7 @@ pub fn estimate_from_history(
         }
 
         EstimationPath::FullEstimation => {
-            let (system, report) = run_estimation(system, case_dir, config, correlation_origin)?;
+            let (system, report) = run_estimation(system, config, correlation_origin)?;
             Ok(HistoryEstimate {
                 system,
                 report: Some(report),
@@ -287,7 +287,6 @@ fn resolve_correlation_origin(
 
 fn run_estimation(
     system: System,
-    case_dir: &Path,
     config: &Config,
     correlation_origin: CorrelationOrigin,
 ) -> Result<(System, EstimationReport), EstimationError> {
@@ -306,8 +305,8 @@ fn run_estimation(
         .collect();
     let stages = stages.as_slice();
 
-    let observations = load_and_aggregate_observations(
-        case_dir,
+    let observations = aggregate_observations(
+        system.inflow_history(),
         study_stages,
         season_map,
         config.estimation.history_years,
@@ -366,7 +365,6 @@ fn run_estimation(
 /// **user stats** drive the final `assemble_inflow_models` call.
 fn run_partial_estimation(
     system: System,
-    case_dir: &Path,
     config: &Config,
     correlation_origin: CorrelationOrigin,
 ) -> Result<(System, EstimationReport), EstimationError> {
@@ -384,8 +382,8 @@ fn run_partial_estimation(
     let stages = stages_owned.as_slice();
 
     // Aggregate against study_stages (the season map resolves observations there).
-    let observations = load_and_aggregate_observations(
-        case_dir,
+    let observations = aggregate_observations(
+        system.inflow_history(),
         study_stages,
         season_map,
         config.estimation.history_years,
@@ -461,16 +459,14 @@ fn run_partial_estimation(
     Ok((system, estimation_report))
 }
 
-fn load_and_aggregate_observations(
-    case_dir: &Path,
+fn aggregate_observations(
+    history: &[InflowHistoryRow],
     stages: &[Stage],
     season_map: Option<&SeasonMap>,
     history_years: Option<HistoricalYearRange>,
 ) -> Result<Vec<(EntityId, NaiveDate, f64)>, EstimationError> {
-    let history_path = case_dir.join("scenarios/inflow_history.parquet");
-    let history = parse_inflow_history(&history_path)?;
     let (observations, skipped_partial) =
-        estimation_samples(&history, stages, season_map, history_years)?;
+        estimation_samples(history, stages, season_map, history_years)?;
     log_skipped_partial_occurrences(&skipped_partial);
     Ok(observations)
 }
@@ -763,8 +759,8 @@ fn run_user_ar_estimation(
         .collect();
     let extended = extended.as_slice();
 
-    let observations = load_and_aggregate_observations(
-        case_dir,
+    let observations = aggregate_observations(
+        system.inflow_history(),
         stages,
         season_map,
         config.estimation.history_years,

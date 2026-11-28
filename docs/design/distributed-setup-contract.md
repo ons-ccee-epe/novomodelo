@@ -238,10 +238,9 @@ inputs again in `load_case_and_config` and `prepare_stochastic`:
   `validate_schema` already parsed it during the root load.
 - The directory layout. `estimate_from_history`
   (`crates/novomodelo-io/src/scenarios/estimation.rs`) runs `validate_structure`
-  again to resolve its `EstimationPath` from the manifest.
-- `scenarios/inflow_history.parquet`, which the root load parsed into the inflow
-  history of `System`. On every `EstimationPath` that estimates from history,
-  `load_and_aggregate_observations` reads it again with `parse_inflow_history`.
+  again to resolve its `EstimationPath` from the manifest. The estimation reads
+  its observations from the inflow history of `System`, not from the case
+  directory.
 - `scenarios/inflow_ar_coefficients.parquet`, which the root load also parsed. On
   `EstimationPath::UserArHistoryStats`, `run_user_ar_estimation` reads it again
   with `parse_inflow_ar_coefficients`.
