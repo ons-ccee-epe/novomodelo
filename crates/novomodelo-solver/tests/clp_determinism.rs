@@ -116,14 +116,6 @@ impl SolveBits {
     }
 }
 
-fn run_sequence<S: SolverInterface>(
-    mut solver: S,
-    base: &StageTemplate,
-    steps: &[MutationStep],
-) -> Vec<SolveBits> {
-    run_sequence_in_place(&mut solver, base, steps)
-}
-
 fn assert_bits_eq(label: &str, a: &[SolveBits], b: &[SolveBits]) {
     assert_eq!(
         a.len(),
@@ -152,7 +144,7 @@ fn assert_bits_eq(label: &str, a: &[SolveBits], b: &[SolveBits]) {
     }
 }
 
-/// Asserts that running `steps` over a CLP solver built by `build` is
+/// Asserts that running `steps` over a solver built by `build` is
 /// bit-for-bit reproducible: the same instance run twice and a fresh instance
 /// run once all yield identical objective / primal / reduced-cost / dual
 /// buffers at every `Solve` step. Returns the first run's fingerprints.
@@ -172,13 +164,13 @@ pub fn assert_solve_sequence_deterministic<S: SolverInterface>(
     base: &StageTemplate,
     steps: &[MutationStep],
 ) -> Vec<SolveBits> {
-    let run1 = run_sequence(build(), base, steps);
+    let run1 = run_sequence_in_place(&mut build(), base, steps);
     assert!(
         !run1.is_empty(),
         "step sequence must contain at least one Solve step"
     );
 
-    let run2 = run_sequence(build(), base, steps);
+    let run2 = run_sequence_in_place(&mut build(), base, steps);
     assert_bits_eq("fresh-instance re-run", &run1, &run2);
 
     // CLP retains internal factorization/basis state across solves, so reusing

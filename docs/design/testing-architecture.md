@@ -149,10 +149,9 @@ baselines + deterministic case decks), the `mpi_wire.rs` determinism-gate binary
    modules inline while their siblings `template.rs`/`layout.rs` use extracted
    `tests.rs`. The homing rule is a coin-flip.
 5. **No CI cadence tiering.** Everything (including the entire slow suite) runs
-   on every PR, while the order-invariance shuffle — a hard-rule guarantee —
-   runs only on manual dispatch. This is backwards: the cheap high-signal gate is
-   under-run and the expensive sweep over-runs. It also contradicts the project's
-   own recorded intent that slow tests not burden routine CI.
+   on every PR; only the order-invariance shuffle runs off the PR path, on every
+   push to `main`. The expensive sweep over-runs, against the project's own
+   recorded intent that slow tests not burden routine CI.
 6. **Runner inconsistency + zero nextest configuration.** `cargo test` vs
    `nextest` across jobs; no profiles, no per-test process isolation guarantees
    documented, no partitioning/sharding, no JUnit dashboard feed, and — most
