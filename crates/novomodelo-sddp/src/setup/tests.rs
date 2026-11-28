@@ -5984,16 +5984,14 @@ fn resolve_state_layout_floors_declared_depth_at_ar_order() {
     );
 }
 
-/// Cross-crate coherence: novomodelo-io's seed lag depth
-/// (`novomodelo_io::seed_lag_state_depth`, the formula `max_seed_lag_depth` uses) and
-/// novomodelo-sddp's `resolve_state_layout` dense stride (`state.max_par_order`) must
-/// return the identical `L_state` for a study with no loaded boundary — both are
-/// the PAR-derived depth. A drift desyncs the load-time seed derivation from the
-/// runtime state layout. A loaded boundary may widen the runtime deeper (its own
-/// lags are supplied by the boundary cuts, not seeded), so this coherence is the
-/// no-boundary case. The fixture's fitted AR order is 2 with no annual component.
+/// Cross-crate coherence: the validation's seed lag depth
+/// (`novomodelo_stochastic::par::lag_state_depth`, which `max_seed_lag_depth` calls)
+/// and `resolve_state_layout`'s dense stride (`state.max_par_order`) agree without a
+/// loaded boundary. A loaded boundary may widen the runtime deeper (its own lags are
+/// supplied by the boundary cuts, not seeded), so this coherence is the no-boundary
+/// case. The fixture's fitted AR order is 2 with no annual component.
 #[test]
-fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
+fn lag_state_depth_matches_resolve_state_layout_depth() {
     const FIXTURE_AR_ORDER: usize = 2;
 
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
@@ -6023,11 +6021,11 @@ fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
     )
     .expect("setup");
 
-    let io_depth = novomodelo_io::seed_lag_state_depth(FIXTURE_AR_ORDER, false);
+    let seed_depth = novomodelo_stochastic::par::lag_state_depth(FIXTURE_AR_ORDER, false);
     assert_eq!(
-        setup.inputs.stage_data.state.max_par_order, io_depth,
-        "novomodelo-io seed depth and resolve_state_layout dense stride must agree \
-         (both the PAR-derived depth) without a loaded boundary"
+        setup.inputs.stage_data.state.max_par_order, seed_depth,
+        "the validation's seed lag depth and resolve_state_layout's dense stride must \
+         agree without a loaded boundary"
     );
 }
 

@@ -22,6 +22,7 @@
 use std::cmp::Ordering;
 
 use super::fitting::solve_linear_system;
+use super::precompute::lag_state_depth;
 
 /// Solves the periodic-ACF closure for the implied autocorrelations `ρ_m(l)`,
 /// `l = 1..=k`, of the standardized coefficients `psi_by_season`.
@@ -273,10 +274,10 @@ fn annual_engaged(annual: &[Option<AnnualParams>]) -> bool {
 /// PAR(p)-A model, reproducing `fill_stage_arrays`'s annual spread in
 /// standardized terms.
 ///
-/// The stride `k` widens to 12 whenever any season carries `annual:
-/// Some(_)` at all — matching `precompute.rs`'s `any_annual` gate on the
-/// shared array stride — even a season whose own `σ^A == 0` shares the wider
-/// stride (its own annual term still contributes `0.0`). Returns
+/// The stride `k` is [`lag_state_depth`], widened whenever any season carries
+/// `annual: Some(_)` at all — the gate `PrecomputedPar::build` applies — even a
+/// season whose own `σ^A == 0` shares the wider stride (its own annual term
+/// still contributes `0.0`). Returns
 /// `(effective_psi, k)` with `effective_psi[m].len() == k` for every season;
 /// `k == 0` when no season has a classical order or an annual component.
 ///
@@ -293,12 +294,7 @@ fn effective_psi_by_season(
     n_seasons: usize,
 ) -> (Vec<Vec<f64>>, usize) {
     let classical_max_order = orders.iter().copied().max().unwrap_or(0);
-    let any_annual = annual.iter().any(Option::is_some);
-    let k = if any_annual {
-        classical_max_order.max(12)
-    } else {
-        classical_max_order
-    };
+    let k = lag_state_depth(classical_max_order, annual.iter().any(Option::is_some));
 
     if k == 0 {
         return (vec![Vec::new(); n_seasons], 0);

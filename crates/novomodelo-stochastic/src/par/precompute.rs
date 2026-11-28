@@ -25,9 +25,8 @@
 //! ## PAR(p)-A annual component
 //!
 //! When any [`InflowModel`] in the input set has `annual: Some(_)`, the
-//! materialized `psi` stride is widened to 12 (one slot per month of the annual
-//! lag polynomial) regardless of the classical AR order. The effective
-//! length-12 polynomial is:
+//! materialized `psi` stride is [`lag_state_depth`], at least 12 (one slot per
+//! month of the annual lag polynomial). The effective length-12 polynomial is:
 //!
 //! ```text
 //! ψ̂ = ψ · s_m / σ^A          (annual unit conversion; σ^A = annual-average std)
@@ -169,8 +168,20 @@ pub struct PrecomputedPar {
     /// Number of series elements (entities tracked by the PAR model).
     n_hydros: usize,
 
-    /// Maximum AR order across all hydros and stages.
+    /// The `psi` stride, [`lag_state_depth`] of the classical orders.
     max_order: usize,
+}
+
+/// Lag-state depth of a PAR model set: the maximum classical AR order, raised to
+/// 12 when any model carries an annual component, whose `ψ̂/12` term spans 12
+/// monthly lags.
+#[must_use]
+pub fn lag_state_depth(classical_max_order: usize, has_annual_component: bool) -> usize {
+    if has_annual_component {
+        classical_max_order.max(12)
+    } else {
+        classical_max_order
+    }
 }
 
 impl PrecomputedPar {
@@ -225,16 +236,8 @@ impl PrecomputedPar {
             .max()
             .unwrap_or(0);
 
-        // When any model carries an annual component, widen the psi stride to
-        // 12 so that the ψ̂/12 term fills all 12 monthly lag positions. The
-        // classical AR order may already exceed 12 in unusual configurations;
-        // take the larger of the two.
         let any_annual = inflow_models.iter().any(|m| m.annual.is_some());
-        let max_order = if any_annual {
-            12_usize.max(classical_max_order)
-        } else {
-            classical_max_order
-        };
+        let max_order = lag_state_depth(classical_max_order, any_annual);
 
         // Per-hydro AR order (maximum across all stages for that hydro).
         // This reports the original AR order p, not the widened stride.
@@ -409,7 +412,7 @@ impl PrecomputedPar {
         self.n_hydros
     }
 
-    /// Maximum AR order across all hydros and stages.
+    /// Lag-state depth and `psi` stride, as [`lag_state_depth`] gives it.
     #[must_use]
     pub fn max_order(&self) -> usize {
         self.max_order
@@ -672,7 +675,7 @@ mod tests {
         },
     };
 
-    use super::{PrecomputedPar, resolve_season_id};
+    use super::{PrecomputedPar, lag_state_depth, resolve_season_id};
 
     fn make_stage(index: usize, id: i32, season_id: Option<usize>) -> Stage {
         novomodelo_core::test_support::make_stage(StageSpec {
@@ -1617,6 +1620,13 @@ mod tests {
             residual_std_ratio: residual_ratio,
             annual: Some(annual),
         })
+    }
+
+    #[test]
+    fn lag_state_depth_floors_at_twelve_with_annual() {
+        assert_eq!(lag_state_depth(6, false), 6);
+        assert_eq!(lag_state_depth(1, true), 12);
+        assert_eq!(lag_state_depth(14, true), 14);
     }
 
     #[test]

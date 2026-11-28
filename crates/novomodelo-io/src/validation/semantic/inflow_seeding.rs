@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use novomodelo_core::{EntityId, SeasonCycleType, SeasonMap, Stage};
-use novomodelo_stochastic::par::precompute_stage_lag_transitions;
+use novomodelo_stochastic::par::{lag_state_depth, precompute_stage_lag_transitions};
 use novomodelo_stochastic::season_cast::season_period_window;
 use novomodelo_stochastic::{DerivedInflowSeeds, derive_inflow_seeds};
 
@@ -153,30 +153,14 @@ fn classical_max_ar_order(data: &ParsedData) -> usize {
     counts.values().copied().max().unwrap_or(0)
 }
 
-/// `L_state` for the study in `data` — see [`seed_lag_state_depth`] for the
-/// formula.
+/// `L_state` for the study in `data`, by [`lag_state_depth`]: the study's own PAR
+/// lags only, since a loaded boundary policy's deeper lags come from its boundary
+/// cuts, not from seeds.
 fn max_seed_lag_depth(data: &ParsedData) -> usize {
-    seed_lag_state_depth(
+    lag_state_depth(
         classical_max_ar_order(data),
         !data.inflow_annual_components.is_empty(),
     )
-}
-
-/// `L_state`: the classical AR order, floored at 12 when an annual component is
-/// present (mirrors `PrecomputedPar::max_order`'s `max(classical, 12·annual)`).
-///
-/// A loaded boundary policy may widen the runtime lag state deeper than this
-/// (its own lags are supplied by the boundary cuts, not seeded here), so the
-/// load-time seed depth only covers the study's own PAR-derived lags — kept
-/// identical to the non-boundary runtime layout by a cross-crate coherence
-/// regression.
-#[must_use]
-pub fn seed_lag_state_depth(classical_ar_order: usize, has_annual_component: bool) -> usize {
-    if has_annual_component {
-        classical_ar_order.max(12)
-    } else {
-        classical_ar_order
-    }
 }
 
 /// Pass all stages (including pre-study) to `precompute_stage_lag_transitions`
@@ -970,8 +954,6 @@ mod tests {
         );
     }
 
-    // ── max_seed_lag_depth / seed_lag_state_depth: PAR-derived depth ──
-
     fn order_six_data() -> ParsedData {
         let stages = make_stages_with_seasons(60, true);
         let mut data = make_data(
@@ -989,12 +971,5 @@ mod tests {
     #[test]
     fn test_seed_lag_depth_is_the_classical_ar_order() {
         assert_eq!(max_seed_lag_depth(&order_six_data()), 6);
-    }
-
-    #[test]
-    fn test_seed_lag_state_depth_formula_floors_at_twelve_with_annual() {
-        assert_eq!(seed_lag_state_depth(6, false), 6);
-        assert_eq!(seed_lag_state_depth(1, true), 12);
-        assert_eq!(seed_lag_state_depth(14, true), 14);
     }
 }
