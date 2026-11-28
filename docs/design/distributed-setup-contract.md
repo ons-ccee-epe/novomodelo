@@ -97,7 +97,9 @@ A fingerprint is a 64-bit FNV-1a hash over the artifact's dimensions and the bit
 patterns of its values. The documentation of each fingerprint function lists what
 it hashes. Unequal fingerprints prove that the ranks hold different artifacts.
 Equal ones do not prove that they hold the same artifact, since a 64-bit hash can
-collide.
+collide. The stage LP templates do not enter this check, and
+`crates/novomodelo-sddp/examples/template_digest_cost.rs` measures what folding
+their canonical fact groups would cost against the time to build the setup.
 
 When the smallest and largest fingerprints differ, every rank returns a
 `CliError::Internal`. Its message names the artifact, gives the smallest and
