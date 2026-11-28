@@ -55,8 +55,7 @@ fn run_simulate<S, C: novomodelo_comm::Communicator>(
 where
     S: novomodelo_solver::SolverInterface<Profile = novomodelo_solver::ActiveProfile> + Send,
 {
-    let num_stages = training_ctx.horizon.num_stages();
-    let mut state = SimulationState::new(num_stages);
+    let mut state = SimulationState::new();
     let mut inputs = SimulationInputs {
         workspaces,
         ctx,
@@ -93,8 +92,7 @@ fn run_simulate_with_profile<S, C: novomodelo_comm::Communicator>(
 where
     S: novomodelo_solver::SolverInterface<Profile = novomodelo_solver::ActiveProfile> + Send,
 {
-    let num_stages = training_ctx.horizon.num_stages();
-    let mut state = SimulationState::new(num_stages);
+    let mut state = SimulationState::new();
     state.set_profile(profile);
     let mut inputs = SimulationInputs {
         workspaces,
@@ -996,7 +994,7 @@ fn loaded_template(
     let geometry = [test_support::hydro_only_bus_geometry()];
     let stage_ctx =
         StageContextFixture::new(&templates, &state_boxes, &geometry).without_inflow_entries(1);
-    SimulationState::new(n_stages)
+    SimulationState::new()
         .run(&mut SimulationInputs {
             workspaces: &mut workspaces,
             ctx: &stage_ctx.ctx(),

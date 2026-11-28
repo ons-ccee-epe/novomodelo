@@ -173,7 +173,7 @@ pub struct SimulationOutputSpec<'a> {
 /// Groups the scenario identifiers, scratch buffers, and noise sampler so the
 /// processor does not exceed the clippy `too_many_arguments` budget.
 pub(crate) struct ScenarioIds<'a> {
-    /// Local scenario ID (0-based index within this rank's assigned slice).
+    /// Global scenario index (0-based), equal to `global_scenario`.
     pub(crate) scenario_id: u32,
     /// This scenario's "path" identity passed to `ForwardSampler::sample` and
     /// the transition draw — the scenario's own native id, mirroring how a
@@ -986,7 +986,7 @@ pub(crate) fn run_simulation<S, C: Communicator>(
 where
     S: SolverInterface<Profile = ActiveProfile> + Send,
 {
-    let mut state = SimulationState::new(inputs.training_ctx.horizon.num_stages());
+    let mut state = SimulationState::new();
     state.set_profile(inputs.config.profile);
     state.run(inputs)
 }
