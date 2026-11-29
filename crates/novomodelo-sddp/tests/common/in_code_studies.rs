@@ -24,7 +24,7 @@ use std::collections::HashMap;
 
 use chrono::{NaiveDate, TimeDelta};
 use novomodelo_core::entities::hydro::{HydroGenerationModel, HydroPenalties};
-use novomodelo_core::scenario::{InflowModel, LoadModel, NcsModel};
+use novomodelo_core::scenario::{InflowHistoryRow, InflowModel, LoadModel, NcsModel};
 use novomodelo_core::temporal::{
     Block, BlockMode, NoiseMethod, PolicyGraphType, ScenarioSourceConfig, SeasonCycleType,
     SeasonDefinition, SeasonMap, Stage, StageRiskConfig, StageStateConfig,
@@ -39,8 +39,10 @@ use novomodelo_core::{
 use novomodelo_io::config::{
     Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
     InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
-    PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig, StoppingRuleConfig,
-    TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+    PolicyConfig, RawClassConfigEntry, RawSamplingScheme, RawScenarioSourceConfig,
+    RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
+    StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+    UpperBoundEvaluationConfig,
 };
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::hydro_models::{
@@ -1500,6 +1502,192 @@ pub fn chronological_pumping_pair() -> (
     (
         (chrono_system, chrono_setup),
         (parallel_system, parallel_setup),
+    )
+}
+
+const HISTORICAL_N_STAGES: usize = 3;
+const HISTORICAL_FIRST_WINDOW_YEAR: i32 = 2000;
+
+fn build_historical_par0_system(
+    records: &[[f64; HISTORICAL_N_STAGES]],
+    initial_storage_hm3: f64,
+) -> novomodelo_core::System {
+    let start = stage_date(0);
+
+    let bus = make_bus(
+        BUS_ID,
+        BusSpec {
+            name: "B1".to_string(),
+            operational_start_date: start,
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 500.0,
+            }],
+            excess_cost: 0.0,
+        },
+    );
+
+    let hydro = make_hydro(
+        HYDRO_ID,
+        HydroSpec {
+            name: "H1".to_string(),
+            operational_start_date: start,
+            bus_id: BUS_ID,
+            min_storage_hm3: 0.0,
+            max_storage_hm3: 200.0,
+            min_turbined_m3s: 0.0,
+            max_turbined_m3s: 100.0,
+            min_generation_mw: 0.0,
+            max_generation_mw: 250.0,
+            generation_model: HydroGenerationModel::ConstantProductivity,
+            penalties: hydro_penalties(),
+            ..Default::default()
+        },
+    );
+
+    let thermal = make_thermal(
+        THERMAL_ID,
+        ThermalSpec {
+            name: "T1".to_string(),
+            operational_start_date: start,
+            bus_id: BUS_ID,
+            min_generation_mw: 0.0,
+            max_generation_mw: 100.0,
+            cost_per_mwh: 50.0,
+            ..Default::default()
+        },
+    );
+
+    let stages: Vec<Stage> = (0..HISTORICAL_N_STAGES)
+        .map(|i| {
+            make_stage(
+                i,
+                StageSpec {
+                    start_date: stage_date(i),
+                    end_date: stage_date(i + 1),
+                    season_id: Some(i),
+                    blocks: vec![Block {
+                        index: 0,
+                        name: "BLK0".to_string(),
+                        duration_hours: 720.0,
+                    }],
+                    block_mode: BlockMode::Parallel,
+                    state_config: StageStateConfig {
+                        storage: true,
+                        inflow_lags: false,
+                    },
+                    risk_config: StageRiskConfig::Expectation,
+                    scenario_config: ScenarioSourceConfig {
+                        branching_factor: 1,
+                        noise_method: NoiseMethod::Saa,
+                    },
+                },
+            )
+        })
+        .collect();
+
+    let inflow_models: Vec<InflowModel> = (0..HISTORICAL_N_STAGES)
+        .map(|i| InflowModel {
+            hydro_id: HYDRO_ID,
+            stage_id: i as i32,
+            mean_m3s: 0.0,
+            std_m3s: 1.0,
+            ar_coefficients: vec![],
+            residual_std_ratio: 1.0,
+            annual: None,
+        })
+        .collect();
+
+    let load_models: Vec<LoadModel> = (0..HISTORICAL_N_STAGES)
+        .map(|i| LoadModel {
+            bus_id: BUS_ID,
+            stage_id: i as i32,
+            mean_mw: 0.0,
+            std_mw: 0.0,
+        })
+        .collect();
+
+    let inflow_history: Vec<InflowHistoryRow> = records
+        .iter()
+        .enumerate()
+        .flat_map(|(window, record)| {
+            let year = HISTORICAL_FIRST_WINDOW_YEAR
+                + i32::try_from(window).expect("historical_par0_study: window index fits i32");
+            record.iter().enumerate().map(move |(t, &value_m3s)| {
+                let month = 1 + t as u32;
+                InflowHistoryRow {
+                    hydro_id: HYDRO_ID,
+                    start_date: NaiveDate::from_ymd_opt(year, month, 1)
+                        .expect("historical_par0_study: valid month"),
+                    end_date: NaiveDate::from_ymd_opt(year, month + 1, 1)
+                        .expect("historical_par0_study: valid month"),
+                    value_m3s,
+                }
+            })
+        })
+        .collect();
+
+    let initial_conditions = InitialConditions {
+        storage: vec![HydroStorage {
+            hydro_id: HYDRO_ID,
+            value_hm3: initial_storage_hm3,
+        }],
+        filling_storage: vec![],
+        past_anticipated_commitments: vec![],
+        recent_observations: vec![],
+        past_defluences: vec![],
+    };
+
+    let policy_graph = HorizonGraph {
+        season_map: Some(monthly_season_map()),
+        ..HorizonGraph::default()
+    };
+
+    novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .thermals(vec![thermal.clone()])
+                .hydros(vec![hydro.clone()])
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_models(load_models.clone())
+                .inflow_history(inflow_history.clone())
+                .initial_conditions(initial_conditions.clone())
+                .policy_graph(policy_graph.clone())
+        },
+        |_, _, _| {},
+    )
+}
+
+/// Three monthly PAR(0) stages (mean 0, std 1) simulated under the historical scheme, one window per
+/// row of `records`: ẑ is the drawn window's record, `records[w][t]` at stage `t`.
+#[must_use]
+pub fn historical_par0_study(
+    records: &[[f64; HISTORICAL_N_STAGES]],
+    method: CfgInflowMethod,
+    initial_storage_hm3: f64,
+) -> (novomodelo_core::System, Config) {
+    let mut config = build_config();
+    config.modeling.inflow_non_negativity.method = method;
+    config.simulation.enabled = true;
+    config.simulation.selection = Some(SimulationSelection::Sampled {
+        num_scenarios: u32::try_from(records.len())
+            .expect("historical_par0_study: window count fits u32"),
+    });
+    config.simulation.scenario_source = Some(RawScenarioSourceConfig {
+        seed: Some(42),
+        historical_years: None,
+        inflow: Some(RawClassConfigEntry {
+            scheme: RawSamplingScheme::Historical,
+        }),
+        load: None,
+        ncs: None,
+        openings: None,
+    });
+    (
+        build_historical_par0_system(records, initial_storage_hm3),
+        config,
     )
 }
 

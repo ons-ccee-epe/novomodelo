@@ -2281,7 +2281,8 @@ fn differential_lag_chain_forward_external_historical_agree_at_quarterly_transit
         },
         &fx.transitions,
         1,
-    );
+    )
+    .expect("complete inflow history");
 
     for t in 0..DLC_N_STAGES {
         for h in 0..DLC_N_HYDROS {
@@ -2395,7 +2396,8 @@ fn opening_tree_historical_standardization_ring_aware_eta_requires_derived_downs
         },
         &fx.transitions,
         derived,
-    );
+    )
+    .expect("complete inflow history");
 
     let mut hist_lib_literal_zero =
         HistoricalScenarioLibrary::new(1, DLC_N_STAGES, DLC_N_HYDROS, 1, vec![window_year]);
@@ -2416,7 +2418,8 @@ fn opening_tree_historical_standardization_ring_aware_eta_requires_derived_downs
         },
         &fx.transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     for h in 0..DLC_N_HYDROS {
         let det_base = fx.par.deterministic_base(4, h);
