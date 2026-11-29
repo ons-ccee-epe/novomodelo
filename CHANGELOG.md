@@ -9,11 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `novomodelo run` and `novomodelo validate` warn when only part of a group in
-  `scenarios/correlation.json` carries noise; the group is still ignored.
-
 ### Changed
 
 - **BREAKING:** `system/hydros.json` now refuses an unknown key inside
@@ -25,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tree and forward noise for the same seed: no opening now sits at the extreme
   normal quantile, as every first opening did. Results change for studies
   using it.
+- A group in `scenarios/correlation.json` of which only part carries noise now
+  correlates the entities that do, where it was ignored; `novomodelo run` and
+  `novomodelo validate` warn, naming the group. Results change for such
+  studies.
 
 ### Fixed
 
