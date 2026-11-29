@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **BREAKING:** a `gap` rule in `training.stopping_rules` is refused when
+  `modeling.inflow_non_negativity.method` is `truncation` or
+  `truncation_with_penalty` (the default), which could report a false
+  convergence. Set `penalty` or `none` (results change) or drop the rule.
+
 ## [0.22.0] - 2026-11-24
 
 ### Added

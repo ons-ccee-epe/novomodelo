@@ -12,9 +12,8 @@ use novomodelo_io::config::InflowNonNegativityMethod::TruncationWithPenalty;
 ///
 /// The variant must be the same across all stages (set once at solver
 /// initialisation from the loaded case config). Under either truncation method
-/// the lower bound is not guaranteed to stay below the upper bound, and a `gap`
-/// stopping rule can report convergence that has not occurred (Larroyd et al.
-/// (2022), the paper's §2.5).
+/// the lower bound is not guaranteed to stay below the upper bound, so a `gap`
+/// stopping rule is refused there (Larroyd et al. (2022), the paper's §2.5).
 ///
 /// # Examples
 ///

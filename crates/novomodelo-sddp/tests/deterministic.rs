@@ -12874,6 +12874,33 @@ mod enumerated_cvar_gap {
             other => panic!("expected a uniformity Validation reject, got {other:?}"),
         }
     }
+
+    /// A gap rule under enumerated forwards and a uniform measure is still
+    /// rejected under either truncation inflow method: the state-dependent
+    /// correction leaves the lower bound no bound on the optimal cost.
+    #[test]
+    fn truncation_inflow_method_gap_is_rejected() {
+        for method in [
+            InflowNonNegativityMethod::Truncation,
+            InflowNonNegativityMethod::TruncationWithPenalty,
+        ] {
+            let mut config = enumerated_gap_config();
+            config.modeling.inflow_non_negativity.method = method;
+            match try_build_setup_in_code(build_system(&[CVAR, CVAR]), &config) {
+                Err(novomodelo_sddp::SddpError::Validation(msg)) => {
+                    assert!(
+                        msg.contains("gap") && msg.contains("inflow non-negativity"),
+                        "reject message must name the rule and the method: {msg}"
+                    );
+                }
+                other => {
+                    panic!(
+                        "expected a truncation Validation reject under {method:?}, got {other:?}"
+                    )
+                }
+            }
+        }
+    }
 }
 
 /// JSON fixture text shared verbatim by

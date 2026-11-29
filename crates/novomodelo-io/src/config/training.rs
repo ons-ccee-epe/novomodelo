@@ -746,8 +746,9 @@ pub enum StoppingRuleConfig {
     /// Stop when the exact upper bound is within tolerance of the lower
     /// bound. At least one of `tolerance` / `relative_tolerance` must be
     /// present (checked at `from_config`). Admissible only under enumerated
-    /// forward selection, where the upper bound is the exact bound a gap rule
-    /// requires rather than a statistical estimate.
+    /// forward selection and a `penalty` or `none` inflow non-negativity
+    /// method, where the upper bound is the exact bound a gap rule requires
+    /// rather than a statistical estimate.
     Gap {
         /// Absolute gap tolerance, canonical R$.
         #[serde(default)]
