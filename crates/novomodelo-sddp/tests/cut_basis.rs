@@ -32,6 +32,17 @@ fn sum_forward_deltas(log: &[SolverStatsLogEntry]) -> SolverStatsDelta {
     )
 }
 
+/// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
+/// index in months): the study-stage calendar each module's `write_test_checkpoint`
+/// feeds `build_stage_cuts_payloads` to self-describe each pool's
+/// `priced_state_date`.
+fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
+    let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
+    (0..n_pools as u32)
+        .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
+        .collect()
+}
+
 mod boundary_cuts {
     //! Terminal-stage boundary cuts: a consumer study loads boundary cuts from a
     //! source checkpoint; they must inject into the terminal pool and the lower
@@ -52,6 +63,7 @@ mod boundary_cuts {
     };
     use novomodelo_solver::ActiveSolver;
 
+    use super::ascending_stage_end_dates;
     use super::common::StubComm;
     use super::common::selection_fingerprint::SelectionFingerprint;
 
@@ -62,17 +74,6 @@ mod boundary_cuts {
             .parent()
             .unwrap()
             .join("examples/deterministic/d01-thermal-dispatch")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     fn write_test_checkpoint(
@@ -3112,6 +3113,7 @@ mod warm_start {
     };
     use novomodelo_solver::ActiveSolver;
 
+    use super::ascending_stage_end_dates;
     use super::common::StubComm;
 
     fn d01_case_dir() -> std::path::PathBuf {
@@ -3121,17 +3123,6 @@ mod warm_start {
             .parent()
             .unwrap()
             .join("examples/deterministic/d01-thermal-dispatch")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     fn write_test_checkpoint(
@@ -4074,6 +4065,7 @@ mod range_warm_start_determinism {
     };
     use novomodelo_solver::{ActiveSolver, Basis, BasisStatus};
 
+    use super::ascending_stage_end_dates;
     use super::common::builders::{
         BusSpec, StageSpec, ThermalSpec, make_bus, make_stage, make_thermal,
     };
@@ -4389,17 +4381,6 @@ mod range_warm_start_determinism {
             .zip(templates[0].row_upper.iter())
             .position(|(&lo, &hi)| lo == 3.0 && hi == 8.0)
             .expect("the range row [3, 8] must be present in stage 0's structural template")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     /// Local mirror of the `warm_start` mod's checkpoint writer (module-scoped

@@ -2897,9 +2897,11 @@ fn build_contract_prices_per_stage(
 ) -> Vec<Vec<f64>> {
     let bounds = system.bounds();
     let n_contracts = system.contracts().len();
-    (0..geometry_per_stage.len())
-        .map(|t| {
-            let n_blks = geometry_per_stage[t].n_blks;
+    geometry_per_stage
+        .iter()
+        .enumerate()
+        .map(|(t, geometry)| {
+            let n_blks = geometry.n_blks;
             (0..n_contracts)
                 .flat_map(|c| {
                     (0..n_blks)

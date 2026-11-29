@@ -667,14 +667,8 @@ fn test_solve_warm_start_rejects_inconsistent_basis() {
 
     // Build a deliberately inconsistent basis: all BASIC (5 basics, rank 2).
     let mut bad_basis = Basis::new(template.num_cols, template.num_rows);
-    bad_basis
-        .col_status
-        .iter_mut()
-        .for_each(|v| *v = BasisStatus::Basic);
-    bad_basis
-        .row_status
-        .iter_mut()
-        .for_each(|v| *v = BasisStatus::Basic);
+    bad_basis.col_status.fill(BasisStatus::Basic);
+    bad_basis.row_status.fill(BasisStatus::Basic);
 
     let before = solver.statistics();
 

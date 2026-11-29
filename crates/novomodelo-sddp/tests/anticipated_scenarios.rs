@@ -1706,7 +1706,6 @@ mod anticipated_generic_constraint_e2e {
         let tmp = tempfile::tempdir().expect("tempdir");
         let case_dir = tmp.path();
 
-        // ── system/ ───────────────────────────────────────────────────────────────
         let system_dir = case_dir.join("system");
         fs::create_dir_all(&system_dir).expect("create system dir");
 
@@ -1746,7 +1745,6 @@ mod anticipated_generic_constraint_e2e {
         )
         .expect("write thermals.json");
 
-        // ── constraints/ ─────────────────────────────────────────────────────────
         let constraints_dir = case_dir.join("constraints");
         fs::create_dir_all(&constraints_dir).expect("create constraints dir");
 
@@ -1775,7 +1773,6 @@ mod anticipated_generic_constraint_e2e {
         )
         .expect("write generic_constraint_bounds.parquet");
 
-        // ── stages.json ───────────────────────────────────────────────────────────
         fs::write(
             case_dir.join("stages.json"),
             r#"{
@@ -1814,7 +1811,6 @@ mod anticipated_generic_constraint_e2e {
         )
         .expect("write stages.json");
 
-        // ── initial_conditions.json ───────────────────────────────────────────────
         // Anticipated thermal (id=2, K=2) requires past_anticipated_commitments.
         fs::write(
             case_dir.join("initial_conditions.json"),
@@ -1829,7 +1825,6 @@ mod anticipated_generic_constraint_e2e {
         )
         .expect("write initial_conditions.json");
 
-        // ── penalties.json ────────────────────────────────────────────────────────
         fs::write(
             case_dir.join("penalties.json"),
             r#"{
@@ -1857,7 +1852,6 @@ mod anticipated_generic_constraint_e2e {
         )
         .expect("write penalties.json");
 
-        // ── config.json ───────────────────────────────────────────────────────────
         fs::write(
             case_dir.join("config.json"),
             r#"{

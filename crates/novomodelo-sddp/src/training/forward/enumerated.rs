@@ -128,13 +128,9 @@ impl EnumeratedForwardScratch {
         self.arena = (0..n_nodes)
             .map(|_| NodeVisit {
                 node: NodePos(usize::MAX),
-                stage_cost: 0.0,
-                node_id: NodeId(0),
                 out_state: vec![0.0; n_state],
-                accum: AccumSnapshot::default(),
-                partial_sum: Vec::new(),
-                basis: None,
                 fused: FusedTerminalSlice::with_capacity(n_state),
+                ..NodeVisit::default()
             })
             .collect();
         self.solved = vec![false; n_nodes].into();

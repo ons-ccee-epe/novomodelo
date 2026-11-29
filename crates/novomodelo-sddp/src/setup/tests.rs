@@ -492,29 +492,7 @@ fn accessor_methods_return_expected_values() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 50);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.inputs.stage_data.stage_templates.templates.len(),
@@ -593,29 +571,7 @@ fn stage_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.stage_ctx();
 
     assert_eq!(
@@ -640,29 +596,7 @@ fn training_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.training_ctx();
 
     assert_eq!(
@@ -700,29 +634,7 @@ fn simulation_ctx_propagates_dynamic_dcs_from_setup() {
         }),
         ..RowSelectionConfig::default()
     };
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.simulation_ctx();
 
     let expected = DcsConfig {
@@ -745,29 +657,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
     let system = minimal_system(3);
     let mut config = minimal_config(2, 10);
     config.modeling.inflow_residual.distribution = InflowResidualDistribution::Lognormal3p;
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -783,29 +673,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
 fn training_and_simulation_contexts_default_the_inflow_residual_to_normal() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -824,29 +692,7 @@ fn train_completes_within_iteration_limit() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -873,29 +719,7 @@ fn train_generates_cuts_in_fcf() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -1137,29 +961,7 @@ fn simulation_config_reflects_setup_fields() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let sim_cfg = setup.simulation_config();
     assert_eq!(sim_cfg.n_scenarios, setup.simulation_config.n_scenarios);
@@ -1176,29 +978,7 @@ fn create_workspace_pool_returns_correct_size() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -1215,29 +995,7 @@ fn simulation_pool_scratch_is_sized_from_the_study_owners() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -1273,29 +1031,7 @@ fn build_training_output_non_empty() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -1334,29 +1070,7 @@ fn simulate_after_train_returns_nonempty_costs() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
@@ -4049,29 +3763,7 @@ fn initial_state_rejects_a_covered_stage_beyond_the_plants_own_lead() {
 fn historical_library_none_for_insample() {
     let system = minimal_system(2);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert!(
         setup
@@ -5197,29 +4889,7 @@ fn test_simulate_uses_simulation_scheme() {
         openings: None,
     });
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let train_ctx = setup.training_ctx();
     assert_eq!(
@@ -5296,29 +4966,7 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
     });
 
     // The stochastic context is built for the training scheme (InSample).
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert!(
         setup.training_ctx().historical_library.is_none(),
@@ -5849,29 +5497,7 @@ fn state_space_build_matches_the_loose_constructor() {
 fn stage_data_state_matches_indexer_role_a_uniform() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_state_layout_finalized(&setup.inputs.stage_data.state);
 }
@@ -5997,29 +5623,7 @@ fn lag_state_depth_matches_resolve_state_layout_depth() {
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let seed_depth = novomodelo_stochastic::par::lag_state_depth(FIXTURE_AR_ORDER, false);
     assert_eq!(
@@ -6037,29 +5641,7 @@ fn lag_state_depth_matches_resolve_state_layout_depth() {
 fn stage_id_resolver_agrees_with_study_stage_ids() {
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     // Resolver built independently from the System's study stages.
     let ids: Vec<i32> = system
@@ -6088,29 +5670,7 @@ fn stage_id_resolver_agrees_with_study_stage_ids() {
 fn stage_data_geometry_role_b_matches_reference_build() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let geometry = &setup.inputs.stage_data.stage_templates.geometry_per_stage[0];
     let study_dims = &setup.inputs.stage_data.study_dims;
@@ -6201,29 +5761,7 @@ fn cut_row_from_state_matches_reference_loop() {
 
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let state = &setup.inputs.stage_data.state;
     let n_state = state.n_state;
@@ -6431,8 +5969,7 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
     )
 }
 
-fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
-    let config = minimal_config(1, 10);
+fn setup_with_config(system: &novomodelo_core::System, config: &Config) -> StudySetup {
     let stochastic = build_stochastic_context(
         system,
         42,
@@ -6449,12 +5986,16 @@ fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
     .expect("stochastic context");
     StudySetup::new(
         system,
-        &config,
+        config,
         stochastic,
         PrepareHydroModelsResult::default_from_system(system),
         Vec::new(),
     )
     .expect("setup")
+}
+
+fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
+    setup_with_config(system, &minimal_config(1, 10))
 }
 
 /// The `t + 1` governance rule: with `stages[1].state_config.inflow_lags =

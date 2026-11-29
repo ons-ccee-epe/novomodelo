@@ -13,9 +13,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** `system/hydros.json` now refuses an unknown key inside
   `tailrace`, `hydraulic_losses` or `efficiency`; remove or rename the key.
-- `novomodelo run` on several MPI ranks refuses to start when the ranks build
-  different hydro plant, load, non-controllable source, historical inflow or
-  stage LP models, naming the first that differs.
 - `"sampling_method": "qmc_halton"` in `stages.json` draws a different opening
   tree and forward noise for the same seed: no opening now sits at the extreme
   normal quantile, as every first opening did. Results change for studies
@@ -24,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   correlates the entities that do, where it was ignored; `novomodelo run` and
   `novomodelo validate` warn, naming the group. Results change for such
   studies.
+- `novomodelo run` on several MPI ranks refuses to start when the ranks build
+  different hydro plant, load, non-controllable source, historical inflow or
+  stage LP models, naming the first that differs.
 
 ### Fixed
 

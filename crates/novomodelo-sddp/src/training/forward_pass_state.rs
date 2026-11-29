@@ -416,8 +416,7 @@ impl ForwardPassState {
         S: SolverInterface<Profile = ActiveProfile> + Send,
     {
         let training_ctx = inputs.training_ctx;
-        let TrainingContext { horizon, .. } = training_ctx;
-        let num_stages = horizon.num_stages();
+        let num_stages = training_ctx.horizon.num_stages();
         let forward_passes = inputs.local_forward_passes;
 
         let n_workers = inputs.workspaces.len().max(1);

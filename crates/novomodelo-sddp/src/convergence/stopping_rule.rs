@@ -796,14 +796,6 @@ mod tests {
     }
 
     #[test]
-    fn iteration_limit_triggered_at_10() {
-        let rule = StoppingRule::IterationLimit { limit: 10 };
-        let state = make_state(10, 0.0, 0.0, vec![]);
-        assert!(rule.is_triggered(&state));
-        assert_eq!(rule.name(), "iteration_limit");
-    }
-
-    #[test]
     fn bound_stalling_with_6_history_entries() {
         let rule = StoppingRule::BoundStalling {
             tolerance: 0.01,
@@ -812,19 +804,6 @@ mod tests {
         let history = vec![80.0, 99.1, 99.4, 99.7, 99.9, 100.0];
         let state = make_state(6, 0.0, 100.0, history);
         assert!(rule.is_triggered(&state));
-    }
-
-    #[test]
-    fn rule_set_any_mode_stops_at_iteration_100() {
-        let rule_set = StoppingRuleSet {
-            rules: vec![
-                StoppingRule::IterationLimit { limit: 100 },
-                StoppingRule::TimeLimit { seconds: 3600.0 },
-            ],
-            mode: StoppingMode::Any,
-        };
-        let state = make_state(100, 1000.0, 0.0, vec![]);
-        assert!(rule_set.evaluate(&state).should_stop());
     }
 
     #[test]

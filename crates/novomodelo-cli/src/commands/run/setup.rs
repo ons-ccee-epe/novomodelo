@@ -118,7 +118,6 @@ fn load_case_and_config(
 
     let mut bcast = BroadcastConfig::from_config(&config)?;
     bcast.boundary = boundary_requirements;
-    let seed = bcast.seed;
 
     let stochastic_start = std::time::Instant::now();
     let prepared = prepare_stochastic(
@@ -126,7 +125,7 @@ fn load_case_and_config(
         &args.case_dir,
         &artifacts,
         &config,
-        seed,
+        bcast.seed,
         &bcast.training_source,
         bcast.boundary.inflow_lag_depth(),
     )?;
@@ -790,16 +789,20 @@ mod tests {
         assert_hydro_openings_sum_to_zero(rank0.opening_tree());
     }
 
-    fn load_rank0_and_rebuild_non_root(
-        case_dir: &Path,
-    ) -> (System, StochasticContext, StochasticContext) {
-        let args = RunArgs {
+    fn local_run_args(case_dir: &Path) -> RunArgs {
+        RunArgs {
             case_dir: case_dir.to_path_buf(),
             output: None,
             quiet: true,
             threads: None,
             comm_backend: CommBackendArg::Local,
-        };
+        }
+    }
+
+    fn load_rank0_and_rebuild_non_root(
+        case_dir: &Path,
+    ) -> (System, StochasticContext, StochasticContext) {
+        let args = local_run_args(case_dir);
         let (prepared, _hydro_models, bcast, _config, _scalars, _timings) = load_case_and_config(
             &args,
             &resolve_output_dir(&args.case_dir, None),
@@ -918,13 +921,7 @@ mod tests {
 
     /// Rank 0's and a non-root rank's `StudySetup` of `deck`, in that order.
     fn rank_0_and_non_root_setups(deck: &Deck) -> Result<[StudySetup; 2], CliError> {
-        let args = RunArgs {
-            case_dir: deck.dir.clone(),
-            output: None,
-            quiet: true,
-            threads: None,
-            comm_backend: CommBackendArg::Local,
-        };
+        let args = local_run_args(&deck.dir);
         let (prepared, hydro_models, mut bcast, _config, scalars, _timings) = load_case_and_config(
             &args,
             &resolve_output_dir(&args.case_dir, None),
@@ -1113,13 +1110,7 @@ mod tests {
     #[test]
     fn non_root_rebuild_carries_the_simulation_cut_set() {
         let case_dir = d29_case_dir();
-        let args = RunArgs {
-            case_dir: case_dir.clone(),
-            output: None,
-            quiet: true,
-            threads: None,
-            comm_backend: CommBackendArg::Local,
-        };
+        let args = local_run_args(&case_dir);
         let (prepared, _hydro_models, mut bcast, _config, scalars, _timings) =
             load_case_and_config(
                 &args,
@@ -1158,13 +1149,7 @@ mod tests {
     #[test]
     fn non_root_rebuild_carries_the_io_channel_capacity() {
         let case_dir = d29_case_dir();
-        let args = RunArgs {
-            case_dir: case_dir.clone(),
-            output: None,
-            quiet: true,
-            threads: None,
-            comm_backend: CommBackendArg::Local,
-        };
+        let args = local_run_args(&case_dir);
         let (prepared, _hydro_models, mut bcast, _config, scalars, _timings) =
             load_case_and_config(
                 &args,

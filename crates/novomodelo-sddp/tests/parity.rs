@@ -376,7 +376,7 @@ mod self_reproducibility_regression {
     //! `(seed, config, input)`.
 
     use novomodelo_io::config::SimulationSelection;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
     use novomodelo_core::{TrainingEvent, scenario::ScenarioSource};
@@ -391,7 +391,7 @@ mod self_reproducibility_regression {
 
     use super::common::parity_hash::compute_parity_hash;
 
-    fn d02_case_dir() -> std::path::PathBuf {
+    fn d02_case_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/deterministic/d02-single-hydro")
     }
 
@@ -569,7 +569,7 @@ mod b6a_hydro_inflow_parity {
     use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
-    use novomodelo_core::{EntityId, VariableRef};
+    use novomodelo_core::{EntityId, System, VariableRef};
     use novomodelo_sddp::{
         SimulationWeighting, aggregate_simulation, hydro_models::prepare_hydro_models,
         setup::prepare_stochastic,
@@ -592,7 +592,7 @@ mod b6a_hydro_inflow_parity {
     /// responsibility of `lp::builder::generic_constraints`'s unit tests (see this file's
     /// module docs); this assertion only guards that the fixture references the
     /// cascade target so the end-to-end solve genuinely exercises B6a.
-    fn assert_cascade_inflow_constraint(system: &novomodelo_core::System) {
+    fn assert_cascade_inflow_constraint(system: &System) {
         let constraints = system.generic_constraints();
         assert_eq!(
             constraints.len(),
@@ -825,10 +825,6 @@ mod determinism {
     use novomodelo_stochastic::{
         ClassSchemes, OpeningTreeInputs, StochasticContext, build_stochastic_context,
     };
-
-    // ===========================================================================
-    // Shared communicator stub
-    // ===========================================================================
 
     /// Mirrors the gated `test_support::state_layout_for` via the public
     /// [`StateSpace::new`] constructor: this external test crate cannot see the
@@ -1949,7 +1945,7 @@ mod water_travel_time_no_arc_byte_identity {
     use novomodelo_core::temporal::{BlockMode, Stage};
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroGenerationModel, HydroPenalties, HydroStorage,
-        InitialConditions, SystemBuilder,
+        InitialConditions, System, SystemBuilder,
     };
     use novomodelo_sddp::{
         StudySetup,
@@ -1995,7 +1991,7 @@ mod water_travel_time_no_arc_byte_identity {
     /// no arc declared) with a backup thermal, `N_STAGES` stages each carrying a
     /// single default-length block (`StageSpec::default()`'s block: the `K = 1`
     /// case under test).
-    fn build_system(block_mode: BlockMode) -> novomodelo_core::System {
+    fn build_system(block_mode: BlockMode) -> System {
         use chrono::NaiveDate;
 
         let bus = make_bus(
@@ -2318,7 +2314,7 @@ mod water_travel_time_gate_byte_neutrality {
     //! the gate is pinned by building both and comparing the state topology
     //! and the bucket masks.
 
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use novomodelo_io::config::BoundaryPolicy;
     use novomodelo_sddp::test_support::unmigrated_inputs::{materialize, overlay_dir};
@@ -2329,7 +2325,7 @@ mod water_travel_time_gate_byte_neutrality {
 
     const CASE_KEY: &str = "examples/deterministic/d44-travel-time-substage";
 
-    fn case_dir() -> std::path::PathBuf {
+    fn case_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(CASE_KEY)
@@ -2464,7 +2460,7 @@ mod water_travel_time_gate_byte_neutrality {
 }
 
 mod simulation_scenario_seed {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
     use novomodelo_io::Config;
@@ -2479,6 +2475,24 @@ mod simulation_scenario_seed {
     use super::common::{StubComm, fresh_setup_with};
 
     const SIMULATED_SCENARIOS: u32 = 4;
+
+    fn deterministic_case(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic")
+            .join(name)
+    }
+
+    fn out_of_sample_simulation_seed(seed: i64) -> impl Fn(&mut Config) + Copy {
+        move |config: &mut Config| {
+            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
+                seed: Some(seed),
+                inflow: Some(RawClassConfigEntry {
+                    scheme: RawSamplingScheme::OutOfSample,
+                }),
+                ..Default::default()
+            });
+        }
+    }
 
     fn simulated_hash(case: &Path, n_threads: usize, mutate: impl FnOnce(&mut Config)) -> String {
         let mut setup = fresh_setup_with(case, |config| {
@@ -2529,26 +2543,9 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_out_of_sample_draws_follow_the_simulation_seed() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
-        let seed_42 = simulated_hash(&d29, 1, |config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(42),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        });
-        let seed_999 = simulated_hash(&d29, 1, |config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(999),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        });
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
+        let seed_42 = simulated_hash(&d29, 1, out_of_sample_simulation_seed(42));
+        let seed_999 = simulated_hash(&d29, 1, out_of_sample_simulation_seed(999));
         assert_ne!(
             seed_42, seed_999,
             "simulation seeds 42 and 999 must draw different out-of-sample noise"
@@ -2557,8 +2554,7 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_without_its_own_scenario_source_keeps_the_training_seed() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
         let shipped = simulated_hash(&d29, 1, |_| {});
         let cloned = simulated_hash(&d29, 1, |config| {
             config.simulation.scenario_source = config.training.scenario_source.clone();
@@ -2571,8 +2567,7 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_out_of_sample_runs_after_historical_training_without_a_seed() {
-        let d26 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d26-estimated-par2");
+        let d26 = deterministic_case("d26-estimated-par2");
         simulated_hash(&d26, 1, |config| {
             config.training.scenario_source = Some(RawScenarioSourceConfig {
                 inflow: Some(RawClassConfigEntry {
@@ -2582,39 +2577,21 @@ mod simulation_scenario_seed {
             });
             config.training.stopping_rules =
                 Some(vec![StoppingRuleConfig::IterationLimit { limit: 3 }]);
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(42),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
+            out_of_sample_simulation_seed(42)(config);
         });
     }
 
     #[test]
     fn simulation_seed_draws_are_invariant_to_declaration_order() {
-        let d19 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d19-multi-hydro-par");
-        let simulation_seed = |seed: i64| {
-            move |config: &mut Config| {
-                config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                    seed: Some(seed),
-                    inflow: Some(RawClassConfigEntry {
-                        scheme: RawSamplingScheme::OutOfSample,
-                    }),
-                    ..Default::default()
-                });
-            }
-        };
-        let base = simulated_hash(&d19, 1, simulation_seed(7));
+        let d19 = deterministic_case("d19-multi-hydro-par");
+        let base = simulated_hash(&d19, 1, out_of_sample_simulation_seed(7));
         assert_ne!(
             base,
-            simulated_hash(&d19, 1, simulation_seed(8)),
+            simulated_hash(&d19, 1, out_of_sample_simulation_seed(8)),
             "the deck's draws must depend on the simulation seed, or the order check below is vacuous"
         );
         let permuted_dir = permute_case(&d19, super::SHUFFLE_BASE_SEED);
-        let permuted = simulated_hash(permuted_dir.path(), 1, simulation_seed(7));
+        let permuted = simulated_hash(permuted_dir.path(), 1, out_of_sample_simulation_seed(7));
         assert_eq!(
             base, permuted,
             "simulation-seeded draws must not depend on entity declaration order"
@@ -2623,17 +2600,8 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_seed_draws_are_invariant_to_thread_count() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
-        let simulation_seed_999 = |config: &mut Config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(999),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        };
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
+        let simulation_seed_999 = out_of_sample_simulation_seed(999);
         let one_thread = simulated_hash(&d29, 1, simulation_seed_999);
         let one_thread_per_scenario =
             simulated_hash(&d29, SIMULATED_SCENARIOS as usize, simulation_seed_999);

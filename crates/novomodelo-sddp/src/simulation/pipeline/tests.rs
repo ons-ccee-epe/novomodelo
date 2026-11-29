@@ -449,9 +449,6 @@ fn single_workspace_with_load_buses(
 }
 
 /// Wrap a `MockSolver` in a single-workspace slice for `simulate()` calls.
-///
-/// All tests use a single workspace (serial execution) so that existing
-/// assertions about scenario ordering and call counts remain valid.
 fn single_workspace(solver: MockSolver) -> Vec<SolverWorkspace<MockSolver>> {
     vec![SolverWorkspace {
         rank: 0,
@@ -616,7 +613,6 @@ fn simulation_load_patches_applied() {
 
     let mut workspaces = single_workspace_with_load_buses(solver, n_load_buses);
 
-    // load_bus_indices=[0] (bus position 0 in the block layout).
     let load_bus_indices = vec![0usize];
     let geometry_per_stage = vec![test_support::hydro_only_bus_geometry()];
 
@@ -709,7 +705,7 @@ fn simulation_load_patches_applied() {
         "formula consistency: d={d_observed}, eta_back={eta_back}, recomputed={recomputed}"
     );
 
-    let load_start = 0; // load patches start at slot 0
+    let load_start = 0;
     assert_eq!(
         workspaces[0].patch_buf.lower[load_start], workspaces[0].scratch.load_rhs_buf[0],
         "patch_buf lower at load slot must equal load_rhs_buf[0]"
@@ -2511,8 +2507,7 @@ mod anticipated_ring_matches_forward_propagation {
 #[test]
 fn simulation_node_pin_is_none_for_generated_and_declared_column_for_external() {
     use crate::setup::node_graph::{
-        NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
-        StageIdx,
+        NodeGraph, NodeOpenings, NodeRuntime, NodeSuccessor, OpeningSource,
     };
 
     let external = NodeRuntime {

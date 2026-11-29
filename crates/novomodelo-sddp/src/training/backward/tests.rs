@@ -2199,7 +2199,6 @@ fn test_backward_pass_parallel_cut_determinism() {
     #[allow(clippy::cast_possible_truncation)]
     let forward_passes = n_trial_states as u32;
 
-    // Build 8 distinct trial-point states.
     let states: Vec<Vec<f64>> = (0..n_trial_states).map(|i| vec![i as f64 + 1.0]).collect();
     let (mut exchange, records) = exchange_and_records(n_state, &states, n_stages);
 
@@ -3033,11 +3032,6 @@ fn per_stage_cut_sync_runs_inside_the_backward_loop() {
         "terminal stage must have 0 cuts"
     );
 
-    // Verify cut_sync_time_ms was captured (structural evidence that
-    // sync_level_records was called inside the backward loop).
-    // For single-rank LocalBackend, sync is a no-op, so time should be
-    // very small but the field must be populated (not default/garbage).
-    // We just verify it's a valid non-negative value.
     assert!(
         result.cut_sync_time_ms < 10_000,
         "cut_sync_time_ms should be reasonable, got {}",
@@ -3595,7 +3589,6 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
     })
     .unwrap();
 
-    // Confirm all 6 trial points produced cuts at stage 0.
     assert_eq!(
         result.cuts_generated, local_work,
         "n_workers={n_workers}: expected {local_work} cuts, got {}",

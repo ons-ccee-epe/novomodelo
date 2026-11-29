@@ -241,12 +241,10 @@ pub(crate) struct SimSummary {
 /// `None` is valid (means "let the runtime choose", defaulting to 1);
 /// `Some(0)` raises [`PyValueError`].
 pub(crate) fn validated_threads(threads: Option<u32>) -> PyResult<Option<u32>> {
-    if let Some(t) = threads
-        && t == 0
-    {
-        return Err(PyValueError::new_err(format!(
-            "threads must be >= 1 when given, got {t}"
-        )));
+    if threads == Some(0) {
+        return Err(PyValueError::new_err(
+            "threads must be >= 1 when given, got 0",
+        ));
     }
     Ok(threads)
 }
@@ -1389,12 +1387,10 @@ pub(crate) fn stochastic_summary_to_dict<'py>(
     )?;
     dict.set_item("n_hydros", summary.n_hydros)?;
     dict.set_item("n_seasons", summary.n_seasons)?;
-    if let Some(ar) = &summary.ar_summary {
-        let ar_dict = ar_order_to_dict(py, ar)?;
-        dict.set_item("ar_order", ar_dict)?;
-    } else {
-        dict.set_item("ar_order", py.None())?;
-    }
+    dict.set_item(
+        "ar_order",
+        optional_summary_dict(py, summary.ar_summary.as_ref(), ar_order_to_dict)?,
+    )?;
     dict.set_item(
         "correlation_source",
         stochastic_source_str(&summary.correlation_source),
@@ -1548,7 +1544,7 @@ pub fn run(
         .map(|dict| pydict_to_json_map(&dict))
         .transpose()?;
 
-    let result: Result<RunSummary, RunError> = py.detach(move || {
+    let result = py.detach(move || {
         run_via_study(&case_dir, resolved_output, threads, overrides, on_iteration)
     });
 

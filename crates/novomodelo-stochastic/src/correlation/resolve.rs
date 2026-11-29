@@ -703,9 +703,7 @@ mod tests {
         };
         let dc = build_two_entity_inflow(&model).unwrap();
 
-        // Stage 0 should use "wet".
         assert_eq!(dc.profile_for_stage(0), "wet");
-        // Stage 1 (not in schedule) should use "default".
         assert_eq!(dc.profile_for_stage(1), "default");
     }
 
@@ -1026,7 +1024,6 @@ mod tests {
             &mut scratch,
         );
 
-        // Identity group on a single entity leaves noise unchanged.
         assert!(
             (load_noise[0] - 5.0).abs() < 1e-12,
             "load_noise[0]={} (expected 5.0)",
