@@ -63,8 +63,7 @@ impl HighsSolver {
         first_level: u32,
         is_unbounded: bool,
     ) -> Result<RetryOutcome, (u64, SolverError)> {
-        // No `time_limit`: HiGHS tracks elapsed time cumulatively from instance
-        // creation, so no option change resets it between attempts.
+        // Iteration limits only, no time_limit (see `set_iteration_limits`).
         let num_retry_levels = 12_u32;
 
         let mut retry_attempts: u64 = 0;

@@ -73,16 +73,12 @@ fn point_spec(seed: u64, scenario: usize, total: usize, dim: usize) -> NoisePoin
     }
 }
 
-fn point_ctx(spec: &NoisePointSpec) -> HaltonPrecomputed {
-    HaltonPrecomputed::new(spec.sampling_seed, spec.iteration, spec.stream_id, spec.dim)
-}
-
 /// An `n`-opening tree from the batch path and one from the per-scenario path,
 /// both opening-major.
 fn both_paths(seed: u64, n: usize, dim: usize) -> [Vec<f64>; 2] {
     let mut batch = vec![0.0_f64; n * dim];
     generate_qmc_halton(seed, 0, n, dim, &mut batch);
-    let ctx = point_ctx(&point_spec(seed, 0, n, dim));
+    let ctx = HaltonPrecomputed::new(seed, 0, 0, dim);
     let mut point = vec![0.0_f64; n * dim];
     for (scenario, out) in point.chunks_exact_mut(dim).enumerate() {
         scrambled_halton_point(&point_spec(seed, scenario, n, dim), &ctx, out);
