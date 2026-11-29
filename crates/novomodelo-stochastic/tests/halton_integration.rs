@@ -18,14 +18,14 @@ use novomodelo_core::{
 };
 use novomodelo_stochastic::{
     ClassDimensions, ClassSchemes, NoisePointSpec, OpeningTreeInputs, build_stochastic_context,
-    tree::qmc_halton::{HaltonPrecomputed, scrambled_halton_point},
+    tree::qmc_halton::{HaltonPrecomputed, generate_qmc_halton, scrambled_halton_point},
 };
 
 mod common;
 use common::{
     InflowModelSpec, StageSpec, correlated_correlation, deficit_bus, drawn_tree,
     identity_correlation, identity_correlation_model, make_inflow_model, make_stage, norm_cdf,
-    single_block, sized_hydro,
+    normal_stratum_counts, quantile_clamp, single_block, sized_hydro,
 };
 
 // ---------------------------------------------------------------------------
@@ -60,6 +60,34 @@ fn make_stage_halton_with_block(index: usize, id: i32, branching_factor: usize) 
         },
         ..Default::default()
     })
+}
+
+fn point_spec(seed: u64, scenario: usize, total: usize, dim: usize) -> NoisePointSpec {
+    NoisePointSpec {
+        sampling_seed: seed,
+        iteration: 0,
+        scenario: scenario as u32,
+        stream_id: 0,
+        total_scenarios: total as u32,
+        dim,
+    }
+}
+
+fn point_ctx(spec: &NoisePointSpec) -> HaltonPrecomputed {
+    HaltonPrecomputed::new(spec.sampling_seed, spec.iteration, spec.stream_id, spec.dim)
+}
+
+/// An `n`-opening tree from the batch path and one from the per-scenario path,
+/// both opening-major.
+fn both_paths(seed: u64, n: usize, dim: usize) -> [Vec<f64>; 2] {
+    let mut batch = vec![0.0_f64; n * dim];
+    generate_qmc_halton(seed, 0, n, dim, &mut batch);
+    let ctx = point_ctx(&point_spec(seed, 0, n, dim));
+    let mut point = vec![0.0_f64; n * dim];
+    for (scenario, out) in point.chunks_exact_mut(dim).enumerate() {
+        scrambled_halton_point(&point_spec(seed, scenario, n, dim), &ctx, out);
+    }
+    [batch, point]
 }
 
 fn build_halton_context(
@@ -285,7 +313,7 @@ fn halton_point_wise_consistency() {
     let n = 64_usize;
     let dim = 3_usize;
 
-    let ctx = HaltonPrecomputed::new(77, 3, 1, dim, n as u32);
+    let ctx = HaltonPrecomputed::new(77, 3, 1, dim);
     let mut outputs: Vec<Vec<f64>> = Vec::with_capacity(n);
 
     for scenario in 0..n {
@@ -317,6 +345,72 @@ fn halton_point_wise_consistency() {
                 "scenarios {i} and {j} produced identical noise vectors — \
                  point-wise Halton is not scenario-distinct"
             );
+        }
+    }
+}
+
+#[test]
+fn halton_no_opening_sits_at_the_quantile_clamp() {
+    let clamp = quantile_clamp();
+    for seed in 0..20_u64 {
+        for (n, dim) in [
+            (1, 10),
+            (2, 10),
+            (3, 3),
+            (9, 3),
+            (25, 4),
+            (49, 4),
+            (20, 10),
+            (50, 10),
+            (100, 10),
+            (200, 10),
+        ] {
+            for (path, tree) in both_paths(seed, n, dim).iter().enumerate() {
+                let lowest = tree.iter().copied().fold(f64::INFINITY, f64::min);
+                assert!(
+                    lowest > clamp,
+                    "seed={seed} n={n} dim={dim} path={path}: an opening sits at the clamp {clamp}"
+                );
+            }
+        }
+    }
+}
+
+/// Dimension `d` uses the `d`-th prime base, so its first `b^k` openings must
+/// hit every stratum `[i/b^k, (i+1)/b^k)` exactly once.
+#[test]
+fn halton_first_b_pow_k_openings_fill_each_stratum_once() {
+    for seed in 0..20_u64 {
+        for (d, base) in [2_usize, 3, 5, 7, 11, 13].into_iter().enumerate() {
+            let dim = d + 1;
+            for k in 1..=2 {
+                let m = base.pow(k);
+                for (path, tree) in both_paths(seed, m, dim).iter().enumerate() {
+                    let coords: Vec<f64> = tree.chunks_exact(dim).map(|o| o[d]).collect();
+                    let counts = normal_stratum_counts(&coords, m);
+                    assert!(
+                        counts.iter().all(|&c| c == 1),
+                        "seed={seed} base={base} k={k} path={path}: stratum counts {counts:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn halton_larger_tree_extends_smaller_tree() {
+    for seed in 0..20_u64 {
+        for (small, large, dim) in [(1, 2, 3), (9, 200, 3), (20, 100, 10), (50, 1000, 5)] {
+            let small_paths = both_paths(seed, small, dim);
+            let large_paths = both_paths(seed, large, dim);
+            for (path, (s, l)) in small_paths.iter().zip(&large_paths).enumerate() {
+                assert_eq!(
+                    s[..],
+                    l[..small * dim],
+                    "seed={seed} small={small} large={large} dim={dim} path={path}"
+                );
+            }
         }
     }
 }
