@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
   dropped the backwater of the plant upstream. Such a dip is now accepted.
   Results change for the plants upstream of it.
+- A positive `min_outflow_m3s` no longer adds outflow violation cost at the
+  stages before a plant's filling starts or after it leaves operation. An
+  explicit value at such a stage in `constraints/hydro_bounds.parquet` now
+  warns. Results change for studies with such a plant.
 
 #### Policy
 

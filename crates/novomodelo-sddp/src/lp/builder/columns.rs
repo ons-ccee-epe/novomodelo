@@ -13,7 +13,7 @@ use super::delivery_ring::{ColumnBufs, DeliveryRing};
 use super::hydro_state::{
     GroupBoundLookup, MinFloor, cell_max_generation, cell_max_turbined,
     evaporation_slot_reachable_storage, evaporation_target, evaporation_target_range, hydro_phase,
-    is_suspended, storage_ceiling,
+    is_suspended, outflow_bounds_apply, storage_ceiling,
 };
 use super::layout::{
     StageLayout, TemplateBuildCtx, contract_direction_counts, contract_family_slot,
@@ -807,6 +807,8 @@ fn fill_withdrawal_slack_columns(
 /// The power-side families (min-turbine, min-generation) are CELL-keyed, plus
 /// a residual per plant-floor hydro — see [`fill_cell_floor_slacks`] and
 /// [`fill_plant_floor_slacks`]; only the two flow families stay hydro-keyed here.
+/// Where [`outflow_bounds_apply`] is false both families are pinned `[0, 0]` at
+/// every block, whatever the bound, and keep their price.
 #[derive(Clone, Copy)]
 enum BlockSlackFamily {
     /// Active iff resolved `min_outflow_m3s > 0.0`.
@@ -855,15 +857,17 @@ fn fill_block_family(
             BlockSlackFamily::OutflowBelow => hp.outflow_violation_below_cost,
             BlockSlackFamily::OutflowAbove => hp.outflow_violation_above_cost,
         };
+        let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage.id);
         for blk in 0..layout.clock.n_blks() {
             let hb = ctx
                 .resolved
                 .bounds
                 .hydro_bounds_at_block(h_idx, stage_idx, blk);
-            let active = match family {
-                BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
-                BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
-            };
+            let active = bounds_apply
+                && match family {
+                    BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
+                    BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
+                };
             let col = match family {
                 BlockSlackFamily::OutflowBelow => layout
                     .geometry
@@ -5571,7 +5575,7 @@ mod hydro_block_bound_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, Hydro,
+        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, FillingConfig, Hydro,
         HydroBlockBounds, HydroBlockOverride, HydroPenalties, HydroUnitGroupBoundsCountsSpec,
         HydroUnitGroupOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
         PenaltiesDefaults, ResolvedBlockBounds, ResolvedBounds, ResolvedHydroUnitGroupBounds,
@@ -6380,6 +6384,158 @@ mod hydro_block_bound_tests {
                 f64::NEG_INFINITY,
                 "max-outflow row_lower stays -INF, blk {blk}"
             );
+        }
+    }
+
+    const OUTFLOW_MIN_M3S: f64 = 20.0;
+    const OUTFLOW_MAX_M3S: f64 = 100.0;
+    const OUTFLOW_BELOW_COST: f64 = 5000.0;
+    const OUTFLOW_ABOVE_COST: f64 = 7000.0;
+
+    struct OutflowFamilies {
+        min_row_lower: Vec<f64>,
+        min_row_upper: Vec<f64>,
+        max_row_lower: Vec<f64>,
+        max_row_upper: Vec<f64>,
+        below_upper: Vec<f64>,
+        above_upper: Vec<f64>,
+        below_objective_bits: Vec<u64>,
+        above_objective_bits: Vec<u64>,
+    }
+
+    fn fill_outflow_families(hydro: Hydro) -> OutflowFamilies {
+        let mut fixtures = HydroBlockFixtures::new(vec![hydro], &[1.0]);
+        fixtures.set_hydro_bounds(
+            0,
+            STAGE_IDX,
+            hydro_block_bounds(
+                0.0,
+                50.0,
+                OUTFLOW_MIN_M3S,
+                Some(OUTFLOW_MAX_M3S),
+                0.0,
+                45.0,
+                None,
+            ),
+        );
+        fixtures.set_hydro_penalties(
+            0,
+            STAGE_IDX,
+            hydro_stage_penalties(0.0, 0.0, OUTFLOW_BELOW_COST, OUTFLOW_ABOVE_COST, 0.0, 0.0),
+        );
+        let result = run_fill(&mut fixtures, STAGE_IDX);
+        let off = &result.offsets;
+        let bits = |start| {
+            per_block(&result.objective, off, start)
+                .into_iter()
+                .map(f64::to_bits)
+                .collect()
+        };
+        OutflowFamilies {
+            min_row_lower: per_block(&result.row_lower, off, off.min_outflow_row),
+            min_row_upper: per_block(&result.row_upper, off, off.min_outflow_row),
+            max_row_lower: per_block(&result.row_lower, off, off.max_outflow_row),
+            max_row_upper: per_block(&result.row_upper, off, off.max_outflow_row),
+            below_upper: per_block(&result.col_upper, off, off.outflow_below),
+            above_upper: per_block(&result.col_upper, off, off.outflow_above),
+            below_objective_bits: bits(off.outflow_below),
+            above_objective_bits: bits(off.outflow_above),
+        }
+    }
+
+    fn filling_hydro(start_stage_id: i32, entry_stage_id: i32) -> Hydro {
+        let mut hydro = fixture_hydro(1, Some(entry_stage_id));
+        hydro.filling = Some(FillingConfig {
+            start_stage_id,
+            filling_min_rate_m3s: 10.0,
+        });
+        hydro
+    }
+
+    /// Each case is `PreFilling` at stage id 0, where turbining and spillage are pinned.
+    #[test]
+    fn test_prefilling_frees_both_outflow_rows_and_pins_their_slacks() {
+        let operating = fill_outflow_families(fixture_hydro(1, None));
+        let mut after_exit = fixture_hydro(1, None);
+        after_exit.exit_stage_id = Some(0);
+        let cases = [
+            ("before entry, no filling", fixture_hydro(1, Some(1))),
+            ("after exit", after_exit),
+            ("before the filling start", filling_hydro(1, 2)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(
+                families.below_objective_bits, operating.below_objective_bits,
+                "{case}: below-slack price"
+            );
+            assert_eq!(
+                families.above_objective_bits, operating.above_objective_bits,
+                "{case}: above-slack price"
+            );
+        }
+        assert!(
+            operating
+                .below_objective_bits
+                .iter()
+                .chain(&operating.above_objective_bits)
+                .all(|&bits| f64::from_bits(bits) > 0.0),
+            "the priced fixture gives every outflow slack a positive price"
+        );
+    }
+
+    #[test]
+    fn test_filling_and_operating_keep_the_outflow_rows() {
+        let cases = [
+            ("filling", filling_hydro(0, 1)),
+            ("operating", fixture_hydro(1, None)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![OUTFLOW_MIN_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![OUTFLOW_MAX_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![f64::INFINITY; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![f64::INFINITY; N_BLKS], "{case}");
         }
     }
 

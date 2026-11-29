@@ -2148,6 +2148,43 @@ check, mutation-verified against re-adding `d` to either row),
 run-of-river diverters where the diverted flow would otherwise satisfy the
 minimum or evade the maximum).
 
+### The outflow rows are free during PreFilling
+
+At a stage where `hydro_phase` is `PreFilling`, both outflow rows of the hydro
+are `(−∞, +∞)` at every block, and both outflow slacks are pinned `[0, 0]` with
+their price kept. `PreFilling` covers the stages before a filling plant's
+`start_stage_id` and every stage outside the operating window of a plant
+without filling. `outflow_bounds_apply` (`lp/builder/hydro_state.rs`) is the
+one predicate; `fill_operational_violation_rows` and `fill_block_family` read
+it, and the layout does not change. Turbining and spillage are pinned there
+(see "Spillage is frozen `[0, 0]` during PreFilling"), so `q + s = 0`, and a
+live minimum row would charge `σ_below = min_outflow` at every block, a
+constant no decision avoids. In `Filling` and `Operating` both rows keep their
+bounds.
+
+The wrong-but-compiling alternatives:
+
+- gating by `is_suspended`: the minimum is dropped in `Filling`, where the
+  plant still spills;
+- gating by `filling.is_some()`: a plant without filling keeps the constant
+  before entry and after exit;
+- the slacks pinned with the rows kept: `q + s = 0 < min_outflow`, so the stage
+  is infeasible;
+- removing the rows or the columns at a `PreFilling` stage: the families stop
+  being hydro-keyed, so a reader that indexes them by hydro reads another
+  hydro's slack.
+
+Read: `lp/builder/hydro_state.rs` (`hydro_phase`, `outflow_bounds_apply`),
+`lp/builder/rows.rs` (`fill_operational_violation_rows`),
+`lp/builder/columns.rs` (`fill_block_family`).
+
+Pinned by `test_prefilling_frees_both_outflow_rows_and_pins_their_slacks` and
+its twin `test_filling_and_operating_keep_the_outflow_rows`
+(`lp/builder/columns.rs`), `d39_prefilling_min_outflow_adds_no_penalty` (a D39
+copy with a minimum outflow on the upstream plant trains to the D39 bound) and
+`d39_filling_min_outflow_binds_through_the_spillage_cap` (the minimum still
+binds in `Filling`), both in `tests/deterministic.rs`.
+
 ## Cut pool is append-only; basis matches by slot identity
 
 **One pool per pool id.** A pool is addressed by its 0-based **pool id**,

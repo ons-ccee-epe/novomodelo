@@ -366,6 +366,9 @@ declare_rules! {
     SEMANTIC_TAILRACE_FLOW_NO_EFFECT = "semantic.5a.70",
         Semantic, ModelQuality, Warning,
         "A hydro's tailrace_flow declaration has no effect because the hydro uses FPHA at no study stage";
+    SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED = "semantic.5a.71",
+        Semantic, ModelQuality, Warning,
+        "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro's filling starts or after it leaves operation, where it has no effect";
     TRAVEL_TIME_INVALID = "travel_time.1",
         Semantic, InvalidValue, Error,
         "A hydro's travel_time_hours is negative or not finite";

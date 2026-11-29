@@ -8,7 +8,7 @@ use crate::indexer::{
 };
 
 use super::fpha_cursor::for_each_fpha_plane;
-use super::hydro_state::{MaxCap, MinFloor, hydro_phase};
+use super::hydro_state::{MaxCap, MinFloor, hydro_phase, outflow_bounds_apply};
 use super::layout::{StageLayout, TemplateBuildCtx, position_table_row};
 
 /// Fill row lower/upper bounds for one stage.
@@ -359,6 +359,8 @@ fn fill_evaporation_rows(
 /// - **Min outflow** (`>=`): `row_lower = min_outflow_m3s`, `row_upper = +INF`.
 /// - **Max outflow** (`<=`): `row_lower = -INF`, `row_upper = max_outflow_m3s`
 ///   (or `+INF` when the bound is absent, making the row non-binding).
+/// - Both outflow rows are free (`-INF`, `+INF`) where [`outflow_bounds_apply`]
+///   is false.
 /// - **Min turbine / generation** (`>=`, per cell): `row_lower =
 ///   PlantFloor::cell_rhs`, `row_upper = +INF`.
 /// - **Plant min turbine / generation** (`>=`, per plant-floor hydro):
@@ -377,22 +379,31 @@ pub(super) fn fill_operational_violation_rows(
     // row-region order so the write order stays auditable against the layout.
     for h_idx in 0..layout.state.hydro_count {
         let hydro_sys = HydroSys::new(h_idx);
+        let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage_id);
         for blk in 0..layout.clock.n_blks() {
             let b = BlockIdx::new(blk);
-            let hb = ctx
-                .resolved
-                .bounds
-                .hydro_bounds_at_block(h_idx, stage_idx, blk);
+            let (min_outflow_lower, max_outflow_upper) = if bounds_apply {
+                let hb = ctx
+                    .resolved
+                    .bounds
+                    .hydro_bounds_at_block(h_idx, stage_idx, blk);
+                (
+                    hb.min_outflow_m3s,
+                    hb.max_outflow_m3s.unwrap_or(f64::INFINITY),
+                )
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            };
             let families = [
                 (
                     layout.min_outflow_row(hydro_sys, b),
-                    hb.min_outflow_m3s,
+                    min_outflow_lower,
                     f64::INFINITY,
                 ),
                 (
                     layout.max_outflow_row(hydro_sys, b),
                     f64::NEG_INFINITY,
-                    hb.max_outflow_m3s.unwrap_or(f64::INFINITY),
+                    max_outflow_upper,
                 ),
             ];
             for (row, lower, upper) in families {
