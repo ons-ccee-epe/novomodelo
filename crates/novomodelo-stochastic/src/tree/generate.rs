@@ -11,10 +11,13 @@ use rand_distr::StandardNormal;
 use crate::{
     StochasticError,
     correlation::resolve::{DecomposedCorrelation, EntityClass, GroupFactor},
-    noise::{rng::rng_from_seed, seed::derive_opening_seed},
+    noise::{
+        rng::rng_from_seed,
+        seed::{derive_opening_seed, derive_window_permutation_seed},
+    },
     sampling::historical::HistoricalScenarioLibrary,
     tree::{
-        lhs::generate_lhs,
+        lhs::{fisher_yates, generate_lhs},
         moment_matching::{MomentMatchingTally, match_stage_moments},
         opening_tree::OpeningTree,
         qmc_halton::generate_qmc_halton,
@@ -289,12 +292,14 @@ fn generate_stage_raw_noise(
                 );
             }
 
-            for opening_idx in 0..n_openings {
+            debug_assert!(n_openings <= n_windows);
+
+            #[allow(clippy::cast_sign_loss)]
+            let seed = derive_window_permutation_seed(base_seed, stage.id as u32);
+            let mut perm: Vec<usize> = (0..n_windows).collect();
+            fisher_yates(&mut perm, &mut rng_from_seed(seed));
+            for (opening_idx, &window_idx) in perm[..n_openings].iter().enumerate() {
                 let noise_slice = opening_slice_mut(stage_slice, opening_idx, dim);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let seed = derive_opening_seed(base_seed, opening_idx as u32, stage.id as u32);
-                #[allow(clippy::cast_possible_truncation)]
-                let window_idx = (seed % (n_windows as u64)) as usize;
                 let eta = lib.eta_slice(window_idx, stage_idx);
                 noise_slice[dims.hydro_range()].copy_from_slice(eta);
             }
@@ -517,7 +522,7 @@ pub fn generate_opening_tree<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use novomodelo_core::{
         EntityId, Stage,
@@ -529,9 +534,10 @@ mod tests {
     use crate::{
         StochasticError,
         correlation::resolve::{DecomposedCorrelation, EntityClass},
+        noise::{rng::rng_from_seed, seed::derive_window_permutation_seed},
         sampling::historical::HistoricalScenarioLibrary,
         test_support::WarnRecorder,
-        tree::OpeningTree,
+        tree::{OpeningTree, lhs::fisher_yates},
     };
 
     use super::{
@@ -1369,6 +1375,73 @@ mod tests {
         lib
     }
 
+    fn historical_stages(ids: &[i32], branching_factor: usize) -> Vec<Stage> {
+        ids.iter()
+            .enumerate()
+            .map(|(index, &id)| {
+                make_stage_with_method(
+                    index,
+                    id,
+                    branching_factor,
+                    NoiseMethod::HistoricalResiduals,
+                )
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    fn generate_historical(
+        base_seed: u64,
+        stages: &[Stage],
+        lib: &HistoricalScenarioLibrary,
+    ) -> OpeningTree {
+        let n_hydros = lib.n_hydros();
+        let ids: Vec<i32> = (1..=n_hydros as i32).collect();
+        let entity_order: Vec<EntityId> = ids.iter().map(|&id| EntityId(id)).collect();
+        generate_opening_tree(
+            base_seed,
+            stages,
+            &identity_correlation(&ids),
+            &entity_order,
+            ClassDimensions {
+                n_hydros,
+                n_load_buses: 0,
+                n_ncs: 0,
+            },
+            &OpeningTreeGenerationInputs {
+                historical_library: Some(lib),
+                ..OpeningTreeGenerationInputs::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn drawn_windows(
+        tree: &OpeningTree,
+        lib: &HistoricalScenarioLibrary,
+        stage_idx: usize,
+    ) -> Vec<usize> {
+        (0..tree.n_openings(stage_idx))
+            .map(|opening_idx| {
+                let opening = tree.opening(stage_idx, opening_idx);
+                (0..lib.n_windows())
+                    .find(|&window| {
+                        let eta = lib.eta_slice(window, stage_idx);
+                        opening[..eta.len()] == *eta
+                    })
+                    .expect("a historical opening copies one library window")
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    fn window_permutation(base_seed: u64, stage: &Stage, n_windows: usize) -> Vec<usize> {
+        let mut perm: Vec<usize> = (0..n_windows).collect();
+        let seed = derive_window_permutation_seed(base_seed, stage.id as u32);
+        fisher_yates(&mut perm, &mut rng_from_seed(seed));
+        perm
+    }
+
     /// Calling `generate_opening_tree` with `HistoricalResiduals` and `library = None`
     /// returns `Err(StochasticError::UnsupportedNoiseMethod)` with `method ==
     /// "historical_residuals"`.
@@ -1410,64 +1483,26 @@ mod tests {
     }
 
     /// With a library of 5 windows and `branching_factor = 4`, the tree has 4 openings
-    /// per stage. The hydro segment of each opening matches
-    /// `library.eta_slice(hash(seed, opening, stage) % 5, stage_idx)`.
+    /// per stage, and opening `i` copies the hydro segment of window `perm[i]` of
+    /// the stage's window permutation.
     #[test]
-    #[allow(clippy::float_cmp)]
     fn test_historical_residuals_copies_eta_from_library() {
-        use crate::noise::seed::derive_opening_seed;
-
-        let n_hydros = 3_usize;
-        let n_stages = 2_usize;
         let n_windows = 5_usize;
         let branching_factor = 4_usize;
         let base_seed = 77_u64;
+        let lib = make_test_library(n_windows, 2, 3);
+        let stages = historical_stages(&[10, 20], branching_factor);
 
-        let lib = make_test_library(n_windows, n_stages, n_hydros);
-
-        let stages = vec![
-            make_stage_with_method(0, 10, branching_factor, NoiseMethod::HistoricalResiduals),
-            make_stage_with_method(1, 20, branching_factor, NoiseMethod::HistoricalResiduals),
-        ];
-        let corr = identity_correlation(&[1, 2, 3]);
-        let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
-        let dims = ClassDimensions {
-            n_hydros,
-            n_load_buses: 0,
-            n_ncs: 0,
-        };
-
-        let tree = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
+        let tree = generate_historical(base_seed, &stages, &lib);
 
         assert_eq!(tree.n_stages(), 2);
-        assert_eq!(tree.n_openings(0), branching_factor);
-        assert_eq!(tree.n_openings(1), branching_factor);
-
         for (stage_idx, stage) in stages.iter().enumerate() {
-            for opening_idx in 0..branching_factor {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_possible_truncation
-                )]
-                let seed = derive_opening_seed(base_seed, opening_idx as u32, stage.id as u32);
-                #[allow(clippy::cast_possible_truncation)]
-                let expected_window = (seed % (n_windows as u64)) as usize;
-                let expected_eta = lib.eta_slice(expected_window, stage_idx);
-                let actual = tree.opening(stage_idx, opening_idx);
+            assert_eq!(tree.n_openings(stage_idx), branching_factor);
+            let perm = window_permutation(base_seed, stage, n_windows);
+            for (opening_idx, &window) in perm[..branching_factor].iter().enumerate() {
                 assert_eq!(
-                    actual, expected_eta,
+                    tree.opening(stage_idx, opening_idx),
+                    lib.eta_slice(window, stage_idx),
                     "stage={stage_idx} opening={opening_idx}: hydro segment mismatch"
                 );
             }
@@ -1574,63 +1609,81 @@ mod tests {
         );
     }
 
-    /// Two calls with the same seed and library produce bit-identical output.
+    /// Two calls with the same seed and library produce bit-identical trees, each
+    /// opening copying the window its stage's permutation assigns it.
     #[test]
     fn test_historical_residuals_deterministic_window_selection() {
         let n_windows = 4_usize;
-        let n_stages = 2_usize;
-        let n_hydros = 2_usize;
         let branching_factor = 3_usize;
         let base_seed = 12_345_u64;
+        let lib = make_test_library(n_windows, 2, 2);
+        let stages = historical_stages(&[1, 2], branching_factor);
 
-        let lib = make_test_library(n_windows, n_stages, n_hydros);
+        let first = generate_historical(base_seed, &stages, &lib);
+        let second = generate_historical(base_seed, &stages, &lib);
 
-        let stages = vec![
-            make_stage_with_method(0, 1, branching_factor, NoiseMethod::HistoricalResiduals),
-            make_stage_with_method(1, 2, branching_factor, NoiseMethod::HistoricalResiduals),
-        ];
-        let corr = identity_correlation(&[1, 2]);
-        let entity_order = vec![EntityId(1), EntityId(2)];
-        let dims = ClassDimensions {
-            n_hydros,
-            n_load_buses: 0,
-            n_ncs: 0,
-        };
+        assert_eq!(bits(&tree_values(&first)), bits(&tree_values(&second)));
+        for (stage_idx, stage) in stages.iter().enumerate() {
+            assert_eq!(
+                drawn_windows(&first, &lib, stage_idx),
+                window_permutation(base_seed, stage, n_windows)[..branching_factor],
+                "stage={stage_idx}"
+            );
+        }
+    }
 
-        let tree1 = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
-        let tree2 = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
-
-        for s in 0..n_stages {
-            for o in 0..branching_factor {
+    #[test]
+    fn historical_residuals_openings_of_a_stage_draw_distinct_windows() {
+        let branching_factor = 8;
+        let lib = make_test_library(20, 4, 2);
+        let stages = historical_stages(&[0, 1, 2, 3], branching_factor);
+        for base_seed in [7_u64, 42, 2024] {
+            let tree = generate_historical(base_seed, &stages, &lib);
+            for stage_idx in 0..stages.len() {
+                let windows = drawn_windows(&tree, &lib, stage_idx);
+                let distinct: BTreeSet<usize> = windows.iter().copied().collect();
+                assert_eq!(windows.len(), branching_factor);
                 assert_eq!(
-                    tree1.opening(s, o),
-                    tree2.opening(s, o),
-                    "non-deterministic output at stage={s} opening={o}"
+                    distinct.len(),
+                    branching_factor,
+                    "seed {base_seed} stage {stage_idx}: repeated window in {windows:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn historical_residuals_with_fewer_windows_than_branching_uses_every_window_once() {
+        let n_windows = 6;
+        let lib = make_test_library(n_windows, 3, 2);
+        let stages = historical_stages(&[0, 1, 2], 10);
+        let tree = generate_historical(42, &stages, &lib);
+        for stage_idx in 0..stages.len() {
+            let mut windows = drawn_windows(&tree, &lib, stage_idx);
+            windows.sort_unstable();
+            assert_eq!(
+                windows,
+                (0..n_windows).collect::<Vec<_>>(),
+                "stage {stage_idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_residuals_window_choice_follows_stage_id() {
+        let lib = make_test_library(10, 2, 2);
+        let declared = generate_historical(42, &historical_stages(&[4, 9], 6), &lib);
+        let swapped = generate_historical(42, &historical_stages(&[9, 4], 6), &lib);
+        assert_eq!(
+            drawn_windows(&declared, &lib, 0),
+            drawn_windows(&swapped, &lib, 1),
+            "stage id 4"
+        );
+        assert_eq!(
+            drawn_windows(&declared, &lib, 1),
+            drawn_windows(&swapped, &lib, 0),
+            "stage id 9"
+        );
     }
 
     /// External clamping reduces opening count when raw < `branching_factor`.

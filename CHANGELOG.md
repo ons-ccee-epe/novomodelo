@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused by `novomodelo run` and `novomodelo validate`, as is a negative
   `tolerance`, which never stopped the run.
 
+#### Inflow model
+
+- `"sampling_method": "historical_residuals"` in `stages.json` could give two
+  openings of a stage the same historical year; each opening now takes a
+  different year. Results change for studies using it.
+
 #### Results and outputs
 
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
