@@ -251,7 +251,7 @@
       "type": "object"
     },
     "InflowNonNegativityMethod": {
-      "description": "Method string for inflow non-negativity enforcement.\n\nAccepted values in `config.json → modeling.inflow_non_negativity.method`:\n\n- `\"none\"` — no enforcement; the PAR(p) inflow may be negative.\n- `\"truncation\"` — the PAR(p) value stays raw: it is the incremental inflow, and the\n  inflow lags of later stages are built from it (aggregated over the lag's period when\n  the period spans several stages). A per-hydro correction fixed at `max(−r, 0)`, at no\n  cost, lifts the local inflow to zero.\n- `\"penalty\"` — an unbounded correction priced by\n  `penalties.json → hydro.inflow_nonnegativity_cost`.\n- `\"truncation_with_penalty\"` — the PAR(p) value stays raw; a correction between 0 and\n  `max(−r, 0)`, priced by `penalties.json → hydro.inflow_nonnegativity_cost`.\n\nUnder the two truncation methods the correction depends on the incoming state, so the\nlower bound can exceed the upper bound, and a `gap` stopping rule can then report\nconvergence that has not occurred (Larroyd et al. (2022), the paper's §2.5).",
+      "description": "Method string for inflow non-negativity enforcement.\n\nAccepted values in `config.json → modeling.inflow_non_negativity.method`:\n\n- `\"none\"` — no enforcement; the PAR(p) inflow may be negative.\n- `\"truncation\"` — the PAR(p) value stays raw: it is the incremental inflow, and the\n  inflow lags of later stages are built from it (aggregated over the lag's period when\n  the period spans several stages). A per-hydro correction fixed at `max(−r, 0)`, at no\n  cost, lifts the local inflow to zero.\n- `\"penalty\"` — an unbounded correction priced by\n  `penalties.json → hydro.inflow_nonnegativity_cost`.\n- `\"truncation_with_penalty\"` — the PAR(p) value stays raw; a correction between 0 and\n  `max(−r, 0)`, priced by `penalties.json → hydro.inflow_nonnegativity_cost`.\n\nUnder the two truncation methods the correction depends on the incoming state, so the\nlower bound can exceed the upper bound; a `gap` stopping rule is therefore refused\n(Larroyd et al. (2022), the paper's §2.5).",
       "oneOf": [
         {
           "const": "none",
@@ -1115,7 +1115,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stop when the exact upper bound is within tolerance of the lower\nbound. At least one of `tolerance` / `relative_tolerance` must be\npresent (checked at `from_config`). Admissible only under enumerated\nforward selection, where the upper bound is the exact bound a gap rule\nrequires rather than a statistical estimate.",
+          "description": "Stop when the exact upper bound is within tolerance of the lower\nbound. At least one of `tolerance` / `relative_tolerance` must be\npresent (checked at `from_config`). Admissible only under enumerated\nforward selection and a `penalty` or `none` inflow non-negativity\nmethod, where the upper bound is the exact bound a gap rule requires\nrather than a statistical estimate.",
           "properties": {
             "relative_tolerance": {
               "default": null,

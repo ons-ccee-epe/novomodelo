@@ -764,10 +764,10 @@ trial state, so a cut taken with the correction frozen at `l*(x̂_k, ω)` can
 exceed the true successor cost at any `x` where `l*(x, ω) ≠ l*(x̂_k, ω)` —
 where truncation is deeper, and, when the extra water must be spilled at a
 cost or against a spillage bound, also where it is shallower. The lower bound
-is then not guaranteed to stay below the upper bound, and a `gap` rule
-(admitted only under enumerated forward selection,
-`reject_gap_under_sampled_selection`) can report false convergence because it
-reads `(UB − LB).max(0.0)`. This is not remedied. Each stored cut stays a
+is then not guaranteed to stay below the upper bound, so a `gap` rule would
+read `(UB − LB).max(0.0)` as a convergence that has not occurred;
+`reject_gap_under_truncation` (`setup/mod.rs`) refuses a `gap` rule under
+either truncation method. Each stored cut stays a
 valid minorant of the successor value with the slack bounds frozen at its own
 trial state, which is what the cut oracles assert (`check_pool` in
 `tests/common/stored_cut_oracles.rs`), so validity is checked on every truncation
@@ -829,7 +829,11 @@ released and a withdrawal withheld) and
 `truncation_lag_sequence_is_order_invariant`; and
 `truncation_slack_bounds_are_identical_across_solve_sites`
 (`tests/patch_ownership_sweep.rs`, lower bound vs forward at the root and the
-closed form at stored trial states).
+closed form at stored trial states); and the `gap` refusal by
+`admission_gate_rejects_gap_under_either_truncation_method` and
+`admission_gate_rejects_gap_under_the_default_inflow_method`
+(`setup/tests.rs`) and `truncation_inflow_method_gap_is_rejected`
+(`tests/deterministic.rs`).
 
 ## The realized inflow has one route into the LP
 
@@ -4046,13 +4050,15 @@ measure is uniform across stages (one measure aggregates the tree).
 forwards reject any effective risk aversion (and `reject_gap_under_sampled_selection`
 rejects the expectation case too); enumerated forwards defer to
 `reject_gap_under_nonuniform_risk`, which admits a uniform measure and rejects a
-stage-varying one.
+stage-varying one. `reject_gap_under_truncation` refuses the rule under either
+truncation inflow method, sampled or enumerated (the truncation section above).
 
 Read: `training/forward/stats_aggregation.rs` (`nested_ub_recursion`, the
 `ForwardBound::{Exact, NestedRisk}` arms of `sync_forward`), `training/session/mod.rs`
 (the forward-sync bound selection), `convergence/risk_measure.rs` (`evaluate_risk`,
 `effective`, `uniform_effective_measure`), `setup/mod.rs`
-(`reject_gap_under_effective_risk_aversion`, `reject_gap_under_nonuniform_risk`).
+(`reject_gap_under_effective_risk_aversion`, `reject_gap_under_nonuniform_risk`,
+`reject_gap_under_truncation`).
 Pinned by `nested_ub_recursion_is_nested_not_end_of_horizon`
 (`training/forward/tests.rs` — the nested bound exceeds the end-of-horizon bound
 on a tree whose worst branch compounds), the `admission_gate_*` gate tests

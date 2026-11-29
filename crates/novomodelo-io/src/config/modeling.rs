@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 ///   `max(−r, 0)`, priced by `penalties.json → hydro.inflow_nonnegativity_cost`.
 ///
 /// Under the two truncation methods the correction depends on the incoming state, so the
-/// lower bound can exceed the upper bound, and a `gap` stopping rule can then report
-/// convergence that has not occurred (Larroyd et al. (2022), the paper's §2.5).
+/// lower bound can exceed the upper bound; a `gap` stopping rule is therefore refused
+/// (Larroyd et al. (2022), the paper's §2.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -484,6 +484,7 @@ impl StudySetup {
             &risk_measures,
             &config.stopping_rule_set,
             config.training_enumerated,
+            stage_data.study_dims.inflow_method,
             config.cut_selection.as_ref(),
             config.budget,
         )?;
@@ -2311,18 +2312,20 @@ fn build_risk_measures(system: &System) -> Vec<RiskMeasure> {
 ///
 /// Returns [`SddpError::Validation`] when a `gap` stopping rule is present under
 /// any stage's effective non-expectation risk measure, under sampled forward
-/// selection, when dynamic cut selection is paired with enumerated forward
-/// traversal, or when `budget` is set together with dynamic cut selection or
-/// with enumerated forward traversal.
+/// selection, under a truncation inflow method, when dynamic cut selection is
+/// paired with enumerated forward traversal, or when `budget` is set together
+/// with dynamic cut selection or with enumerated forward traversal.
 fn admission_gate(
     risk_measures: &[RiskMeasure],
     stopping_rules: &StoppingRuleSet,
     training_enumerated: bool,
+    inflow_method: InflowNonNegativityMethod,
     cut_selection: Option<&CutSelectionStrategy>,
     budget: Option<u32>,
 ) -> Result<(), SddpError> {
     reject_gap_under_effective_risk_aversion(risk_measures, stopping_rules, training_enumerated)?;
     reject_gap_under_sampled_selection(stopping_rules, training_enumerated)?;
+    reject_gap_under_truncation(stopping_rules, inflow_method)?;
     reject_dynamic_cut_selection_under_enumerated(cut_selection, training_enumerated)?;
     reject_budget_under_dynamic_cut_selection(cut_selection, budget)?;
     reject_budget_under_enumerated(budget, training_enumerated)
@@ -2420,6 +2423,33 @@ fn reject_gap_under_sampled_selection(
             "gap stopping rule is inadmissible under sampled forward selection; the upper \
              bound is then a statistical estimate, not the exact bound a gap rule requires — \
              a gap rule admits only enumerated forward selection"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Reject a `gap` stopping rule under a truncation inflow method. The correction
+/// there depends on the trial state, so the lower bound is not a bound on the
+/// optimal cost and the clamped gap can read as a convergence that has not
+/// occurred (Larroyd et al. (2022), §2.5). No `gap` rule present, or a
+/// non-truncating method ⇒ `Ok(())`.
+///
+/// # Errors
+///
+/// Returns [`SddpError::Validation`] naming the rule, the offending methods, and
+/// the admitting condition (a non-truncating method).
+fn reject_gap_under_truncation(
+    stopping_rules: &StoppingRuleSet,
+    inflow_method: InflowNonNegativityMethod,
+) -> Result<(), SddpError> {
+    if inflow_method.truncates() && stopping_rules.rules.iter().any(rule_is_gap) {
+        return Err(SddpError::Validation(
+            "gap stopping rule is inadmissible under the `truncation` and \
+             `truncation_with_penalty` inflow non-negativity methods \
+             (modeling.inflow_non_negativity.method); the correction there depends on the \
+             incoming state, so the lower bound is not a bound on the optimal cost — a gap \
+             rule admits only `penalty` or `none`"
                 .to_string(),
         ));
     }
@@ -3788,6 +3818,7 @@ mod admission_gate_dcs_tests {
         CutSelectionStrategy, SddpError, admission_gate,
         reject_violation_tolerance_below_a_phase_solver_tolerance,
     };
+    use crate::InflowNonNegativityMethod;
     use crate::risk_measure::RiskMeasure;
     use crate::stopping_rule::{StoppingMode, StoppingRule, StoppingRuleSet};
 
@@ -3832,7 +3863,14 @@ mod admission_gate_dcs_tests {
         let dcs = dynamic();
         let l1 = level1();
 
-        match admission_gate(&measures, &rules, true, Some(&dcs), None) {
+        match admission_gate(
+            &measures,
+            &rules,
+            true,
+            InflowNonNegativityMethod::None,
+            Some(&dcs),
+            None,
+        ) {
             Err(SddpError::Validation(msg)) => {
                 assert!(
                     msg.contains("dynamic cut selection"),
@@ -3847,15 +3885,39 @@ mod admission_gate_dcs_tests {
         }
 
         assert!(
-            admission_gate(&measures, &rules, true, None, None).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                true,
+                InflowNonNegativityMethod::None,
+                None,
+                None
+            )
+            .is_ok(),
             "enumerated forwards without dynamic cut selection must be admitted"
         );
         assert!(
-            admission_gate(&measures, &rules, true, Some(&l1), None).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                true,
+                InflowNonNegativityMethod::None,
+                Some(&l1),
+                None
+            )
+            .is_ok(),
             "a value-based cut selection strategy under enumerated forwards must be admitted"
         );
         assert!(
-            admission_gate(&measures, &rules, false, Some(&dcs), None).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                false,
+                InflowNonNegativityMethod::None,
+                Some(&dcs),
+                None
+            )
+            .is_ok(),
             "dynamic cut selection under sampled forwards must be admitted"
         );
     }
@@ -3870,7 +3932,14 @@ mod admission_gate_dcs_tests {
         let dcs = dynamic();
         let l1 = level1();
 
-        match admission_gate(&measures, &rules, false, Some(&dcs), Some(5)) {
+        match admission_gate(
+            &measures,
+            &rules,
+            false,
+            InflowNonNegativityMethod::None,
+            Some(&dcs),
+            Some(5),
+        ) {
             Err(SddpError::Validation(msg)) => {
                 assert!(
                     msg.contains("max_active_per_stage"),
@@ -3882,15 +3951,39 @@ mod admission_gate_dcs_tests {
         }
 
         assert!(
-            admission_gate(&measures, &rules, false, Some(&dcs), None).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                false,
+                InflowNonNegativityMethod::None,
+                Some(&dcs),
+                None
+            )
+            .is_ok(),
             "dynamic cut selection without a budget must be admitted"
         );
         assert!(
-            admission_gate(&measures, &rules, false, Some(&l1), Some(5)).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                false,
+                InflowNonNegativityMethod::None,
+                Some(&l1),
+                Some(5)
+            )
+            .is_ok(),
             "a budget with a value-based cut selection strategy must be admitted"
         );
         assert!(
-            admission_gate(&measures, &rules, false, None, Some(5)).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                false,
+                InflowNonNegativityMethod::None,
+                None,
+                Some(5)
+            )
+            .is_ok(),
             "a budget with no cut selection strategy must be admitted"
         );
     }
@@ -3903,7 +3996,14 @@ mod admission_gate_dcs_tests {
         let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
         let rules = no_gap_rules();
 
-        match admission_gate(&measures, &rules, true, None, Some(5)) {
+        match admission_gate(
+            &measures,
+            &rules,
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            Some(5),
+        ) {
             Err(SddpError::Validation(msg)) => {
                 assert!(
                     msg.contains("max_active_per_stage"),
@@ -3920,11 +4020,27 @@ mod admission_gate_dcs_tests {
         }
 
         assert!(
-            admission_gate(&measures, &rules, true, None, None).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                true,
+                InflowNonNegativityMethod::None,
+                None,
+                None
+            )
+            .is_ok(),
             "enumerated forwards without a budget must be admitted"
         );
         assert!(
-            admission_gate(&measures, &rules, false, None, Some(5)).is_ok(),
+            admission_gate(
+                &measures,
+                &rules,
+                false,
+                InflowNonNegativityMethod::None,
+                None,
+                Some(5)
+            )
+            .is_ok(),
             "a budget under sampled forwards must be admitted"
         );
     }

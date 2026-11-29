@@ -4,6 +4,7 @@ use super::{
     assert_external_library_widths, build_contract_prices_per_stage, study_horizon_end,
     validate_par_shape,
 };
+use crate::InflowNonNegativityMethod;
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
 use crate::hydro_models::{PrepareHydroModelsResult, ProductionModelSet, ResolvedProductionModel};
@@ -7778,7 +7779,14 @@ fn admission_gate_rejects_gap_under_nonuniform_risk_enumerated() {
             lambda: 0.5,
         },
     ];
-    match super::admission_gate(&measures, &rules_with_gap(), true, None, None) {
+    match super::admission_gate(
+        &measures,
+        &rules_with_gap(),
+        true,
+        InflowNonNegativityMethod::None,
+        None,
+        None,
+    ) {
         Err(SddpError::Validation(msg)) => {
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(msg.contains("CVaR"), "names the measure: {msg}");
@@ -7804,7 +7812,15 @@ fn admission_gate_accepts_gap_under_enumerated_uniform_cvar() {
     };
     let measures = vec![cvar, cvar, cvar];
     assert!(
-        super::admission_gate(&measures, &rules_with_gap(), true, None, None).is_ok(),
+        super::admission_gate(
+            &measures,
+            &rules_with_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok(),
         "a uniform CVaR under enumerated forwards must admit a gap rule"
     );
 }
@@ -7820,7 +7836,14 @@ fn admission_gate_rejects_gap_under_uniform_cvar_sampled() {
         lambda: 0.4,
     };
     let measures = vec![cvar, cvar];
-    match super::admission_gate(&measures, &rules_with_gap(), false, None, None) {
+    match super::admission_gate(
+        &measures,
+        &rules_with_gap(),
+        false,
+        InflowNonNegativityMethod::None,
+        None,
+        None,
+    ) {
         Err(SddpError::Validation(msg)) => {
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(
@@ -7842,7 +7865,15 @@ fn admission_gate_accepts_gap_under_cvar_lambda_zero() {
         lambda: 0.0,
     }];
     assert!(
-        super::admission_gate(&measures, &rules_with_gap(), true, None, None).is_ok(),
+        super::admission_gate(
+            &measures,
+            &rules_with_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok(),
         "CVaR with lambda == 0 is effectively expectation and must admit a gap rule"
     );
 }
@@ -7852,7 +7883,17 @@ fn admission_gate_accepts_gap_under_cvar_lambda_zero() {
 fn admission_gate_accepts_gap_under_all_expectation() {
     use crate::risk_measure::RiskMeasure;
     let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
-    assert!(super::admission_gate(&measures, &rules_with_gap(), true, None, None).is_ok());
+    assert!(
+        super::admission_gate(
+            &measures,
+            &rules_with_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok()
+    );
 }
 
 /// An effective `CVaR` measure with no `gap` rule present is admitted — the arm
@@ -7864,7 +7905,17 @@ fn admission_gate_accepts_cvar_without_gap() {
         alpha: 0.1,
         lambda: 0.9,
     }];
-    assert!(super::admission_gate(&measures, &rules_without_gap(), true, None, None).is_ok());
+    assert!(
+        super::admission_gate(
+            &measures,
+            &rules_without_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok()
+    );
 }
 
 /// The default study shape (expectation everywhere, an iteration-limit rule)
@@ -7873,7 +7924,17 @@ fn admission_gate_accepts_cvar_without_gap() {
 fn admission_gate_accepts_default_shape() {
     use crate::risk_measure::RiskMeasure;
     let measures = vec![RiskMeasure::Expectation; 4];
-    assert!(super::admission_gate(&measures, &rules_without_gap(), true, None, None).is_ok());
+    assert!(
+        super::admission_gate(
+            &measures,
+            &rules_without_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok()
+    );
 }
 
 /// A `gap` rule under sampled forward selection (`training_enumerated == false`)
@@ -7883,7 +7944,14 @@ fn admission_gate_accepts_default_shape() {
 fn admission_gate_rejects_gap_under_sampled_selection() {
     use crate::risk_measure::RiskMeasure;
     let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
-    match super::admission_gate(&measures, &rules_with_gap(), false, None, None) {
+    match super::admission_gate(
+        &measures,
+        &rules_with_gap(),
+        false,
+        InflowNonNegativityMethod::None,
+        None,
+        None,
+    ) {
         Err(SddpError::Validation(msg)) => {
             assert!(msg.contains("gap"), "names the rule: {msg}");
             assert!(
@@ -7906,7 +7974,124 @@ fn admission_gate_rejects_gap_under_sampled_selection() {
 fn admission_gate_accepts_gap_under_enumerated_expectation() {
     use crate::risk_measure::RiskMeasure;
     let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
-    assert!(super::admission_gate(&measures, &rules_with_gap(), true, None, None).is_ok());
+    assert!(
+        super::admission_gate(
+            &measures,
+            &rules_with_gap(),
+            true,
+            InflowNonNegativityMethod::None,
+            None,
+            None
+        )
+        .is_ok()
+    );
+}
+
+/// A `gap` rule under enumerated forwards with an expectation measure is still
+/// rejected under either truncation inflow method, the message naming the rule,
+/// the two methods, and the admitting condition.
+#[test]
+fn admission_gate_rejects_gap_under_either_truncation_method() {
+    use crate::risk_measure::RiskMeasure;
+    let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
+    for method in [
+        InflowNonNegativityMethod::Truncation,
+        InflowNonNegativityMethod::TruncationWithPenalty,
+    ] {
+        match super::admission_gate(&measures, &rules_with_gap(), true, method, None, None) {
+            Err(SddpError::Validation(msg)) => {
+                assert!(msg.contains("gap"), "names the rule: {msg}");
+                assert!(
+                    msg.contains("`truncation`") && msg.contains("`truncation_with_penalty`"),
+                    "names the offending methods: {msg}"
+                );
+                assert!(
+                    msg.contains("modeling.inflow_non_negativity.method"),
+                    "names where to change it: {msg}"
+                );
+                assert!(
+                    msg.contains("`penalty`") && msg.contains("`none`"),
+                    "names the admitting condition: {msg}"
+                );
+            }
+            other => panic!("expected a Validation reject under {method:?}, got {other:?}"),
+        }
+    }
+}
+
+/// The default inflow method is a truncation method, so a `gap` rule is refused
+/// for a deck that leaves `modeling.inflow_non_negativity.method` unset.
+#[test]
+fn admission_gate_rejects_gap_under_the_default_inflow_method() {
+    use crate::risk_measure::RiskMeasure;
+    let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
+    let method = InflowNonNegativityMethod::from(&InflowNonNegativityConfig {
+        method: CfgInflowMethod::default(),
+    });
+    match super::admission_gate(&measures, &rules_with_gap(), true, method, None, None) {
+        Err(SddpError::Validation(msg)) => assert!(msg.contains("gap"), "names the rule: {msg}"),
+        other => panic!("expected a Validation reject under the default method, got {other:?}"),
+    }
+}
+
+/// A `gap` rule under enumerated forwards is admitted under each non-truncating
+/// inflow method — the arm gates the pairing, not the truncation method alone.
+#[test]
+fn admission_gate_accepts_gap_under_penalty_and_none() {
+    use crate::risk_measure::RiskMeasure;
+    let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
+    for method in [
+        InflowNonNegativityMethod::Penalty,
+        InflowNonNegativityMethod::None,
+    ] {
+        assert!(
+            super::admission_gate(&measures, &rules_with_gap(), true, method, None, None).is_ok(),
+            "a gap rule under enumerated forwards must be admitted with {method:?}"
+        );
+    }
+}
+
+/// A truncation inflow method without a `gap` rule is admitted — the arm gates
+/// the pairing, not the truncation method alone.
+#[test]
+fn admission_gate_accepts_truncation_without_gap() {
+    use crate::risk_measure::RiskMeasure;
+    let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
+    for method in [
+        InflowNonNegativityMethod::Truncation,
+        InflowNonNegativityMethod::TruncationWithPenalty,
+    ] {
+        assert!(
+            super::admission_gate(&measures, &rules_without_gap(), true, method, None, None)
+                .is_ok(),
+            "no gap rule must be admitted under {method:?}"
+        );
+    }
+}
+
+/// A `gap` rule that is inadmissible twice over (sampled forwards and a
+/// truncation method) keeps the selection message: the selection arm runs first.
+#[test]
+fn admission_gate_names_the_sampled_selection_before_the_truncation_method() {
+    use crate::risk_measure::RiskMeasure;
+    let measures = vec![RiskMeasure::Expectation, RiskMeasure::Expectation];
+    match super::admission_gate(
+        &measures,
+        &rules_with_gap(),
+        false,
+        InflowNonNegativityMethod::TruncationWithPenalty,
+        None,
+        None,
+    ) {
+        Err(SddpError::Validation(msg)) => {
+            assert!(msg.contains("sampled"), "names the selection: {msg}");
+            assert!(
+                !msg.contains("truncation"),
+                "does not name the method: {msg}"
+            );
+        }
+        other => panic!("expected a Validation reject, got {other:?}"),
+    }
 }
 
 /// `enumerated_scenario_count` returns Σ over root→leaf paths of Π |Ω|: for the
