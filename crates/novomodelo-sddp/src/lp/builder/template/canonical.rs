@@ -39,21 +39,21 @@ fn put_f64(buf: &mut Vec<u8>, value: f64) {
 }
 
 fn put_i32_slice(buf: &mut Vec<u8>, values: &[i32]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_i32(buf, v);
     }
 }
 
 fn put_f64_slice(buf: &mut Vec<u8>, values: &[f64]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_f64(buf, v);
     }
 }
 
 fn put_usize_slice(buf: &mut Vec<u8>, values: &[usize]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_usize(buf, v);
     }
@@ -379,7 +379,7 @@ pub(crate) fn encode_stage_templates_facts(
     }
 
     let buf = group(groups, "layout.ncs_cols");
-    put_u64(buf, geometry_per_stage.len() as u64);
+    put_usize(buf, geometry_per_stage.len());
     for g in geometry_per_stage {
         put_usize(buf, g.ncs_generation.start);
     }
@@ -389,7 +389,7 @@ pub(crate) fn encode_stage_templates_facts(
     );
 
     let buf = group(groups, "layout.pumping_cols");
-    put_u64(buf, geometry_per_stage.len() as u64);
+    put_usize(buf, geometry_per_stage.len());
     for g in geometry_per_stage {
         put_usize(buf, g.pumping_flow.start);
     }

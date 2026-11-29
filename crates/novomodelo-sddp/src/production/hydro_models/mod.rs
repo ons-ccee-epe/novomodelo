@@ -66,8 +66,9 @@ pub use types::{
 
 /// Run the full hydro model preprocessing pipeline for a case directory.
 ///
-/// Runs on all MPI ranks independently (each rank loads the optional files from a
-/// shared filesystem). `collect_deviation_points` is the
+/// Non-root MPI ranks call it, each loading the optional files from a shared
+/// filesystem; rank 0 passes its load's artifacts to
+/// [`prepare_hydro_models_from_artifacts`]. `collect_deviation_points` is the
 /// `config.exports.fpha_deviation_points` opt-in: `false` leaves
 /// [`PrepareHydroModelsResult::fpha_deviation_point_rows`] empty and the fit
 /// bit-identical.

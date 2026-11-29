@@ -213,48 +213,35 @@ pub fn estimate_from_history(
     let path = EstimationPath::resolve(manifest);
     let correlation_origin = resolve_correlation_origin(manifest, path, &system);
 
-    match path {
+    let (system, report) = match path {
         EstimationPath::Deterministic
         | EstimationPath::UserStatsWhiteNoise
         | EstimationPath::UserProvidedNoHistory
-        | EstimationPath::UserProvidedAll => Ok(HistoryEstimate {
-            system,
-            report: None,
-            path,
-            correlation_origin,
-        }),
+        | EstimationPath::UserProvidedAll => (system, None),
 
         EstimationPath::PartialEstimation => {
             let (system, report) = run_partial_estimation(system, config, correlation_origin)?;
-            Ok(HistoryEstimate {
-                system,
-                report: Some(report),
-                path,
-                correlation_origin,
-            })
+            (system, Some(report))
         }
 
         EstimationPath::FullEstimation => {
             let (system, report) = run_estimation(system, config, correlation_origin)?;
-            Ok(HistoryEstimate {
-                system,
-                report: Some(report),
-                path,
-                correlation_origin,
-            })
+            (system, Some(report))
         }
 
         EstimationPath::UserArHistoryStats => {
             let (system, report) =
                 run_user_ar_estimation(system, artifacts, config, correlation_origin)?;
-            Ok(HistoryEstimate {
-                system,
-                report: Some(report),
-                path,
-                correlation_origin,
-            })
+            (system, Some(report))
         }
-    }
+    };
+
+    Ok(HistoryEstimate {
+        system,
+        report,
+        path,
+        correlation_origin,
+    })
 }
 
 fn resolve_correlation_origin(
