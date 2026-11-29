@@ -41,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   openings of a stage the same historical year; each opening now takes a
   different year. Results change for studies using it.
 
+#### Policy
+
+- A `gap` rule in `training.stopping_rules` stopped `novomodelo run` as
+  converged when the lower bound rose above the upper bound; such a crossing
+  now keeps training, with a warning. Results change for those runs.
+
 #### Results and outputs
 
 - `novomodelo run` with the HiGHS solver could give different results on two

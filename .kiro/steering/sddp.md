@@ -111,9 +111,11 @@ The wrong-but-compiling alternatives:
   (an anticipated coefficient against a lag entry). The intercept gains a
   per-cut roughly constant bias, so the cut sits too high: an invalid,
   still-converging bound that, under a state-coupling terminal boundary FCF,
-  drives `final_lb > final_ub` — a persistent negative gap halting a `gap` rule
-  at a spurious crossover. The gather reduces to the positional dot bit for bit
-  for an all-enabled pool (`global_state_index(j) == j`);
+  drives `final_lb > final_ub` — a persistent negative gap beyond
+  `gap_crossing_allowance`, at which a `gap` rule does not stop and the
+  monitor warns once, so training ends on another rule with that bound. The
+  gather reduces to the positional dot bit for bit for an all-enabled pool
+  (`global_state_index(j) == j`);
 - an intercept taken before the lag coefficients are rebuilt: it misses the
   lag terms `Σ β(h, l)·â(h, l)`, so the cut is shifted by them at every trial
   state;
@@ -764,10 +766,17 @@ trial state, so a cut taken with the correction frozen at `l*(x̂_k, ω)` can
 exceed the true successor cost at any `x` where `l*(x, ω) ≠ l*(x̂_k, ω)` —
 where truncation is deeper, and, when the extra water must be spilled at a
 cost or against a spillage bound, also where it is shallower. The lower bound
-is then not guaranteed to stay below the upper bound, and a `gap` rule
-(admitted only under enumerated forward selection,
-`reject_gap_under_sampled_selection`) can report false convergence because it
-reads `(UB − LB).max(0.0)`. This is not remedied. Each stored cut stays a
+is then not guaranteed to stay below the upper bound. A `gap` rule (admitted
+only under enumerated forward selection,
+`reject_gap_under_sampled_selection`) reads a crossing `LB − UB` within
+`gap_crossing_allowance(LB)`, `GAP_CROSSING_RELATIVE_ALLOWANCE` times
+`max(1, |LB|)`, as the float noise of a closed gap and clamps the gap to 0; a
+larger crossing satisfies neither tolerance, so training continues to another
+rule, and `ConvergenceMonitor::update` warns once. Pinned by
+`gap_crossing_beyond_the_allowance_does_not_converge`,
+`gap_crossing_allowance_scales_with_the_lower_bound`,
+`gap_negative_float_noise_clamps_to_zero_and_converges` and
+`gap_crossing_beyond_the_allowance_warns_once`. Each stored cut stays a
 valid minorant of the successor value with the slack bounds frozen at its own
 trial state, which is what the cut oracles assert (`check_pool` in
 `tests/common/stored_cut_oracles.rs`), so validity is checked on every truncation
@@ -781,7 +790,9 @@ Read: `stochastic/noise.rs` (`realize_inflow`, `apply_inflow_slack_col_bounds`),
 (`push_local_inflow_coupling`),
 `lp/builder/generic_constraints.rs` (`push_local_inflow_rate`),
 `stochastic/inflow_method.rs` (`truncates`, `slack_is_priced`),
-`solve/stage_solve.rs` (`assemble_outgoing_state`). Pinned by
+`solve/stage_solve.rs` (`assemble_outgoing_state`), and, for the `gap` rule,
+`convergence/stopping_rule.rs` (`gap_crossing_allowance`) and
+`convergence/convergence.rs` (`ConvergenceMonitor::update`). Pinned by
 `test_realize_inflow_truncation_keeps_the_raw_inflow_and_fixes_the_correction`
 (`ẑ` is never clamped; bounds `[l*, l*]` — forbids clamping η),
 `test_realize_inflow_truncation_with_penalty_caps_the_correction`
@@ -4033,10 +4044,12 @@ end-of-horizon form `(1−λ)E[Z] + λ·CVaR_α[Z]` over path totals — is the
 wrong-but-compiling alternative. For a nested measure `ρ_nested ≥
 ρ_end-of-horizon`, so the end-of-horizon bound is NOT a valid upper bound on the
 nested objective: it can (and on `decomp-mar-26-rv2-reduced` does) fall BELOW the
-nested lower bound, giving a persistent negative gap that halts a `gap` rule at a
-spurious LB/UB crossover before the policy has converged. Same `evaluate_risk`
-weighting, wrong recursion. The nested `Ṽ(root)` is `≥ V* ≥ LB` at every
-iteration, so the gap stays non-negative and closes only at true convergence.
+nested lower bound, giving a persistent negative gap; beyond
+`gap_crossing_allowance` a `gap` rule does not stop at it and the monitor
+warns once, so training ends on another rule against a bound that is not an
+upper bound. Same `evaluate_risk` weighting, wrong recursion. The nested
+`Ṽ(root)` is `≥ V* ≥ LB` at every iteration, so the gap stays non-negative and
+closes only at true convergence.
 
 `Expectation` (and `CVaR { lambda: 0 }`, which
 [`effective`](RiskMeasure::effective) collapses to it) leaves the bound at the
@@ -4304,8 +4317,9 @@ because `θ_t`'s objective coefficient IS `d_t`, so
 
 Subtracting `θ_t` at the terminal boundary stage — the interior form — is the
 wrong-but-compiling alternative: it drops the post-horizon FCF from the UB /
-simulation cost alone, leaving `LB ≫ UB` (a NEGATIVE gap the stopping rule's
-`.max(0.0)` clamp then reads as "converged"). The branch is gated on
+simulation cost alone, leaving `LB ≫ UB` (a NEGATIVE gap beyond
+`gap_crossing_allowance`, at which a `gap` rule does not stop and the monitor
+warns once). The branch is gated on
 `terminal && pool.has_prefix_cuts()`; a non-boundary study pins terminal `θ`
 to `[0, 0]` (forward) or leaves the terminal pool empty with `θ`'s `0.0` lower
 bound driving it to `0` (simulation), so the fix is byte-neutral there.

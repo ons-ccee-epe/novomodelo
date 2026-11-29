@@ -46,6 +46,17 @@ pub(crate) fn relative_gap_denominator(lower_bound: f64) -> f64 {
     lower_bound.abs().max(1.0_f64)
 }
 
+/// Relative size of the `LB > UB` crossing that [`StoppingRule::Gap`] still
+/// reads as the floating-point noise of a closed gap: the order of the LP
+/// feasibility tolerances.
+pub(crate) const GAP_CROSSING_RELATIVE_ALLOWANCE: f64 = 1e-7;
+
+/// The largest `LB − UB` that [`StoppingRule::Gap`] clamps to a zero gap,
+/// scaled by [`relative_gap_denominator`].
+pub(crate) fn gap_crossing_allowance(lower_bound: f64) -> f64 {
+    GAP_CROSSING_RELATIVE_ALLOWANCE * relative_gap_denominator(lower_bound)
+}
+
 // ---------------------------------------------------------------------------
 // MonitorState
 // ---------------------------------------------------------------------------
@@ -136,11 +147,12 @@ pub enum StoppingRule {
         iterations: u64,
     },
 
-    /// Terminate once the clamped canonical-R$ gap `UB_exact − LB` satisfies the
-    /// disjunction of the configured tolerance arms. Admissible only under
-    /// enumerated forwards + an expectation measure (enforced by the setup
-    /// admission gate); at least one tolerance arm is required (enforced at
-    /// config mapping).
+    /// Terminate once the canonical-R$ gap `UB_exact − LB`, clamped at 0,
+    /// satisfies the disjunction of the configured tolerance arms; a crossing
+    /// `LB − UB` beyond `gap_crossing_allowance(LB)` satisfies neither arm.
+    /// Admissible only under enumerated forwards + an expectation measure
+    /// (enforced by the setup admission gate); at least one tolerance arm is
+    /// required (enforced at config mapping).
     Gap {
         /// Absolute gap tolerance, canonical R$.
         tolerance: Option<f64>,
@@ -212,18 +224,22 @@ impl StoppingRule {
         delta.abs() < tolerance
     }
 
-    /// The [`StoppingRule::Gap`] condition: the clamped canonical-R$ gap
-    /// `UB_exact − LB` against the disjunction of the configured tolerance arms
+    /// The [`StoppingRule::Gap`] condition: the canonical-R$ gap `UB_exact − LB`
+    /// against the disjunction of the configured tolerance arms
     /// (`gap ≤ tolerance` OR `100·gap / max(1, |LB|) ≤ relative_tolerance`). The
     /// relative arm normalizes by the LOWER bound
-    /// ([`relative_gap_denominator`]) and is expressed in percent. A small
-    /// negative gap (float noise at a closed gap) is clamped to `0` before
-    /// comparing.
+    /// ([`relative_gap_denominator`]) and is expressed in percent. A crossing
+    /// `LB − UB` within [`gap_crossing_allowance`] (float noise at a closed
+    /// gap) is clamped to a zero gap; a larger one triggers neither arm, since
+    /// it is a bound defect, not convergence.
     fn gap_triggered(
         state: &MonitorState,
         tolerance: Option<f64>,
         relative_tolerance: Option<f64>,
     ) -> bool {
+        if state.lower_bound - state.upper_bound > gap_crossing_allowance(state.lower_bound) {
+            return false;
+        }
         let gap = (state.upper_bound - state.lower_bound).max(0.0);
         let absolute_hit = tolerance.is_some_and(|t| gap <= t);
         let relative_hit = relative_tolerance
@@ -458,8 +474,9 @@ impl StoppingRuleSet {
 #[cfg(test)]
 mod tests {
     use super::{
-        MonitorState, RULE_GRACEFUL_SHUTDOWN, RULE_ITERATION_LIMIT, RULE_TIME_LIMIT, StopDecision,
-        StopMask, StoppingMode, StoppingRule, StoppingRuleSet,
+        GAP_CROSSING_RELATIVE_ALLOWANCE, MonitorState, RULE_GRACEFUL_SHUTDOWN,
+        RULE_ITERATION_LIMIT, RULE_TIME_LIMIT, StopDecision, StopMask, StoppingMode, StoppingRule,
+        StoppingRuleSet, gap_crossing_allowance,
     };
 
     fn make_state(iteration: u64, wall_time: f64, lb: f64, history: Vec<f64>) -> MonitorState {
@@ -640,6 +657,48 @@ mod tests {
         assert!(
             rule.is_triggered(&gap_state(100.0, 100.0 - 1e-9)),
             "a small negative gap must clamp to 0 and count as converged"
+        );
+    }
+
+    #[test]
+    fn gap_crossing_beyond_the_allowance_does_not_converge() {
+        for (tolerance, relative_tolerance) in [
+            (Some(1e9), None),
+            (None, Some(100.0)),
+            (Some(1e9), Some(100.0)),
+        ] {
+            let rule = StoppingRule::Gap {
+                tolerance,
+                relative_tolerance,
+            };
+            assert!(
+                !rule.is_triggered(&gap_state(100.0, 99.0)),
+                "LB 1% above UB must not converge under {rule:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_crossing_allowance_scales_with_the_lower_bound() {
+        for lb in [0.0_f64, 0.5, -0.5, 1.0, 1e6, -1e6] {
+            assert_eq!(
+                gap_crossing_allowance(lb),
+                GAP_CROSSING_RELATIVE_ALLOWANCE * lb.abs().max(1.0),
+                "LB {lb}"
+            );
+        }
+        let rule = StoppingRule::Gap {
+            tolerance: Some(0.0),
+            relative_tolerance: None,
+        };
+        let crossing = 0.5 * gap_crossing_allowance(1e6);
+        assert!(
+            rule.is_triggered(&gap_state(1e6, 1e6 - crossing)),
+            "a crossing within the allowance at |LB| = 1e6 clamps to 0"
+        );
+        assert!(
+            !rule.is_triggered(&gap_state(1.0, 1.0 - crossing)),
+            "the same crossing is beyond the allowance at |LB| = 1"
         );
     }
 

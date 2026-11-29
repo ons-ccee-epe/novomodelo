@@ -748,14 +748,19 @@ pub enum StoppingRuleConfig {
     /// bound. At least one of `tolerance` / `relative_tolerance` must be
     /// present (checked at `from_config`). Admissible only under enumerated
     /// forward selection, where the upper bound is the exact bound a gap rule
-    /// requires rather than a statistical estimate.
+    /// requires rather than a statistical estimate. A lower bound above the
+    /// upper bound beyond the crossing allowance stated under
+    /// `relative_tolerance` satisfies neither tolerance, so this rule does not
+    /// stop training there.
     Gap {
         /// Absolute gap tolerance, canonical R$.
         #[serde(default)]
         tolerance: Option<f64>,
         /// Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared
         /// against `100·max(0, upper_bound − lower_bound) / max(1, |lower_bound|)`.
-        /// The reported `gap_percent` matches it only while `lower_bound > 0` and
+        /// A crossing `lower_bound − upper_bound` of more than
+        /// `1e-7·max(1, |lower_bound|)` satisfies neither tolerance. The reported
+        /// `gap_percent` matches it only while `lower_bound > 0` and
         /// `upper_bound ≥ lower_bound`: it is null at `lower_bound ≤ 0` and
         /// negative when `lower_bound > upper_bound`.
         #[serde(default)]
