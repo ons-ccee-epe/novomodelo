@@ -861,6 +861,68 @@ fn a_retried_solve_is_judged_by_the_tolerance_it_was_accepted_under() {
     }
 }
 
+#[test]
+fn first_solve_retries_only_the_spurious_statuses() {
+    use crate::ffi::{
+        HIGHS_MODEL_STATUS_INFEASIBLE, HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_OPTIMAL, HIGHS_MODEL_STATUS_SOLVE_ERROR, HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_UNBOUNDED, HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    };
+    let retried: Vec<i32> = [
+        HIGHS_MODEL_STATUS_SOLVE_ERROR,
+        HIGHS_MODEL_STATUS_OPTIMAL,
+        HIGHS_MODEL_STATUS_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED,
+        HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    ]
+    .into_iter()
+    .filter(|&status| super::retry::first_solve_is_retryable(status))
+    .collect();
+    assert_eq!(
+        retried,
+        [
+            HIGHS_MODEL_STATUS_INFEASIBLE,
+            HIGHS_MODEL_STATUS_UNBOUNDED,
+            HIGHS_MODEL_STATUS_TIME_LIMIT,
+            HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        ]
+    );
+}
+
+#[test]
+fn retry_attempt_continues_only_on_unbounded_or_iteration_limit() {
+    use crate::ffi::{
+        HIGHS_MODEL_STATUS_INFEASIBLE, HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_OPTIMAL, HIGHS_MODEL_STATUS_SOLVE_ERROR, HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_UNBOUNDED, HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    };
+    let continued: Vec<i32> = [
+        HIGHS_MODEL_STATUS_SOLVE_ERROR,
+        HIGHS_MODEL_STATUS_OPTIMAL,
+        HIGHS_MODEL_STATUS_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED,
+        HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    ]
+    .into_iter()
+    .filter(|&status| super::retry::retry_attempt_is_retryable(status))
+    .collect();
+    assert_eq!(
+        continued,
+        [
+            HIGHS_MODEL_STATUS_UNBOUNDED,
+            HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        ]
+    );
+}
+
 #[cfg(feature = "test-support")]
 #[test]
 fn default_options_always_refactorize_before_reporting_optimal() {

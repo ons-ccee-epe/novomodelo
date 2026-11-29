@@ -1,12 +1,36 @@
 //! Warm-start retry-escalation ladder for [`HighsSolver`].
 //!
 //! Governs the spurious-INFEASIBLE / spurious-UNBOUNDED recovery path and is
-//! determinism-sensitive.
+//! determinism-sensitive. The ladder reads no clock: whether to retry depends
+//! only on the `HiGHS` model status, and each attempt is bounded by its
+//! iteration limit.
 
 use std::time::Instant;
 
 use super::solver::HighsSolver;
 use crate::{ffi, types::SolverError};
+
+/// Statuses of the first solve that go to the ladder instead of becoming an
+/// error. INFEASIBLE is included so level 0 can re-solve cold and rescue a
+/// warm-start-only false infeasible; a genuine one is confirmed there.
+pub(super) fn first_solve_is_retryable(status: i32) -> bool {
+    matches!(
+        status,
+        ffi::HIGHS_MODEL_STATUS_UNBOUNDED
+            | ffi::HIGHS_MODEL_STATUS_INFEASIBLE
+            | ffi::HIGHS_MODEL_STATUS_ITERATION_LIMIT
+            | ffi::HIGHS_MODEL_STATUS_TIME_LIMIT
+    )
+}
+
+/// Statuses of a ladder attempt after which the next level is tried; any
+/// other non-optimal status ends the ladder.
+pub(super) fn retry_attempt_is_retryable(status: i32) -> bool {
+    matches!(
+        status,
+        ffi::HIGHS_MODEL_STATUS_UNBOUNDED | ffi::HIGHS_MODEL_STATUS_ITERATION_LIMIT
+    )
+}
 
 /// Outcome of a successful retry escalation in [`HighsSolver::retry_escalation`].
 pub(super) struct RetryOutcome {
@@ -39,25 +63,15 @@ impl HighsSolver {
         first_level: u32,
         is_unbounded: bool,
     ) -> Result<RetryOutcome, (u64, SolverError)> {
-        // HiGHS `time_limit` is NOT used because HiGHS tracks elapsed time
-        // cumulatively from instance creation — neither `clear_solver()` nor
-        // option changes reset the internal timer. Iteration limits provide the
-        // primary per-attempt safeguard; wall-clock budgets the secondary guard.
-        let phase1_wall_budget = 15.0_f64;
-        let phase2_wall_budget = 30.0_f64;
-        let overall_budget = 120.0_f64;
+        // No `time_limit`: HiGHS tracks elapsed time cumulatively from instance
+        // creation, so no option change resets it between attempts.
         let num_retry_levels = 12_u32;
 
-        let retry_start = Instant::now();
         let mut retry_attempts: u64 = 0;
         let mut terminal_err: Option<SolverError> = None;
         let mut outcome: Option<RetryOutcome> = None;
 
         for level in first_level..num_retry_levels {
-            if retry_start.elapsed().as_secs_f64() >= overall_budget {
-                break;
-            }
-
             self.apply_retry_level_options(level);
 
             retry_attempts += 1;
@@ -82,19 +96,8 @@ impl HighsSolver {
                 break;
             }
 
-            // UNBOUNDED / ITERATION_LIMIT / budget-exceeded continue (the
-            // failure may be spurious and another strategy may converge);
-            // other terminal statuses (INFEASIBLE) stop immediately.
-            let level_budget = if level <= 4 {
-                phase1_wall_budget
-            } else {
-                phase2_wall_budget
-            };
-            let budget_exceeded = retry_time > level_budget;
-            let retryable = retry_status == ffi::HIGHS_MODEL_STATUS_UNBOUNDED
-                || retry_status == ffi::HIGHS_MODEL_STATUS_ITERATION_LIMIT
-                || budget_exceeded;
-            if !retryable && let Some(e) = self.interpret_terminal_status(retry_status, retry_time)
+            if !retry_attempt_is_retryable(retry_status)
+                && let Some(e) = self.interpret_terminal_status(retry_status, retry_time)
             {
                 terminal_err = Some(e);
                 break;
@@ -136,10 +139,9 @@ impl HighsSolver {
     /// Apply `HiGHS` options for a specific retry escalation level.
     ///
     /// Phase 1 (levels 0-4) is cumulative: each level adds options on top of
-    /// the previous state. Both phases apply `time_limit` and iteration limits
-    /// as safeguards against hanging on hard LPs.
+    /// the previous state. Iteration limits bound every level.
     ///
-    /// Phase 2 (levels 5-11) starts fresh each time with its own time limit.
+    /// Phase 2 (levels 5-11) starts fresh each time.
     ///
     /// # Safety (internal)
     ///
@@ -188,8 +190,7 @@ impl HighsSolver {
     ///
     /// Each level starts from restored defaults with presolve and iteration
     /// limits, keeps the profile's `use_warm_start`, then applies
-    /// level-specific scaling, tolerance, and solver options. Wall-clock
-    /// budgets are managed by the caller.
+    /// level-specific scaling, tolerance, and solver options.
     pub(super) fn apply_extended_retry_options(&mut self, level: u32) {
         self.restore_default_settings();
         self.set_iteration_limits();

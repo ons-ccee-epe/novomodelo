@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Results and outputs
 
+- `novomodelo run` with the HiGHS solver could give different results on two
+  runs of the same case when an LP solve took longer than 15 seconds; results
+  no longer depend on solve time. Results change for cases with such solves.
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
   "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
   its MPI error code and message or the real sizes.
