@@ -1742,7 +1742,8 @@ fn resolve_downstream_level_no_downstream_is_none() {
         StudyPos(stage.index),
         &downstream_forebays,
         &fractions,
-    );
+    )
+    .expect("a plant with no downstream resolves");
     assert!(level.is_none(), "no downstream_id must resolve to None");
 }
 
@@ -1771,6 +1772,7 @@ fn resolve_downstream_level_matches_independent_forebay_height() {
         &downstream_forebays,
         &fractions,
     )
+    .expect("downstream table builds")
     .expect("downstream level must resolve");
 
     // Independent reference: v_ref = v_min + fraction·(v_max − v_min) on the
@@ -1808,10 +1810,53 @@ fn resolve_downstream_level_missing_geometry_is_none() {
         StudyPos(stage.index),
         &downstream_forebays,
         &fractions,
-    );
+    )
+    .expect("an absent table is not an error");
     assert!(
         level.is_none(),
         "missing downstream geometry must resolve to None"
+    );
+}
+
+#[test]
+fn resolve_downstream_level_reports_a_downstream_forebay_table_error() {
+    let mut upstream = make_hydro(0, HydroGenerationModel::Fpha);
+    upstream.downstream_id = Some(EntityId::from(1));
+    let downstream = make_hydro(1, HydroGenerationModel::ConstantProductivity);
+
+    let stage = make_stage(0);
+    let system = SystemBuilder::new()
+        .buses(vec![make_bus()])
+        .hydros(vec![upstream.clone(), downstream.clone()])
+        .build()
+        .expect("system");
+
+    let geo_rows =
+        [(100.0, 390.0), (1_000.0, 392.0), (2_000.0, 388.0)].map(|(volume_hm3, height_m)| {
+            HydroGeometryRow {
+                hydro_id: EntityId::from(1),
+                volume_hm3,
+                height_m,
+                area_km2: 10.0,
+            }
+        });
+    let geometry_map = geometry_map_for(&geo_rows);
+    let fractions = flat_reference_fractions(0.5, system.hydros());
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
+
+    let err = resolve_downstream_level(
+        &upstream,
+        StudyPos(stage.index),
+        &downstream_forebays,
+        &fractions,
+    )
+    .expect_err("a downstream table that failed to build is an error, not a missing level");
+
+    assert!(matches!(err, SddpError::Validation(_)), "got: {err:?}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&upstream.name) && msg.contains(&downstream.name),
+        "error must name both plants, got: {msg}"
     );
 }
 
@@ -1851,7 +1896,8 @@ fn resolve_tailrace_source_absent_from_map_is_entity() {
         &families_map,
         &downstream_forebays,
         &fractions,
-    );
+    )
+    .expect("tailrace source resolves");
     match source {
         TailraceSource::Entity(model) => {
             assert_eq!(
@@ -1988,6 +2034,7 @@ fn dedup_key_separates_distinct_downstream_levels() {
         &downstream_forebays,
         &fractions,
     )
+    .expect("stage 0 level resolves")
     .expect("stage 0 level");
     let lvl1 = resolve_downstream_level(
         &upstream,
@@ -1995,6 +2042,7 @@ fn dedup_key_separates_distinct_downstream_levels() {
         &downstream_forebays,
         &fractions,
     )
+    .expect("stage 1 level resolves")
     .expect("stage 1 level");
     assert_ne!(
         lvl0.to_bits(),

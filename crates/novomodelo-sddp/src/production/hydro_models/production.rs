@@ -448,25 +448,40 @@ fn build_downstream_forebays(
 /// Resolve a plant's downstream reservoir level (m): the forebay surface
 /// elevation of the plant `hydro` discharges into, at that plant's stage
 /// reference volume. `None` when there is no downstream plant, or
-/// `downstream_forebays` holds no table for it (the plant is absent, has no
-/// geometry, or its table failed to build).
+/// `downstream_forebays` holds no table for it (the plant is absent or has no
+/// geometry).
 ///
 /// `stage_pos` is keyed to match the reference-volume resolver and
 /// `build_energy_conversion_set`. The resolver already holds `v_ref` resolved to
 /// absolute hm³, so it is consumed verbatim — do NOT re-apply the
 /// `v_min + fraction·(..)` span formula here.
+///
+/// # Errors
+///
+/// [`SddpError::Validation`] naming both plants when the downstream plant's table
+/// failed to build.
 fn resolve_downstream_level(
     hydro: &Hydro,
     stage_pos: StudyPos,
     downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-) -> Option<f64> {
-    let downstream_id = hydro.downstream_id?;
-    let forebay = downstream_forebays.get(&downstream_id)?.as_ref().ok()?;
+) -> Result<Option<f64>, SddpError> {
+    let Some(downstream_id) = hydro.downstream_id else {
+        return Ok(None);
+    };
+    let Some(forebay) = downstream_forebays.get(&downstream_id) else {
+        return Ok(None);
+    };
+    let forebay = forebay.as_ref().map_err(|err| {
+        SddpError::Validation(format!(
+            "hydro {} (id={}) cannot read its downstream forebay: {err}",
+            hydro.name, hydro.id.0
+        ))
+    })?;
 
     let v_ref = reference_volume_fractions.get(downstream_id, stage_pos);
 
-    Some(forebay.height(v_ref))
+    Ok(Some(forebay.height(v_ref)))
 }
 
 /// Fit FPHA planes for one `SelectionMode` entry's `FphaColumnLayout`, after
@@ -510,26 +525,30 @@ fn fit_planes_for_hydro(
 /// Resolve the [`TailraceSource`] for one (hydro, stage) pair: exact backwater
 /// families coupled to the resolved downstream level when the plant is in
 /// `families_map`, else the entity [`novomodelo_core::TailraceModel`] fallback.
+///
+/// # Errors
+///
+/// Propagates [`resolve_downstream_level`]'s error.
 fn resolve_tailrace_source(
     hydro: &Hydro,
     stage_pos: StudyPos,
     families_map: &HashMap<EntityId, TailraceFamilies>,
     downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-) -> TailraceSource {
+) -> Result<TailraceSource, SddpError> {
     if let Some(families) = families_map.get(&hydro.id) {
         let downstream_level_m = resolve_downstream_level(
             hydro,
             stage_pos,
             downstream_forebays,
             reference_volume_fractions,
-        );
-        TailraceSource::Families {
+        )?;
+        Ok(TailraceSource::Families {
             families: families.clone(),
             downstream_level_m,
-        }
+        })
     } else {
-        TailraceSource::Entity(hydro.tailrace.clone())
+        Ok(TailraceSource::Entity(hydro.tailrace.clone()))
     }
 }
 
@@ -622,7 +641,7 @@ fn fit_computed_planes_per_stage(
             families_map,
             downstream_forebays,
             reference_volume_fractions,
-        );
+        )?;
         let level_bits = match &tailrace_source {
             TailraceSource::Families {
                 downstream_level_m, ..

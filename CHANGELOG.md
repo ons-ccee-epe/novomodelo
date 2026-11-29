@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   openings of a stage the same historical year; each opening now takes a
   different year. Results change for studies using it.
 
+#### Hydro plants
+
+- A height dip in `system/hydro_geometry.parquet` within its tolerance made
+  `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
+  dropped the backwater of the plant upstream. Such a dip is now accepted.
+  Results change for the plants upstream of it.
+
 #### Policy
 
 - A `gap` rule in `training.stopping_rules` stopped `novomodelo run` as
