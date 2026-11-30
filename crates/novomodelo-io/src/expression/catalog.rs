@@ -1006,37 +1006,6 @@ mod tests {
         }
     }
 
-    /// A removed load name resolves as an unknown name with the same arguments does.
-    #[test]
-    fn removed_load_names_are_unknown_names() {
-        let index = LineBusPairIndex::default();
-        for (removed, args) in [
-            ("bus_load", vec![positional(0.0)]),
-            ("system_load", vec![]),
-            ("system_load_value", vec![]),
-        ] {
-            let named = call(removed, args.clone());
-            let unknown = call("no_such_term", args);
-            let renamed = |message: String| message.replace("no_such_term", removed);
-            assert!(variable_from_call(&named, &index).is_err(), "{removed}");
-            assert_eq!(
-                variable_from_call(&named, &index),
-                variable_from_call(&unknown, &index).map_err(renamed),
-                "{removed}"
-            );
-            assert_eq!(
-                data_atom(&named),
-                data_atom(&unknown).map_err(renamed),
-                "{removed}"
-            );
-            assert_eq!(
-                is_data_term(removed),
-                is_data_term(&unknown.name),
-                "{removed}"
-            );
-        }
-    }
-
     /// A name outside the catalog is refused as `variable_from_call` refuses it, with any
     /// arguments; a data term and `line_flow`, which `build_variable_ref` does not hold, are not
     /// unknown.

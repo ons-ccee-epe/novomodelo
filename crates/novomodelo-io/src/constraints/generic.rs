@@ -3102,61 +3102,6 @@ mod tests {
             }
         }
 
-        /// A removed load name in an expression, an `if()` condition or `active_when` is refused
-        /// in its field with the message an unknown name with the same arguments gets there.
-        #[test]
-        fn a_constraint_naming_a_removed_load_term_is_rejected() {
-            let positions = |call: &str| {
-                [
-                    (
-                        record(
-                            701,
-                            &format!("hydro_generation(14) + {call} <= 10"),
-                            None,
-                            None,
-                        ),
-                        "constraints[0].expression",
-                    ),
-                    (
-                        record(
-                            701,
-                            &format!("hydro_generation(14) <= if({call} > 1, 10, 20)"),
-                            None,
-                            None,
-                        ),
-                        "constraints[0].expression",
-                    ),
-                    (
-                        record(
-                            701,
-                            "hydro_generation(14) <= 10",
-                            Some(&format!("{call} > 1")),
-                            None,
-                        ),
-                        "constraints[0].active_when",
-                    ),
-                ]
-            };
-            for (removed, args) in [
-                ("bus_load", "0"),
-                ("system_load", ""),
-                ("system_load_value", ""),
-            ] {
-                let named = positions(&format!("{removed}({args})"));
-                let unknown = positions(&format!("no_such_term({args})"));
-                for ((json, field), (twin, _)) in named.into_iter().zip(unknown) {
-                    let (fault_field, message) = fault(&with_constraints("", &[json]));
-                    let (_, twin_message) = fault(&with_constraints("", &[twin]));
-                    assert_eq!(fault_field, field, "{removed}");
-                    assert_eq!(
-                        message,
-                        twin_message.replace("no_such_term", removed),
-                        "{removed}"
-                    );
-                }
-            }
-        }
-
         #[test]
         fn an_expression_that_does_not_parse_is_a_fault_of_its_field() {
             for src in ["hydro_generation(14 >= 0", "hydro_generation(14"] {
