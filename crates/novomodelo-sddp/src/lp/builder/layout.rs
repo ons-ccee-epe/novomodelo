@@ -480,6 +480,10 @@ pub(crate) struct StageLayout<'a> {
     /// Per-hydro effective withdrawal (m³/s, length `n_h`), the owner of what the
     /// water-balance RHS reads; see [`effective_withdrawals`].
     pub(crate) effective_withdrawal_m3s: Vec<f64>,
+    /// Per-bus deterministic load (MW, bus-major and block-minor), the owner of what the
+    /// load-balance RHS and a solve's read of a bus without load noise read; see
+    /// [`deterministic_loads`].
+    pub(crate) deterministic_loads: Vec<f64>,
     /// Per-row metadata for the generic-constraint row family: the active
     /// rows in constraint-index-major order.
     pub(crate) generic_constraint_rows: Vec<GenericConstraintRowEntry>,
@@ -1405,6 +1409,33 @@ impl StageGeometry {
     }
 }
 
+/// The load of each bus at each block of the stage (MW, bus-major and block-minor): `mean_mw ·
+/// block_factor` (the per-block load scaling from `load_factors.json`) for a bus whose load is
+/// deterministic; `0` for a load-noise member, whose load each solve patches.
+fn deterministic_loads(
+    ctx: &TemplateBuildCtx<'_>,
+    stage: &Stage,
+    stage_idx: usize,
+    n_blks: usize,
+) -> Vec<f64> {
+    let mut loads = Vec::with_capacity(ctx.buses.len() * n_blks);
+    for (b_idx, bus) in ctx.buses.iter().enumerate() {
+        let mean_mw = ctx
+            .load_models
+            .iter()
+            .find(|lm| lm.bus_id == bus.id && lm.stage_id == stage.id)
+            .map_or(0.0, |lm| lm.mean_mw);
+        loads.extend((0..n_blks).map(|blk| {
+            mean_mw
+                * ctx
+                    .resolved
+                    .resolved_load_factors
+                    .factor(b_idx, stage_idx, blk)
+        }));
+    }
+    loads
+}
+
 impl<'a> StageLayout<'a> {
     pub(crate) fn new(ctx: &TemplateBuildCtx<'a>, stage: &'a Stage, stage_idx: usize) -> Self {
         let state_layout = ctx.state;
@@ -1576,6 +1607,7 @@ impl<'a> StageLayout<'a> {
             fpha_cell_local_start,
             n_evap_slots,
             effective_withdrawal_m3s,
+            deterministic_loads: deterministic_loads(ctx, stage, stage_idx, n_blks),
             generic_constraint_rows: generic.generic_constraint_rows,
         }
     }

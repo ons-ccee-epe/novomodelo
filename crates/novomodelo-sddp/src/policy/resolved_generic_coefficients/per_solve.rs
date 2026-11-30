@@ -3,16 +3,12 @@
 use novomodelo_core::{EntityId, ScalarExpr};
 use novomodelo_io::constraints::scenario::{ConditionalScalar, ResolvedCondition};
 
-use crate::lp::builder::StageGeometry;
-use crate::lp::indexer::{BlockIdx, BusSys};
-
 /// Where a solve finds the load of a bus.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LoadSource {
     /// The realized load of noise member `member`.
     Noise { member: usize },
-    /// The right-hand side of the load-balance row of the bus at `bus_pos`: the stage template
-    /// owns a deterministic load.
+    /// The deterministic load of the bus at `bus_pos` of the stage's buses.
     Balance { bus_pos: usize },
 }
 
@@ -71,11 +67,9 @@ pub(crate) struct StageLoads<'a> {
     /// The realized load of each noise member, member-major and block-minor; empty without load
     /// noise.
     pub(crate) noise: &'a [f64],
-    /// The stage template's row lower bounds, scaled by `row_scale`.
-    pub(crate) row_lower: &'a [f64],
-    /// The stage template's row scale; empty when the rows are unscaled.
-    pub(crate) row_scale: &'a [f64],
-    pub(crate) geometry: &'a StageGeometry,
+    /// The stage's [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage).
+    pub(crate) deterministic: &'a [f64],
+    pub(crate) n_blks: usize,
 }
 
 impl RowBoundScratch {
@@ -171,17 +165,8 @@ impl RowBoundScratch {
 impl StageLoads<'_> {
     fn load(&self, source: LoadSource, blk: usize) -> f64 {
         match source {
-            LoadSource::Noise { member } => self.noise[member * self.geometry.n_blks + blk],
-            LoadSource::Balance { bus_pos } => {
-                let row = self
-                    .geometry
-                    .load_balance_row(BusSys::new(bus_pos), BlockIdx::new(blk));
-                if self.row_scale.is_empty() {
-                    self.row_lower[row]
-                } else {
-                    self.row_lower[row] / self.row_scale[row]
-                }
-            }
+            LoadSource::Noise { member } => self.noise[member * self.n_blks + blk],
+            LoadSource::Balance { bus_pos } => self.deterministic[bus_pos * self.n_blks + blk],
         }
     }
 }
@@ -229,7 +214,7 @@ impl PerSolveTables {
         loads: &StageLoads<'_>,
         scratch: &mut RowBoundScratch,
     ) {
-        let n_blks = loads.geometry.n_blks;
+        let n_blks = loads.n_blks;
         scratch.n_blks = n_blks;
         scratch.loads.clear();
         for &(_, source) in &self.load_buses {

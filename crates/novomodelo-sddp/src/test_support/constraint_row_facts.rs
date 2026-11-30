@@ -389,9 +389,9 @@ fn stage_facts(
                 &geometry.per_solve_rows,
                 &StageLoads {
                     noise,
-                    row_lower,
-                    row_scale,
-                    geometry,
+                    deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
+                        [stage_idx],
+                    n_blks,
                 },
                 scratch,
             );

@@ -514,22 +514,24 @@ fn patched_stage_0_template(setup: &StudySetup, load_eta: f64) -> novomodelo_sol
 /// constraint 800 `hydro_generation(3) >= 10`, active at every stage with no table endpoint, and
 /// the scenario layer `layer`.
 fn setup_with_a_generic_constraint(layer: novomodelo_io::constraints::ScenarioLayer) -> StudySetup {
+    setup_with_generic_constraint(hydro_3_floor(), layer)
+}
+
+/// The generic constraint 800 `hydro_generation(3) >= 10`.
+fn hydro_3_floor() -> novomodelo_core::GenericConstraint {
     use novomodelo_core::{ConstraintExpression, GenericConstraint, LinearTerm, ScalarExpr};
 
-    setup_with_generic_constraint(
-        GenericConstraint {
-            id: EntityId(800),
-            name: "gated".to_string(),
-            description: None,
-            expression: ConstraintExpression {
-                terms: vec![LinearTerm::literal(1.0, hydro_3_generation())],
-            },
-            slack: None,
-            bound_lower: Some(ScalarExpr::literal(10.0)),
-            bound_upper: None,
+    GenericConstraint {
+        id: EntityId(800),
+        name: "gated".to_string(),
+        description: None,
+        expression: ConstraintExpression {
+            terms: vec![LinearTerm::literal(1.0, hydro_3_generation())],
         },
-        layer,
-    )
+        slack: None,
+        bound_lower: Some(ScalarExpr::literal(10.0)),
+        bound_upper: None,
+    }
 }
 
 fn hydro_3_generation() -> novomodelo_core::VariableRef {
@@ -570,6 +572,16 @@ fn system_with_generic_constraints(
     constraints: Vec<novomodelo_core::GenericConstraint>,
     branching_factor: usize,
 ) -> System {
+    system_with_generic_constraints_and_load(constraints, branching_factor, (100.0, 10.0))
+}
+
+/// [`system_with_generic_constraints`] with the load of bus 1 at mean `mean_mw` and standard
+/// deviation `std_mw`.
+fn system_with_generic_constraints_and_load(
+    constraints: Vec<novomodelo_core::GenericConstraint>,
+    branching_factor: usize,
+    (mean_mw, std_mw): (f64, f64),
+) -> System {
     use std::collections::HashMap;
 
     use novomodelo_core::ResolvedGenericConstraintBounds;
@@ -591,7 +603,17 @@ fn system_with_generic_constraints(
         .hydros(base.hydros().to_vec())
         .stages(stages)
         .inflow_models(base.inflow_models().to_vec())
-        .load_models(base.load_models().to_vec())
+        .load_models(
+            base.load_models()
+                .iter()
+                .map(|model| LoadModel {
+                    bus_id: model.bus_id,
+                    stage_id: model.stage_id,
+                    mean_mw,
+                    std_mw,
+                })
+                .collect(),
+        )
         .bounds(base.bounds().clone())
         .penalties(base.penalties().clone())
         .policy_graph(base.policy_graph().clone())
@@ -659,9 +681,17 @@ fn setup_over_generic_system(
 /// The scenario layer of [`setup_with_a_generic_constraint`] gating constraint 800 by
 /// `bus_load_value(1) > 100`.
 fn load_value_gate() -> novomodelo_io::constraints::ScenarioLayer {
+    load_value_gate_at(novomodelo_io::constraints::scenario::CompareOp::Gt, 100.0)
+}
+
+/// The scenario layer gating constraint 800 by `bus_load_value(1) <op> threshold`.
+fn load_value_gate_at(
+    op: novomodelo_io::constraints::scenario::CompareOp,
+    threshold: f64,
+) -> novomodelo_io::constraints::ScenarioLayer {
     use novomodelo_core::ScalarExpr;
     use novomodelo_io::constraints::ConstraintScenario;
-    use novomodelo_io::constraints::scenario::{CompareOp, DataAtom, ResolvedCondition};
+    use novomodelo_io::constraints::scenario::{DataAtom, ResolvedCondition};
 
     novomodelo_io::constraints::ScenarioLayer {
         data_atoms: vec![(
@@ -675,8 +705,8 @@ fn load_value_gate() -> novomodelo_io::constraints::ScenarioLayer {
             constraint_id: EntityId(800),
             active_when: Some(ResolvedCondition::Compare {
                 lhs: ScalarExpr::param(EntityId(1000)),
-                op: CompareOp::Gt,
-                rhs: ScalarExpr::literal(100.0),
+                op,
+                rhs: ScalarExpr::literal(threshold),
             }),
             endpoint_shift: None,
         }],
@@ -702,6 +732,51 @@ fn the_stage_context_lends_the_generic_row_owner() {
         ctx.geometry_per_stage
             .iter()
             .all(|geometry| geometry.per_solve_rows.is_empty())
+    );
+}
+
+/// derived: bus 1 loads a deterministic 5775 MW, which its load-balance row holds scaled by
+/// `s = 1/sqrt(5·21.07)`, and `5775·s/s` is not 5775; the solve reads the unscaled load, so the
+/// gate `bus_load_value(1) >= 5775` holds and the row takes its operator's bound 10.
+#[test]
+fn a_gate_at_a_deterministic_load_holds_under_a_non_dyadic_row_scale() {
+    use crate::lp::indexer::{BlockIdx, BusSys};
+    use novomodelo_io::constraints::scenario::CompareOp;
+
+    let s = 1.0 / (5.0_f64 * 21.07).sqrt();
+    assert_ne!(5775.0 * s / s, 5775.0);
+    let mut setup = setup_over_generic_system(
+        &system_with_generic_constraints_and_load(vec![hydro_3_floor()], 1, (5775.0, 0.0)),
+        load_value_gate_at(CompareOp::Ge, 5775.0),
+        &minimal_config(1, 10),
+    );
+    let stage_templates = &mut setup.inputs.stage_data.stage_templates;
+    assert_eq!(stage_templates.deterministic_loads_per_stage[0], [5775.0]);
+    let geometry = &stage_templates.geometry_per_stage[0];
+    let [row] = geometry.per_solve_rows.as_slice() else {
+        panic!(
+            "one row per block of the one-block stage: {:?}",
+            geometry.per_solve_rows
+        );
+    };
+    let r = row.row;
+    let load_row = geometry.load_balance_row(BusSys::new(0), BlockIdx::new(0));
+    let template = &mut stage_templates.templates[0];
+    if template.row_scale.is_empty() {
+        template.row_scale = vec![1.0; template.num_rows];
+    }
+    template.row_scale[load_row] = s;
+    template.row_lower[load_row] = 5775.0 * s;
+    template.row_upper[load_row] = 5775.0 * s;
+    template.row_lower[r] = 0.0;
+    template.row_upper[r] = 0.0;
+    let scale = template.row_scale[r];
+
+    let patched = patched_stage_0_template(&setup, 0.0);
+
+    assert_eq!(
+        (patched.row_lower[r], patched.row_upper[r]),
+        (10.0 * scale, f64::INFINITY)
     );
 }
 

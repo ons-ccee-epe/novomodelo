@@ -307,9 +307,8 @@ impl StageSolvePrep {
         let geometry = &ctx.geometry_per_stage[stage.0];
         let loads = StageLoads {
             noise: &scratch.load_rhs_buf,
-            row_lower: &ctx.template(stage).row_lower,
-            row_scale: &ctx.template(stage).row_scale,
-            geometry,
+            deterministic: &ctx.deterministic_loads[stage.0],
+            n_blks: geometry.n_blks,
         };
         ctx.generic_rows.evaluate_bounds(
             stage.0,

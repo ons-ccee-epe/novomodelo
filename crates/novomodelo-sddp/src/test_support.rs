@@ -957,6 +957,7 @@ pub struct StageContextFixture<'a> {
     anticipated_windows: &'a [(Option<i32>, Option<i32>)],
     stage_lag_transitions: &'a [StageLagTransition],
     noise_group_ids: &'a [u32],
+    deterministic_loads: Vec<Vec<f64>>,
 }
 
 impl<'a> StageContextFixture<'a> {
@@ -994,13 +995,14 @@ impl<'a> StageContextFixture<'a> {
             anticipated_windows: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
+            deterministic_loads: vec![Vec::new(); templates.len()],
         }
     }
 
     /// [`Self::new`], reading `templates`, `geometry_per_stage`,
-    /// `inflow_coupling_per_stage`, `load_bus_indices` and `cost_scale_factor` from
-    /// `stage_templates` — the
-    /// same fields [`StudySetup::stage_ctx`] reads from it.
+    /// `inflow_coupling_per_stage`, `load_bus_indices`, `deterministic_loads_per_stage` and
+    /// `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
+    /// reads from it.
     ///
     /// # Panics
     /// See [`Self::new`].
@@ -1016,6 +1018,9 @@ impl<'a> StageContextFixture<'a> {
         );
         fixture.inflow_coupling = &stage_templates.inflow_coupling_per_stage;
         fixture.load_bus_indices = &stage_templates.load_bus_indices;
+        fixture
+            .deterministic_loads
+            .clone_from(&stage_templates.deterministic_loads_per_stage);
         fixture.cost_scale_factor = stage_templates.cost_scale_factor;
         fixture
     }
@@ -1139,6 +1144,7 @@ impl<'a> StageContextFixture<'a> {
             stage_lag_transitions: self.stage_lag_transitions,
             noise_group_ids: self.noise_group_ids,
             generic_rows: &NO_GENERIC_ROWS,
+            deterministic_loads: &self.deterministic_loads,
         }
     }
 }

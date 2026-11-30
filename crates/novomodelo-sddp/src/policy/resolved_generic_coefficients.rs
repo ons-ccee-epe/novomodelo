@@ -1077,7 +1077,6 @@ mod tests {
     };
     use crate::lp::builder::PerSolveRow;
     use crate::policy::resolved_parameters::ResolvedParameters;
-    use crate::test_support::{equipment_free_geometry, geometry_with_load_balance};
 
     fn hydro_storage(id: i32) -> VariableRef {
         VariableRef::HydroStorage {
@@ -1756,12 +1755,10 @@ mod tests {
         noise: &[f64],
         scratch: &mut RowBoundScratch,
     ) -> Vec<(f64, f64, bool)> {
-        let geometry = equipment_free_geometry(&[noise.len()]).remove(0);
         let loads = StageLoads {
             noise,
-            row_lower: &[],
-            row_scale: &[],
-            geometry: &geometry,
+            deterministic: &[],
+            n_blks: noise.len(),
         };
         rgc.evaluate_bounds(0, rows, &loads, scratch);
         (0..rows.len())
@@ -1797,12 +1794,10 @@ mod tests {
             }
         );
         let rows = [per_solve_row(0, (None, None))];
-        let geometry = equipment_free_geometry(&[1]).remove(0);
         let loads = StageLoads {
             noise: &[120.0],
-            row_lower: &[],
-            row_scale: &[],
-            geometry: &geometry,
+            deterministic: &[],
+            n_blks: 1,
         };
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
         let reserved = scratch.footprint();
@@ -2278,8 +2273,8 @@ mod tests {
             .collect()
     }
 
-    /// derived: bus 2 is noise member 0, realized at 80 and 90, and bus 3 holds 40 and 50 on its
-    /// load-balance rows, unscaled or scaled by 2 and 4; so `100 - 0.5·load(2)` is 60 and 55,
+    /// derived: bus 2 is noise member 0, realized at 80 and 90, and bus 3 holds the deterministic
+    /// loads 40 and 50; so `100 - 0.5·load(2)` is 60 and 55,
     /// `0.05·(load(2) + load(3))` is `0.05·(80 + 40)` and `0.05·(90 + 50)`, and the fixed lower
     /// bound 10 holds at both blocks.
     #[test]
@@ -2300,23 +2295,16 @@ mod tests {
         )
         .unwrap();
         let rows = rows_of(&constraints, 2);
-        let geometry = geometry_with_load_balance(0, 2, 2);
-        let unscaled = StageLoads {
+        let loads = StageLoads {
             noise: &[80.0, 90.0],
-            row_lower: &[0.0, 0.0, 40.0, 50.0],
-            row_scale: &[],
-            geometry: &geometry,
-        };
-        let scaled = StageLoads {
-            row_lower: &[0.0, 0.0, 80.0, 200.0],
-            row_scale: &[1.0, 1.0, 2.0, 4.0],
-            ..unscaled
+            deterministic: &[0.0, 0.0, 40.0, 50.0],
+            n_blks: 2,
         };
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
         let reserved = scratch.footprint();
 
-        for loads in [&unscaled, &scaled, &unscaled] {
-            rgc.evaluate_bounds(0, &rows, loads, &mut scratch);
+        for _ in 0..2 {
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
             assert_eq!(scratch.upper()[..2], [60.0, 55.0]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..4], [6.0, 7.0]);
@@ -2343,15 +2331,13 @@ mod tests {
         )
         .unwrap();
         let rows = rows_of(&constraints, 2);
-        let geometry = geometry_with_load_balance(0, 2, 2);
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
         for (noise, upper) in [([80.0, 90.0], [55.0, 48.0]), ([20.0, 30.0], [85.0, 78.0])] {
             let loads = StageLoads {
                 noise: &noise,
-                row_lower: &[],
-                row_scale: &[],
-                geometry: &geometry,
+                deterministic: &[],
+                n_blks: 2,
             };
             rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
             assert_eq!(scratch.upper(), upper);
@@ -2360,7 +2346,7 @@ mod tests {
     }
 
     /// derived: buses 2 and 3 load 50 + 30 = 80 at block 0 and 70 + 50 = 120 at block 1, bus 3
-    /// on its load-balance rows, unscaled or scaled by 2 and 4; so the condition
+    /// deterministically; so the condition
     /// `load(2) + load(3) <= 100` of constraint 701 holds at block 0 only, and the selector
     /// bounding 702 is 2, then 5.
     #[test]
@@ -2393,23 +2379,16 @@ mod tests {
         )
         .unwrap();
         let rows = rows_of(&constraints, 2);
-        let geometry = geometry_with_load_balance(0, 2, 2);
-        let unscaled = StageLoads {
+        let loads = StageLoads {
             noise: &[50.0, 70.0],
-            row_lower: &[0.0, 0.0, 30.0, 50.0],
-            row_scale: &[],
-            geometry: &geometry,
-        };
-        let scaled = StageLoads {
-            row_lower: &[0.0, 0.0, 60.0, 200.0],
-            row_scale: &[1.0, 1.0, 2.0, 4.0],
-            ..unscaled
+            deterministic: &[0.0, 0.0, 30.0, 50.0],
+            n_blks: 2,
         };
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
         let reserved = scratch.footprint();
 
-        for loads in [&unscaled, &scaled, &unscaled] {
-            rgc.evaluate_bounds(0, &rows, loads, &mut scratch);
+        for _ in 0..2 {
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
             assert_eq!(scratch.upper()[..2], [10.0, f64::INFINITY]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..], [2.0, 5.0]);
@@ -2420,20 +2399,17 @@ mod tests {
     }
 
     /// The bounds and activation of `rows` of stage 0 of `rgc`, one block, under the load
-    /// `bus_2` of bus 2, realized as noise member 0, and `bus_3` of bus 3, held on its
-    /// load-balance row.
+    /// `bus_2` of bus 2, realized as noise member 0, and the deterministic load `bus_3` of bus 3.
     fn evaluate_buses_2_and_3(
         rgc: &ResolvedGenericCoefficients,
         rows: &[PerSolveRow],
         [bus_2, bus_3]: [f64; 2],
         scratch: &mut RowBoundScratch,
     ) -> Vec<(f64, f64, bool)> {
-        let geometry = geometry_with_load_balance(0, 2, 1);
         let loads = StageLoads {
             noise: &[bus_2],
-            row_lower: &[0.0, bus_3],
-            row_scale: &[],
-            geometry: &geometry,
+            deterministic: &[0.0, bus_3],
+            n_blks: 1,
         };
         rgc.evaluate_bounds(0, rows, &loads, scratch);
         (0..rows.len())
@@ -2583,12 +2559,10 @@ mod tests {
             let rgc =
                 build_with_loads(constraints, &layer, &piso(), &[2], buses_2_and_3()).unwrap();
             let rows = rows_of(constraints, 2);
-            let geometry = geometry_with_load_balance(0, 2, 2);
             let loads = StageLoads {
                 noise: &[50.0, 70.0],
-                row_lower: &[0.0, 0.0, 30.0, 50.0],
-                row_scale: &[],
-                geometry: &geometry,
+                deterministic: &[0.0, 0.0, 30.0, 50.0],
+                n_blks: 2,
             };
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
             rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);

@@ -1649,6 +1649,7 @@ mod tests {
             stage_lag_transitions: &[],
             noise_group_ids: &[],
             generic_rows: &NO_GENERIC_ROWS,
+            deterministic_loads: &[],
         }
     }
 

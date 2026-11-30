@@ -71,6 +71,10 @@ impl SolveInputs {
             stage_lag_transitions: &self.stage_data.stage_lag_transitions,
             noise_group_ids: &self.stage_data.noise_group_ids,
             generic_rows: &self.stage_data.generic_rows,
+            deterministic_loads: &self
+                .stage_data
+                .stage_templates
+                .deterministic_loads_per_stage,
         }
     }
 

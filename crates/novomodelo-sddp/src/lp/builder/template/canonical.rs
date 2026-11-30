@@ -390,6 +390,7 @@ pub(crate) fn encode_stage_templates_facts(
         generic_constraint_row_entries,
         geometry_per_stage,
         inflow_coupling_per_stage,
+        deterministic_loads_per_stage,
         diversion_upstream,
         hydro_productivities_per_stage,
     } = templates;
@@ -454,6 +455,12 @@ pub(crate) fn encode_stage_templates_facts(
     let buf = group(groups, "stochastic.load_buses");
     put_usize(buf, load_bus_indices.len());
     put_usize_slice(buf, load_bus_indices);
+
+    let buf = group(groups, "lp.deterministic_loads");
+    for (stage, loads) in deterministic_loads_per_stage.iter().enumerate() {
+        put_usize(buf, stage);
+        put_f64_slice(buf, loads);
+    }
 
     put_f64(
         group(groups, "reporting.cost_scale_factor"),
@@ -664,6 +671,7 @@ mod tests {
                 "layout.ncs_cols",
                 "layout.pumping_cols",
                 "lp.col_bounds",
+                "lp.deterministic_loads",
                 "lp.dims",
                 "lp.inflow_coupling",
                 "lp.objective",

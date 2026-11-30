@@ -89,6 +89,10 @@ pub struct StageContext<'a> {
     /// The generic-constraint row owner; the per-solve patch reads the bounds of the rows of
     /// [`StageGeometry::per_solve_rows`] from it.
     pub(crate) generic_rows: &'a ResolvedGenericCoefficients,
+    /// Per-stage deterministic bus load, mirroring
+    /// [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage);
+    /// the per-solve patch reads a bus without load noise from it.
+    pub(crate) deterministic_loads: &'a [Vec<f64>],
 }
 
 impl StageContext<'_> {
