@@ -215,8 +215,6 @@ def main() -> None:
         }
     )
 
-    # zstd, the codec novomodelo writes its own outputs with; the reader also
-    # accepts snappy, gzip and lz4.
     pq.write_table(table, out_path, compression="zstd")
 
     n_hydros = len(HYDRO_IDS)
