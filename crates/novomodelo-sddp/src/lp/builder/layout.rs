@@ -497,7 +497,6 @@ struct GenericConstraintLayout {
     n_generic_slack_cols: usize,
     generic_constraint_rows: Vec<GenericConstraintRowEntry>,
     per_solve_rows: Vec<PerSolveRow>,
-    hard_constraint_ids: Vec<i32>,
 }
 
 /// For each entry of `column_order` (global bucket index `slot`, `(plant, lag)`),
@@ -1097,7 +1096,6 @@ fn enumerate_generic_constraint_rows(
     let mut n_generic_slack_cols: usize = 0;
     let mut generic_constraint_rows: Vec<GenericConstraintRowEntry> = Vec::new();
     let mut per_solve_rows: Vec<PerSolveRow> = Vec::new();
-    let mut hard_constraint_ids: Vec<i32> = Vec::new();
     let coefficients = ctx.resolved.resolved_generic_coefficients;
 
     for (constraint_idx, constraint) in ctx.generic_constraints.iter().enumerate() {
@@ -1116,7 +1114,6 @@ fn enumerate_generic_constraint_rows(
 
         let collapse_stage_level =
             constraint_collapses_to_stage_level(constraint, constraint_idx, coefficients);
-        let first_row = generic_constraint_rows.len();
 
         for entry in bound_entries {
             #[expect(
@@ -1153,10 +1150,7 @@ fn enumerate_generic_constraint_rows(
                 if endpoints.per_solve {
                     per_solve_rows.push(PerSolveRow {
                         row: row_generic_start + generic_constraint_rows.len(),
-                        constraint_idx,
-                        constraint_id: constraint.id.0,
-                        block_idx,
-                        is_stage_level,
+                        entry: generic_constraint_rows.len(),
                         base_lower: entry.bound_lower,
                         base_upper: entry.bound_upper,
                         volume_shift,
@@ -1183,18 +1177,13 @@ fn enumerate_generic_constraint_rows(
                 });
             }
         }
-        if constraint.slack.is_none() && generic_constraint_rows.len() > first_row {
-            hard_constraint_ids.push(constraint.id.0);
-        }
     }
-    hard_constraint_ids.sort_unstable();
 
     GenericConstraintLayout {
         n_generic_rows,
         n_generic_slack_cols,
         generic_constraint_rows,
         per_solve_rows,
-        hard_constraint_ids,
     }
 }
 
@@ -1395,7 +1384,6 @@ impl StageGeometry {
             plant_max_turbine: 0..0,
             plant_max_generation: 0..0,
             per_solve_rows: Vec::new(),
-            hard_constraint_ids: Vec::new(),
             n_blks,
             storage_internal_start: 0,
             block_mode,
@@ -1572,7 +1560,6 @@ impl<'a> StageLayout<'a> {
         let (generic, generic_rows) =
             allocate_generic_constraints(&mut col, &mut row, ctx, stage, stage_idx, n_blks);
         geometry.per_solve_rows = generic.per_solve_rows;
-        geometry.hard_constraint_ids = generic.hard_constraint_ids;
 
         // σ_fill, σ^{v-}, then `fpha_slack` close the column chain; `fpha_slack` last
         // (sized by FPHA cell × block, empty without FPHA) so it shifts no other
@@ -2061,12 +2048,8 @@ impl StageLayout<'_> {
 pub struct PerSolveRow {
     /// Row index in this stage's LP.
     pub row: usize,
-    /// Position in `System::generic_constraints()`.
-    pub constraint_idx: usize,
-    pub constraint_id: i32,
-    /// `0` on a stage-level row.
-    pub block_idx: usize,
-    pub is_stage_level: bool,
+    /// Position of the row in this stage's `generic_constraint_row_entries`.
+    pub entry: usize,
     /// Lower endpoint the bounds table gives.
     pub base_lower: Option<f64>,
     /// Upper endpoint the bounds table gives.
@@ -2193,9 +2176,6 @@ pub struct StageGeometry {
     /// Generic-constraint rows whose bounds each solve writes, in ascending
     /// `row` order.
     pub per_solve_rows: Vec<PerSolveRow>,
-    /// Ids of the generic constraints with a row without slack at this stage, ascending: the
-    /// candidates an infeasible stage LP is reported with.
-    pub hard_constraint_ids: Vec<i32>,
     /// Number of operating blocks (K) at this stage — the block-major stride for
     /// every equipment family.
     pub n_blks: usize,
@@ -2759,10 +2739,7 @@ mod per_solve_row_tests {
         let start = layout.rows.row_generic_start;
         let listed = |block_idx: usize| PerSolveRow {
             row: start + block_idx,
-            constraint_idx: 0,
-            constraint_id: 5,
-            block_idx,
-            is_stage_level: false,
+            entry: block_idx,
             base_lower: Some(5.0),
             base_upper: None,
             volume_shift: None,
@@ -2785,12 +2762,12 @@ mod per_solve_row_tests {
     /// `(id, stage, block, lower, upper)`.
     type BoundsRow = (i32, i32, Option<i32>, Option<f64>, Option<f64>);
 
-    /// The `(id, has no slack)` of each generic row and the `hard_constraint_ids` of the two-block
-    /// stage-0 layout of `constraints`, in that order, under the bounds rows `bounds`.
-    fn rows_and_hard_ids(
+    /// The `(id, has no slack)` of each generic row of the two-block stage-0 layout of
+    /// `constraints`, in order, under the bounds rows `bounds`.
+    fn rows_without_slack(
         constraints: &[GenericConstraint],
         bounds: &[BoundsRow],
-    ) -> (Vec<(i32, bool)>, Vec<i32>) {
+    ) -> Vec<(i32, bool)> {
         let owner = ResolvedGenericCoefficients::build(
             constraints,
             &ResolvedParameters::default(),
@@ -2821,24 +2798,22 @@ mod per_solve_row_tests {
                 ..StageSpec::default()
             },
         );
-        let layout = StageLayout::new(&ctx, &stage, 0);
-        let rows = layout
+        StageLayout::new(&ctx, &stage, 0)
             .generic_constraint_rows
             .iter()
             .map(|row| (row.entity_id, row.slack.is_none()))
-            .collect();
-        (rows, layout.geometry.hard_constraint_ids)
+            .collect()
     }
 
     /// derived: constraint 5 has no slack and a row at each of the two blocks, constraint 3 has
-    /// slack, so the stage lists 5 once and not 3.
+    /// slack and one stage-level row, so both rows of 5 have no slack and the row of 3 has.
     #[test]
-    fn the_geometry_lists_the_generic_constraints_without_slack() {
+    fn a_generic_row_has_the_slack_of_its_constraint() {
         let soft = SlackConfig {
             penalty: 10.0,
             penalty_basis: PenaltyBasis::PerHour,
         };
-        let (rows, hard_ids) = rows_and_hard_ids(
+        let rows = rows_without_slack(
             &[constraint(5, None), constraint(3, Some(soft))],
             &[
                 (5, 0, Some(0), Some(1.0), None),
@@ -2848,16 +2823,5 @@ mod per_solve_row_tests {
         );
 
         assert_eq!(rows, [(5, true), (5, true), (3, false)]);
-        assert_eq!(hard_ids, [5]);
-    }
-
-    #[test]
-    fn the_generic_constraints_without_slack_are_listed_in_ascending_id_order() {
-        let (_, hard_ids) = rows_and_hard_ids(
-            &[constraint(9, None), constraint(4, None)],
-            &[(9, 0, None, Some(1.0), None), (4, 0, None, Some(1.0), None)],
-        );
-
-        assert_eq!(hard_ids, [4, 9]);
     }
 }

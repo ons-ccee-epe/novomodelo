@@ -350,6 +350,7 @@ fn stage_facts(
                 .evaluate_bounds(
                     stage_idx,
                     &geometry.per_solve_rows,
+                    entries,
                     &StageLoads {
                         noise,
                         deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
@@ -364,8 +365,8 @@ fn stage_facts(
                 .iter()
                 .enumerate()
                 .map(|(i, row)| ProbeRowFacts {
-                    constraint_id: row.constraint_id,
-                    block_id: row.block_idx,
+                    constraint_id: entries[row.entry].entity_id,
+                    block_id: entries[row.entry].block_idx,
                     active: scratch.row_active()[i],
                     lower: fact(scratch.lower()[i]),
                     upper: fact(scratch.upper()[i]),

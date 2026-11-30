@@ -274,7 +274,7 @@ fn lb_evaluate_stage_0<S: SolverInterface>(
         let view = solver.solve(None).map_err(|e| {
             map_solver_error(
                 e,
-                &ctx.geometry_per_stage[0].hard_constraint_ids,
+                &ctx.generic_constraint_row_entries[0],
                 0,
                 opening_idx,
                 None,

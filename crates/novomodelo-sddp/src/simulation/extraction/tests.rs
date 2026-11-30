@@ -8074,28 +8074,37 @@ fn stage_level_two_sided_prices_summed_stage_hours() {
 /// activation the solve recorded and their finite bounds; the stage-level row has no block.
 #[test]
 fn generic_activation_has_one_record_per_row_a_solve_bounds() {
-    let row = |row, constraint_idx, constraint_id, block_idx, is_stage_level| PerSolveRow {
-        row,
+    let entry = |constraint_idx, entity_id, block_idx, is_stage_level| GenericConstraintRowEntry {
         constraint_idx,
-        constraint_id,
+        entity_id,
         block_idx,
         is_stage_level,
+        bound_lower: None,
+        bound_upper: None,
+        slack: None,
+        slack_plus_col: None,
+        slack_minus_col: None,
+    };
+    let entries = [
+        entry(0, 701, 0, false),
+        entry(0, 701, 1, false),
+        entry(1, 702, 0, true),
+    ];
+    let row = |row, entry| PerSolveRow {
+        row,
+        entry,
         base_lower: None,
         base_upper: None,
         volume_shift: None,
     };
-    let rows = [
-        row(10, 0, 701, 0, false),
-        row(11, 0, 701, 1, false),
-        row(12, 1, 702, 0, true),
-    ];
+    let rows = [row(10, 0), row(11, 1), row(12, 2)];
     let scratch = RowBoundScratch::with_row_bounds(
         vec![f64::NEG_INFINITY, 35.0, f64::NEG_INFINITY],
         vec![50.0, f64::INFINITY, f64::INFINITY],
         vec![true, true, false],
     );
 
-    let records = extract_generic_activation(&rows, &scratch, 4);
+    let records = extract_generic_activation(&rows, &entries, &scratch, 4);
 
     let record = |block_id, constraint_id, active, bound_lower, bound_upper| {
         SimulationGenericActivationResult {
@@ -8120,12 +8129,20 @@ fn generic_activation_has_one_record_per_row_a_solve_bounds() {
 /// An active row open on both sides stays active, so the state is not read from the bounds.
 #[test]
 fn an_active_generic_row_open_on_both_sides_reports_no_bounds() {
-    let rows = [PerSolveRow {
-        row: 10,
+    let entries = [GenericConstraintRowEntry {
         constraint_idx: 0,
-        constraint_id: 701,
+        entity_id: 701,
         block_idx: 0,
         is_stage_level: false,
+        bound_lower: None,
+        bound_upper: None,
+        slack: None,
+        slack_plus_col: None,
+        slack_minus_col: None,
+    }];
+    let rows = [PerSolveRow {
+        row: 10,
+        entry: 0,
         base_lower: None,
         base_upper: None,
         volume_shift: None,
@@ -8133,7 +8150,7 @@ fn an_active_generic_row_open_on_both_sides_reports_no_bounds() {
     let scratch =
         RowBoundScratch::with_row_bounds(vec![f64::NEG_INFINITY], vec![f64::INFINITY], vec![true]);
 
-    let records = extract_generic_activation(&rows, &scratch, 0);
+    let records = extract_generic_activation(&rows, &entries, &scratch, 0);
 
     let [record] = records.as_slice() else {
         panic!("one record per row: {records:?}");
@@ -8144,7 +8161,7 @@ fn an_active_generic_row_open_on_both_sides_reports_no_bounds() {
 
 #[test]
 fn a_stage_without_per_solve_rows_reports_no_generic_activation() {
-    let records = extract_generic_activation(&[], &RowBoundScratch::default(), 0);
+    let records = extract_generic_activation(&[], &[], &RowBoundScratch::default(), 0);
 
     assert!(records.is_empty());
 }

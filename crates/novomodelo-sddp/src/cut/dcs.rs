@@ -26,6 +26,7 @@ use crate::cut_selection::CutSelectionStrategy;
 use crate::error::SddpError;
 use crate::gemm::gemm_block;
 use crate::indexer::{CutStateProjection, StateSpace};
+use crate::lp::builder::GenericConstraintRowEntry;
 use crate::setup::{NodeId, StageIdx};
 use crate::solve::stage_solve::map_solver_error;
 use crate::workspace::CapturedBasis;
@@ -423,9 +424,9 @@ pub struct DcsSolveContext<'a> {
     /// `stored_basis` whose `node_id` differs is treated as cold.
     pub node_id: NodeId,
 
-    /// Generic constraints without slack of stage `stage_index`
-    /// (`StageGeometry::hard_constraint_ids`), logged when the solve is infeasible.
-    pub hard_constraint_ids: &'a [i32],
+    /// Generic-constraint rows of stage `stage_index`, whose constraints without slack are
+    /// logged when the solve is infeasible.
+    pub generic_constraint_entries: &'a [GenericConstraintRowEntry],
 }
 
 /// The folded value `B + W` of every active cut of a compact layout's solve, in
@@ -610,7 +611,7 @@ fn solve_mapped<'a, S: SolverInterface>(
     solver.solve(basis).map_err(|e| {
         map_solver_error(
             e,
-            ctx.hard_constraint_ids,
+            ctx.generic_constraint_entries,
             ctx.stage_index.0,
             ctx.scenario_index,
             ctx.iteration,
@@ -2417,7 +2418,7 @@ mod tests {
             iteration: Some(10),
             continue_carry: false,
             node_id: NodeId(0),
-            hard_constraint_ids: &[],
+            generic_constraint_entries: &[],
         }
     }
 

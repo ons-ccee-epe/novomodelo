@@ -20,7 +20,7 @@ use novomodelo_io::{AvailabilityError, resolve_hydro_availability};
 use thiserror::Error;
 
 use crate::generic_constraint_echo::render_variable;
-use crate::lp::builder::PerSolveRow;
+use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
 use crate::policy::resolved_parameters::ResolvedParameters;
 
 use per_solve::{BusLoadRead, LoadSource};
@@ -633,11 +633,11 @@ impl ResolvedGenericCoefficients {
     }
 
     /// Write into `scratch` the bounds and activation of each row of `rows`, rows of study stage
-    /// `stage_idx`, in their order, under the scenario load `loads`. A row whose condition does
-    /// not hold at its block is open; otherwise each side is evaluated like
-    /// [`endpoints`](Self::endpoints) folds it, a per-solve remainder or shift taking its value
-    /// this solve, and a present side then moves by the row's `volume_shift`; an absent side is
-    /// open.
+    /// `stage_idx` that index `entries`, the stage's generic-constraint rows, in their order,
+    /// under the scenario load `loads`. A row whose condition does not hold at its block is open;
+    /// otherwise each side is evaluated like [`endpoints`](Self::endpoints) folds it, a per-solve
+    /// remainder or shift taking its value this solve, and a present side then moves by the row's
+    /// `volume_shift`; an absent side is open.
     ///
     /// # Errors
     ///
@@ -648,20 +648,22 @@ impl ResolvedGenericCoefficients {
         &self,
         stage_idx: usize,
         rows: &[PerSolveRow],
+        entries: &[GenericConstraintRowEntry],
         loads: &StageLoads<'_>,
         scratch: &mut RowBoundScratch,
     ) -> Result<(), NonFiniteRowBound> {
         self.tables.begin_stage(stage_idx, loads, scratch);
         for row in rows {
-            let constraint = &self.constraints[row.constraint_idx];
+            let entry = &entries[row.entry];
+            let constraint = &self.constraints[entry.constraint_idx];
             let fault = |location, value| NonFiniteRowBound {
-                constraint_id: row.constraint_id,
-                block: row.block_idx,
+                constraint_id: entry.entity_id,
+                block: entry.block_idx,
                 location,
                 value,
             };
             let active = scratch
-                .gate(constraint.gate, row.block_idx)
+                .gate(constraint.gate, entry.block_idx)
                 .map_err(|value| fault("the active_when condition", value))?;
             let (lower, upper) = if active {
                 let lower = self.solved_side(
@@ -669,7 +671,7 @@ impl ResolvedGenericCoefficients {
                     constraint.lower.as_ref(),
                     row.base_lower,
                     stage_idx,
-                    row.block_idx,
+                    entry.block_idx,
                     scratch,
                 );
                 let upper = self.solved_side(
@@ -677,7 +679,7 @@ impl ResolvedGenericCoefficients {
                     constraint.upper.as_ref(),
                     row.base_upper,
                     stage_idx,
-                    row.block_idx,
+                    entry.block_idx,
                     scratch,
                 );
                 let moved = |side: Option<f64>, location| match side.map(|side| {
@@ -1099,7 +1101,7 @@ mod tests {
         ResolvedGenericCoefficientsError, RowBoundScratch, RowEndpoints, ScenarioSources,
         StageLoads, fold_endpoint,
     };
-    use crate::lp::builder::PerSolveRow;
+    use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
     use crate::policy::resolved_parameters::ResolvedParameters;
 
     fn hydro_storage(id: i32) -> VariableRef {
@@ -1757,14 +1759,36 @@ mod tests {
         }
     }
 
-    /// The row of constraint 0 (id 500) at block `block_idx`, with the table bases `base`.
-    fn per_solve_row(block_idx: usize, base: (Option<f64>, Option<f64>)) -> PerSolveRow {
-        PerSolveRow {
-            row: 0,
-            constraint_idx: 0,
-            constraint_id: 500,
+    /// The generic-constraint row of constraint `constraint_idx` (id `constraint_id`) at block
+    /// `block_idx`.
+    fn row_entry(
+        constraint_idx: usize,
+        constraint_id: i32,
+        block_idx: usize,
+    ) -> GenericConstraintRowEntry {
+        GenericConstraintRowEntry {
+            constraint_idx,
+            entity_id: constraint_id,
             block_idx,
             is_stage_level: false,
+            bound_lower: None,
+            bound_upper: None,
+            slack: None,
+            slack_plus_col: None,
+            slack_minus_col: None,
+        }
+    }
+
+    /// The one generic-constraint row of a stage: constraint 0 (id 500) at block 0.
+    fn probe_entries() -> [GenericConstraintRowEntry; 1] {
+        [row_entry(0, 500, 0)]
+    }
+
+    /// The row of [`probe_entries`], with the table bases `base`.
+    fn per_solve_row(base: (Option<f64>, Option<f64>)) -> PerSolveRow {
+        PerSolveRow {
+            row: 0,
+            entry: 0,
             base_lower: base.0,
             base_upper: base.1,
             volume_shift: None,
@@ -1784,7 +1808,8 @@ mod tests {
             deterministic: &[],
             n_blks: noise.len(),
         };
-        rgc.evaluate_bounds(0, rows, &loads, scratch).unwrap();
+        rgc.evaluate_bounds(0, rows, &probe_entries(), &loads, scratch)
+            .unwrap();
         (0..rows.len())
             .map(|i| {
                 (
@@ -1817,7 +1842,8 @@ mod tests {
                 per_solve: true,
             }
         );
-        let rows = [per_solve_row(0, (None, None))];
+        let rows = [per_solve_row((None, None))];
+        let entries = probe_entries();
         let loads = StageLoads {
             noise: &[120.0],
             deterministic: &[],
@@ -1826,9 +1852,11 @@ mod tests {
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
         let reserved = scratch.footprint();
 
-        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+        rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+            .unwrap();
         let before_second = scratch.footprint();
-        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+        rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+            .unwrap();
 
         assert_eq!(before_second, reserved);
 
@@ -1864,7 +1892,7 @@ mod tests {
                 per_solve: true,
             }
         );
-        let rows = [per_solve_row(0, (Some(100.0), Some(200.0)))];
+        let rows = [per_solve_row((Some(100.0), Some(200.0)))];
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
         let low = evaluate(&rgc, &rows, &[50.0], &mut scratch);
@@ -1899,7 +1927,7 @@ mod tests {
         let mut c = probe();
         c.bound_lower = Some(param(950));
         let rgc = build_with_loads(&[c], &layer, &table(vec![], &[]), &[1], bus_1_noise()).unwrap();
-        let rows = [per_solve_row(0, (Some(10.0), None))];
+        let rows = [per_solve_row((Some(10.0), None))];
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
         assert_eq!(
@@ -1971,12 +1999,7 @@ mod tests {
         assert!(tables.conditions.is_empty());
         let mut scratch = RowBoundScratch::new(tables, 1);
         assert_eq!(
-            evaluate(
-                &rgc,
-                &[per_solve_row(0, (None, None))],
-                &[150.0],
-                &mut scratch
-            ),
+            evaluate(&rgc, &[per_solve_row((None, None))], &[150.0], &mut scratch),
             [(f64::NEG_INFINITY, 5.0, true)]
         );
     }
@@ -2314,23 +2337,29 @@ mod tests {
         }
     }
 
-    /// The rows of `constraints` at blocks `0..n_blocks`, constraint-major, without table bases.
-    fn rows_of(constraints: &[GenericConstraint], n_blocks: usize) -> Vec<PerSolveRow> {
-        (0..)
+    /// The generic-constraint rows of `constraints` at blocks `0..n_blocks`, constraint-major,
+    /// and a per-solve row of each, without table bases.
+    fn rows_of(
+        constraints: &[GenericConstraint],
+        n_blocks: usize,
+    ) -> (Vec<GenericConstraintRowEntry>, Vec<PerSolveRow>) {
+        let entries: Vec<GenericConstraintRowEntry> = (0..)
             .zip(constraints)
             .flat_map(|(constraint_idx, constraint)| {
-                (0..n_blocks).map(move |block_idx| PerSolveRow {
-                    row: 0,
-                    constraint_idx,
-                    constraint_id: constraint.id.0,
-                    block_idx,
-                    is_stage_level: false,
-                    base_lower: None,
-                    base_upper: None,
-                    volume_shift: None,
-                })
+                (0..n_blocks)
+                    .map(move |block_idx| row_entry(constraint_idx, constraint.id.0, block_idx))
             })
-            .collect()
+            .collect();
+        let rows = (0..entries.len())
+            .map(|entry| PerSolveRow {
+                row: 0,
+                entry,
+                base_lower: None,
+                base_upper: None,
+                volume_shift: None,
+            })
+            .collect();
+        (entries, rows)
     }
 
     /// derived: bus 2 is noise member 0, realized at 80 and 90, and bus 3 holds the deterministic
@@ -2354,7 +2383,7 @@ mod tests {
             buses_2_and_3(),
         )
         .unwrap();
-        let rows = rows_of(&constraints, 2);
+        let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
             noise: &[80.0, 90.0],
             deterministic: &[0.0, 0.0, 40.0, 50.0],
@@ -2364,7 +2393,8 @@ mod tests {
         let reserved = scratch.footprint();
 
         for _ in 0..2 {
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+            rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+                .unwrap();
             assert_eq!(scratch.upper()[..2], [60.0, 55.0]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..4], [6.0, 7.0]);
@@ -2390,7 +2420,7 @@ mod tests {
             buses_2_and_3(),
         )
         .unwrap();
-        let rows = rows_of(&constraints, 2);
+        let (entries, rows) = rows_of(&constraints, 2);
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
         for (noise, upper) in [([80.0, 90.0], [55.0, 48.0]), ([20.0, 30.0], [85.0, 78.0])] {
@@ -2399,7 +2429,8 @@ mod tests {
                 deterministic: &[],
                 n_blks: 2,
             };
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+            rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+                .unwrap();
             assert_eq!(scratch.upper(), upper);
             assert_eq!(scratch.lower(), [f64::NEG_INFINITY; 2]);
         }
@@ -2438,7 +2469,7 @@ mod tests {
             buses_2_and_3(),
         )
         .unwrap();
-        let rows = rows_of(&constraints, 2);
+        let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
             noise: &[50.0, 70.0],
             deterministic: &[0.0, 0.0, 30.0, 50.0],
@@ -2448,7 +2479,8 @@ mod tests {
         let reserved = scratch.footprint();
 
         for _ in 0..2 {
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+            rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+                .unwrap();
             assert_eq!(scratch.upper()[..2], [10.0, f64::INFINITY]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..], [2.0, 5.0]);
@@ -2471,7 +2503,8 @@ mod tests {
             deterministic: &[0.0, bus_3],
             n_blks: 1,
         };
-        rgc.evaluate_bounds(0, rows, &loads, scratch).unwrap();
+        rgc.evaluate_bounds(0, rows, &probe_entries(), &loads, scratch)
+            .unwrap();
         (0..rows.len())
             .map(|i| {
                 (
@@ -2498,7 +2531,7 @@ mod tests {
         c.bound_upper = Some(lit(10.0));
         let rgc =
             build_with_loads(&[c], &layer, &table(vec![], &[]), &[1], buses_2_and_3()).unwrap();
-        let rows = [per_solve_row(0, (None, None))];
+        let rows = [per_solve_row((None, None))];
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
         assert_eq!(
@@ -2521,7 +2554,7 @@ mod tests {
             c.bound_upper = Some(bound);
             let rgc =
                 build_with_loads(&[c], layer, &table(vec![], &[]), &[1], buses_2_and_3()).unwrap();
-            let rows = [per_solve_row(0, (None, None))];
+            let rows = [per_solve_row((None, None))];
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
             [[50.0, 30.0], [60.0, 40.0]]
                 .map(|loads| evaluate_buses_2_and_3(&rgc, &rows, loads, &mut scratch)[0].1)
@@ -2553,14 +2586,15 @@ mod tests {
             c.bound_upper = Some(bound);
             let rgc =
                 build_with_loads(&[c], &layer, &table(vec![], &[]), &[1], buses_2_and_3()).unwrap();
-            let rows = [per_solve_row(0, (None, None))];
+            let rows = [per_solve_row((None, None))];
+            let entries = probe_entries();
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
             let loads = StageLoads {
                 noise: &[bus_2],
                 deterministic: &[0.0, 30.0],
                 n_blks: 1,
             };
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch)
+            rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
                 .map(|()| (scratch.upper()[0], scratch.row_active()[0]))
         };
         let fault = |location, value| {
@@ -2710,14 +2744,15 @@ mod tests {
         let resolve = |constraints: &[GenericConstraint]| {
             let rgc =
                 build_with_loads(constraints, &layer, &piso(), &[2], buses_2_and_3()).unwrap();
-            let rows = rows_of(constraints, 2);
+            let (entries, rows) = rows_of(constraints, 2);
             let loads = StageLoads {
                 noise: &[50.0, 70.0],
                 deterministic: &[0.0, 0.0, 30.0, 50.0],
                 n_blks: 2,
             };
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
+            rgc.evaluate_bounds(0, &rows, &entries, &loads, &mut scratch)
+                .unwrap();
             let mut solved = Vec::new();
             let mut resolved = Vec::new();
             for (constraint_idx, c) in constraints.iter().enumerate() {

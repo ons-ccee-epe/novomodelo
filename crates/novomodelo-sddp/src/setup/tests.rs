@@ -901,7 +901,8 @@ fn the_stage_solve_writes_the_bounds_of_the_generic_rows_it_gates() {
             stage_templates.geometry_per_stage[0].per_solve_rows
         );
     };
-    assert_eq!((row.constraint_id, row.block_idx), (800, 0));
+    let entry = &stage_templates.generic_constraint_row_entries[0][row.entry];
+    assert_eq!((entry.entity_id, entry.block_idx), (800, 0));
     assert_eq!(row.base_lower, None);
     let r = row.row;
     let template = &mut stage_templates.templates[0];

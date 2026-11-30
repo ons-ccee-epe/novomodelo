@@ -1669,12 +1669,13 @@ fn extract_generic_violations(
 /// Extract the activation of every generic row of a stage whose bounds its solve wrote into
 /// `scratch`.
 ///
-/// One record per row in the order of `rows`; a constraint with no row in `rows` has no record.
-/// `active` is the state the solve recorded, never inferred from the bounds: an active row may be
+/// One record per row in the order of `rows`, which index `entries`, the stage's
+/// generic-constraint rows; a constraint with no row in `rows` has no record. `active` is the state the solve recorded, never inferred from the bounds: an active row may be
 /// open on both sides. The bounds are the row's unscaled LP bounds at that solve, `None` where
 /// open.
 pub(crate) fn extract_generic_activation(
     rows: &[PerSolveRow],
+    entries: &[GenericConstraintRowEntry],
     scratch: &RowBoundScratch,
     stage_id: u32,
 ) -> Vec<SimulationGenericActivationResult> {
@@ -1684,14 +1685,17 @@ pub(crate) fn extract_generic_activation(
     let bounded = |bound: f64| (!bound.is_infinite()).then_some(bound);
     rows.iter()
         .enumerate()
-        .map(|(i, row)| SimulationGenericActivationResult {
-            stage_id,
-            #[allow(clippy::cast_possible_truncation)]
-            block_id: (!row.is_stage_level).then_some(row.block_idx as u32),
-            constraint_id: row.constraint_id,
-            active: scratch.row_active()[i],
-            bound_lower: bounded(scratch.lower()[i]),
-            bound_upper: bounded(scratch.upper()[i]),
+        .map(|(i, row)| {
+            let entry = &entries[row.entry];
+            SimulationGenericActivationResult {
+                stage_id,
+                #[allow(clippy::cast_possible_truncation)]
+                block_id: (!entry.is_stage_level).then_some(entry.block_idx as u32),
+                constraint_id: entry.entity_id,
+                active: scratch.row_active()[i],
+                bound_lower: bounded(scratch.lower()[i]),
+                bound_upper: bounded(scratch.upper()[i]),
+            }
         })
         .collect()
 }

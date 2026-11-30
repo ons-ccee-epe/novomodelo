@@ -72,8 +72,8 @@ use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
 use crate::lower_bound::{LbEvalScratch, LbEvalScratchBundle, evaluate_lower_bound};
 use crate::lp::builder::inflow_coupling::InflowCouplingSink;
 use crate::lp::builder::{
-    FactGroups, InflowCoupling, PatchBuffer, StageGeometry, StageLayout, StageTemplates, StateBox,
-    encode_stage_templates_facts, encode_time_value_facts,
+    FactGroups, GenericConstraintRowEntry, InflowCoupling, PatchBuffer, StageGeometry, StageLayout,
+    StageTemplates, StateBox, encode_stage_templates_facts, encode_time_value_facts,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockRowFamily, ChainRuleSlots, ClosingCoefficients, CutStateProjection,
@@ -958,6 +958,7 @@ pub struct StageContextFixture<'a> {
     stage_lag_transitions: &'a [StageLagTransition],
     noise_group_ids: &'a [u32],
     deterministic_loads: Vec<Vec<f64>>,
+    generic_constraint_row_entries: Vec<Vec<GenericConstraintRowEntry>>,
 }
 
 impl<'a> StageContextFixture<'a> {
@@ -996,12 +997,13 @@ impl<'a> StageContextFixture<'a> {
             stage_lag_transitions: &[],
             noise_group_ids: &[],
             deterministic_loads: vec![Vec::new(); templates.len()],
+            generic_constraint_row_entries: vec![Vec::new(); templates.len()],
         }
     }
 
     /// [`Self::new`], reading `templates`, `geometry_per_stage`,
-    /// `inflow_coupling_per_stage`, `load_bus_indices`, `deterministic_loads_per_stage` and
-    /// `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
+    /// `inflow_coupling_per_stage`, `load_bus_indices`, `deterministic_loads_per_stage`,
+    /// `generic_constraint_row_entries` and `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
     /// reads from it.
     ///
     /// # Panics
@@ -1021,6 +1023,9 @@ impl<'a> StageContextFixture<'a> {
         fixture
             .deterministic_loads
             .clone_from(&stage_templates.deterministic_loads_per_stage);
+        fixture
+            .generic_constraint_row_entries
+            .clone_from(&stage_templates.generic_constraint_row_entries);
         fixture.cost_scale_factor = stage_templates.cost_scale_factor;
         fixture
     }
@@ -1145,6 +1150,7 @@ impl<'a> StageContextFixture<'a> {
             noise_group_ids: self.noise_group_ids,
             resolved_generic_coefficients: &NO_GENERIC_ROWS,
             deterministic_loads: &self.deterministic_loads,
+            generic_constraint_row_entries: &self.generic_constraint_row_entries,
         }
     }
 }

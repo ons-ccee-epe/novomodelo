@@ -12,7 +12,7 @@ use crate::{
     dcs::DcsConfig,
     horizon_mode::HorizonMode,
     inflow_method::InflowNonNegativityMethod,
-    lp::builder::{InflowCoupling, StageGeometry, StateBox},
+    lp::builder::{GenericConstraintRowEntry, InflowCoupling, StageGeometry, StateBox},
     lp::indexer::{CutStateProjection, StateSpace, StudyDimensions},
     policy::resolved_generic_coefficients::ResolvedGenericCoefficients,
     setup::node_graph::{NodeGraph, StageIdx},
@@ -93,6 +93,10 @@ pub struct StageContext<'a> {
     /// [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage);
     /// the per-solve patch reads a bus without load noise from it.
     pub(crate) deterministic_loads: &'a [Vec<f64>],
+    /// Per-stage generic-constraint rows, mirroring
+    /// [`StageTemplates::generic_constraint_row_entries`](crate::lp::builder::StageTemplates::generic_constraint_row_entries);
+    /// a stage's [`StageGeometry::per_solve_rows`] index its list.
+    pub(crate) generic_constraint_row_entries: &'a [Vec<GenericConstraintRowEntry>],
 }
 
 impl StageContext<'_> {

@@ -1650,6 +1650,7 @@ mod tests {
             noise_group_ids: &[],
             resolved_generic_coefficients: &NO_GENERIC_ROWS,
             deterministic_loads: &[],
+            generic_constraint_row_entries: &[],
         }
     }
 

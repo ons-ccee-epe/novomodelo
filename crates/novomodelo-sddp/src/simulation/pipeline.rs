@@ -718,8 +718,12 @@ pub(crate) fn extract_sim_stage_result(
         output.extended_delivery_anchors,
         ids.stage_id_u32,
     );
-    result.generic_activation =
-        extract_generic_activation(&geometry.per_solve_rows, generic, ids.stage_id_u32);
+    result.generic_activation = extract_generic_activation(
+        &geometry.per_solve_rows,
+        spec.generic_constraint_entries,
+        generic,
+        ids.stage_id_u32,
+    );
     (immediate_cost, result)
 }
 

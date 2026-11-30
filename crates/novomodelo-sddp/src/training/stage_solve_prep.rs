@@ -319,6 +319,7 @@ impl StageSolvePrep {
         ctx.resolved_generic_coefficients.evaluate_bounds(
             stage.0,
             &geometry.per_solve_rows,
+            &ctx.generic_constraint_row_entries[stage.0],
             &loads,
             &mut scratch.generic,
         )?;

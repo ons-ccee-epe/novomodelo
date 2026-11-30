@@ -843,10 +843,7 @@ mod tests {
         rows.iter()
             .map(|&row| PerSolveRow {
                 row,
-                constraint_idx: 0,
-                constraint_id: 0,
-                block_idx: 0,
-                is_stage_level: true,
+                entry: 0,
                 base_lower: None,
                 base_upper: None,
                 volume_shift: None,

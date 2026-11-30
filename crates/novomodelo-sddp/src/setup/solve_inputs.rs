@@ -75,6 +75,10 @@ impl SolveInputs {
                 .stage_data
                 .stage_templates
                 .deterministic_loads_per_stage,
+            generic_constraint_row_entries: &self
+                .stage_data
+                .stage_templates
+                .generic_constraint_row_entries,
         }
     }
 
