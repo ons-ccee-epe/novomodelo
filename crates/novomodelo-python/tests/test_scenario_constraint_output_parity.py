@@ -4,8 +4,9 @@ The Python-parity hard rule (`CLAUDE.md`): every output file the CLI writes
 must also be written by the Python bindings. This runs both write paths
 end-to-end on a temporary case with four generic constraints and asserts that
 `simulation/violations/generic`, `simulation/generic_activation`, the
-`generic_violation_cost` column of `simulation/costs` and the resolved echo
-`generic_constraints/resolved_echo.parquet` match on both sides, and that
+`generic_violation_cost` column of `simulation/costs` and the three echo files
+`generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`
+match on both sides, and that
 `novomodelo.results.load_simulation` exposes the two simulation families.
 
 The case is `examples/deterministic/d02-single-hydro` (one 50 MW hydro, one
@@ -54,7 +55,10 @@ D02_CASE = _REPO_ROOT / "examples" / "deterministic" / "d02-single-hydro"
 _VIOLATIONS_DIR = "simulation/violations/generic"
 _ACTIVATION_DIR = "simulation/generic_activation"
 _COSTS_DIR = "simulation/costs"
-_ECHO_FILE = "generic_constraints/resolved_echo.parquet"
+_ECHO_ROWS_FILE = "generic_constraints/rows.parquet"
+_ECHO_TERMS_FILE = "generic_constraints/terms.parquet"
+_ECHO_DATA_READS_FILE = "generic_constraints/data_reads.parquet"
+_ECHO_FILES = (_ECHO_ROWS_FILE, _ECHO_TERMS_FILE, _ECHO_DATA_READS_FILE)
 _CONSTRAINT_PREFIXES = (_VIOLATIONS_DIR, _ACTIVATION_DIR, "generic_constraints")
 
 _SCENARIO_IDS = (0, 1)
@@ -230,7 +234,7 @@ def python_output(
 def test_constraint_file_sets_are_equal_with_one_partition_per_scenario(
     cli_output: pathlib.Path, python_output: pathlib.Path
 ) -> None:
-    """Both write paths emit the same files: the echo and one partition per scenario."""
+    """Both write paths emit the same files: the echo files and one partition per scenario."""
     cli_files = _constraint_files(cli_output)
     py_files = _constraint_files(python_output)
     assert cli_files == py_files, (
@@ -238,7 +242,7 @@ def test_constraint_file_sets_are_equal_with_one_partition_per_scenario(
         f"only CLI {sorted(cli_files - py_files)}, only Python {sorted(py_files - cli_files)}"
     )
     expected = {
-        _ECHO_FILE,
+        *_ECHO_FILES,
         *_partition_files(_VIOLATIONS_DIR),
         *_partition_files(_ACTIVATION_DIR),
     }
@@ -251,11 +255,11 @@ def test_constraint_file_sets_are_equal_with_one_partition_per_scenario(
 def test_constraint_partitions_and_echo_are_identical(
     cli_output: pathlib.Path, python_output: pathlib.Path
 ) -> None:
-    """Each generic-constraint partition and the echo have equal tables column by column."""
+    """Each generic-constraint partition and echo file have equal tables column by column."""
     for relative in (
         *_partition_files(_VIOLATIONS_DIR),
         *_partition_files(_ACTIVATION_DIR),
-        _ECHO_FILE,
+        *_ECHO_FILES,
     ):
         for side, root in (("CLI", cli_output), ("Python", python_output)):
             assert (root / relative).is_file(), f"{side} is missing {relative}"
@@ -334,18 +338,21 @@ def test_violations_and_generic_violation_cost(
     )
 
 
-def test_echo_has_the_18_column_schema_and_the_availability_read(
+def test_echo_schemas_and_the_availability_read(
     cli_output: pathlib.Path, python_output: pathlib.Path
 ) -> None:
-    """The echo has 18 columns and 702 reads hydro_availability = 50.0 on every (stage_id, block_id)."""
+    """The echo files have 13, 10 and 7 columns; 702 reads 50.0 MW at every (stage_id, block_id)."""
     for side, root in (("CLI", cli_output), ("Python", python_output)):
-        table = pq.ParquetFile(root / _ECHO_FILE).read()
-        assert table.num_columns == 18, f"{side} echo must carry the 18-column schema"
+        for relative, num_columns in zip(_ECHO_FILES, (13, 10, 7), strict=True):
+            table = pq.ParquetFile(root / relative).read()
+            assert table.num_columns == num_columns, (
+                f"{side} {relative} must carry {num_columns} columns"
+            )
 
         reads = {
             (r["stage_id"], r["block_id"]): r["value"]
-            for r in table.to_pylist()
-            if r["constraint_id"] == 702 and r["variable_kind"] == "hydro_availability"
+            for r in pq.ParquetFile(root / _ECHO_DATA_READS_FILE).read().to_pylist()
+            if r["constraint_id"] == 702 and r["data_kind"] == "hydro_availability"
         }
         expected = {
             (stage_id, block_id): 50.0

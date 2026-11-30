@@ -40,7 +40,10 @@ pub use dictionary::write_dictionaries;
 pub use error::OutputError;
 pub use fixed_delivery::{FixedDeliveryRow, write_fixed_delivery};
 pub use generic_constraints_echo::{
-    GENERIC_CONSTRAINT_ECHO_FILE, GenericConstraintEchoRow, write_generic_constraint_echo,
+    GENERIC_CONSTRAINT_DATA_READS_FILE, GENERIC_CONSTRAINT_ROWS_FILE,
+    GENERIC_CONSTRAINT_TERMS_FILE, GenericConstraintDataReadEcho, GenericConstraintEcho,
+    GenericConstraintEchoKey, GenericConstraintRowEcho, GenericConstraintTermEcho,
+    write_generic_constraint_echo,
 };
 pub use hydro_models::{
     EVAPORATION_MODELS_FILE, FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE,
@@ -103,7 +106,9 @@ pub(crate) fn cleared_output_dirs() -> Vec<(PathBuf, Clearing)> {
         FPHA_HYPERPLANES_FILE,
         EVAPORATION_MODELS_FILE,
         FPHA_DEVIATION_POINTS_FILE,
-        GENERIC_CONSTRAINT_ECHO_FILE,
+        GENERIC_CONSTRAINT_ROWS_FILE,
+        GENERIC_CONSTRAINT_TERMS_FILE,
+        GENERIC_CONSTRAINT_DATA_READS_FILE,
     ]
     .into_iter()
     .filter_map(|file| Path::new(file).parent())

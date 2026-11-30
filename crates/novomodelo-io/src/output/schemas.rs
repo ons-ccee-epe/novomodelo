@@ -657,38 +657,66 @@ pub(crate) fn row_selection_schema() -> Schema {
     ])
 }
 
-/// Schema for the resolved generic-constraint echo — one row per term or plant-capacity read
-/// of each `(constraint, stage, block)`.
-///
-/// `bound_lower`/`bound_upper` are the resolved interval endpoints (min before
-/// max), each `None` where unbounded on that side or evaluated per solve
-/// (`lower_per_solve`/`upper_per_solve` tell which); `derived_shape` labels the shape of the
-/// sides the row carries. `term_index` and `coefficient` are `None` on a capacity read, whose
-/// `value` is the capacity in MW, and `value` is `None` elsewhere. The per-term columns
-/// (`term_index`, `variable_kind`, `variable`, `coefficient`) are `None` on the placeholder row
-/// of a constraint with neither a term nor a capacity read, and
-/// `slack_penalty`/`slack_penalty_basis` are `None` when slack is off.
-pub(crate) fn generic_constraint_echo_schema() -> Schema {
-    Schema::new(vec![
+fn generic_constraint_key_fields() -> Vec<Field> {
+    vec![
         Field::new("stage_id", DataType::Int32, false),
         Field::new("block_id", DataType::Int32, true),
         Field::new("constraint_id", DataType::Int32, false),
+    ]
+}
+
+/// Schema of the generic-constraint LP rows — one row per `(constraint, stage, block)`.
+///
+/// `bound_lower`/`bound_upper` are the resolved interval endpoints (min before max), each
+/// `None` where the row has no such side or the side is evaluated per solve
+/// (`lower_per_solve`/`upper_per_solve` tell which); `derived_shape` labels the shape of the
+/// sides the row carries. `slack_penalty`/`slack_penalty_basis` are `None` when slack is off.
+pub(crate) fn generic_constraint_rows_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
         Field::new("constraint_name", DataType::Utf8, false),
-        Field::new("term_index", DataType::Int32, true),
-        Field::new("variable_kind", DataType::Utf8, true),
-        Field::new("variable", DataType::Utf8, true),
-        Field::new("coefficient", DataType::Float64, true),
         Field::new("bound_lower", DataType::Float64, true),
         Field::new("bound_upper", DataType::Float64, true),
         Field::new("derived_shape", DataType::Utf8, false),
         Field::new("slack_enabled", DataType::Boolean, false),
         Field::new("slack_penalty", DataType::Float64, true),
         Field::new("slack_penalty_basis", DataType::Utf8, true),
-        Field::new("value", DataType::Float64, true),
         Field::new("lower_per_solve", DataType::Boolean, false),
         Field::new("upper_per_solve", DataType::Boolean, false),
         Field::new("has_active_when", DataType::Boolean, false),
-    ])
+    ]);
+    Schema::new(fields)
+}
+
+/// Schema of the generic-constraint terms — one row per term of an LP row.
+///
+/// `variable_block_id`/`variable_bus_id` are `None` when the variable names no block or bus.
+pub(crate) fn generic_constraint_terms_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
+        Field::new("term_index", DataType::Int32, false),
+        Field::new("variable_kind", DataType::Utf8, false),
+        Field::new("variable", DataType::Utf8, false),
+        Field::new("entity_id", DataType::Int32, false),
+        Field::new("variable_block_id", DataType::Int32, true),
+        Field::new("variable_bus_id", DataType::Int32, true),
+        Field::new("coefficient", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+/// Schema of the generic-constraint data reads — one row per value an LP row reads as data.
+///
+/// `data_block_id` is `None` when the read names no block.
+pub(crate) fn generic_constraint_data_reads_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
+        Field::new("data_kind", DataType::Utf8, false),
+        Field::new("entity_id", DataType::Int32, false),
+        Field::new("data_block_id", DataType::Int32, true),
+        Field::new("value", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
 }
 
 /// Schema of the fitted FPHA hyperplane coefficients, mirroring the
@@ -939,9 +967,19 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         schema_fn: build_anticipated_lanes_schema,
     },
     SchemaRegistryEntry {
-        name: "generic_constraint_echo",
+        name: "generic_constraint_rows",
         csv_label: None,
-        schema_fn: generic_constraint_echo_schema,
+        schema_fn: generic_constraint_rows_schema,
+    },
+    SchemaRegistryEntry {
+        name: "generic_constraint_terms",
+        csv_label: None,
+        schema_fn: generic_constraint_terms_schema,
+    },
+    SchemaRegistryEntry {
+        name: "generic_constraint_data_reads",
+        csv_label: None,
+        schema_fn: generic_constraint_data_reads_schema,
     },
     SchemaRegistryEntry {
         name: "bounds",
@@ -1767,8 +1805,16 @@ mod tests {
             (Arc::new(solver_iterations_schema()), "solver_iterations"),
             (Arc::new(retry_histogram_schema()), "retry_histogram"),
             (
-                Arc::new(generic_constraint_echo_schema()),
-                "generic_constraint_echo",
+                Arc::new(generic_constraint_rows_schema()),
+                "generic_constraint_rows",
+            ),
+            (
+                Arc::new(generic_constraint_terms_schema()),
+                "generic_constraint_terms",
+            ),
+            (
+                Arc::new(generic_constraint_data_reads_schema()),
+                "generic_constraint_data_reads",
             ),
         ];
         for (schema, name) in &schemas {
@@ -1801,7 +1847,9 @@ mod tests {
             ("cut_selection", 13),
             ("solver_iterations", 20),
             ("retry_histogram", 5),
-            ("generic_constraint_echo", 18),
+            ("generic_constraint_rows", 13),
+            ("generic_constraint_terms", 10),
+            ("generic_constraint_data_reads", 7),
         ];
         for ((name, actual), (_, exp)) in counts.iter().zip(expected.iter()) {
             assert_eq!(
@@ -1863,7 +1911,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 33;
+        const EXPECTED_SCHEMA_COUNT: usize = 35;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,

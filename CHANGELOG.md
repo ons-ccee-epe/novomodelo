@@ -48,9 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **BREAKING:** `generic_constraints/resolved_echo.parquet` gains `value`,
-  `lower_per_solve`, `upper_per_solve` and `has_active_when` after
-  `slack_penalty_basis`. Update readers of the file.
+- **BREAKING:** `generic_constraints/resolved_echo.parquet` is replaced by
+  `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`:
+  one row per resolved constraint row, LP term and data value it reads. Move
+  readers of the old file to the new ones.
 - A scalar-parameter expression that names an unknown variable is refused
   with the unknown-name message an expression gives, not as an LP variable.
 

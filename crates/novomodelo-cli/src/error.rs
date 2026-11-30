@@ -28,6 +28,7 @@ use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
 use novomodelo_sddp::SddpError::Solver;
 use novomodelo_sddp::SddpError::Stochastic;
+use novomodelo_sddp::SddpError::UnresolvedGenericCapacity;
 use novomodelo_sddp::SddpError::Validation;
 use novomodelo_sddp::SddpError::WireVersionMismatch;
 use novomodelo_sddp::SimulationError;
@@ -296,7 +297,8 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             other @ (Stochastic(_)
             | BasisShapeMismatch { .. }
             | PolicySoftwareMismatch { .. }
-            | NonFiniteGenericConstraint { .. }) => other.to_string(),
+            | NonFiniteGenericConstraint { .. }
+            | UnresolvedGenericCapacity { .. }) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -716,6 +718,12 @@ mod tests {
                 total_basic: 9,
                 col_basic: 4,
                 row_basic: 5,
+            },
+            UnresolvedGenericCapacity {
+                constraint_id: 7,
+                hydro_id: 14,
+                stage: 0,
+                block: 0,
             },
             CheckpointWrite {
                 iteration: 2,

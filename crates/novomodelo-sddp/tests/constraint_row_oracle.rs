@@ -611,10 +611,10 @@ fn every_template_fact_is_compared() {
     );
 }
 
-/// Names and term rows are not compared, so neither is how many term rows a row has: each row
-/// keeps one. Every other output fact is compared beyond the tolerance.
+/// Names are not compared, nor how many snapshot entries a row has: each row keeps one. Every
+/// other output fact is compared beyond the tolerance.
 #[test]
-fn every_output_fact_but_names_and_terms_is_compared() {
+fn every_output_fact_but_names_is_compared() {
     let mut cases: BTreeMap<String, OutputFacts> = golden_by_name(OUTPUTS);
     for facts in cases.values_mut() {
         let mut rows = BTreeSet::new();
@@ -622,15 +622,12 @@ fn every_output_fact_but_names_and_terms_is_compared() {
             .echo
             .retain(|row| rows.insert((row.stage_id, row.block_id, row.constraint_id)));
     }
-    let names_and_terms = [
-        "constraint_name",
-        "term_index",
-        "variable_kind",
-        "variable",
-        "coefficient",
-        "value",
-    ];
-    assert_every_leaf_is_compared(&cases, &names_and_terms, far_value, compare_output_facts);
+    assert_every_leaf_is_compared(
+        &cases,
+        &["constraint_name"],
+        far_value,
+        compare_output_facts,
+    );
 }
 
 /// 701 has a condition, 702 a per-solve upper side and 703 a per-solve lower side.

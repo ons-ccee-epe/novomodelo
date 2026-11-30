@@ -42,15 +42,13 @@ pub(crate) struct ViolationRow {
     pub(crate) slack_cost: f64,
 }
 
-// Rationale (struct_excessive_bools): each flag is a Boolean column of the echo.
+// Rationale (struct_excessive_bools): each flag is a Boolean column of the echo's rows file.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct EchoRow {
     pub(crate) stage_id: i32,
     pub(crate) block_id: Option<i32>,
     pub(crate) constraint_id: i32,
-    pub(crate) variable_kind: Option<String>,
-    pub(crate) value: Option<f64>,
     pub(crate) bound_lower: Option<f64>,
     pub(crate) bound_upper: Option<f64>,
     pub(crate) has_active_when: bool,
@@ -59,6 +57,23 @@ pub(crate) struct EchoRow {
     pub(crate) slack_penalty_basis: Option<String>,
     pub(crate) lower_per_solve: bool,
     pub(crate) upper_per_solve: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EchoTerm {
+    pub(crate) stage_id: i32,
+    pub(crate) block_id: Option<i32>,
+    pub(crate) constraint_id: i32,
+    pub(crate) coefficient: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EchoDataRead {
+    pub(crate) stage_id: i32,
+    pub(crate) block_id: Option<i32>,
+    pub(crate) constraint_id: i32,
+    pub(crate) data_kind: String,
+    pub(crate) value: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +89,8 @@ pub(crate) struct ConstraintOutputs {
     pub(crate) activation: Vec<ActivationRow>,
     pub(crate) violations: Vec<ViolationRow>,
     pub(crate) echo: Vec<EchoRow>,
+    pub(crate) echo_terms: Vec<EchoTerm>,
+    pub(crate) echo_data_reads: Vec<EchoDataRead>,
     pub(crate) generic_violation_cost: Vec<CostRow>,
 }
 
@@ -176,8 +193,6 @@ fn echo_rows(batch: &RecordBatch) -> Vec<EchoRow> {
     let stage_id = column::<Int32Array>(batch, "stage_id");
     let block_id = column::<Int32Array>(batch, "block_id");
     let constraint_id = column::<Int32Array>(batch, "constraint_id");
-    let variable_kind = column::<StringArray>(batch, "variable_kind");
-    let value = column::<Float64Array>(batch, "value");
     let bound_lower = column::<Float64Array>(batch, "bound_lower");
     let bound_upper = column::<Float64Array>(batch, "bound_upper");
     let has_active_when = column::<BooleanArray>(batch, "has_active_when");
@@ -191,8 +206,6 @@ fn echo_rows(batch: &RecordBatch) -> Vec<EchoRow> {
             stage_id: stage_id.value(i),
             block_id: optional(&block_id, i),
             constraint_id: constraint_id.value(i),
-            variable_kind: optional(&variable_kind, i).map(str::to_owned),
-            value: optional(&value, i),
             bound_lower: optional(&bound_lower, i),
             bound_upper: optional(&bound_upper, i),
             has_active_when: has_active_when.value(i),
@@ -201,6 +214,38 @@ fn echo_rows(batch: &RecordBatch) -> Vec<EchoRow> {
             slack_penalty_basis: optional(&slack_penalty_basis, i).map(str::to_owned),
             lower_per_solve: lower_per_solve.value(i),
             upper_per_solve: upper_per_solve.value(i),
+        })
+        .collect()
+}
+
+fn echo_terms(batch: &RecordBatch) -> Vec<EchoTerm> {
+    let stage_id = column::<Int32Array>(batch, "stage_id");
+    let block_id = column::<Int32Array>(batch, "block_id");
+    let constraint_id = column::<Int32Array>(batch, "constraint_id");
+    let coefficient = column::<Float64Array>(batch, "coefficient");
+    (0..batch.num_rows())
+        .map(|i| EchoTerm {
+            stage_id: stage_id.value(i),
+            block_id: optional(&block_id, i),
+            constraint_id: constraint_id.value(i),
+            coefficient: coefficient.value(i),
+        })
+        .collect()
+}
+
+fn echo_data_reads(batch: &RecordBatch) -> Vec<EchoDataRead> {
+    let stage_id = column::<Int32Array>(batch, "stage_id");
+    let block_id = column::<Int32Array>(batch, "block_id");
+    let constraint_id = column::<Int32Array>(batch, "constraint_id");
+    let data_kind = column::<StringArray>(batch, "data_kind");
+    let value = column::<Float64Array>(batch, "value");
+    (0..batch.num_rows())
+        .map(|i| EchoDataRead {
+            stage_id: stage_id.value(i),
+            block_id: optional(&block_id, i),
+            constraint_id: constraint_id.value(i),
+            data_kind: data_kind.value(i).to_owned(),
+            value: value.value(i),
         })
         .collect()
 }
@@ -222,7 +267,7 @@ fn cost_rows(batch: &RecordBatch) -> Vec<CostRow> {
 
 /// Reads the generic-constraint output families of a run under `out`, each partition file in
 /// path order, and sorts every vector by `(scenario_id, stage_id, block_id, constraint_id)` (the
-/// echo has no scenario). `scenario_id` is a column and a directory name, so the partitions are
+/// echo files have no scenario). `scenario_id` is a column and a directory name, so the partitions are
 /// read file by file, not as a Hive dataset.
 pub(crate) fn read_constraint_outputs(out: &Path) -> ConstraintOutputs {
     let simulation = out.join("simulation");
@@ -234,9 +279,11 @@ pub(crate) fn read_constraint_outputs(out: &Path) -> ConstraintOutputs {
         &parquet_files(&simulation.join("violations/generic")),
         violation_rows,
     );
-    let mut echo = read_rows(
-        &[out.join("generic_constraints/resolved_echo.parquet")],
-        echo_rows,
+    let mut echo = read_rows(&[out.join("generic_constraints/rows.parquet")], echo_rows);
+    let mut echo_terms = read_rows(&[out.join("generic_constraints/terms.parquet")], echo_terms);
+    let mut echo_data_reads = read_rows(
+        &[out.join("generic_constraints/data_reads.parquet")],
+        echo_data_reads,
     );
     let mut generic_violation_cost =
         read_rows(&parquet_files(&simulation.join("costs")), cost_rows);
@@ -244,11 +291,15 @@ pub(crate) fn read_constraint_outputs(out: &Path) -> ConstraintOutputs {
     activation.sort_by_key(|r| (r.scenario_id, r.stage_id, r.block_id, r.constraint_id));
     violations.sort_by_key(|r| (r.scenario_id, r.stage_id, r.block_id, r.constraint_id));
     echo.sort_by_key(|r| (r.stage_id, r.block_id, r.constraint_id));
+    echo_terms.sort_by_key(|r| (r.stage_id, r.block_id, r.constraint_id));
+    echo_data_reads.sort_by_key(|r| (r.stage_id, r.block_id, r.constraint_id));
     generic_violation_cost.sort_by_key(|r| (r.scenario_id, r.stage_id, r.block_id));
     ConstraintOutputs {
         activation,
         violations,
         echo,
+        echo_terms,
+        echo_data_reads,
         generic_violation_cost,
     }
 }
@@ -348,17 +399,18 @@ fn assert_every_value_is_finite(outputs: &ConstraintOutputs) {
         finite(row.slack_cost, "violations", "slack_cost");
     }
     for row in &outputs.echo {
-        for value in [
-            row.value,
-            row.bound_lower,
-            row.bound_upper,
-            row.slack_penalty,
-        ]
-        .into_iter()
-        .flatten()
+        for value in [row.bound_lower, row.bound_upper, row.slack_penalty]
+            .into_iter()
+            .flatten()
         {
-            finite(value, "echo", "f64 column");
+            finite(value, "echo rows", "f64 column");
         }
+    }
+    for term in &outputs.echo_terms {
+        finite(term.coefficient, "echo terms", "coefficient");
+    }
+    for read in &outputs.echo_data_reads {
+        finite(read.value, "echo data reads", "value");
     }
     for row in &outputs.generic_violation_cost {
         finite(
@@ -589,23 +641,22 @@ fn the_constraint_output_checks_hold_on_a_small_scenario_constraint_case() {
     );
 
     let reads_702: Vec<_> = outputs
-        .echo
+        .echo_data_reads
         .iter()
-        .filter(|r| {
-            r.constraint_id == 702 && r.variable_kind.as_deref() == Some("hydro_availability")
-        })
+        .filter(|r| r.constraint_id == 702 && r.data_kind == "hydro_availability")
         .collect();
     assert!(
         !reads_702.is_empty(),
         "the echo holds no hydro_availability read of 702"
     );
     assert!(
-        reads_702.iter().all(|r| r.value == Some(50.0)),
+        reads_702.iter().all(|r| r.value == 50.0),
         "702 must read the 50 MW plant availability: {reads_702:?}"
     );
 }
 
-fn assert_echo_follows_the_input_file(case: &Path, echo: &[EchoRow]) {
+fn assert_echo_follows_the_input_file(case: &Path, outputs: &ConstraintOutputs) {
+    let echo = &outputs.echo;
     let input: Value = serde_json::from_str(
         &fs::read_to_string(case.join("constraints/generic_constraints.json")).unwrap(),
     )
@@ -635,9 +686,13 @@ fn assert_echo_follows_the_input_file(case: &Path, echo: &[EchoRow]) {
         );
     }
     assert!(
-        echo.iter().any(|r| r.constraint_id == 402
-            && r.variable_kind.as_deref() == Some("hydro_availability")
-            && r.value.is_some_and(|v| v.is_finite() && v >= 0.0)),
+        outputs
+            .echo_data_reads
+            .iter()
+            .any(|r| r.constraint_id == 402
+                && r.data_kind == "hydro_availability"
+                && r.value.is_finite()
+                && r.value >= 0.0),
         "constraint 402 must carry a hydro_availability read with a finite non-negative value"
     );
 }
@@ -673,7 +728,7 @@ fn the_converted_case_trains_simulates_and_writes_its_constraint_outputs() {
 
     let outputs = read_constraint_outputs(out.path());
     assert_constraint_run_invariants(out.path(), &outputs);
-    assert_echo_follows_the_input_file(&case, &outputs.echo);
+    assert_echo_follows_the_input_file(&case, &outputs);
     assert_activation_is_the_same_in_every_scenario(&outputs.activation);
 
     let scenarios: BTreeSet<i32> = outputs.activation.iter().map(|r| r.scenario_id).collect();

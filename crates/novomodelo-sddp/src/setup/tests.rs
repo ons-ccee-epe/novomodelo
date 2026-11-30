@@ -6,7 +6,7 @@ use super::{
 };
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
-use crate::build_generic_constraint_echo_rows;
+use crate::build_generic_constraint_echo;
 use crate::hydro_models::{PrepareHydroModelsResult, ProductionModelSet, ResolvedProductionModel};
 use crate::lp::builder::StageGeometry;
 use crate::lp::indexer::{
@@ -1331,92 +1331,116 @@ fn the_generic_echo_reflects_terms_bounds_conditions_and_plant_capacities() {
     const CAPACITY: f64 = 250.0;
     let (system, setup) = generic_echo_setup(false);
 
-    let rows = build_generic_constraint_echo_rows(&setup, &system);
+    let echo = build_generic_constraint_echo(&setup, &system).unwrap();
 
-    assert_eq!(rows.len(), 8);
-    let keys: Vec<_> = rows
-        .iter()
-        .map(|r| (r.constraint_id, r.stage_id, r.block_id))
-        .collect();
-    assert!(keys.is_sorted(), "{keys:?}");
-    for row in &rows {
+    assert_eq!(
+        (echo.rows.len(), echo.terms.len(), echo.data_reads.len()),
+        (6, 6, 2)
+    );
+    let order = |key: &novomodelo_io::GenericConstraintEchoKey| {
+        (key.constraint_id, key.stage_id, key.block_id)
+    };
+    for keys in [
+        echo.rows.iter().map(|r| order(&r.key)).collect::<Vec<_>>(),
+        echo.terms.iter().map(|t| order(&t.key)).collect(),
+        echo.data_reads.iter().map(|d| order(&d.key)).collect(),
+    ] {
+        assert!(keys.is_sorted(), "{keys:?}");
+    }
+    for row in &echo.rows {
         assert_eq!(
             row.constraint_name,
-            format!("constraint_{}", row.constraint_id)
+            format!("constraint_{}", row.key.constraint_id)
         );
-        assert_eq!(row.block_id, Some(0));
-        assert!(row.slack_enabled);
-        assert_eq!(row.slack_penalty, Some(5000.0));
-        assert_eq!(row.slack_penalty_basis.as_deref(), Some("per_hour"));
+        assert_eq!(row.key.block_id, Some(0));
+        assert_eq!(row.slack, Some(TEN_DEFICITS_PER_HOUR));
         assert_eq!(row.bound_lower, None);
         assert!(!row.lower_per_solve);
         assert_eq!(row.derived_shape, "cap");
     }
     for stage_id in 0..2 {
-        let cell = |constraint_id| {
-            rows.iter()
-                .filter(|r| r.constraint_id == constraint_id && r.stage_id == stage_id)
+        let at = |key: &novomodelo_io::GenericConstraintEchoKey, constraint_id| {
+            key.constraint_id == constraint_id && key.stage_id == stage_id
+        };
+        let row = |constraint_id| {
+            echo.rows
+                .iter()
+                .find(|r| at(&r.key, constraint_id))
+                .unwrap()
+        };
+        let terms = |constraint_id| {
+            echo.terms
+                .iter()
+                .filter(|t| at(&t.key, constraint_id))
                 .collect::<Vec<_>>()
         };
 
-        let [generation, capacity] = cell(800)[..] else {
-            panic!("a term and a capacity read: {:?}", cell(800));
+        let [generation] = terms(800)[..] else {
+            panic!("one term: {:?}", terms(800));
         };
-        assert_eq!(generation.term_index, Some(0));
+        assert_eq!(generation.term_index, 0);
+        assert_eq!(generation.variable_kind, "hydro_generation");
         assert_eq!(
-            generation.variable_kind.as_deref(),
-            Some("hydro_generation")
+            generation.variable,
+            "hydro_generation(id=3, bus=all, block=all)"
         );
         assert_eq!(
-            generation.variable.as_deref(),
-            Some("hydro_generation(id=3, bus=all, block=all)")
+            (
+                generation.entity_id,
+                generation.variable_block_id,
+                generation.variable_bus_id
+            ),
+            (3, None, None)
         );
-        assert_eq!(generation.coefficient, Some(1.0));
-        assert_eq!(generation.value, None);
-        assert_eq!(generation.bound_upper, Some(CAPACITY));
-        assert!(!generation.upper_per_solve);
-        assert!(generation.has_active_when);
-        assert_eq!(capacity.term_index, None);
+        assert_eq!(generation.coefficient, 1.0);
+        assert_eq!(row(800).bound_upper, Some(CAPACITY));
+        assert!(!row(800).upper_per_solve);
+        assert!(row(800).has_active_when);
+        let reads: Vec<_> = echo.data_reads.iter().filter(|d| at(&d.key, 800)).collect();
+        let [capacity] = reads[..] else {
+            panic!("one capacity read: {reads:?}");
+        };
         assert_eq!(
-            capacity.variable_kind.as_deref(),
-            Some("hydro_availability")
+            (
+                capacity.data_kind.as_str(),
+                capacity.entity_id,
+                capacity.data_block_id
+            ),
+            ("hydro_availability", 3, None)
         );
-        assert_eq!(
-            capacity.variable.as_deref(),
-            Some("hydro_availability(id=3, block=all)")
-        );
-        assert_eq!(capacity.coefficient, None);
-        assert_eq!(capacity.value, Some(CAPACITY));
-        assert_eq!(capacity.value, generation.bound_upper);
-        assert_eq!(capacity.bound_upper, generation.bound_upper);
-        assert!(capacity.has_active_when);
+        assert_eq!(capacity.value, CAPACITY);
 
-        let [load] = cell(801)[..] else {
-            panic!("one term: {:?}", cell(801));
+        let [load] = terms(801)[..] else {
+            panic!("one term: {:?}", terms(801));
         };
-        assert_eq!(load.term_index, Some(0));
-        assert_eq!(load.coefficient, Some(1.0));
-        assert_eq!(load.bound_upper, None);
-        assert!(load.upper_per_solve);
-        assert!(!load.has_active_when);
+        assert_eq!(load.term_index, 0);
+        assert_eq!(load.coefficient, 1.0);
+        assert_eq!(row(801).bound_upper, None);
+        assert!(row(801).upper_per_solve);
+        assert!(!row(801).has_active_when);
 
-        let [gated] = cell(802)[..] else {
-            panic!("one term: {:?}", cell(802));
-        };
-        assert_eq!(gated.bound_upper, Some(5.0));
-        assert!(!gated.upper_per_solve);
-        assert!(gated.has_active_when);
+        assert_eq!(terms(802).len(), 1);
+        assert_eq!(row(802).bound_upper, Some(5.0));
+        assert!(!row(802).upper_per_solve);
+        assert!(row(802).has_active_when);
     }
 }
 
 #[test]
 fn the_generic_echo_is_declaration_order_invariant() {
     let (system, setup) = generic_echo_setup(false);
-    let declared = build_generic_constraint_echo_rows(&setup, &system);
+    let declared = build_generic_constraint_echo(&setup, &system).unwrap();
     let (system, setup) = generic_echo_setup(true);
-    let reversed = build_generic_constraint_echo_rows(&setup, &system);
+    let reversed = build_generic_constraint_echo(&setup, &system).unwrap();
 
-    assert_eq!(declared.len(), 8);
+    assert_eq!(
+        (
+            declared.rows.len(),
+            declared.terms.len(),
+            declared.data_reads.len()
+        ),
+        (6, 6, 2)
+    );
     assert_eq!(format!("{declared:?}"), format!("{reversed:?}"));
 }
 
@@ -1429,13 +1453,16 @@ fn the_generic_echo_of_a_setup_without_constraints_is_empty() {
         &minimal_config(1, 10),
     );
 
-    assert!(build_generic_constraint_echo_rows(&setup, &system).is_empty());
+    assert_eq!(
+        build_generic_constraint_echo(&setup, &system).unwrap(),
+        novomodelo_io::GenericConstraintEcho::default()
+    );
 }
 
-/// derived: a constraint with no variable and no capacity, `0 <= 5`, holds one row per stage
-/// that carries no item, bounded above by 5.
+/// derived: a constraint with no variable and no capacity, `0 <= 5`, holds one row per stage,
+/// bounded above by 5, and no term or data read.
 #[test]
-fn the_generic_echo_marks_a_constraint_that_has_no_term_and_reads_no_capacity() {
+fn the_generic_echo_of_a_constraint_with_no_term_and_no_capacity_has_only_its_rows() {
     let system = system_with_generic_constraints(
         vec![generic_constraint(
             804,
@@ -1452,21 +1479,18 @@ fn the_generic_echo_marks_a_constraint_that_has_no_term_and_reads_no_capacity() 
         &minimal_config(1, 10),
     );
 
-    let rows = build_generic_constraint_echo_rows(&setup, &system);
+    let echo = build_generic_constraint_echo(&setup, &system).unwrap();
 
-    assert_eq!(rows.len(), 2);
-    for (row, stage_id) in rows.iter().zip(0..) {
+    assert_eq!(echo.rows.len(), 2);
+    for (row, stage_id) in echo.rows.iter().zip(0..) {
         assert_eq!(
-            (row.constraint_id, row.stage_id, row.block_id),
+            (row.key.constraint_id, row.key.stage_id, row.key.block_id),
             (804, stage_id, Some(0))
         );
-        assert_eq!(row.term_index, None);
-        assert_eq!(row.variable_kind, None);
-        assert_eq!(row.variable, None);
-        assert_eq!(row.coefficient, None);
-        assert_eq!(row.value, None);
         assert_eq!(row.bound_upper, Some(5.0));
     }
+    assert!(echo.terms.is_empty());
+    assert!(echo.data_reads.is_empty());
 }
 
 /// derived: the load of bus 1 is `100 + 10η`: 100 at `η = 0`, 80 at `η = -2` and 120 at `η = +2`,

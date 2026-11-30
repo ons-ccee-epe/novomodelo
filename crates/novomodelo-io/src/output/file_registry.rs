@@ -250,11 +250,25 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         schema: "anticipated_lanes",
     },
     FileRegistryEntry {
-        path: "generic_constraints/resolved_echo.parquet",
+        path: "generic_constraints/rows.parquet",
         layout: FileLayout::File,
         format: FileFormat::Parquet,
         phase: WritePhase::Training,
-        schema: "generic_constraint_echo",
+        schema: "generic_constraint_rows",
+    },
+    FileRegistryEntry {
+        path: "generic_constraints/terms.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "generic_constraint_terms",
+    },
+    FileRegistryEntry {
+        path: "generic_constraints/data_reads.parquet",
+        layout: FileLayout::File,
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "generic_constraint_data_reads",
     },
     FileRegistryEntry {
         path: "training/dictionaries/bounds.parquet",
@@ -384,7 +398,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 35;
+        const EXPECTED_FILE_COUNT: usize = 37;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(

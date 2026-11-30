@@ -1111,7 +1111,7 @@ fn cli_writes_evaporation_models_matching_resolver() {
     assert_eq!(written[1].stage_id, Some(1), "second row tags stage 1");
 }
 
-// ── Generic constraint resolved-echo sidecar ──────────────────────────────────
+// ── Generic constraint echo ───────────────────────────────────────────────────
 
 fn run_case(case: &Path, out: &Path) {
     novomodelo()
@@ -1126,10 +1126,32 @@ fn run_case(case: &Path, out: &Path) {
         .success();
 }
 
-/// `novomodelo run` emits `generic_constraints/resolved_echo.parquet` for a study
-/// with generic constraints; the echo is a training-side sidecar carrying the
-/// 18-column echo schema and the resolved interval a reader can compare
-/// against the deck.
+/// The field count and record batches of the Parquet file at `out/relative`.
+fn read_parquet(out: &Path, relative: &str) -> (usize, Vec<RecordBatch>) {
+    let path = out.join(relative);
+    let file = fs::File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("build parquet reader");
+    let fields = builder.schema().fields().len();
+    let batches = builder
+        .build()
+        .expect("build reader")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read record batches");
+    (fields, batches)
+}
+
+fn column<'a, A: Array + 'static>(batch: &'a RecordBatch, name: &str) -> &'a A {
+    batch
+        .column_by_name(name)
+        .unwrap_or_else(|| panic!("column `{name}` is missing"))
+        .as_any()
+        .downcast_ref::<A>()
+        .unwrap_or_else(|| panic!("column `{name}` has an unexpected type"))
+}
+
+/// `novomodelo run` writes the three generic-constraint echo files for d13, whose
+/// `thermal_generation(0) <= 10` resolves to `cap` rows of one unit term on thermal 0
+/// each and reads no data.
 #[test]
 fn cli_writes_generic_constraint_echo_for_d13() {
     let case = case_dir("deterministic/d13-generic-constraint");
@@ -1142,58 +1164,57 @@ fn cli_writes_generic_constraint_echo_for_d13() {
     let out = TempDir::new().expect("create temp output dir");
     run_case(&case, out.path());
 
-    let echo_path = out
-        .path()
-        .join("generic_constraints")
-        .join("resolved_echo.parquet");
-    assert!(
-        echo_path.is_file(),
-        "resolved_echo.parquet must exist at {} (d13 declares a generic constraint)",
-        echo_path.display()
-    );
-
-    let file = fs::File::open(&echo_path).expect("open resolved_echo.parquet");
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("build parquet reader");
+    let (row_fields, rows) = read_parquet(out.path(), "generic_constraints/rows.parquet");
+    let (term_fields, terms) = read_parquet(out.path(), "generic_constraints/terms.parquet");
+    let (read_fields, reads) = read_parquet(out.path(), "generic_constraints/data_reads.parquet");
     assert_eq!(
-        builder.schema().fields().len(),
-        18,
-        "echo must carry the 18-column schema"
+        (row_fields, term_fields, read_fields),
+        (13, 10, 7),
+        "the rows, terms and data reads files must carry 13, 10 and 7 columns"
     );
-    let reader = builder.build().expect("build reader");
+    assert!(
+        !out.path()
+            .join("generic_constraints/resolved_echo.parquet")
+            .exists(),
+        "the replaced echo file must not be written"
+    );
 
     let mut saw_cap_at_ten = false;
-    let mut total_rows = 0usize;
-    for batch_result in reader {
-        let batch = batch_result.expect("read record batch");
-        total_rows += batch.num_rows();
-        let schema = batch.schema();
-
-        let shape_col = batch
-            .column(
-                schema
-                    .index_of("derived_shape")
-                    .expect("derived_shape column"),
-            )
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("derived_shape must be Utf8");
-        let upper_col = batch
-            .column(schema.index_of("bound_upper").expect("bound_upper column"))
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .expect("bound_upper must be Float64");
-
+    let mut n_rows = 0usize;
+    for batch in &rows {
+        n_rows += batch.num_rows();
+        let shape = column::<StringArray>(batch, "derived_shape");
+        let upper = column::<Float64Array>(batch, "bound_upper");
         for i in 0..batch.num_rows() {
-            if shape_col.value(i) == "cap" && !upper_col.is_null(i) && upper_col.value(i) == 10.0 {
-                saw_cap_at_ten = true;
-            }
+            saw_cap_at_ten |=
+                shape.value(i) == "cap" && upper.is_valid(i) && upper.value(i) == 10.0;
         }
     }
-
-    assert!(total_rows > 0, "d13 echo must contain at least one row");
+    assert!(n_rows > 0, "d13 echo must contain at least one row");
     assert!(
         saw_cap_at_ten,
         "d13's `thermal_generation(0) <= 10` must echo a `cap` row with bound_upper = 10.0"
+    );
+
+    let mut n_terms = 0usize;
+    for batch in &terms {
+        n_terms += batch.num_rows();
+        let kind = column::<StringArray>(batch, "variable_kind");
+        let entity = column::<Int32Array>(batch, "entity_id");
+        let coefficient = column::<Float64Array>(batch, "coefficient");
+        for i in 0..batch.num_rows() {
+            assert_eq!(
+                (kind.value(i), entity.value(i), coefficient.value(i)),
+                ("thermal_generation", 0, 1.0),
+                "every d13 term is the unit generation of thermal 0"
+            );
+        }
+    }
+    assert_eq!(n_terms, n_rows, "each d13 row holds exactly one term");
+    assert_eq!(
+        reads.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        0,
+        "d13 reads no data"
     );
 }
 
@@ -2012,11 +2033,14 @@ fn run_replaces_stale_simulation_outputs() {
 // ── Conditional training outputs ──────────────────────────────────────────────
 
 /// The conditional training outputs 1dtoy never writes.
-const STALE_CONDITIONAL_TRAINING_OUTPUTS: [&str; 6] = [
+const STALE_CONDITIONAL_TRAINING_OUTPUTS: [&str; 9] = [
     "training/cut_selection/iterations.parquet",
     "hydro_models/fpha_hyperplanes.parquet",
     "hydro_models/evaporation_models.parquet",
     "hydro_models/fpha_deviation_points.parquet",
+    "generic_constraints/rows.parquet",
+    "generic_constraints/terms.parquet",
+    "generic_constraints/data_reads.parquet",
     "generic_constraints/resolved_echo.parquet",
     "anticipated/fixed_deliveries.parquet",
 ];

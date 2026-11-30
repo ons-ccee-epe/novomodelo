@@ -52,7 +52,6 @@ use novomodelo_io::DistributionInfo;
 use novomodelo_io::EVAPORATION_MODELS_FILE;
 use novomodelo_io::FPHA_DEVIATION_POINTS_FILE;
 use novomodelo_io::FPHA_HYPERPLANES_FILE;
-use novomodelo_io::GENERIC_CONSTRAINT_ECHO_FILE;
 use novomodelo_io::LoadedCase;
 use novomodelo_io::MetadataCost;
 use novomodelo_io::MetadataSimulationSolveStats;
@@ -99,7 +98,7 @@ use novomodelo_sddp::aggregate_solver_stats_log;
 use novomodelo_sddp::build_deviation_summary;
 use novomodelo_sddp::build_evaporation_model_rows;
 use novomodelo_sddp::build_fixed_delivery_rows;
-use novomodelo_sddp::build_generic_constraint_echo_rows;
+use novomodelo_sddp::build_generic_constraint_echo;
 use novomodelo_sddp::config::ShutdownSource;
 use novomodelo_sddp::delta_to_stats_row;
 use novomodelo_sddp::hydro_models::prepare_hydro_models_from_artifacts;
@@ -589,9 +588,9 @@ pub(crate) fn write_training_outputs(
     }
 
     if !system.generic_constraints().is_empty() {
-        let rows = build_generic_constraint_echo_rows(setup, system);
-        let echo_path = output_dir.join(GENERIC_CONSTRAINT_ECHO_FILE);
-        write_generic_constraint_echo(&echo_path, &rows).map_err(|e| {
+        let echo = build_generic_constraint_echo(setup, system)
+            .map_err(|e| format!("{INTERNAL_ERROR_PREFIX}: generic_constraint_echo: {e}"))?;
+        write_generic_constraint_echo(output_dir, &echo).map_err(|e| {
             format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write generic_constraint_echo: {e}")
         })?;
     }

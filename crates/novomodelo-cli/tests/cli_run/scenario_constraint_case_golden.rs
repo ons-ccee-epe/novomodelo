@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use super::run_case;
 use super::scenario_constraint_case::{
-    ActivationRow, ConstraintOutputs, EchoRow, ViolationRow, assert_constraint_run_invariants,
+    ActivationRow, ConstraintOutputs, ViolationRow, assert_constraint_run_invariants,
     read_constraint_outputs, write_scenario_constraint_case,
 };
 
@@ -203,44 +203,47 @@ fn group<T, K: Ord>(rows: &[T], key: impl Fn(&T) -> K) -> BTreeMap<K, Vec<&T>> {
     groups
 }
 
-fn is_availability_read(row: &EchoRow) -> bool {
-    row.variable_kind.as_deref() == Some("hydro_availability")
-}
-
-fn bounds_summaries(echo: &[EchoRow]) -> Vec<BoundsSummary> {
-    group(echo, |r| (r.constraint_id, r.stage_id, r.block_id))
-        .into_iter()
-        .map(|((constraint_id, stage_id, block_id), rows)| {
-            let first = rows[0];
+fn bounds_summaries(outputs: &ConstraintOutputs) -> Vec<BoundsSummary> {
+    let terms = group(&outputs.echo_terms, |t| {
+        (t.constraint_id, t.stage_id, t.block_id)
+    });
+    let reads = group(&outputs.echo_data_reads, |r| {
+        (r.constraint_id, r.stage_id, r.block_id)
+    });
+    let mut summaries: Vec<BoundsSummary> = outputs
+        .echo
+        .iter()
+        .map(|row| {
+            let cell = (row.constraint_id, row.stage_id, row.block_id);
             // Not `sum()`: the sum of no capacity must be +0.0, not -0.0.
             let mut hydro_availability_mw = 0.0;
-            for value in rows
-                .iter()
-                .filter(|r| is_availability_read(r))
-                .filter_map(|r| r.value)
+            for read in reads
+                .get(&cell)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.data_kind == "hydro_availability")
             {
-                hydro_availability_mw += value;
+                hydro_availability_mw += read.value;
             }
             BoundsSummary {
-                constraint_id,
-                stage_id,
-                block_id,
-                bound_lower: first.bound_lower,
-                bound_upper: first.bound_upper,
-                lower_per_solve: first.lower_per_solve,
-                upper_per_solve: first.upper_per_solve,
-                has_active_when: first.has_active_when,
-                slack_enabled: first.slack_enabled,
-                slack_penalty: first.slack_penalty,
-                slack_penalty_basis: first.slack_penalty_basis.clone(),
-                n_terms: rows
-                    .iter()
-                    .filter(|r| r.variable_kind.is_some() && !is_availability_read(r))
-                    .count(),
+                constraint_id: row.constraint_id,
+                stage_id: row.stage_id,
+                block_id: row.block_id,
+                bound_lower: row.bound_lower,
+                bound_upper: row.bound_upper,
+                lower_per_solve: row.lower_per_solve,
+                upper_per_solve: row.upper_per_solve,
+                has_active_when: row.has_active_when,
+                slack_enabled: row.slack_enabled,
+                slack_penalty: row.slack_penalty,
+                slack_penalty_basis: row.slack_penalty_basis.clone(),
+                n_terms: terms.get(&cell).map_or(0, Vec::len),
                 hydro_availability_mw,
             }
         })
-        .collect()
+        .collect();
+    summaries.sort_by_key(|s| (s.constraint_id, s.stage_id, s.block_id));
+    summaries
 }
 
 fn activation_summaries(activation: &[ActivationRow]) -> Vec<ActivationSummary> {
@@ -291,7 +294,7 @@ fn violation_summaries(violations: &[ViolationRow]) -> Vec<ViolationSummary> {
 /// every aggregate is summed in that order, so the snapshot of one run is deterministic.
 pub(crate) fn snapshot(outputs: &ConstraintOutputs) -> GoldenSnapshot {
     GoldenSnapshot {
-        resolved_bounds: bounds_summaries(&outputs.echo),
+        resolved_bounds: bounds_summaries(outputs),
         activation: activation_summaries(&outputs.activation),
         violation: violation_summaries(&outputs.violations),
     }

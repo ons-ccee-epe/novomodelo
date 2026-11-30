@@ -279,8 +279,8 @@ fn compare_probe(
     );
 }
 
-/// The echo repeats a row's bound and configuration fields on each of its term rows, so every
-/// snapshot term row of a row is compared with every current one.
+/// The snapshot repeats a row's facts on each of its term rows, so every snapshot entry of a row
+/// is compared with every current one.
 fn compare_echo(diffs: &mut Diffs, frozen: &[EchoFacts], current: &[EchoFacts]) {
     let stage_ids: BTreeSet<i32> = frozen
         .iter()
@@ -306,7 +306,7 @@ fn compare_echo(diffs: &mut Diffs, frozen: &[EchoFacts], current: &[EchoFacts]) 
     }
 }
 
-/// The term rows of each row of the echo at `stage_id`.
+/// The entries of each row of the echo at `stage_id`.
 fn echo_rows(echo: &[EchoFacts], stage_id: i32) -> Vec<(RowKey, Vec<&EchoFacts>)> {
     let mut rows: BTreeMap<RowKey, Vec<&EchoFacts>> = BTreeMap::new();
     for row in echo.iter().filter(|row| row.stage_id == stage_id) {

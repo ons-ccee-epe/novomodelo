@@ -8,9 +8,10 @@ use std::ops::RangeBounds;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use novomodelo_io::GenericConstraintEchoRow;
+use novomodelo_core::PenaltyBasis;
+use novomodelo_io::GenericConstraintRowEcho;
 use novomodelo_io::config::SimulationSelection;
-use novomodelo_sddp::{SimulationScenarioResult, build_generic_constraint_echo_rows};
+use novomodelo_sddp::{SimulationScenarioResult, build_generic_constraint_echo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -65,7 +66,7 @@ pub struct OutputFacts {
     pub stages: Vec<ScenarioStageFacts>,
 }
 
-/// One row of the generic constraint echo, column for column.
+/// One row of the generic constraint rows echo, column for column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 // Rationale (struct_excessive_bools): each flag is a Boolean column of the echo.
 #[allow(clippy::struct_excessive_bools)]
@@ -74,17 +75,12 @@ pub struct EchoFacts {
     pub block_id: Option<i32>,
     pub constraint_id: i32,
     pub constraint_name: String,
-    pub term_index: Option<i32>,
-    pub variable_kind: Option<String>,
-    pub variable: Option<String>,
-    pub coefficient: Option<String>,
     pub bound_lower: Option<String>,
     pub bound_upper: Option<String>,
     pub derived_shape: String,
     pub slack_enabled: bool,
     pub slack_penalty: Option<String>,
     pub slack_penalty_basis: Option<String>,
-    pub value: Option<String>,
     pub lower_per_solve: bool,
     pub upper_per_solve: bool,
     pub has_active_when: bool,
@@ -118,7 +114,9 @@ pub fn output_facts(case: &OracleCase) -> OutputFacts {
                 num_scenarios: SIMULATED_SCENARIOS,
             });
         });
-        let echo = build_generic_constraint_echo_rows(&setup, &system)
+        let echo = build_generic_constraint_echo(&setup, &system)
+            .expect("the echo builds")
+            .rows
             .into_iter()
             .map(echo_facts)
             .collect();
@@ -135,23 +133,24 @@ fn text(value: f64) -> String {
     format!("{value:?}")
 }
 
-fn echo_facts(row: GenericConstraintEchoRow) -> EchoFacts {
+fn echo_facts(row: GenericConstraintRowEcho) -> EchoFacts {
     EchoFacts {
-        stage_id: row.stage_id,
-        block_id: row.block_id,
-        constraint_id: row.constraint_id,
+        stage_id: row.key.stage_id,
+        block_id: row.key.block_id,
+        constraint_id: row.key.constraint_id,
         constraint_name: row.constraint_name,
-        term_index: row.term_index,
-        variable_kind: row.variable_kind,
-        variable: row.variable,
-        coefficient: row.coefficient.map(text),
         bound_lower: row.bound_lower.map(text),
         bound_upper: row.bound_upper.map(text),
         derived_shape: row.derived_shape,
-        slack_enabled: row.slack_enabled,
-        slack_penalty: row.slack_penalty.map(text),
-        slack_penalty_basis: row.slack_penalty_basis,
-        value: row.value.map(text),
+        slack_enabled: row.slack.is_some(),
+        slack_penalty: row.slack.map(|slack| text(slack.penalty)),
+        slack_penalty_basis: row.slack.map(|slack| {
+            match slack.penalty_basis {
+                PenaltyBasis::PerHour => "per_hour",
+                PenaltyBasis::PerUnit => "per_unit",
+            }
+            .to_string()
+        }),
         lower_per_solve: row.lower_per_solve,
         upper_per_solve: row.upper_per_solve,
         has_active_when: row.has_active_when,

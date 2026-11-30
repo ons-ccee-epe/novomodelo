@@ -1,9 +1,11 @@
 //! Parquet writer for the resolved generic-constraint echo.
 //!
-//! [`write_generic_constraint_echo`] exports a slice of
-//! [`GenericConstraintEchoRow`] — each generic constraint's fully-resolved flat
-//! form, one row per term and plant-capacity read of each `(constraint, stage, block)`. The
-//! on-disk shape is owned by `generic_constraint_echo_schema` in [`crate::output::schemas`].
+//! [`write_generic_constraint_echo`] writes a [`GenericConstraintEcho`] as one file per grain:
+//! [`GENERIC_CONSTRAINT_ROWS_FILE`], one row per LP row of a constraint at a stage and block;
+//! [`GENERIC_CONSTRAINT_TERMS_FILE`], one row per term of an LP row; and
+//! [`GENERIC_CONSTRAINT_DATA_READS_FILE`], one row per value an LP row reads as data. Each file
+//! starts with the [`GenericConstraintEchoKey`] of its LP row. The on-disk shapes are owned by the
+//! `generic_constraint_*_schema` functions in [`crate::output::schemas`].
 //!
 //! All writes are atomic: data is first written to a `.tmp` suffix, then renamed
 //! to the final path.
@@ -11,58 +13,57 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow::array::{BooleanBuilder, Float64Builder, Int32Builder, RecordBatch, StringBuilder};
+use arrow::array::{
+    ArrayRef, BooleanBuilder, Float64Builder, Int32Builder, RecordBatch, StringBuilder,
+};
+use novomodelo_core::{PenaltyBasis, SlackConfig};
 
 use crate::output::atomic::write_batch_atomic;
 use crate::output::error::OutputError;
-use crate::output::schemas::generic_constraint_echo_schema;
+use crate::output::schemas::{
+    generic_constraint_data_reads_schema, generic_constraint_rows_schema,
+    generic_constraint_terms_schema,
+};
 
-/// The resolved generic-constraint echo file's path relative to the output directory.
-pub const GENERIC_CONSTRAINT_ECHO_FILE: &str = "generic_constraints/resolved_echo.parquet";
+/// The generic-constraint LP rows file's path relative to the output directory.
+pub const GENERIC_CONSTRAINT_ROWS_FILE: &str = "generic_constraints/rows.parquet";
 
-/// One row of the resolved generic-constraint echo.
-///
-/// Each row is one resolved LHS term, or one plant capacity the bounds read, of one generic
-/// constraint at one `(stage, block)`. Following the sense-free interval model, the constraint's
-/// bound is carried as the nullable pair `bound_lower`/`bound_upper` (min before
-/// max) plus a derived shape label — there is no authored sense. A constraint with neither
-/// a term nor a capacity read contributes a single placeholder row whose per-term columns are
-/// all `None`.
-#[derive(Debug, Clone)]
-// Rationale (struct_excessive_bools): each flag is a Boolean column of the Parquet schema.
-#[allow(clippy::struct_excessive_bools)]
-pub struct GenericConstraintEchoRow {
+/// The generic-constraint terms file's path relative to the output directory.
+pub const GENERIC_CONSTRAINT_TERMS_FILE: &str = "generic_constraints/terms.parquet";
+
+/// The generic-constraint data reads file's path relative to the output directory.
+pub const GENERIC_CONSTRAINT_DATA_READS_FILE: &str = "generic_constraints/data_reads.parquet";
+
+/// The LP row of one generic constraint at one stage and block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GenericConstraintEchoKey {
     /// Study stage id.
     pub stage_id: i32,
     /// Block id; `None` on a collapsed stage-level row.
     pub block_id: Option<i32>,
     /// Generic constraint id.
     pub constraint_id: i32,
+}
+
+/// One LP row of a generic constraint.
+///
+/// Following the sense-free interval model, the bound is the nullable pair
+/// `bound_lower`/`bound_upper` (min before max) plus a derived shape label — there is no
+/// authored sense.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericConstraintRowEcho {
+    /// The LP row.
+    pub key: GenericConstraintEchoKey,
     /// Generic constraint name.
     pub constraint_name: String,
-    /// Position in the merged left-hand side; see the output dictionary for the row contract.
-    pub term_index: Option<i32>,
-    /// `VariableRef` discriminant (e.g. `"thermal_generation"`).
-    pub variable_kind: Option<String>,
-    /// Rendered variable label.
-    pub variable: Option<String>,
-    /// Resolved coefficient, before any per-column LP factor.
-    pub coefficient: Option<f64>,
     /// Lower interval endpoint; `None` when unbounded below or evaluated per solve.
     pub bound_lower: Option<f64>,
     /// Upper interval endpoint; `None` when unbounded above or evaluated per solve.
     pub bound_upper: Option<f64>,
     /// Shape label derived from which sides the row carries, fixed or evaluated per solve.
     pub derived_shape: String,
-    /// Whether the constraint carries a slack term.
-    pub slack_enabled: bool,
-    /// Slack penalty; `None` when slack is disabled.
-    pub slack_penalty: Option<f64>,
-    /// How `slack_penalty` is charged (`"per_hour"` / `"per_unit"`); `None` when
-    /// slack is disabled.
-    pub slack_penalty_basis: Option<String>,
-    /// Plant capacity in MW read at this stage and block; `None` except on a capacity read row.
-    pub value: Option<f64>,
+    /// The constraint's slack; `None` when it has none.
+    pub slack: Option<SlackConfig>,
     /// Whether the lower bound is evaluated per solve; `false` on a row without one.
     pub lower_per_solve: bool,
     /// Whether the upper bound is evaluated per solve; `false` on a row without one.
@@ -71,11 +72,59 @@ pub struct GenericConstraintEchoRow {
     pub has_active_when: bool,
 }
 
-/// Write a slice of [`GenericConstraintEchoRow`] to a Parquet file at `path`.
+/// One term of the left-hand side of an LP row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericConstraintTermEcho {
+    /// The LP row the term belongs to.
+    pub key: GenericConstraintEchoKey,
+    /// Position in the merged left-hand side; see the output dictionary for the row contract.
+    pub term_index: i32,
+    /// `VariableRef` discriminant (e.g. `"thermal_generation"`).
+    pub variable_kind: String,
+    /// Rendered variable label.
+    pub variable: String,
+    /// Id of the entity whose variable it is, of the kind `variable_kind` names.
+    pub entity_id: i32,
+    /// Block index the variable names; `None` when it names none.
+    pub variable_block_id: Option<i32>,
+    /// Bus id the variable names; `None` when it names none.
+    pub variable_bus_id: Option<i32>,
+    /// Resolved coefficient, before any per-column LP factor.
+    pub coefficient: f64,
+}
+
+/// One value an LP row reads as data, fixed at setup.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GenericConstraintDataReadEcho {
+    /// The LP row that reads the value.
+    pub key: GenericConstraintEchoKey,
+    /// What is read: `"hydro_availability"`.
+    pub data_kind: String,
+    /// Id of the entity read: the plant of a `hydro_availability` read.
+    pub entity_id: i32,
+    /// Block index the read names; `None` when it names none.
+    pub data_block_id: Option<i32>,
+    /// The value at the row's stage and block, in MW for `hydro_availability`.
+    pub value: f64,
+}
+
+/// The resolved generic-constraint echo, one row set per file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GenericConstraintEcho {
+    /// One entry per LP row.
+    pub rows: Vec<GenericConstraintRowEcho>,
+    /// One entry per term of an LP row.
+    pub terms: Vec<GenericConstraintTermEcho>,
+    /// One entry per value an LP row reads as data.
+    pub data_reads: Vec<GenericConstraintDataReadEcho>,
+}
+
+/// Write `echo` under `output_dir` as [`GENERIC_CONSTRAINT_ROWS_FILE`],
+/// [`GENERIC_CONSTRAINT_TERMS_FILE`] and [`GENERIC_CONSTRAINT_DATA_READS_FILE`].
 ///
-/// Rows are written in the order given; the caller emits them in canonical
-/// `(constraint, stage, block)` order, terms by `term_index` before capacity reads. An empty
-/// slice produces a valid 0-row file. The parent directory is created if absent; the write is atomic.
+/// Each row set is written in the order given; the caller emits them in canonical
+/// `(constraint, stage, block)` order, terms by `term_index`. An empty set produces a valid
+/// 0-row file. The parent directory is created if absent; each write is atomic.
 ///
 /// # Errors
 ///
@@ -85,114 +134,200 @@ pub struct GenericConstraintEchoRow {
 /// # Examples
 ///
 /// ```no_run
-/// use novomodelo_io::{GenericConstraintEchoRow, write_generic_constraint_echo};
+/// use novomodelo_io::{
+///     GenericConstraintEcho, GenericConstraintEchoKey, GenericConstraintTermEcho,
+///     write_generic_constraint_echo,
+/// };
 /// use std::path::Path;
 ///
 /// # fn main() -> Result<(), novomodelo_io::OutputError> {
-/// let rows = vec![GenericConstraintEchoRow {
+/// let key = GenericConstraintEchoKey {
 ///     stage_id: 1,
 ///     block_id: Some(0),
 ///     constraint_id: 7,
-///     constraint_name: "reservoir_link".to_string(),
-///     term_index: Some(0),
-///     variable_kind: Some("thermal_generation".to_string()),
-///     variable: Some("thermal[3]".to_string()),
-///     coefficient: Some(1.5),
-///     bound_lower: Some(10.0),
-///     bound_upper: Some(50.0),
-///     derived_shape: "band".to_string(),
-///     slack_enabled: true,
-///     slack_penalty: Some(1000.0),
-///     slack_penalty_basis: Some("per_hour".to_string()),
-///     value: None,
-///     lower_per_solve: false,
-///     upper_per_solve: false,
-///     has_active_when: false,
-/// }];
-/// write_generic_constraint_echo(
-///     Path::new("/tmp/out/generic_constraints_echo.parquet"),
-///     &rows,
-/// )?;
+/// };
+/// let echo = GenericConstraintEcho {
+///     terms: vec![GenericConstraintTermEcho {
+///         key,
+///         term_index: 0,
+///         variable_kind: "thermal_generation".to_string(),
+///         variable: "thermal_generation(id=3, block=all)".to_string(),
+///         entity_id: 3,
+///         variable_block_id: None,
+///         variable_bus_id: None,
+///         coefficient: 1.5,
+///     }],
+///     ..GenericConstraintEcho::default()
+/// };
+/// write_generic_constraint_echo(Path::new("/tmp/out"), &echo)?;
 /// # Ok(())
 /// # }
 /// ```
 pub fn write_generic_constraint_echo(
-    path: &Path,
-    rows: &[GenericConstraintEchoRow],
+    output_dir: &Path,
+    echo: &GenericConstraintEcho,
 ) -> Result<(), OutputError> {
-    let batch = build_generic_constraint_echo_batch(rows)?;
-    write_batch_atomic(path, &batch)
+    write_batch_atomic(
+        &output_dir.join(GENERIC_CONSTRAINT_ROWS_FILE),
+        &rows_batch(&echo.rows)?,
+    )?;
+    write_batch_atomic(
+        &output_dir.join(GENERIC_CONSTRAINT_TERMS_FILE),
+        &terms_batch(&echo.terms)?,
+    )?;
+    write_batch_atomic(
+        &output_dir.join(GENERIC_CONSTRAINT_DATA_READS_FILE),
+        &data_reads_batch(&echo.data_reads)?,
+    )
 }
 
-fn build_generic_constraint_echo_batch(
-    rows: &[GenericConstraintEchoRow],
-) -> Result<RecordBatch, OutputError> {
-    let n = rows.len();
+struct KeyColumns {
+    stage: Int32Builder,
+    block: Int32Builder,
+    constraint: Int32Builder,
+}
 
-    let mut stage_id_col = Int32Builder::with_capacity(n);
-    let mut block_id_col = Int32Builder::with_capacity(n);
-    let mut constraint_id_col = Int32Builder::with_capacity(n);
-    let mut constraint_name_col = StringBuilder::with_capacity(n, n * 16);
-    let mut term_index_col = Int32Builder::with_capacity(n);
-    let mut variable_kind_col = StringBuilder::with_capacity(n, n * 16);
-    let mut variable_col = StringBuilder::with_capacity(n, n * 16);
-    let mut coefficient_col = Float64Builder::with_capacity(n);
-    let mut bound_lower_col = Float64Builder::with_capacity(n);
-    let mut bound_upper_col = Float64Builder::with_capacity(n);
-    let mut derived_shape_col = StringBuilder::with_capacity(n, n * 8);
-    let mut slack_enabled_col = BooleanBuilder::with_capacity(n);
-    let mut slack_penalty_col = Float64Builder::with_capacity(n);
-    let mut slack_penalty_basis_col = StringBuilder::with_capacity(n, n * 8);
-    let mut value_col = Float64Builder::with_capacity(n);
-    let mut lower_per_solve_col = BooleanBuilder::with_capacity(n);
-    let mut upper_per_solve_col = BooleanBuilder::with_capacity(n);
-    let mut has_active_when_col = BooleanBuilder::with_capacity(n);
-
-    for row in rows {
-        stage_id_col.append_value(row.stage_id);
-        block_id_col.append_option(row.block_id);
-        constraint_id_col.append_value(row.constraint_id);
-        constraint_name_col.append_value(&row.constraint_name);
-        term_index_col.append_option(row.term_index);
-        variable_kind_col.append_option(row.variable_kind.as_deref());
-        variable_col.append_option(row.variable.as_deref());
-        coefficient_col.append_option(row.coefficient);
-        bound_lower_col.append_option(row.bound_lower);
-        bound_upper_col.append_option(row.bound_upper);
-        derived_shape_col.append_value(&row.derived_shape);
-        slack_enabled_col.append_value(row.slack_enabled);
-        slack_penalty_col.append_option(row.slack_penalty);
-        slack_penalty_basis_col.append_option(row.slack_penalty_basis.as_deref());
-        value_col.append_option(row.value);
-        lower_per_solve_col.append_value(row.lower_per_solve);
-        upper_per_solve_col.append_value(row.upper_per_solve);
-        has_active_when_col.append_value(row.has_active_when);
+impl KeyColumns {
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            stage: Int32Builder::with_capacity(n),
+            block: Int32Builder::with_capacity(n),
+            constraint: Int32Builder::with_capacity(n),
+        }
     }
 
-    RecordBatch::try_new(
-        Arc::new(generic_constraint_echo_schema()),
+    fn append(&mut self, key: &GenericConstraintEchoKey) {
+        self.stage.append_value(key.stage_id);
+        self.block.append_option(key.block_id);
+        self.constraint.append_value(key.constraint_id);
+    }
+
+    fn finish(mut self) -> Vec<ArrayRef> {
         vec![
-            Arc::new(stage_id_col.finish()),
-            Arc::new(block_id_col.finish()),
-            Arc::new(constraint_id_col.finish()),
-            Arc::new(constraint_name_col.finish()),
-            Arc::new(term_index_col.finish()),
-            Arc::new(variable_kind_col.finish()),
-            Arc::new(variable_col.finish()),
-            Arc::new(coefficient_col.finish()),
-            Arc::new(bound_lower_col.finish()),
-            Arc::new(bound_upper_col.finish()),
-            Arc::new(derived_shape_col.finish()),
-            Arc::new(slack_enabled_col.finish()),
-            Arc::new(slack_penalty_col.finish()),
-            Arc::new(slack_penalty_basis_col.finish()),
-            Arc::new(value_col.finish()),
-            Arc::new(lower_per_solve_col.finish()),
-            Arc::new(upper_per_solve_col.finish()),
-            Arc::new(has_active_when_col.finish()),
-        ],
-    )
-    .map_err(|e| OutputError::serialization("generic_constraint_echo", e.to_string()))
+            Arc::new(self.stage.finish()),
+            Arc::new(self.block.finish()),
+            Arc::new(self.constraint.finish()),
+        ]
+    }
+}
+
+/// The `penalty_basis` spelling of `generic_constraints.json`.
+fn penalty_basis_label(basis: PenaltyBasis) -> &'static str {
+    match basis {
+        PenaltyBasis::PerHour => "per_hour",
+        PenaltyBasis::PerUnit => "per_unit",
+    }
+}
+
+fn rows_batch(rows: &[GenericConstraintRowEcho]) -> Result<RecordBatch, OutputError> {
+    let n = rows.len();
+    let mut keys = KeyColumns::with_capacity(n);
+    let mut constraint_name = StringBuilder::with_capacity(n, n * 16);
+    let mut bound_lower = Float64Builder::with_capacity(n);
+    let mut bound_upper = Float64Builder::with_capacity(n);
+    let mut derived_shape = StringBuilder::with_capacity(n, n * 8);
+    let mut slack_enabled = BooleanBuilder::with_capacity(n);
+    let mut slack_penalty = Float64Builder::with_capacity(n);
+    let mut slack_penalty_basis = StringBuilder::with_capacity(n, n * 8);
+    let mut lower_per_solve = BooleanBuilder::with_capacity(n);
+    let mut upper_per_solve = BooleanBuilder::with_capacity(n);
+    let mut has_active_when = BooleanBuilder::with_capacity(n);
+
+    for row in rows {
+        keys.append(&row.key);
+        constraint_name.append_value(&row.constraint_name);
+        bound_lower.append_option(row.bound_lower);
+        bound_upper.append_option(row.bound_upper);
+        derived_shape.append_value(&row.derived_shape);
+        slack_enabled.append_value(row.slack.is_some());
+        slack_penalty.append_option(row.slack.map(|slack| slack.penalty));
+        slack_penalty_basis.append_option(
+            row.slack
+                .map(|slack| penalty_basis_label(slack.penalty_basis)),
+        );
+        lower_per_solve.append_value(row.lower_per_solve);
+        upper_per_solve.append_value(row.upper_per_solve);
+        has_active_when.append_value(row.has_active_when);
+    }
+
+    let mut columns = keys.finish();
+    columns.extend([
+        Arc::new(constraint_name.finish()) as ArrayRef,
+        Arc::new(bound_lower.finish()),
+        Arc::new(bound_upper.finish()),
+        Arc::new(derived_shape.finish()),
+        Arc::new(slack_enabled.finish()),
+        Arc::new(slack_penalty.finish()),
+        Arc::new(slack_penalty_basis.finish()),
+        Arc::new(lower_per_solve.finish()),
+        Arc::new(upper_per_solve.finish()),
+        Arc::new(has_active_when.finish()),
+    ]);
+    RecordBatch::try_new(Arc::new(generic_constraint_rows_schema()), columns)
+        .map_err(|e| OutputError::serialization("generic_constraint_rows", e.to_string()))
+}
+
+fn terms_batch(terms: &[GenericConstraintTermEcho]) -> Result<RecordBatch, OutputError> {
+    let n = terms.len();
+    let mut keys = KeyColumns::with_capacity(n);
+    let mut term_index = Int32Builder::with_capacity(n);
+    let mut variable_kind = StringBuilder::with_capacity(n, n * 16);
+    let mut variable = StringBuilder::with_capacity(n, n * 32);
+    let mut entity_id = Int32Builder::with_capacity(n);
+    let mut variable_block_id = Int32Builder::with_capacity(n);
+    let mut variable_bus_id = Int32Builder::with_capacity(n);
+    let mut coefficient = Float64Builder::with_capacity(n);
+
+    for term in terms {
+        keys.append(&term.key);
+        term_index.append_value(term.term_index);
+        variable_kind.append_value(&term.variable_kind);
+        variable.append_value(&term.variable);
+        entity_id.append_value(term.entity_id);
+        variable_block_id.append_option(term.variable_block_id);
+        variable_bus_id.append_option(term.variable_bus_id);
+        coefficient.append_value(term.coefficient);
+    }
+
+    let mut columns = keys.finish();
+    columns.extend([
+        Arc::new(term_index.finish()) as ArrayRef,
+        Arc::new(variable_kind.finish()),
+        Arc::new(variable.finish()),
+        Arc::new(entity_id.finish()),
+        Arc::new(variable_block_id.finish()),
+        Arc::new(variable_bus_id.finish()),
+        Arc::new(coefficient.finish()),
+    ]);
+    RecordBatch::try_new(Arc::new(generic_constraint_terms_schema()), columns)
+        .map_err(|e| OutputError::serialization("generic_constraint_terms", e.to_string()))
+}
+
+fn data_reads_batch(reads: &[GenericConstraintDataReadEcho]) -> Result<RecordBatch, OutputError> {
+    let n = reads.len();
+    let mut keys = KeyColumns::with_capacity(n);
+    let mut data_kind = StringBuilder::with_capacity(n, n * 24);
+    let mut entity_id = Int32Builder::with_capacity(n);
+    let mut data_block_id = Int32Builder::with_capacity(n);
+    let mut value = Float64Builder::with_capacity(n);
+
+    for read in reads {
+        keys.append(&read.key);
+        data_kind.append_value(&read.data_kind);
+        entity_id.append_value(read.entity_id);
+        data_block_id.append_option(read.data_block_id);
+        value.append_value(read.value);
+    }
+
+    let mut columns = keys.finish();
+    columns.extend([
+        Arc::new(data_kind.finish()) as ArrayRef,
+        Arc::new(entity_id.finish()),
+        Arc::new(data_block_id.finish()),
+        Arc::new(value.finish()),
+    ]);
+    RecordBatch::try_new(Arc::new(generic_constraint_data_reads_schema()), columns)
+        .map_err(|e| OutputError::serialization("generic_constraint_data_reads", e.to_string()))
 }
 
 #[cfg(test)]
@@ -200,298 +335,228 @@ fn build_generic_constraint_echo_batch(
 mod tests {
     use super::*;
     use crate::test_support::output::read_first_batch;
-    use arrow::array::{Array, BooleanArray, Float64Array, Int32Array, StringArray};
-    use arrow::datatypes::DataType;
+    use arrow::array::{BooleanArray, Float64Array, Int32Array, StringArray};
+    use arrow::datatypes::{DataType, Schema};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use tempfile::tempdir;
 
-    fn sample_rows() -> Vec<GenericConstraintEchoRow> {
-        vec![
-            // Per-block, fully-resolved term, both bounds → "band"; slack on.
-            GenericConstraintEchoRow {
-                stage_id: 1,
-                block_id: Some(0),
-                constraint_id: 7,
-                constraint_name: "reservoir_link".to_string(),
-                term_index: Some(0),
-                variable_kind: Some("thermal_generation".to_string()),
-                variable: Some("thermal[3]".to_string()),
-                coefficient: Some(1.5),
-                bound_lower: Some(10.0),
-                bound_upper: Some(50.0),
-                derived_shape: "band".to_string(),
-                slack_enabled: true,
-                slack_penalty: Some(1000.0),
-                slack_penalty_basis: Some("per_hour".to_string()),
-                value: None,
-                lower_per_solve: false,
-                upper_per_solve: false,
-                has_active_when: false,
-            },
-            // Stage-level (block_id None), upper-only → "cap"; slack off.
-            GenericConstraintEchoRow {
-                stage_id: 1,
-                block_id: None,
-                constraint_id: 8,
-                constraint_name: "import_cap".to_string(),
-                term_index: Some(1),
-                variable_kind: Some("exchange".to_string()),
-                variable: Some("line[2]".to_string()),
-                coefficient: Some(-1.0),
-                bound_lower: None,
-                bound_upper: Some(200.0),
-                derived_shape: "cap".to_string(),
-                slack_enabled: false,
-                slack_penalty: None,
-                slack_penalty_basis: None,
-                value: None,
-                lower_per_solve: false,
-                upper_per_solve: false,
-                has_active_when: false,
-            },
-            // Term-less placeholder (all per-term columns None), lower-only → "floor".
-            GenericConstraintEchoRow {
-                stage_id: 2,
-                block_id: Some(1),
-                constraint_id: 9,
-                constraint_name: "const_only".to_string(),
-                term_index: None,
-                variable_kind: None,
-                variable: None,
-                coefficient: None,
-                bound_lower: Some(5.0),
-                bound_upper: None,
-                derived_shape: "floor".to_string(),
-                slack_enabled: false,
-                slack_penalty: None,
-                slack_penalty_basis: None,
-                value: None,
-                lower_per_solve: false,
-                upper_per_solve: false,
-                has_active_when: false,
-            },
-        ]
+    const K0: GenericConstraintEchoKey = GenericConstraintEchoKey {
+        stage_id: 1,
+        block_id: Some(0),
+        constraint_id: 7,
+    };
+    const K1: GenericConstraintEchoKey = GenericConstraintEchoKey {
+        stage_id: 2,
+        block_id: None,
+        constraint_id: 8,
+    };
+    const K2: GenericConstraintEchoKey = GenericConstraintEchoKey {
+        stage_id: 2,
+        block_id: Some(1),
+        constraint_id: 9,
+    };
+
+    /// Each boolean column of the rows file holds its own pattern, so a swapped column reads
+    /// another column's pattern.
+    fn sample_echo() -> GenericConstraintEcho {
+        GenericConstraintEcho {
+            rows: vec![
+                GenericConstraintRowEcho {
+                    key: K0,
+                    constraint_name: "reservoir_link".to_string(),
+                    bound_lower: Some(10.0),
+                    bound_upper: Some(50.0),
+                    derived_shape: "band".to_string(),
+                    slack: Some(SlackConfig {
+                        penalty: 1000.0,
+                        penalty_basis: PenaltyBasis::PerHour,
+                    }),
+                    lower_per_solve: false,
+                    upper_per_solve: false,
+                    has_active_when: true,
+                },
+                GenericConstraintRowEcho {
+                    key: K1,
+                    constraint_name: "import_cap".to_string(),
+                    bound_lower: None,
+                    bound_upper: Some(200.0),
+                    derived_shape: "band".to_string(),
+                    slack: None,
+                    lower_per_solve: true,
+                    upper_per_solve: false,
+                    has_active_when: true,
+                },
+                GenericConstraintRowEcho {
+                    key: K2,
+                    constraint_name: "const_floor".to_string(),
+                    bound_lower: Some(5.0),
+                    bound_upper: None,
+                    derived_shape: "band".to_string(),
+                    slack: Some(SlackConfig {
+                        penalty: 250.0,
+                        penalty_basis: PenaltyBasis::PerUnit,
+                    }),
+                    lower_per_solve: false,
+                    upper_per_solve: true,
+                    has_active_when: false,
+                },
+            ],
+            terms: vec![
+                GenericConstraintTermEcho {
+                    key: K0,
+                    term_index: 0,
+                    variable_kind: "hydro_turbined".to_string(),
+                    variable: "hydro_turbined(id=3, bus=4, block=0)".to_string(),
+                    entity_id: 3,
+                    variable_block_id: Some(0),
+                    variable_bus_id: Some(4),
+                    coefficient: 1.5,
+                },
+                GenericConstraintTermEcho {
+                    key: K1,
+                    term_index: 1,
+                    variable_kind: "hydro_storage".to_string(),
+                    variable: "hydro_storage(id=5)".to_string(),
+                    entity_id: 5,
+                    variable_block_id: None,
+                    variable_bus_id: None,
+                    coefficient: -1.0,
+                },
+            ],
+            data_reads: vec![
+                GenericConstraintDataReadEcho {
+                    key: K0,
+                    data_kind: "hydro_availability".to_string(),
+                    entity_id: 14,
+                    data_block_id: Some(0),
+                    value: 300.0,
+                },
+                GenericConstraintDataReadEcho {
+                    key: K1,
+                    data_kind: "hydro_availability".to_string(),
+                    entity_id: 15,
+                    data_block_id: None,
+                    value: 120.0,
+                },
+            ],
+        }
     }
 
-    #[test]
-    fn generic_constraint_echo_round_trip_band_cap_floor_rows() {
-        let rows = sample_rows();
-        let tmp = tempdir().expect("tempdir");
-        let path = tmp.path().join("generic_constraints_echo.parquet");
-
-        write_generic_constraint_echo(&path, &rows).expect("write must succeed");
-        assert!(path.exists(), "file must exist after write");
-
-        let batch = read_first_batch(&path);
-        assert_eq!(batch.num_columns(), 18, "must have 18 columns");
-        assert_eq!(batch.num_rows(), 3, "must have 3 rows");
-
-        let stage_id = batch
-            .column_by_name("stage_id")
+    fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> &'a T {
+        batch
+            .column_by_name(name)
             .unwrap()
             .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        let block_id = batch
-            .column_by_name("block_id")
+            .downcast_ref::<T>()
             .unwrap()
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        let constraint_id = batch
-            .column_by_name("constraint_id")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        let constraint_name = batch
-            .column_by_name("constraint_name")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        let term_index = batch
-            .column_by_name("term_index")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .unwrap();
-        let variable_kind = batch
-            .column_by_name("variable_kind")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        let variable = batch
-            .column_by_name("variable")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        let coefficient = batch
-            .column_by_name("coefficient")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap();
-        let bound_lower = batch
-            .column_by_name("bound_lower")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap();
-        let bound_upper = batch
-            .column_by_name("bound_upper")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap();
-        let derived_shape = batch
-            .column_by_name("derived_shape")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        let slack_enabled = batch
-            .column_by_name("slack_enabled")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<BooleanArray>()
-            .unwrap();
-        let slack_penalty = batch
-            .column_by_name("slack_penalty")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap();
-        let slack_penalty_basis = batch
-            .column_by_name("slack_penalty_basis")
-            .unwrap()
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-
-        // Row 0 — band, full term, slack on.
-        assert_eq!(stage_id.value(0), 1);
-        assert!(!block_id.is_null(0) && block_id.value(0) == 0);
-        assert_eq!(constraint_id.value(0), 7);
-        assert_eq!(constraint_name.value(0), "reservoir_link");
-        assert!(!term_index.is_null(0) && term_index.value(0) == 0);
-        assert_eq!(variable_kind.value(0), "thermal_generation");
-        assert_eq!(variable.value(0), "thermal[3]");
-        assert!(coefficient.value(0) == 1.5);
-        assert!(bound_lower.value(0) == 10.0);
-        assert!(bound_upper.value(0) == 50.0);
-        assert_eq!(derived_shape.value(0), "band");
-        assert!(slack_enabled.value(0));
-        assert!(!slack_penalty.is_null(0) && slack_penalty.value(0) == 1000.0);
-        assert_eq!(slack_penalty_basis.value(0), "per_hour");
-
-        // Row 1 — cap, stage-level (block_id NULL), bound_lower NULL, slack off.
-        assert_eq!(stage_id.value(1), 1);
-        assert!(block_id.is_null(1), "stage-level row block_id must be NULL");
-        assert_eq!(constraint_id.value(1), 8);
-        assert_eq!(constraint_name.value(1), "import_cap");
-        assert!(!term_index.is_null(1) && term_index.value(1) == 1);
-        assert_eq!(variable_kind.value(1), "exchange");
-        assert_eq!(variable.value(1), "line[2]");
-        assert!(coefficient.value(1) == -1.0);
-        assert!(bound_lower.is_null(1), "cap row bound_lower must be NULL");
-        assert!(bound_upper.value(1) == 200.0);
-        assert_eq!(derived_shape.value(1), "cap");
-        assert!(!slack_enabled.value(1));
-        assert!(
-            slack_penalty.is_null(1),
-            "slack-off row penalty must be NULL"
-        );
-        assert!(slack_penalty_basis.is_null(1));
-
-        // Row 2 — floor, term-less placeholder (per-term columns NULL), bound_upper NULL.
-        assert_eq!(stage_id.value(2), 2);
-        assert!(!block_id.is_null(2) && block_id.value(2) == 1);
-        assert_eq!(constraint_id.value(2), 9);
-        assert_eq!(constraint_name.value(2), "const_only");
-        assert!(
-            term_index.is_null(2),
-            "term-less row term_index must be NULL"
-        );
-        assert!(variable_kind.is_null(2), "term-less row variable_kind NULL");
-        assert!(variable.is_null(2), "term-less row variable NULL");
-        assert!(coefficient.is_null(2), "term-less row coefficient NULL");
-        assert!(bound_lower.value(2) == 5.0);
-        assert!(bound_upper.is_null(2), "floor row bound_upper must be NULL");
-        assert_eq!(derived_shape.value(2), "floor");
-        assert!(!slack_enabled.value(2));
-        assert!(slack_penalty.is_null(2));
-        assert!(slack_penalty_basis.is_null(2));
     }
 
-    /// A per-solve or gated row and a capacity read set each scenario column on its own: a
-    /// swapped column would read another row's pattern.
-    #[test]
-    fn the_scenario_columns_round_trip() {
-        let base = sample_rows().remove(0);
-        let rows = vec![
-            GenericConstraintEchoRow {
-                term_index: None,
-                variable_kind: Some("hydro_availability".to_string()),
-                variable: Some("hydro_availability(id=14, block=all)".to_string()),
-                coefficient: None,
-                bound_upper: None,
-                value: Some(300.0),
-                upper_per_solve: true,
-                has_active_when: true,
-                ..base.clone()
-            },
-            GenericConstraintEchoRow {
-                bound_lower: None,
-                lower_per_solve: true,
-                ..base
-            },
-        ];
-        let tmp = tempdir().expect("tempdir");
-        let path = tmp.path().join("generic_constraints_echo.parquet");
+    fn ints(batch: &RecordBatch, name: &str) -> Vec<Option<i32>> {
+        column::<Int32Array>(batch, name).iter().collect()
+    }
 
-        write_generic_constraint_echo(&path, &rows).expect("write must succeed");
+    fn floats(batch: &RecordBatch, name: &str) -> Vec<Option<f64>> {
+        column::<Float64Array>(batch, name).iter().collect()
+    }
 
-        let batch = read_first_batch(&path);
-        let column = |name| batch.column_by_name(name).unwrap().as_any();
-        let value = column("value").downcast_ref::<Float64Array>().unwrap();
-        let flags = |name| {
-            let flags = column(name).downcast_ref::<BooleanArray>().unwrap();
-            [flags.value(0), flags.value(1)]
+    fn strings<'a>(batch: &'a RecordBatch, name: &str) -> Vec<Option<&'a str>> {
+        column::<StringArray>(batch, name).iter().collect()
+    }
+
+    fn flags(batch: &RecordBatch, name: &str) -> Vec<Option<bool>> {
+        column::<BooleanArray>(batch, name).iter().collect()
+    }
+
+    fn assert_keys(batch: &RecordBatch, keys: &[GenericConstraintEchoKey]) {
+        let expected = |field: fn(&GenericConstraintEchoKey) -> Option<i32>| {
+            keys.iter().map(field).collect::<Vec<_>>()
         };
-        assert!(value.value(0) == 300.0);
-        assert!(value.is_null(1), "a term row has no capacity value");
-        assert_eq!(flags("lower_per_solve"), [false, true]);
-        assert_eq!(flags("upper_per_solve"), [true, false]);
-        assert_eq!(flags("has_active_when"), [true, false]);
+        assert_eq!(ints(batch, "stage_id"), expected(|key| Some(key.stage_id)));
+        assert_eq!(ints(batch, "block_id"), expected(|key| key.block_id));
+        assert_eq!(
+            ints(batch, "constraint_id"),
+            expected(|key| Some(key.constraint_id))
+        );
     }
 
     #[test]
-    fn the_echo_schema_appends_the_scenario_columns() {
-        let schema = generic_constraint_echo_schema();
-        let expected: &[(&str, DataType, bool)] = &[
-            ("stage_id", DataType::Int32, false),
-            ("block_id", DataType::Int32, true),
-            ("constraint_id", DataType::Int32, false),
-            ("constraint_name", DataType::Utf8, false),
-            ("term_index", DataType::Int32, true),
-            ("variable_kind", DataType::Utf8, true),
-            ("variable", DataType::Utf8, true),
-            ("coefficient", DataType::Float64, true),
-            ("bound_lower", DataType::Float64, true),
-            ("bound_upper", DataType::Float64, true),
-            ("derived_shape", DataType::Utf8, false),
-            ("slack_enabled", DataType::Boolean, false),
-            ("slack_penalty", DataType::Float64, true),
-            ("slack_penalty_basis", DataType::Utf8, true),
-            ("value", DataType::Float64, true),
-            ("lower_per_solve", DataType::Boolean, false),
-            ("upper_per_solve", DataType::Boolean, false),
-            ("has_active_when", DataType::Boolean, false),
-        ];
-        let actual: Vec<(&str, DataType, bool)> = schema
+    fn each_file_round_trips_its_row_set() {
+        let tmp = tempdir().expect("tempdir");
+        write_generic_constraint_echo(tmp.path(), &sample_echo()).expect("write must succeed");
+
+        let rows = read_first_batch(&tmp.path().join(GENERIC_CONSTRAINT_ROWS_FILE));
+        assert_keys(&rows, &[K0, K1, K2]);
+        assert_eq!(
+            strings(&rows, "constraint_name"),
+            [
+                Some("reservoir_link"),
+                Some("import_cap"),
+                Some("const_floor")
+            ]
+        );
+        assert_eq!(floats(&rows, "bound_lower"), [Some(10.0), None, Some(5.0)]);
+        assert_eq!(
+            floats(&rows, "bound_upper"),
+            [Some(50.0), Some(200.0), None]
+        );
+        assert_eq!(strings(&rows, "derived_shape"), [Some("band"); 3]);
+        assert_eq!(
+            flags(&rows, "slack_enabled"),
+            [Some(true), Some(false), Some(true)]
+        );
+        assert_eq!(
+            floats(&rows, "slack_penalty"),
+            [Some(1000.0), None, Some(250.0)]
+        );
+        assert_eq!(
+            strings(&rows, "slack_penalty_basis"),
+            [Some("per_hour"), None, Some("per_unit")]
+        );
+        assert_eq!(
+            flags(&rows, "lower_per_solve"),
+            [Some(false), Some(true), Some(false)]
+        );
+        assert_eq!(
+            flags(&rows, "upper_per_solve"),
+            [Some(false), Some(false), Some(true)]
+        );
+        assert_eq!(
+            flags(&rows, "has_active_when"),
+            [Some(true), Some(true), Some(false)]
+        );
+
+        let terms = read_first_batch(&tmp.path().join(GENERIC_CONSTRAINT_TERMS_FILE));
+        assert_keys(&terms, &[K0, K1]);
+        assert_eq!(ints(&terms, "term_index"), [Some(0), Some(1)]);
+        assert_eq!(
+            strings(&terms, "variable_kind"),
+            [Some("hydro_turbined"), Some("hydro_storage")]
+        );
+        assert_eq!(
+            strings(&terms, "variable"),
+            [
+                Some("hydro_turbined(id=3, bus=4, block=0)"),
+                Some("hydro_storage(id=5)")
+            ]
+        );
+        assert_eq!(ints(&terms, "entity_id"), [Some(3), Some(5)]);
+        assert_eq!(ints(&terms, "variable_block_id"), [Some(0), None]);
+        assert_eq!(ints(&terms, "variable_bus_id"), [Some(4), None]);
+        assert_eq!(floats(&terms, "coefficient"), [Some(1.5), Some(-1.0)]);
+
+        let reads = read_first_batch(&tmp.path().join(GENERIC_CONSTRAINT_DATA_READS_FILE));
+        assert_keys(&reads, &[K0, K1]);
+        assert_eq!(
+            strings(&reads, "data_kind"),
+            [Some("hydro_availability"); 2]
+        );
+        assert_eq!(ints(&reads, "entity_id"), [Some(14), Some(15)]);
+        assert_eq!(ints(&reads, "data_block_id"), [Some(0), None]);
+        assert_eq!(floats(&reads, "value"), [Some(300.0), Some(120.0)]);
+    }
+
+    fn shape(schema: &Schema) -> Vec<(&str, DataType, bool)> {
+        schema
             .fields()
             .iter()
             .map(|field| {
@@ -501,31 +566,87 @@ mod tests {
                     field.is_nullable(),
                 )
             })
-            .collect();
-        assert_eq!(actual, expected);
+            .collect()
     }
 
     #[test]
-    fn generic_constraint_echo_empty_slice_produces_valid_zero_row_file() {
+    fn each_schema_leads_with_the_row_key_and_nulls_only_optional_columns() {
+        let key = [
+            ("stage_id", DataType::Int32, false),
+            ("block_id", DataType::Int32, true),
+            ("constraint_id", DataType::Int32, false),
+        ];
+        let rows = [
+            ("constraint_name", DataType::Utf8, false),
+            ("bound_lower", DataType::Float64, true),
+            ("bound_upper", DataType::Float64, true),
+            ("derived_shape", DataType::Utf8, false),
+            ("slack_enabled", DataType::Boolean, false),
+            ("slack_penalty", DataType::Float64, true),
+            ("slack_penalty_basis", DataType::Utf8, true),
+            ("lower_per_solve", DataType::Boolean, false),
+            ("upper_per_solve", DataType::Boolean, false),
+            ("has_active_when", DataType::Boolean, false),
+        ];
+        let terms = [
+            ("term_index", DataType::Int32, false),
+            ("variable_kind", DataType::Utf8, false),
+            ("variable", DataType::Utf8, false),
+            ("entity_id", DataType::Int32, false),
+            ("variable_block_id", DataType::Int32, true),
+            ("variable_bus_id", DataType::Int32, true),
+            ("coefficient", DataType::Float64, false),
+        ];
+        let reads = [
+            ("data_kind", DataType::Utf8, false),
+            ("entity_id", DataType::Int32, false),
+            ("data_block_id", DataType::Int32, true),
+            ("value", DataType::Float64, false),
+        ];
+        for (schema, tail) in [
+            (generic_constraint_rows_schema(), &rows[..]),
+            (generic_constraint_terms_schema(), &terms[..]),
+            (generic_constraint_data_reads_schema(), &reads[..]),
+        ] {
+            let expected: Vec<_> = key.iter().chain(tail).cloned().collect();
+            assert_eq!(shape(&schema), expected);
+        }
+    }
+
+    #[test]
+    fn an_empty_echo_writes_three_zero_row_files() {
         let tmp = tempdir().expect("tempdir");
-        let path = tmp.path().join("generic_constraints_echo.parquet");
+        write_generic_constraint_echo(tmp.path(), &GenericConstraintEcho::default())
+            .expect("write must succeed for an empty echo");
 
-        write_generic_constraint_echo(&path, &[]).expect("write must succeed for empty slice");
-        assert!(path.exists(), "file must exist after write");
-
-        let file = std::fs::File::open(&path).unwrap();
-        let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
-        assert_eq!(
-            builder.schema().fields().len(),
-            18,
-            "empty file must still carry the full 18-column schema"
-        );
-        let total_rows: usize = builder
-            .build()
-            .unwrap()
-            .flatten()
-            .map(|b| b.num_rows())
-            .sum();
-        assert_eq!(total_rows, 0, "empty slice must produce 0 rows");
+        for (file, schema) in [
+            (
+                GENERIC_CONSTRAINT_ROWS_FILE,
+                generic_constraint_rows_schema(),
+            ),
+            (
+                GENERIC_CONSTRAINT_TERMS_FILE,
+                generic_constraint_terms_schema(),
+            ),
+            (
+                GENERIC_CONSTRAINT_DATA_READS_FILE,
+                generic_constraint_data_reads_schema(),
+            ),
+        ] {
+            let file = std::fs::File::open(tmp.path().join(file)).expect("open parquet");
+            let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("parquet reader");
+            assert_eq!(
+                shape(builder.schema()),
+                shape(&schema),
+                "an empty file carries its schema"
+            );
+            let rows: usize = builder
+                .build()
+                .unwrap()
+                .flatten()
+                .map(|batch| batch.num_rows())
+                .sum();
+            assert_eq!(rows, 0);
+        }
     }
 }
