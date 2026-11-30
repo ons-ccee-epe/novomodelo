@@ -52,7 +52,6 @@ gethostname = "1.1.0"
 [dev-dependencies]
 novomodelo-core = { version = "0.22.0", path = "../novomodelo-core", features = ["test-support"] }
 novomodelo-io = { path = ".", features = ["test-support"] }
-parquet = { version = "60", default-features = false, features = ["arrow", "zstd", "snap", "lz4", "flate2-zlib-rs"] }
 proptest = "1"
 tempfile = "3"
 
