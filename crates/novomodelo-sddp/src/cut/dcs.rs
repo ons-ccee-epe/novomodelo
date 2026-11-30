@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use novomodelo_solver::{
-    Basis, ProfiledSolver, RowBatch, SolutionView, SolverError, SolverInterface, StageTemplate,
+    Basis, ProfiledSolver, RowBatch, SolutionView, SolverInterface, StageTemplate,
 };
 
 use crate::basis_reconstruct::{
@@ -27,7 +27,7 @@ use crate::error::SddpError;
 use crate::gemm::gemm_block;
 use crate::indexer::{CutStateProjection, StateSpace};
 use crate::setup::{NodeId, StageIdx};
-use crate::solve::stage_solve::report_hard_generic_constraints;
+use crate::solve::stage_solve::map_solver_error;
 use crate::workspace::CapturedBasis;
 use crate::workspace::workspace::reserve_to;
 
@@ -602,34 +602,20 @@ impl DcsSolveScratch {
 // lazy_solve_preloaded
 // ---------------------------------------------------------------------------
 
-/// Map a [`SolverError`] to an [`SddpError`] with stage/scenario/iteration
-/// context — kept consistent with `stage_solve::run_stage_solve`.
-fn map_solver_error(e: SolverError, ctx: DcsSolveContext<'_>) -> SddpError {
-    match e {
-        SolverError::Infeasible => {
-            let iteration = ctx.iteration.unwrap_or(0);
-            report_hard_generic_constraints(
-                ctx.hard_constraint_ids,
-                ctx.stage_index.0,
-                ctx.scenario_index,
-                iteration,
-            );
-            SddpError::Infeasible {
-                stage: ctx.stage_index.0,
-                iteration,
-                scenario: ctx.scenario_index,
-            }
-        }
-        other => SddpError::Solver(other),
-    }
-}
-
 fn solve_mapped<'a, S: SolverInterface>(
     solver: &'a mut ProfiledSolver<S>,
     basis: Option<&Basis>,
     ctx: DcsSolveContext<'_>,
 ) -> Result<SolutionView<'a>, SddpError> {
-    solver.solve(basis).map_err(|e| map_solver_error(e, ctx))
+    solver.solve(basis).map_err(|e| {
+        map_solver_error(
+            e,
+            ctx.hard_constraint_ids,
+            ctx.stage_index.0,
+            ctx.scenario_index,
+            ctx.iteration,
+        )
+    })
 }
 
 /// Solve one (stage, solve) lazily under the `dynamic` method, given an

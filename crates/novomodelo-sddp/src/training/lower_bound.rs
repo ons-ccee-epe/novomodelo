@@ -9,7 +9,7 @@
 //! latest cuts when the LPs are solved.
 
 use novomodelo_comm::Communicator;
-use novomodelo_solver::{RowBatch, SolverError, SolverInterface};
+use novomodelo_solver::{RowBatch, SolverInterface};
 
 use crate::cut::row::append_new_cuts_to_lp;
 use crate::cut::{CutPool, CutRowMap};
@@ -28,7 +28,7 @@ use crate::{
         node_graph::{NodePos, StageIdx, assemble_outcome_weights},
     },
     solve::StageOpeningSolver,
-    solve::stage_solve::report_hard_generic_constraints,
+    solve::stage_solve::map_solver_error,
     training::stage_solve_prep::{
         BracketSource, LoadedCutRows, NoiseTermSource, PartialSumSource, StageSolvePrep,
         StateSource,
@@ -271,21 +271,14 @@ fn lb_evaluate_stage_0<S: SolverInterface>(
         )
         .map_err(|fault| fault.at_solve(0, 0, opening_idx))?;
 
-        let view = solver.solve(None).map_err(|e| match e {
-            SolverError::Infeasible => {
-                report_hard_generic_constraints(
-                    &ctx.geometry_per_stage[0].hard_constraint_ids,
-                    0,
-                    opening_idx,
-                    0,
-                );
-                SddpError::Infeasible {
-                    stage: 0,
-                    iteration: 0,
-                    scenario: opening_idx,
-                }
-            }
-            other => SddpError::Solver(other),
+        let view = solver.solve(None).map_err(|e| {
+            map_solver_error(
+                e,
+                &ctx.geometry_per_stage[0].hard_constraint_ids,
+                0,
+                opening_idx,
+                None,
+            )
         })?;
         objectives_buf.push(view.objective);
     }

@@ -205,7 +205,7 @@ fn finish_solve<'ws>(
     solved.map_err(|e| {
         map_solver_error(
             e,
-            inputs.stage_context,
+            &inputs.stage_context.geometry_per_stage[inputs.stage_index.0].hard_constraint_ids,
             inputs.stage_index.0,
             inputs.scenario_index,
             inputs.iteration,
@@ -216,13 +216,13 @@ fn finish_solve<'ws>(
 /// Map a [`SolverError`] to a [`SddpError`] with stage/scenario context.
 ///
 /// `Infeasible` is wrapped with the full context fields so the caller can
-/// report which stage/scenario triggered the infeasibility, after logging the
-/// stage's generic constraints without slack through
+/// report which stage/scenario triggered the infeasibility, after logging
+/// `hard_constraint_ids`, the stage's generic constraints without slack, through
 /// [`report_hard_generic_constraints`].  All other variants become
 /// `SddpError::Solver`.
-fn map_solver_error(
+pub(crate) fn map_solver_error(
     e: SolverError,
-    ctx: &StageContext<'_>,
+    hard_constraint_ids: &[i32],
     stage: usize,
     scenario: usize,
     iteration: Option<u64>,
@@ -230,12 +230,7 @@ fn map_solver_error(
     match e {
         SolverError::Infeasible => {
             let iteration = iteration.unwrap_or(0);
-            report_hard_generic_constraints(
-                &ctx.geometry_per_stage[stage].hard_constraint_ids,
-                stage,
-                scenario,
-                iteration,
-            );
+            report_hard_generic_constraints(hard_constraint_ids, stage, scenario, iteration);
             SddpError::Infeasible {
                 stage,
                 iteration,
@@ -252,12 +247,7 @@ fn map_solver_error(
 /// A constraint without slack is the study's choice, so a scenario that cannot meet it stops the
 /// study. The solver does not isolate the row at fault, so the log names every such constraint
 /// of the stage as a candidate. Runs only on the error path.
-pub(crate) fn report_hard_generic_constraints(
-    ids: &[i32],
-    stage: usize,
-    scenario: usize,
-    iteration: u64,
-) {
+fn report_hard_generic_constraints(ids: &[i32], stage: usize, scenario: usize, iteration: u64) {
     if !ids.is_empty() {
         tracing::error!(
             stage,
@@ -1229,7 +1219,7 @@ mod tests {
                 col_basic: 4000,
                 row_basic: 383,
             },
-            &StageContextFixture::new(&[], &[], &[]).ctx(),
+            &[],
             0,
             3,
             Some(5),
