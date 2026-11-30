@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `{"method": "replay"}` in `simulation.selection` of `config.json` simulates
+  each member of the historical or external scenario libraries once, scenario
+  s reading member s. The scenario count is the library size; a study without
+  such a library, or with libraries of different sizes, is refused.
+
 ### Changed
 
 - **BREAKING:** `system/hydros.json` now refuses an unknown key inside

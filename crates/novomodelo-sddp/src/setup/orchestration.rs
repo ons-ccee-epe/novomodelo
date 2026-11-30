@@ -8,6 +8,7 @@ use novomodelo_comm::Communicator;
 use novomodelo_core::TrainingEvent;
 use novomodelo_io::TrainingOutput;
 use novomodelo_solver::{ActiveProfile, SolverError, SolverInterface, StageTemplate};
+use novomodelo_stochastic::LibraryDraw;
 
 use crate::{
     config::{CutManagementConfig, EventConfig, LoopConfig, TrainingConfig},
@@ -25,7 +26,7 @@ use crate::{
 };
 
 use super::node_graph::pool_fill_basis_cache;
-use super::{SimulationEnumeratedRequest, StudySetup, Traversal};
+use super::{SimulationCountRequest, StudySetup, Traversal};
 use crate::build_training_output;
 use crate::simulation::pipeline::run_simulation;
 use crate::simulation::state::SimulationInputs;
@@ -198,10 +199,7 @@ impl StudySetup {
     {
         let stage_ctx = self.stage_ctx();
         let training_ctx = self.simulation_ctx();
-        let is_enumerated = matches!(
-            self.simulation_enumerated,
-            SimulationEnumeratedRequest::Enumerated
-        );
+        let is_enumerated = matches!(self.simulation_count, SimulationCountRequest::Enumerated);
         let traversal = Traversal::resolve(
             &self.inputs.node_graph,
             is_enumerated,
@@ -263,6 +261,12 @@ impl StudySetup {
             node_bases: stage_bases,
             comm,
             traversal: &traversal,
+            library_draw: match self.simulation_count {
+                SimulationCountRequest::Replay => LibraryDraw::ScenarioIndex,
+                SimulationCountRequest::Sampled | SimulationCountRequest::Enumerated => {
+                    LibraryDraw::Hashed
+                }
+            },
         })
     }
 

@@ -4474,7 +4474,7 @@ mod anticipated_convergence_slow {
         TrainingOutcome,
         cut::CutSet,
         hydro_models::PrepareHydroModelsResult,
-        setup::{SimulationEnumeratedRequest, StudyParams},
+        setup::{SimulationCountRequest, StudyParams},
     };
     use novomodelo_solver::ActiveSolver;
     use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
@@ -4752,7 +4752,7 @@ mod anticipated_convergence_slow {
                 novomodelo_io::config::FirstIterationTrialStorage::Forward,
             stopping_rule_set,
             n_scenarios: 0,
-            simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+            simulation_count: SimulationCountRequest::Sampled,
             simulation_cut_set: CutSet::All,
             io_channel_capacity: 0,
             policy_path: String::new(),

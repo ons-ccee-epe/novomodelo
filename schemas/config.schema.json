@@ -988,7 +988,7 @@
       ]
     },
     "SimulationSelection": {
-      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively. Each method accepts only its own parameters, so pairing a\ncount with `enumerated` is a parse error.",
+      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively; `replay` simulates each member of the scenario libraries\nonce. Each method accepts only its own parameters, so pairing a count with\n`enumerated` or `replay` is a parse error.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1017,6 +1017,20 @@
           "properties": {
             "method": {
               "const": "enumerated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each member of the `historical` or `external` scenario libraries\nsimulated once, scenario s reading member s; the count is the library size.",
+          "properties": {
+            "method": {
+              "const": "replay",
               "type": "string"
             }
           },

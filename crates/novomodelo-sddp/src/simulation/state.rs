@@ -27,7 +27,7 @@ use novomodelo_solver::freeze_rows_into_template;
 use novomodelo_solver::{RowBatch, SolverInterface, StageTemplate};
 use novomodelo_stochastic::context::ClassSchemes;
 use novomodelo_stochastic::{
-    ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, build_forward_sampler,
+    ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, LibraryDraw, build_forward_sampler,
 };
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
@@ -87,6 +87,8 @@ pub(crate) struct SimulationInputs<'a, S: SolverInterface + Send, C> {
     /// on this directly — `Sampled` keeps the existing per-scenario loop,
     /// `Enumerated` dispatches to the node-native census driver.
     pub traversal: &'a Traversal,
+    /// How the historical and external classes pick the library member a scenario reads.
+    pub library_draw: LibraryDraw,
 }
 
 /// Read-only captures shared by reference across all rayon workers; the mutable
@@ -265,7 +267,8 @@ impl SimulationState {
             });
         }
 
-        let sampler = build_sim_sampler(training_ctx, inputs.config.forward_seed)?;
+        let sampler = build_sim_sampler(training_ctx, inputs.config.forward_seed)?
+            .with_library_draw(inputs.library_draw);
         sampler.rebuild_noise_tables(
             SIMULATION_ITERATION,
             inputs.config.n_scenarios,

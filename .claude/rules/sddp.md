@@ -2878,7 +2878,7 @@ Enumerated simulation warms each terminal leaf's solve from a stored basis, but
 training captures one only for the single leaf its scenario-0 forward walked; the
 other same-pool leaves would otherwise cold-solve the boundary-cut-heavy terminal
 LP. `pool_fill_basis_cache` (`setup/node_graph.rs`, called once from
-`StudySetup::simulate`, gated on `simulation_enumerated == Enumerated`) fills each
+`StudySetup::simulate`, gated on `simulation_count == Enumerated`) fills each
 empty leaf slot with a same-pool sibling's `CapturedBasis` **re-tagged with the
 target leaf's own `node_id`**. This is the licensed way to warm sibling fan leaves
 WITHOUT weakening the node-tag filter above: the filter still matches `node_id` to

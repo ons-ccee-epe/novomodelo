@@ -1,6 +1,7 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, ScenarioLibraries, StudySetup,
+    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, PhaseLibraryRefs,
+    ScenarioLibraries, SimulationCountRequest, StudyParams, StudySetup,
     assert_external_library_widths, build_contract_prices_per_stage, study_horizon_end,
     validate_par_shape,
 };
@@ -17,10 +18,10 @@ use crate::test_support::builders::{
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
-use novomodelo_stochastic::ExternalScenarioLibrary;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
 use novomodelo_stochastic::test_support::WarnRecorder;
+use novomodelo_stochastic::{ExternalScenarioLibrary, HistoricalScenarioLibrary};
 
 use chrono::{Duration, NaiveDate};
 use novomodelo_core::{
@@ -4976,6 +4977,216 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
         setup.simulation_ctx().historical_library.is_some(),
         "simulation context must have a historical library when sim scheme is Historical"
     );
+}
+
+fn study_with_historical_training(simulation_inflow: Option<RawSamplingScheme>) -> StudySetup {
+    let system = system_with_historical_inflow(2);
+    let mut config =
+        minimal_config_with_schemes(1, 5, Some(RawSamplingScheme::Historical), None, None);
+    config.simulation.scenario_source = simulation_inflow.map(|scheme| RawScenarioSourceConfig {
+        inflow: Some(RawClassConfigEntry { scheme }),
+        ..Default::default()
+    });
+    let stochastic = build_stochastic_context(
+        &system,
+        42,
+        None,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(SamplingScheme::Historical),
+            load: Some(SamplingScheme::InSample),
+            ncs: Some(SamplingScheme::InSample),
+        },
+    )
+    .expect("stochastic context");
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        PrepareHydroModelsResult::default_from_system(&system),
+        Vec::new(),
+    )
+    .expect("setup")
+}
+
+#[test]
+fn simulation_view_reads_the_training_library_when_the_schemes_match() {
+    let setup = study_with_historical_training(None);
+    let libraries = &setup.inputs.scenario_libraries;
+    let training = libraries
+        .training
+        .historical
+        .as_ref()
+        .expect("training historical library");
+
+    assert!(libraries.simulation.historical.is_none());
+    assert!(std::ptr::eq(
+        libraries
+            .simulation_view()
+            .historical
+            .expect("viewed historical library"),
+        training
+    ));
+    assert!(std::ptr::eq(
+        setup
+            .simulation_ctx()
+            .historical_library
+            .expect("simulation historical library"),
+        training
+    ));
+}
+
+#[test]
+fn simulation_view_holds_no_library_for_a_class_the_simulation_samples_in_sample() {
+    let setup = study_with_historical_training(Some(RawSamplingScheme::InSample));
+    let libraries = &setup.inputs.scenario_libraries;
+
+    assert!(libraries.training.historical.is_some());
+    assert!(libraries.simulation_view().historical.is_none());
+    assert!(setup.simulation_ctx().historical_library.is_none());
+}
+
+fn replay_count(
+    historical_windows: Option<usize>,
+    external_load_members: Option<usize>,
+) -> Result<u32, SddpError> {
+    let historical = historical_windows
+        .map(|windows| HistoricalScenarioLibrary::new(windows, 2, 1, 0, vec![1990; windows]));
+    let external_load = external_load_members
+        .map(|members| ExternalScenarioLibrary::new(2, members, 1, "load", vec![members; 2]));
+    super::resolve_replay_simulation_count(PhaseLibraryRefs {
+        historical: historical.as_ref(),
+        external_inflow: None,
+        external_load: external_load.as_ref(),
+        external_ncs: None,
+    })
+}
+
+fn historical_simulation_setup(
+    inflow_residual: InflowResidualDistribution,
+    edit_params: impl FnOnce(&mut StudyParams),
+) -> Result<StudySetup, SddpError> {
+    let system = system_with_historical_inflow(2);
+    let mut config = minimal_config(1, 5);
+    config.simulation = IoSimulationConfig {
+        enabled: true,
+        selection: Some(SimulationSelection::Sampled { num_scenarios: 5 }),
+        scenario_source: Some(RawScenarioSourceConfig {
+            seed: Some(42),
+            inflow: Some(RawClassConfigEntry {
+                scheme: RawSamplingScheme::Historical,
+            }),
+            ..Default::default()
+        }),
+        ..IoSimulationConfig::default()
+    };
+    config.modeling.inflow_residual.distribution = inflow_residual;
+    let mut params = StudyParams::from_config(&config, Vec::new())?;
+    edit_params(&mut params);
+    let stochastic = build_stochastic_context(
+        &system,
+        42,
+        None,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(SamplingScheme::InSample),
+            load: Some(SamplingScheme::InSample),
+            ncs: Some(SamplingScheme::InSample),
+        },
+    )
+    .expect("stochastic context");
+    StudySetup::new_from_params(
+        &system,
+        &config,
+        stochastic,
+        PrepareHydroModelsResult::default_from_system(&system),
+        BoundaryStateRequirements::none(),
+        params,
+    )
+}
+
+#[test]
+fn replay_count_is_the_size_of_the_shared_library() {
+    assert_eq!(
+        replay_count(Some(4), Some(4)).expect("libraries of one size"),
+        4
+    );
+}
+
+#[test]
+fn replay_count_refuses_a_study_with_no_library() {
+    match replay_count(None, None) {
+        Err(SddpError::Validation(msg)) => {
+            assert!(msg.contains("simulation.selection"), "names the key: {msg}");
+            assert!(msg.contains("replay"), "names the method: {msg}");
+            assert!(
+                msg.contains("historical") && msg.contains("external"),
+                "names the admitting schemes: {msg}"
+            );
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn replay_count_refuses_libraries_of_different_sizes_naming_each_class() {
+    match replay_count(Some(4), Some(3)) {
+        Err(SddpError::Validation(msg)) => {
+            assert!(
+                msg.contains("inflow historical = 4"),
+                "names a class: {msg}"
+            );
+            assert!(msg.contains("load external = 3"), "names a class: {msg}");
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn replay_request_sets_the_simulation_count_to_the_window_count() {
+    let replay = historical_simulation_setup(InflowResidualDistribution::Normal, |params| {
+        params.simulation_count = SimulationCountRequest::Replay;
+    })
+    .expect("replay setup");
+    let windows = replay
+        .inputs
+        .scenario_libraries
+        .simulation_view()
+        .historical
+        .expect("simulation historical library")
+        .n_windows();
+    assert_eq!(windows, 2, "the history covers the two stages in two years");
+    assert_eq!(replay.simulation_config().n_scenarios, 2);
+
+    let sampled = historical_simulation_setup(InflowResidualDistribution::Normal, |_| {})
+        .expect("sampled setup");
+    assert_eq!(sampled.simulation_config().n_scenarios, 5);
+}
+
+#[test]
+fn replay_under_lognormal_3p_refuses_the_historical_simulation_scheme() {
+    let replay_without_count = |params: &mut StudyParams| {
+        params.n_scenarios = 0;
+        params.simulation_count = SimulationCountRequest::Replay;
+    };
+    historical_simulation_setup(InflowResidualDistribution::Normal, replay_without_count)
+        .expect("the same study under normal");
+
+    match historical_simulation_setup(
+        InflowResidualDistribution::Lognormal3p,
+        replay_without_count,
+    ) {
+        Err(SddpError::Validation(msg)) => assert!(
+            msg.contains("simulation.scenario_source.inflow.scheme = \"historical\""),
+            "names the simulation scheme: {msg}"
+        ),
+        Ok(_) => panic!("expected the lognormal_3p refusal, got a setup"),
+        Err(other) => panic!("expected a Validation error, got {other:?}"),
+    }
 }
 
 /// [`minimal_system_with_anticipated_and_commitments`] with no

@@ -11338,7 +11338,7 @@ mod enumerated_external {
         StoppingMode, StoppingRule, StoppingRuleSet, StudySetup,
         cut::CutSet,
         hydro_models::PrepareHydroModelsResult,
-        setup::{SimulationEnumeratedRequest, StudyParams},
+        setup::{SimulationCountRequest, StudyParams},
     };
     use novomodelo_solver::ActiveSolver;
     use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
@@ -11535,7 +11535,7 @@ mod enumerated_external {
                 mode: StoppingMode::Any,
             },
             n_scenarios,
-            simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+            simulation_count: SimulationCountRequest::Sampled,
             simulation_cut_set: CutSet::All,
             io_channel_capacity: 0,
             policy_path: String::new(),

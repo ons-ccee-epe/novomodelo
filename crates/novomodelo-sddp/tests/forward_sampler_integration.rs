@@ -39,7 +39,7 @@ use novomodelo_sddp::{
     InflowNonNegativityMethod, StoppingMode, StoppingRule, StoppingRuleSet, StudySetup,
     cut::CutSet,
     hydro_models::PrepareHydroModelsResult,
-    setup::{SimulationEnumeratedRequest, StudyParams},
+    setup::{SimulationCountRequest, StudyParams},
 };
 use novomodelo_solver::ActiveSolver;
 use novomodelo_stochastic::{
@@ -324,7 +324,7 @@ fn run_programmatic(
         first_iteration_trial_storage: novomodelo_io::config::FirstIterationTrialStorage::Forward,
         stopping_rule_set,
         n_scenarios: 0, // simulation disabled
-        simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+        simulation_count: SimulationCountRequest::Sampled,
         simulation_cut_set: CutSet::All,
         io_channel_capacity: 0,
         policy_path: String::new(),
@@ -673,7 +673,7 @@ fn run_with_setup(
         first_iteration_trial_storage: novomodelo_io::config::FirstIterationTrialStorage::Forward,
         stopping_rule_set,
         n_scenarios: 0,
-        simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+        simulation_count: SimulationCountRequest::Sampled,
         simulation_cut_set: CutSet::All,
         io_channel_capacity: 0,
         policy_path: String::new(),
