@@ -8,12 +8,12 @@
 //! The primary entry point is `validate_referential_integrity`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use novomodelo_core::{EntityId, ScalarExpr};
+use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
 
 use super::{ValidationContext, rules, schema::ParsedData};
-use crate::constraints::scenario::DataAtom;
+use crate::constraints::scenario::{DataAtom, ScenarioLayer};
 
 // ── validate_referential_integrity ───────────────────────────────────────────
 
@@ -946,8 +946,9 @@ fn check_generic_constraint_expression_references(
 
 /// Entity existence of the bus loads and plant capacities the generic constraints read as data.
 ///
-/// The scenario layer does not keep which constraint reads an atom, so each undeclared entity is
-/// one error on the file, named by the term that reads it, in entity and then id order.
+/// Each undeclared entity is one error per constraint that reads it, prefixed with the
+/// constraint, in constraint and then entity and id order. An entity only a named expression no
+/// constraint references reads is one error on the file.
 fn check_generic_scenario_references(
     data: &ParsedData,
     ctx: &mut ValidationContext,
@@ -957,26 +958,75 @@ fn check_generic_scenario_references(
     let bus_reads = scenario
         .data_atoms
         .iter()
-        .map(|(_, DataAtom::BusLoadValue { bus_id, .. })| bus_id.0)
-        .filter(|id| !ids.bus.contains(id))
-        .map(|id| ("Bus", id, "data term bus_load_value"));
+        .map(|&(param, DataAtom::BusLoadValue { bus_id, .. })| (param, bus_id.0))
+        .filter(|(_, id)| !ids.bus.contains(id))
+        .map(|(param, id)| (param, ("Bus", id, "data term bus_load_value")));
     let capacity_reads = scenario
         .availability_atoms
         .iter()
-        .map(|(_, atom)| atom.hydro_id.0)
-        .filter(|id| !ids.hydro.contains(id))
-        .map(|id| ("Hydro", id, "hydro_availability"));
-    let undeclared: BTreeSet<(&str, i32, &str)> = bus_reads.chain(capacity_reads).collect();
-    for (entity, id, term) in undeclared {
+        .map(|&(param, atom)| (param, atom.hydro_id.0))
+        .filter(|(_, id)| !ids.hydro.contains(id))
+        .map(|(param, id)| (param, ("Hydro", id, "hydro_availability")));
+    let undeclared: BTreeMap<EntityId, (&str, i32, &str)> =
+        bus_reads.chain(capacity_reads).collect();
+    let mut unread: BTreeSet<(&str, i32, &str)> = undeclared.values().copied().collect();
+    let mut emit = |label: String, entity: &str, id: i32| {
         emit_undeclared_term_entity(
             ctx,
             &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
             "constraints/generic_constraints.json",
-            &format!("{term}({id})"),
+            &label,
             entity,
             id,
         );
+    };
+    for constraint in &data.generic_constraints {
+        let reads: BTreeSet<(&str, i32, &str)> = generic_reads(constraint, scenario)
+            .iter()
+            .filter_map(|param| undeclared.get(param).copied())
+            .collect();
+        for (entity, id, term) in reads {
+            unread.remove(&(entity, id, term));
+            emit(
+                format!("GenericConstraint {} {term}({id})", constraint.id.0),
+                entity,
+                id,
+            );
+        }
     }
+    for (entity, id, term) in unread {
+        emit(format!("{term}({id})"), entity, id);
+    }
+}
+
+/// The parameter ids `constraint` reads: its coefficients and bounds, its condition and endpoint
+/// shift in `scenario`, and the selectors these reach.
+fn generic_reads(constraint: &GenericConstraint, scenario: &ScenarioLayer) -> BTreeSet<EntityId> {
+    let entry = scenario
+        .constraints
+        .iter()
+        .find(|entry| entry.constraint_id == constraint.id);
+    let mut programs = Vec::new();
+    if let Some(condition) = entry.and_then(|entry| entry.active_when.as_ref()) {
+        condition.operands(&mut programs);
+    }
+    programs.extend(entry.and_then(|entry| entry.endpoint_shift.as_ref()));
+    let mut pending: Vec<EntityId> = constraint
+        .parameter_ids()
+        .chain(programs.iter().flat_map(|program| program.params()))
+        .collect();
+    let mut read = BTreeSet::new();
+    while let Some(param) = pending.pop() {
+        if !read.insert(param) {
+            continue;
+        }
+        if let Some((_, selector)) = scenario.selectors.iter().find(|(id, _)| *id == param) {
+            let mut programs = vec![&selector.then, &selector.else_];
+            selector.cond.operands(&mut programs);
+            pending.extend(programs.iter().flat_map(|program| program.params()));
+        }
+    }
+    read
 }
 
 /// A generic-constraint endpoint's fold, resolved to one scalar only when it is static:
@@ -3701,6 +3751,69 @@ mod tests {
         );
     }
 
+    /// A constraint reads an entity through its condition, its endpoint shift and the selectors
+    /// these reach, and each such read names the constraint; an entity no constraint reads is one
+    /// finding on the file.
+    #[test]
+    fn a_scenario_read_names_the_constraint_that_reaches_it() {
+        use crate::constraints::scenario::{
+            CompareOp, ConditionalScalar, ConstraintScenario, ResolvedCondition,
+        };
+
+        let positive = |id: i32| ResolvedCondition::Compare {
+            lhs: ScalarExpr::param(EntityId(id)),
+            op: CompareOp::Gt,
+            rhs: ScalarExpr::literal(0.0),
+        };
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(500), bus_load_value(97, None)),
+                (EntityId(501), bus_load_value(96, None)),
+                (EntityId(503), bus_load_value(95, None)),
+            ],
+            availability_atoms: vec![(EntityId(502), capacity(98))],
+            selectors: vec![(
+                EntityId(600),
+                ConditionalScalar {
+                    cond: positive(501),
+                    then: ScalarExpr::param(EntityId(502)),
+                    else_: ScalarExpr::literal(0.0),
+                },
+            )],
+            constraints: vec![
+                ConstraintScenario {
+                    constraint_id: EntityId(9),
+                    active_when: Some(positive(500)),
+                    endpoint_shift: None,
+                },
+                ConstraintScenario {
+                    constraint_id: EntityId(10),
+                    active_when: None,
+                    endpoint_shift: Some(ScalarExpr::param(EntityId(600))),
+                },
+            ],
+        };
+        let constraints = vec![
+            generic_constraint(9, vec![]),
+            generic_constraint(10, vec![]),
+        ];
+
+        let messages: Vec<String> = scenario_errors(&plant_14_case(constraints, layer))
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+
+        assert_eq!(
+            messages,
+            [
+                "GenericConstraint 9 data term bus_load_value(97) references non-existent Bus 97",
+                "GenericConstraint 10 data term bus_load_value(96) references non-existent Bus 96",
+                "GenericConstraint 10 hydro_availability(98) references non-existent Hydro 98",
+                "data term bus_load_value(95) references non-existent Bus 95",
+            ]
+        );
+    }
+
     /// Generic constraint `id` summing `variables` with coefficient 1.
     fn generic_constraint(
         id: i32,
@@ -3849,10 +3962,11 @@ mod tests {
     }
 
     /// A term is a finding wherever it stands, so an entity two terms name is reported twice, and a
-    /// data read is one finding on the file however many constraints read it. A contract stays a
-    /// stub warning, and a `bus` selector off the plant's unit groups names the bus.
+    /// data read is one finding per constraint that reads it. A contract stays a stub warning, and
+    /// a `bus` selector off the plant's unit groups names the bus.
     #[test]
     fn generic_findings_are_one_per_term_and_one_per_read_entity() {
+        use crate::constraints::scenario::ConstraintScenario;
         use novomodelo_core::VariableRef;
 
         let bus_deficit_97 = VariableRef::BusDeficit {
@@ -3887,12 +4001,27 @@ mod tests {
             ],
         );
         let constraint_8 = generic_constraint(8, vec![bus_deficit_97]);
+        let shift = |constraint_id: i32, program: ScalarExpr| ConstraintScenario {
+            constraint_id: EntityId(constraint_id),
+            active_when: None,
+            endpoint_shift: Some(program),
+        };
         let layer = ScenarioLayer {
             data_atoms: vec![
                 (EntityId(500), bus_load_value(97, None)),
                 (EntityId(501), bus_load_value(1, None)),
             ],
             availability_atoms: vec![(EntityId(502), capacity(98))],
+            constraints: vec![
+                shift(
+                    7,
+                    ScalarExpr::param(EntityId(500)) + ScalarExpr::param(EntityId(501)),
+                ),
+                shift(
+                    8,
+                    ScalarExpr::param(EntityId(502)) - ScalarExpr::param(EntityId(500)),
+                ),
+            ],
             ..ScenarioLayer::default()
         };
 
@@ -3926,8 +4055,12 @@ mod tests {
                 format!("{c7}[4] references non-existent Bus 97"),
                 format!("{c7}[5] references non-existent NonControllableSource 4"),
                 "GenericConstraint 8 term[0] references non-existent Bus 97".to_string(),
-                "data term bus_load_value(97) references non-existent Bus 97".to_string(),
-                "hydro_availability(98) references non-existent Hydro 98".to_string(),
+                "GenericConstraint 7 data term bus_load_value(97) references non-existent Bus 97"
+                    .to_string(),
+                "GenericConstraint 8 data term bus_load_value(97) references non-existent Bus 97"
+                    .to_string(),
+                "GenericConstraint 8 hydro_availability(98) references non-existent Hydro 98"
+                    .to_string(),
             ]
         );
         let warnings: Vec<&str> = ctx
