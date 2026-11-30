@@ -12,25 +12,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `{"method": "replay"}` in `simulation.selection` of `config.json` simulates
-  each member of the historical or external scenario libraries once, scenario
-  s reading member s. The scenario count is the library size; a study without
-  such a library, or with libraries of different sizes, is refused.
+  each historical year, or each external scenario, once. It needs a
+  `historical` or `external` scheme in `scenario_source`; schemes giving
+  different scenario counts are refused.
 
 ### Changed
 
 - **BREAKING:** `system/hydros.json` now refuses an unknown key inside
   `tailrace`, `hydraulic_losses` or `efficiency`; remove or rename the key.
 - `"sampling_method": "qmc_halton"` in `stages.json` draws a different opening
-  tree and forward noise for the same seed: no opening now sits at the extreme
-  normal quantile, as every first opening did. Results change for studies
-  using it.
+  tree and forward noise for the same seed. Results change for studies using it.
 - A group in `scenarios/correlation.json` of which only part carries noise now
   correlates the entities that do, where it was ignored; `novomodelo run` and
   `novomodelo validate` warn, naming the group. Results change for such
   studies.
 - `novomodelo run` on several MPI ranks refuses to start when the ranks build
-  different hydro plant, load, non-controllable source, historical inflow or
-  stage LP models, naming the first that differs.
+  different models of the case, naming the first that differs.
 
 ### Fixed
 
@@ -53,10 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
   dropped the backwater of the plant upstream. Such a dip is now accepted.
   Results change for the plants upstream of it.
-- A positive `min_outflow_m3s` no longer adds outflow violation cost at the
-  stages before a plant's filling starts or after it leaves operation. An
-  explicit value at such a stage in `constraints/hydro_bounds.parquet` now
-  warns. Results change for studies with such a plant.
+- `min_outflow_m3s` was charged as violation cost at the stages before a
+  plant's filling starts or after it leaves operation. `novomodelo validate`
+  warns about a value set there in `constraints/hydro_bounds.parquet`.
+  Results change for studies with such a plant.
 
 #### Policy
 
@@ -70,17 +67,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs of the same case when an LP solve took longer than 15 seconds; results
   no longer depend on solve time. Results change for cases with such solves.
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
-  "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
-  its MPI error code and message or the real sizes.
+  "communicator is in an invalid state", not its MPI error code and message.
 - The simulation's `LP infeasible at scenario …, stage …` error of
   `novomodelo run` named the stage by its position, not by its `id` in
   `stages.json`; the two differ when the ids are not 0, 1, 2, ….
 - `slurm_job_id` was missing from `training/metadata.json` and
   `simulation/metadata.json`, and the run summary had no `SLURM:` line, when
   `novomodelo run` ran on MPI ranks under SLURM.
-- `training/solver/retry_histogram.parquet` and
-  `simulation/solver/retry_histogram.parquet` were always empty in a CLP
-  build; they now count the solves recovered by a retry, per `retry_level`.
 - `novomodelo run`'s simulation summary counted every scenario as completed,
   with 0 failed, when some scenario outputs failed to write.
 
