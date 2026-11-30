@@ -1651,7 +1651,6 @@ fn extract_generic_violations(
 
         results.push(SimulationGenericViolationResult {
             stage_id,
-            // SAFETY: block_idx is a stage block index, always < n_blocks which is << 2^32.
             #[allow(clippy::cast_possible_truncation)]
             block_id: if entry.is_stage_level {
                 None
@@ -1687,7 +1686,6 @@ pub(crate) fn extract_generic_activation(
         .enumerate()
         .map(|(i, row)| SimulationGenericActivationResult {
             stage_id,
-            // SAFETY: block_idx is a stage block index, always < n_blocks which is << 2^32.
             #[allow(clippy::cast_possible_truncation)]
             block_id: (!row.is_stage_level).then_some(row.block_idx as u32),
             constraint_id: row.constraint_id,
