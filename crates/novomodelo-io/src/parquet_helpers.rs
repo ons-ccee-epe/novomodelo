@@ -14,7 +14,7 @@ use crate::LoadError;
 
 /// Compression codecs an input Parquet file may use; an uncompressed file is
 /// also read.
-pub const INPUT_PARQUET_CODECS: [&str; 4] = ["zstd", "snappy", "gzip", "lz4"];
+pub const INPUT_PARQUET_CODECS: &[&str] = &["zstd", "snappy", "gzip", "lz4"];
 
 /// The columns one input Parquet file may carry: [`open_parquet_input`] refuses
 /// any other, and [`InputBatch`] reads only these.

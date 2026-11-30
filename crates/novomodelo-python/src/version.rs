@@ -17,7 +17,7 @@ use pyo3::types::PyDict;
 ///   initializes MPI.
 /// * `"zstd"` — `"enabled"` (compression support is always compiled in).
 /// * `"codecs"` — the compression codecs an input Parquet file may use, as a
-///   list of names ([`INPUT_PARQUET_CODECS`]).
+///   list of names.
 /// * `"arch"` — the target architecture and OS, e.g. `"x86_64-linux"`.
 /// * `"build"` — `"debug"` or `"release"` depending on the build profile.
 ///
