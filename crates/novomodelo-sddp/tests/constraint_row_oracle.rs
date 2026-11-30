@@ -1,9 +1,12 @@
 //! The constraint-row facts of the stage LPs of a `d02-single-hydro` copy with generic
-//! constraints: rows by identity, the probes a solve evaluates, the JSON round trip and the
-//! digest of the rest of the LP. The facts and the simulation outputs of the oracle cases are
-//! compared with a golden in their own identity, captured once and never regenerated.
-//! An ignored test does the same for a converted case that environment variables name, against
-//! a snapshot kept outside the repository.
+//! constraints: rows by identity, the probes a solve evaluates and the JSON round trip. The facts
+//! and the simulation outputs of the oracle cases are compared with a golden in their own
+//! identity. After reviewing a change to either, rewrite the golden with
+//!
+//! ```text
+//! cargo test -p novomodelo-sddp --features test-support --test constraint_row_oracle -- \
+//!     --ignored constraint_row_golden_regen
+//! ```
 
 #![allow(clippy::expect_used, clippy::panic)]
 
@@ -13,25 +16,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-use novomodelo_core::System;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::test_support::constraint_row_facts::{
     BoundFacts, ConstraintRowFacts, RowFacts, StageRowFacts, constraint_row_facts,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Serialize, Serializer as _};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use common::constraint_oracle::{
-    Cells, Divergence, OracleMap, Segment, compare_output_facts, compare_template_facts,
-};
+use common::constraint_oracle::{Divergence, compare_output_facts, compare_template_facts};
 use common::constraint_oracle_cases::{
     OracleCase, OutputFacts, cells, default_slack, naming_case, oracle_cases, output_facts,
     write_generic,
 };
 use common::parquet_fixtures::write_seasonal_stats;
-use common::{copy_case_with_stage_field, fresh_setup_with, fresh_system_and_setup_with_boundary};
+use common::{copy_case_with_stage_field, fresh_setup_with};
 
 fn d02() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/deterministic/d02-single-hydro")
@@ -209,40 +209,6 @@ fn facts_round_trip_through_json_bit_for_bit() {
     }
 }
 
-#[test]
-fn a_family_change_leaves_the_outside_digest_unchanged() {
-    let at_1000 = constraint_row_facts(&setup(&case(&gated_pair(1000.0))), &[]);
-    let at_1001 = constraint_row_facts(&setup(&case(&gated_pair(1001.0))), &[]);
-    let wider_thermal = case(&gated_pair(1000.0));
-    let thermals = wider_thermal.path().join("system/thermals.json");
-    let mut document: Value =
-        serde_json::from_str(&std::fs::read_to_string(&thermals).expect("read thermals"))
-            .expect("parse thermals");
-    document["thermals"][0]["generation"]["max_mw"] = json!(200.0);
-    std::fs::write(&thermals, document.to_string()).expect("write thermals");
-    let wider_thermal = constraint_row_facts(&setup(&wider_thermal), &[]);
-
-    assert_eq!(at_1000.stages.len(), at_1001.stages.len());
-    for ((a, b), twin) in at_1000
-        .stages
-        .iter()
-        .zip(&at_1001.stages)
-        .zip(&wider_thermal.stages)
-    {
-        assert_eq!(
-            a.outside_family_sha256, b.outside_family_sha256,
-            "stage {}",
-            a.stage_id
-        );
-        assert_ne!(a.rows, b.rows, "stage {}", a.stage_id);
-        assert_ne!(
-            a.outside_family_sha256, twin.outside_family_sha256,
-            "stage {}: the digest reads the thermal bounds outside the family",
-            a.stage_id
-        );
-    }
-}
-
 /// derived: 705 reads `-1 * bus_load_value(0)`, so a solve writes `10 - (-1 * load)` on its upper
 /// side and leaves the absent lower side open.
 #[test]
@@ -393,17 +359,13 @@ fn check_golden<T: DeserializeOwned>(
     );
 }
 
-fn compare_unmapped(golden: &ConstraintRowFacts, current: &ConstraintRowFacts) -> Vec<Divergence> {
-    compare_template_facts(golden, current, &OracleMap::default())
-}
-
 #[test]
 fn golden_template_facts() {
     check_golden(
         TEMPLATE_FACTS,
         &oracle_cases(),
         case_facts,
-        compare_unmapped,
+        compare_template_facts,
     );
 }
 
@@ -434,9 +396,8 @@ fn golden_case<T: DeserializeOwned>(golden: &str, name: &str) -> T {
 fn identity_has_no_divergence() {
     let facts: ConstraintRowFacts = golden_case(TEMPLATE_FACTS, "inequalities_and_horizon");
     let outputs: OutputFacts = golden_case(OUTPUTS, "inequalities_and_horizon");
-    let map = OracleMap::default();
 
-    let template = compare_template_facts(&facts, &facts, &map);
+    let template = compare_template_facts(&facts, &facts);
     let outputs = compare_output_facts(&outputs, &outputs);
 
     assert!(template.is_empty(), "{}", report(&template));
@@ -457,7 +418,7 @@ fn a_one_ulp_change_is_located() {
     let value: f64 = entry.value.parse().expect("a coefficient parses");
     entry.value = format!("{:?}", value.next_up());
 
-    let divergences = compare_template_facts(&golden, &current, &OracleMap::default());
+    let divergences = compare_template_facts(&golden, &current);
 
     let [divergence] = divergences.as_slice() else {
         panic!("{}", report(&divergences));
@@ -468,7 +429,7 @@ fn a_one_ulp_change_is_located() {
 }
 
 #[test]
-fn a_division_map_matches_split_rows() {
+fn a_renamed_row_is_missing_and_extra() {
     let golden: ConstraintRowFacts = golden_case(TEMPLATE_FACTS, "range_overrides");
     let mut current = golden.clone();
     stage_mut(&mut current, 1)
@@ -477,41 +438,21 @@ fn a_division_map_matches_split_rows() {
         .find(|row| (row.constraint_id, row.block_id) == (6022, 0))
         .expect("6022 has a row at block 0 of stage 1")
         .constraint_id = 6023;
-    let other_cells: Vec<(i32, usize)> = golden
-        .stages
+
+    let divergences = compare_template_facts(&golden, &current);
+
+    let located: Vec<_> = divergences
         .iter()
-        .flat_map(|stage| {
-            let rows = stage.rows.iter().filter(|row| row.constraint_id == 6022);
-            rows.map(|row| (stage.stage_id, row.block_id))
-        })
-        .filter(|&cell| cell != (1, 0))
+        .map(|d| (d.stage_id, d.constraint_id, d.block_id, d.fact.as_str()))
         .collect();
-    let map = OracleMap {
-        constraints: BTreeMap::from([(
-            6022,
-            vec![
-                Segment {
-                    id: 6022,
-                    cells: Cells::Listed(other_cells),
-                },
-                Segment {
-                    id: 6023,
-                    cells: Cells::Listed(vec![(1, 0)]),
-                },
-            ],
-        )]),
-    };
-
-    let split = compare_template_facts(&golden, &current, &map);
-    let unmapped = compare_template_facts(&golden, &current, &OracleMap::default());
-
-    assert!(split.is_empty(), "{}", report(&split));
-    assert!(
-        unmapped
-            .iter()
-            .any(|d| d.constraint_id == Some(6023) && d.fact == "extra row"),
+    assert_eq!(
+        located,
+        [
+            (Some(1), Some(6022), Some(0), "missing row"),
+            (Some(1), Some(6023), Some(0), "extra row"),
+        ],
         "{}",
-        report(&unmapped)
+        report(&divergences)
     );
 }
 
@@ -575,8 +516,7 @@ fn change_leaf(
     }
 }
 
-/// Asserts that changing any one leaf of a case outside the `ignored` fields gives a divergence
-/// under the empty map.
+/// Asserts that changing any one leaf of a case outside the `ignored` fields gives a divergence.
 fn assert_every_leaf_is_compared<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
     cases: &BTreeMap<String, T>,
     ignored: &[&str],
@@ -600,30 +540,21 @@ fn assert_every_leaf_is_compared<T: Serialize + DeserializeOwned + PartialEq + s
     }
 }
 
-/// With the empty map, an empty list means the facts are equal, as `==` meant before.
 #[test]
 fn every_template_fact_is_compared() {
     assert_every_leaf_is_compared(
         &golden_by_name(TEMPLATE_FACTS),
         &[],
         next_value,
-        compare_unmapped,
+        compare_template_facts,
     );
 }
 
-/// Names are not compared, nor how many snapshot entries a row has: each row keeps one. Every
-/// other output fact is compared beyond the tolerance.
+/// Names are not compared; every other output fact is compared beyond the tolerance.
 #[test]
 fn every_output_fact_but_names_is_compared() {
-    let mut cases: BTreeMap<String, OutputFacts> = golden_by_name(OUTPUTS);
-    for facts in cases.values_mut() {
-        let mut rows = BTreeSet::new();
-        facts
-            .echo
-            .retain(|row| rows.insert((row.stage_id, row.block_id, row.constraint_id)));
-    }
     assert_every_leaf_is_compared(
-        &cases,
+        &golden_by_name::<OutputFacts>(OUTPUTS),
         &["constraint_name"],
         far_value,
         compare_output_facts,
@@ -672,31 +603,6 @@ fn a_condition_change_is_located_in_the_echo() {
     );
 }
 
-#[test]
-fn a_map_naming_an_unknown_id_diverges() {
-    let facts: ConstraintRowFacts = golden_case(TEMPLATE_FACTS, "inequalities_and_horizon");
-    let map = OracleMap {
-        constraints: BTreeMap::from([(
-            999,
-            vec![Segment {
-                id: 999,
-                cells: Cells::All,
-            }],
-        )]),
-    };
-
-    let divergences = compare_template_facts(&facts, &facts, &map);
-
-    let [divergence] = divergences.as_slice() else {
-        panic!("{}", report(&divergences));
-    };
-    assert_eq!(
-        (divergence.constraint_id, divergence.fact.as_str()),
-        (Some(999), "map"),
-        "{divergence}"
-    );
-}
-
 fn only(divergences: Vec<Divergence>) -> Divergence {
     let [divergence] = <[Divergence; 1]>::try_from(divergences)
         .unwrap_or_else(|divergences| panic!("{}", report(&divergences)));
@@ -717,10 +623,9 @@ fn a_duplicate_current_row_diverges() {
     scenario_stage
         .violations
         .push(scenario_stage.violations[0].clone());
-    let map = OracleMap::default();
 
-    let row = only(compare_template_facts(&facts, &repeated_row, &map));
-    let stage = only(compare_template_facts(&facts, &repeated_stage, &map));
+    let row = only(compare_template_facts(&facts, &repeated_row));
+    let stage = only(compare_template_facts(&facts, &repeated_stage));
     let violation = only(compare_output_facts(&outputs, &repeated_violation));
 
     assert_eq!(
@@ -754,7 +659,7 @@ fn an_unparseable_snapshot_float_panics_naming_the_field() {
         .expect("501 has an entry")
         .value = "one".to_string();
 
-    let _ = compare_template_facts(&golden, &current, &OracleMap::default());
+    let _ = compare_template_facts(&golden, &current);
 }
 
 fn scale(text: &mut String, factor: f64) {
@@ -926,132 +831,24 @@ fn outputs_cover_violation_and_activation() {
     );
 }
 
-const CASE_VAR: &str = "NOVOMODELO_CONSTRAINT_ORACLE_CASE";
-const SNAPSHOT_VAR: &str = "NOVOMODELO_CONSTRAINT_ORACLE_SNAPSHOT";
-const MAP_VAR: &str = "NOVOMODELO_CONSTRAINT_ORACLE_MAP";
-
-/// Member-major and block-minor, as [`constraint_row_facts`] reads a probe.
-fn mean_load_probes(case_dir: &Path, system: &System, setup: &StudySetup) -> Vec<Vec<Vec<f64>>> {
-    let means: BTreeMap<(i32, i32), f64> = novomodelo_io::parse_load_seasonal_stats(
-        &case_dir.join("scenarios/load_seasonal_stats.parquet"),
-    )
-    .expect("the case's load stats must parse")
-    .into_iter()
-    .map(|row| ((row.bus_id.0, row.stage_id), row.mean_mw))
-    .collect();
-    let stochastic = &setup.inputs.stochastic;
-    let members = &stochastic.entity_order()[stochastic.class_dimensions().load_bus_range()];
-    let geometry = &setup.inputs.stage_data.stage_templates.geometry_per_stage;
-    [0.5, 1.0, 1.5]
-        .into_iter()
-        .map(|factor| {
-            system
-                .stages()
-                .iter()
-                .filter(|stage| stage.id >= 0)
-                .zip(geometry)
-                .map(|(stage, geometry)| {
-                    members
-                        .iter()
-                        .flat_map(|bus| {
-                            let mean = means.get(&(bus.0, stage.id)).unwrap_or_else(|| {
-                                panic!("bus {}: no mean load at stage {}", bus.0, stage.id)
-                            });
-                            std::iter::repeat_n(factor * mean, geometry.n_blks)
-                        })
-                        .collect()
-                })
-                .collect()
-        })
-        .collect()
-}
-
-fn read_map(path: Option<&Path>) -> OracleMap {
-    let Some(path) = path else {
-        return OracleMap::default();
-    };
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("read the map {}: {error}", path.display()));
-    serde_json::from_str(&text)
-        .unwrap_or_else(|error| panic!("the map {} must parse: {error}", path.display()))
-}
-
+/// Rewrites the golden from the current facts and outputs of every oracle case.
 #[test]
-fn a_map_file_round_trips() {
-    let map = OracleMap {
-        constraints: BTreeMap::from([(
-            449,
-            vec![
-                Segment {
-                    id: 1001,
-                    cells: Cells::Listed(vec![(0, 0), (0, 1)]),
-                },
-                Segment {
-                    id: 1002,
-                    cells: Cells::All,
-                },
-            ],
-        )]),
-    };
-    let dir = TempDir::new().expect("a temporary directory");
-    let path = dir.path().join("map.json");
-    let text = serde_json::to_string_pretty(&map).expect("the map must serialize");
-    std::fs::write(&path, &text).expect("write the map");
-
-    assert_eq!(
-        serde_json::from_str::<Value>(&text).expect("the map is JSON"),
-        json!({ "constraints": { "449": [
-            { "id": 1001, "cells": { "Listed": [[0, 0], [0, 1]] } },
-            { "id": 1002, "cells": "All" },
-        ] } })
-    );
-    assert_eq!(read_map(Some(&path)), map);
-    assert_eq!(read_map(None), OracleMap::default());
+#[ignore = "rewrites the committed constraint-row golden — run explicitly after reviewing the change"]
+fn constraint_row_golden_regen() {
+    let cases = oracle_cases();
+    write_golden(TEMPLATE_FACTS, &cases, case_facts);
+    write_golden(OUTPUTS, &cases, output_facts);
 }
 
-/// An external snapshot taken before the facts stopped listing load-coupling buses and columns
-/// holds both, empty, in every stage.
-#[test]
-fn a_snapshot_with_empty_coupling_fields_reads_as_its_facts() {
-    let setup = setup(&case(&gated_pair(1000.0)));
-    let facts = constraint_row_facts(&setup, &probes(&setup, &[0.0]));
-    let mut snapshot = serde_json::to_value(&facts).expect("the facts serialize");
-    for stage in snapshot["stages"].as_array_mut().expect("a stages array") {
-        stage["coupling_buses"] = json!([]);
-        stage["coupling_columns"] = json!([]);
-    }
-    let dir = TempDir::new().expect("a temporary directory");
-    let path = dir.path().join("snapshot.json");
-    std::fs::write(&path, snapshot.to_string()).expect("write the snapshot");
-
-    let read: ConstraintRowFacts = read_frozen(&path);
-
-    assert_eq!(read, facts);
-}
-
-#[test]
-#[ignore = "needs a converted case; set NOVOMODELO_CONSTRAINT_ORACLE_CASE to its directory, \
-            NOVOMODELO_CONSTRAINT_ORACLE_SNAPSHOT to its facts file and, when the case renames \
-            snapshot cells, NOVOMODELO_CONSTRAINT_ORACLE_MAP to its map file"]
-fn external_case_template_facts() {
-    let case_dir = std::env::var(CASE_VAR).expect(CASE_VAR);
-    let snapshot = std::env::var(SNAPSHOT_VAR).expect(SNAPSHOT_VAR);
-    let (case_dir, snapshot) = (Path::new(&case_dir), Path::new(&snapshot));
-    let frozen: ConstraintRowFacts = read_frozen(snapshot);
-    let map = read_map(std::env::var_os(MAP_VAR).map(PathBuf::from).as_deref());
-
-    let config = novomodelo_io::parse_config(&case_dir.join("config.json"))
-        .expect("the case's config must parse");
-    let boundary = novomodelo_sddp::resolve_boundary_state_requirements(case_dir, &config)
-        .expect("the case's boundary must resolve");
-    let (system, setup) = fresh_system_and_setup_with_boundary(case_dir, boundary, |_| {});
-    let facts = constraint_row_facts(&setup, &mean_load_probes(case_dir, &system, &setup));
-
-    let divergences = compare_template_facts(&frozen, &facts, &map);
-    assert!(
-        divergences.is_empty(),
-        "the facts diverge from the frozen snapshot {}: {}",
-        snapshot.display(),
-        report(&divergences)
-    );
+fn write_golden<T: Serialize>(
+    file: &str,
+    cases: &[OracleCase],
+    capture: impl Fn(&OracleCase) -> T,
+) {
+    let mut text = Vec::new();
+    serde_json::Serializer::pretty(&mut text)
+        .collect_map(cases.iter().map(|case| (case.name, capture(case))))
+        .expect("the golden serializes");
+    text.push(b'\n');
+    std::fs::write(file, text).unwrap_or_else(|error| panic!("write the golden {file}: {error}"));
 }

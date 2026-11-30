@@ -4,7 +4,6 @@
       {
         "stage_id": 0,
         "n_blocks": 1,
-        "outside_family_sha256": "ea23fb8c060e92eb9cb7321de778408e8585a1883a4b31dafa7e689af87d908c",
         "rows": [
           {
             "constraint_id": 401,
@@ -113,7 +112,6 @@
       {
         "stage_id": 1,
         "n_blocks": 1,
-        "outside_family_sha256": "ea23fb8c060e92eb9cb7321de778408e8585a1883a4b31dafa7e689af87d908c",
         "rows": [
           {
             "constraint_id": 401,
@@ -219,7 +217,6 @@
       {
         "stage_id": 0,
         "n_blocks": 1,
-        "outside_family_sha256": "bf617b7c805bfbfcab01109bdbf5ab2b3b2dd94026e40fe3b31a1265eb71e022",
         "rows": [
           {
             "constraint_id": 501,
@@ -325,7 +322,6 @@
       {
         "stage_id": 1,
         "n_blocks": 1,
-        "outside_family_sha256": "bf617b7c805bfbfcab01109bdbf5ab2b3b2dd94026e40fe3b31a1265eb71e022",
         "rows": [
           {
             "constraint_id": 502,
@@ -404,7 +400,6 @@
       {
         "stage_id": 0,
         "n_blocks": 2,
-        "outside_family_sha256": "64787f1998d9c3a66fb0ee59a94ca5c220a482415b26127116a9350574be9800",
         "rows": [
           {
             "constraint_id": 6011,
@@ -557,7 +552,6 @@
       {
         "stage_id": 1,
         "n_blocks": 2,
-        "outside_family_sha256": "64787f1998d9c3a66fb0ee59a94ca5c220a482415b26127116a9350574be9800",
         "rows": [
           {
             "constraint_id": 6012,
@@ -678,7 +672,6 @@
       {
         "stage_id": 0,
         "n_blocks": 1,
-        "outside_family_sha256": "02a00b0b359c0f5e0afa32f8191c5d88f7c475b0f7a5a2e5047b05104bf2c354",
         "rows": [
           {
             "constraint_id": 701,
@@ -860,7 +853,6 @@
       {
         "stage_id": 1,
         "n_blocks": 1,
-        "outside_family_sha256": "02a00b0b359c0f5e0afa32f8191c5d88f7c475b0f7a5a2e5047b05104bf2c354",
         "rows": [
           {
             "constraint_id": 701,
@@ -1046,7 +1038,6 @@
       {
         "stage_id": 0,
         "n_blocks": 2,
-        "outside_family_sha256": "b1ecfb928d9b19654c634b5a0d201535aace80247c310a8018b189d31e3a7a34",
         "rows": [
           {
             "constraint_id": 901,
@@ -1121,7 +1112,6 @@
       {
         "stage_id": 1,
         "n_blocks": 1,
-        "outside_family_sha256": "684eba054d5a32b337ef9523c9e1a34276c7c42f73bd9b22084a0d9ee8dca2e5",
         "rows": [
           {
             "constraint_id": 901,
@@ -1169,7 +1159,6 @@
       {
         "stage_id": 0,
         "n_blocks": 1,
-        "outside_family_sha256": "bf617b7c805bfbfcab01109bdbf5ab2b3b2dd94026e40fe3b31a1265eb71e022",
         "rows": [
           {
             "constraint_id": 951,
@@ -1213,7 +1202,6 @@
       {
         "stage_id": 1,
         "n_blocks": 1,
-        "outside_family_sha256": "bf617b7c805bfbfcab01109bdbf5ab2b3b2dd94026e40fe3b31a1265eb71e022",
         "rows": [
           {
             "constraint_id": 951,

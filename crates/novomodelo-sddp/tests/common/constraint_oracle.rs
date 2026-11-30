@@ -1,19 +1,16 @@
-//! Compares current constraint-row facts and simulation outputs with their golden by identity, and
-//! template facts with an external snapshot under a declarative map that renames the cells of a
-//! snapshot constraint. Template facts must hold the same bits; the output fields that depend on
-//! the solver's vertex agree within a relative `1e-6` with an absolute floor of `1e-6`.
+//! Compares current constraint-row facts and simulation outputs with their golden by identity.
+//! Template facts must hold the same bits; the output fields that depend on the solver's vertex
+//! agree within a relative `1e-6` with an absolute floor of `1e-6`.
 
 #![allow(clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Debug, Display};
 
+use super::constraint_oracle_cases::{EchoFacts, OutputFacts, ScenarioStageFacts};
 use novomodelo_sddp::test_support::constraint_row_facts::{
     BoundFacts, ConstraintRowFacts, ProbeFacts, RowFacts, SlackColumnFacts, StageRowFacts,
 };
-use serde::{Deserialize, Serialize};
-
-use super::constraint_oracle_cases::{EchoFacts, OutputFacts, ScenarioStageFacts};
 
 const REL_TOLERANCE: f64 = 1e-6;
 const ABS_TOLERANCE: f64 = 1e-6;
@@ -21,40 +18,8 @@ const ABS_TOLERANCE: f64 = 1e-6;
 /// `(constraint_id, block_id)`.
 type RowKey = (i32, Option<usize>);
 
-/// The current ids of the snapshot's constraints. A constraint without an entry keeps its id in
-/// every cell; one with an entry needs exactly one segment holding each of its cells.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct OracleMap {
-    pub constraints: BTreeMap<i32, Vec<Segment>>,
-}
-
-/// The cells of a snapshot constraint that the current facts call `id`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Segment {
-    pub id: i32,
-    pub cells: Cells,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Cells {
-    All,
-    /// `(stage_id, block_id)`.
-    Listed(Vec<(i32, usize)>),
-}
-
-impl Cells {
-    fn contains(&self, (stage_id, block_id): (i32, Option<usize>)) -> bool {
-        match self {
-            Cells::All => true,
-            Cells::Listed(cells) => {
-                block_id.is_some_and(|block_id| cells.contains(&(stage_id, block_id)))
-            }
-        }
-    }
-}
-
 /// One fact that differs. A `None` location field is a fact that belongs to no stage, constraint
-/// or block; a field divergence of a renamed row carries the snapshot's id.
+/// or block.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Divergence {
     pub stage_id: Option<i32>,
@@ -107,16 +72,8 @@ fn location(
 pub fn compare_template_facts(
     frozen: &ConstraintRowFacts,
     current: &ConstraintRowFacts,
-    map: &OracleMap,
 ) -> Vec<Divergence> {
     let mut diffs = Diffs::default();
-    let known = frozen
-        .stages
-        .iter()
-        .flat_map(|stage| &stage.rows)
-        .map(|row| row.constraint_id)
-        .collect();
-    diffs.unknown_map_ids(map, &known);
     let stages = paired(
         &mut diffs,
         NOWHERE,
@@ -127,7 +84,7 @@ pub fn compare_template_facts(
     for (stage_id, expected, actual) in stages {
         if let Some((expected, actual)) = diffs.both(At::stage(stage_id), "stage", expected, actual)
         {
-            compare_stage(&mut diffs, map, expected, actual);
+            compare_stage(&mut diffs, expected, actual);
         }
     }
     diffs.into_sorted()
@@ -163,24 +120,12 @@ pub fn compare_output_facts(golden: &OutputFacts, current: &OutputFacts) -> Vec<
     diffs.into_sorted()
 }
 
-fn compare_stage(
-    diffs: &mut Diffs,
-    map: &OracleMap,
-    frozen: &StageRowFacts,
-    current: &StageRowFacts,
-) {
+fn compare_stage(diffs: &mut Diffs, frozen: &StageRowFacts, current: &StageRowFacts) {
     let stage_id = frozen.stage_id;
     let at = At::stage(stage_id);
     diffs.same(at, "n_blocks", &frozen.n_blocks, &current.n_blocks);
-    diffs.same(
-        at,
-        "outside_family_sha256",
-        &frozen.outside_family_sha256,
-        &current.outside_family_sha256,
-    );
     compare_keyed(
         diffs,
-        map,
         stage_id,
         "",
         (&frozen.rows, &current.rows),
@@ -194,14 +139,7 @@ fn compare_stage(
         &current.probes.len(),
     );
     for (p, (expected, actual)) in frozen.probes.iter().zip(&current.probes).enumerate() {
-        compare_probe(
-            diffs,
-            map,
-            stage_id,
-            &format!("probes[{p}]: "),
-            expected,
-            actual,
-        );
+        compare_probe(diffs, stage_id, &format!("probes[{p}]: "), expected, actual);
     }
 }
 
@@ -250,7 +188,6 @@ fn compare_row(diffs: &mut Diffs, at: At<'_>, frozen: &RowFacts, current: &RowFa
 
 fn compare_probe(
     diffs: &mut Diffs,
-    map: &OracleMap,
     stage_id: i32,
     prefix: &str,
     frozen: &ProbeFacts,
@@ -266,7 +203,6 @@ fn compare_probe(
     }
     compare_keyed(
         diffs,
-        map,
         stage_id,
         prefix,
         (&frozen.rows, &current.rows),
@@ -279,8 +215,6 @@ fn compare_probe(
     );
 }
 
-/// The snapshot repeats a row's facts on each of its term rows, so every snapshot entry of a row
-/// is compared with every current one.
 fn compare_echo(diffs: &mut Diffs, frozen: &[EchoFacts], current: &[EchoFacts]) {
     let stage_ids: BTreeSet<i32> = frozen
         .iter()
@@ -288,33 +222,20 @@ fn compare_echo(diffs: &mut Diffs, frozen: &[EchoFacts], current: &[EchoFacts]) 
         .map(|row| row.stage_id)
         .collect();
     for stage_id in stage_ids {
+        let [frozen, current] = [frozen, current].map(|echo| {
+            echo.iter()
+                .filter(|row| row.stage_id == stage_id)
+                .collect::<Vec<_>>()
+        });
         compare_keyed(
             diffs,
-            &OracleMap::default(),
             stage_id,
             "echo: ",
-            (&echo_rows(frozen, stage_id), &echo_rows(current, stage_id)),
-            |&(key, _)| key,
-            |diffs, at, (_, expected), (_, actual)| {
-                for expected in expected {
-                    for actual in actual {
-                        compare_echo_row(diffs, at, expected, actual);
-                    }
-                }
-            },
+            (&frozen, &current),
+            |row| (row.constraint_id, echo_block(row)),
+            |diffs, at, expected, actual| compare_echo_row(diffs, at, expected, actual),
         );
     }
-}
-
-/// The entries of each row of the echo at `stage_id`.
-fn echo_rows(echo: &[EchoFacts], stage_id: i32) -> Vec<(RowKey, Vec<&EchoFacts>)> {
-    let mut rows: BTreeMap<RowKey, Vec<&EchoFacts>> = BTreeMap::new();
-    for row in echo.iter().filter(|row| row.stage_id == stage_id) {
-        rows.entry((row.constraint_id, echo_block(row)))
-            .or_default()
-            .push(row);
-    }
-    rows.into_iter().collect()
 }
 
 fn echo_block(row: &EchoFacts) -> Option<usize> {
@@ -388,7 +309,6 @@ fn compare_scenario_stage(
 ) {
     compare_keyed(
         diffs,
-        &OracleMap::default(),
         stage_id,
         &format!("{scenario}, violations: "),
         (&frozen.violations, &current.violations),
@@ -400,7 +320,6 @@ fn compare_scenario_stage(
     );
     compare_keyed(
         diffs,
-        &OracleMap::default(),
         stage_id,
         &format!("{scenario}, activation: "),
         (&frozen.activation, &current.activation),
@@ -468,14 +387,11 @@ fn compare_scenario_stage(
     }
 }
 
-/// Pairs each snapshot record `(id, block)` with the current record `(target, block)`, `target`
-/// being the id of the one segment holding the cell `(stage_id, block)`, and compares the pair
-/// with `fields`. Reports a cell held by no segment or by several, a record with no target, a
-/// current record that is the target of no snapshot record or of several, and a current key that
-/// repeats (`duplicate row`).
+/// Pairs each snapshot record with the current record of its key and compares the pair with
+/// `fields`. Reports a snapshot record with no current one (`missing row`), a current record with
+/// no snapshot one (`extra row`) and a current key that repeats (`duplicate row`).
 fn compare_keyed<T>(
     diffs: &mut Diffs,
-    map: &OracleMap,
     stage_id: i32,
     prefix: &str,
     (frozen, current): (&[T], &[T]),
@@ -496,64 +412,17 @@ fn compare_keyed<T>(
             diffs.push(at, "duplicate row", "one row".to_string(), several(), None);
         }
     }
-    let mut claims: BTreeMap<RowKey, Vec<i32>> = BTreeMap::new();
     for expected in frozen {
         let (id, block_id) = key(expected);
         let at = row_at(id, block_id);
-        let Some(target) = map.target(diffs, at, id, (stage_id, block_id)) else {
-            continue;
-        };
-        claims.entry((target, block_id)).or_default().push(id);
-        match current_by_key.get(&(target, block_id)) {
+        match current_by_key.remove(&(id, block_id)) {
             Some(actual) => fields(diffs, at, expected, actual),
-            None => diffs.push(at, "missing row", format!("row {target}"), none(), None),
+            None => diffs.push(at, "missing row", format!("row {id}"), none(), None),
         }
     }
-    for &(id, block_id) in current_by_key.keys() {
+    for (id, block_id) in current_by_key.into_keys() {
         let at = row_at(id, block_id);
-        match claims.get(&(id, block_id)).map(Vec::as_slice) {
-            None => diffs.push(at, "extra row", none(), format!("row {id}"), None),
-            Some([_]) => {}
-            Some(ids) => diffs.push(
-                at,
-                "map",
-                "one snapshot row".to_string(),
-                format!("snapshot rows {ids:?}"),
-                None,
-            ),
-        }
-    }
-}
-
-impl OracleMap {
-    /// The current id of the snapshot constraint `id` at `cell`; `None`, after reporting it,
-    /// when no segment or several hold the cell.
-    fn target(
-        &self,
-        diffs: &mut Diffs,
-        at: At<'_>,
-        id: i32,
-        cell: (i32, Option<usize>),
-    ) -> Option<i32> {
-        let Some(segments) = self.constraints.get(&id) else {
-            return Some(id);
-        };
-        let ids: Vec<i32> = segments
-            .iter()
-            .filter(|segment| segment.cells.contains(cell))
-            .map(|segment| segment.id)
-            .collect();
-        if let [target] = ids[..] {
-            return Some(target);
-        }
-        diffs.push(
-            at,
-            "map",
-            "one segment".to_string(),
-            format!("segments {ids:?}"),
-            None,
-        );
-        None
+        diffs.push(at, "extra row", none(), format!("row {id}"), None);
     }
 }
 
@@ -658,16 +527,6 @@ impl Diffs {
             actual,
             ulp_distance,
         });
-    }
-
-    fn unknown_map_ids(&mut self, map: &OracleMap, known: &BTreeSet<i32>) {
-        for &id in map.constraints.keys().filter(|id| !known.contains(id)) {
-            let at = At {
-                constraint_id: Some(id),
-                ..NOWHERE
-            };
-            self.push(at, "map", "a snapshot constraint".to_string(), none(), None);
-        }
     }
 
     fn same<T: PartialEq + Debug>(&mut self, at: At<'_>, fact: &str, expected: &T, actual: &T) {

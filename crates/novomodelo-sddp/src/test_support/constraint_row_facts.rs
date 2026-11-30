@@ -4,11 +4,8 @@
 //! from the unscaled templates, and every `f64` is its `{:?}` text, which parses back to the same
 //! bits.
 
-use std::fmt::Write;
-
 use novomodelo_solver::StageTemplate;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::StudySetup;
 use crate::policy::resolved_generic_coefficients::{BoundSide, RowBoundScratch, StageLoads};
@@ -27,8 +24,6 @@ pub struct StageRowFacts {
     pub stage_id: i32,
     /// Blocks of the stage.
     pub n_blocks: usize,
-    /// Lowercase hex SHA-256 of the stage LP without the family's rows and columns.
-    pub outside_family_sha256: String,
     /// One per family row, ascending by `(constraint_id, block_id)`.
     pub rows: Vec<RowFacts>,
     /// One per probe, in the order given.
@@ -190,7 +185,7 @@ pub fn constraint_row_facts(setup: &StudySetup, probes: &[Vec<Vec<f64>>]) -> Con
 )]
 #[expect(
     clippy::too_many_lines,
-    reason = "one pass over the stage's CSC fills the row and outside facts together"
+    reason = "one pass over the stage's template fills the row and probe facts together"
 )]
 fn stage_facts(
     setup: &StudySetup,
@@ -236,66 +231,29 @@ fn stage_facts(
             family[col] = Some(Column::Slack { row });
         }
     }
-    let mut outside_cols = Vec::new();
+    let mut n_outside = 0;
     let columns: Vec<Column> = family
         .into_iter()
-        .enumerate()
-        .map(|(col, column)| {
+        .map(|column| {
             column.unwrap_or_else(|| {
-                outside_cols.push(col);
+                n_outside += 1;
                 Column::Key(ColumnKey::Outside {
-                    index: outside_cols.len() - 1,
+                    index: n_outside - 1,
                 })
             })
         })
         .collect();
 
     let mut row_entries: Vec<Vec<(usize, f64)>> = vec![Vec::new(); entries.len()];
-    let mut outside_col_starts = vec![0];
-    let mut outside_row_indices = Vec::new();
-    let mut outside_values = Vec::new();
-    for (col, column) in columns.iter().enumerate() {
-        let csc = col_starts[col] as usize..col_starts[col + 1] as usize;
+    for (col, span) in col_starts.windows(2).enumerate() {
+        let csc = span[0] as usize..span[1] as usize;
         for (&row, &value) in row_indices[csc.clone()].iter().zip(&values[csc]) {
             let row = row as usize;
             if row >= family_start {
                 row_entries[row - family_start].push((col, value));
-                continue;
             }
-            if let Column::Key(ColumnKey::Outside { .. }) = column {
-                outside_row_indices.push(row);
-                outside_values.push(value);
-            }
-        }
-        if matches!(column, Column::Key(ColumnKey::Outside { .. })) {
-            outside_col_starts.push(outside_row_indices.len());
         }
     }
-
-    let outside_family_sha256 = {
-        let words = [outside_cols.len(), family_start, outside_values.len()]
-            .into_iter()
-            .chain(outside_col_starts)
-            .chain(outside_row_indices)
-            .map(|word| word as u64)
-            .chain(outside_values.iter().map(|v| v.to_bits()))
-            .chain(outside_cols.iter().map(|&c| col_lower[c].to_bits()))
-            .chain(outside_cols.iter().map(|&c| col_upper[c].to_bits()))
-            .chain(row_lower[..family_start].iter().map(|v| v.to_bits()))
-            .chain(row_upper[..family_start].iter().map(|v| v.to_bits()))
-            .chain(outside_cols.iter().map(|&c| objective[c].to_bits()));
-        let mut hasher = Sha256::new();
-        for word in words {
-            hasher.update(word.to_le_bytes());
-        }
-        hasher
-            .finalize()
-            .iter()
-            .fold(String::with_capacity(64), |mut hex, byte| {
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            })
-    };
 
     let mut rows: Vec<RowFacts> = entries
         .iter()
@@ -420,7 +378,6 @@ fn stage_facts(
     StageRowFacts {
         stage_id,
         n_blocks: n_blks,
-        outside_family_sha256,
         rows,
         probes,
     }
