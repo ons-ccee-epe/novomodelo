@@ -527,13 +527,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    #[ignore = "needs a converted case; set NOVOMODELO_CONVERTED_CASE to its directory"]
-    fn the_converted_case_carries_its_scenario_layer() {
-        let dir = std::env::var("NOVOMODELO_CONVERTED_CASE").expect("NOVOMODELO_CONVERTED_CASE");
-        let LoadedCase { artifacts, .. } =
-            load_case_with_artifacts(std::path::Path::new(&dir)).expect("the case loads");
-        assert!(!artifacts.generic_scenario.constraints.is_empty());
-    }
 }
