@@ -440,23 +440,16 @@ fn convert(
             field: format!("constraints[{i}].{key}"),
             message,
         };
-        let equated = parse(&c.expression)
-            .map_err(|diagnostic| error("expression", diagnostic.render(&c.expression)))?
-            .rhs
-            .is_none();
-        // An expression without an operator lowers as `expression == 0`, which leaves its
-        // constant and data part, negated, as the remainder on both endpoints.
-        let mut lowered = if equated {
-            lower_relation_from(
-                &format!("{} == 0", c.expression),
-                &scope,
-                EntityId(next_selector),
-            )
-            .map_err(|diagnostic| within(diagnostic, c.expression.len()))
-        } else {
-            lower_relation_from(&c.expression, &scope, EntityId(next_selector))
-        }
-        .map_err(|diagnostic| error("expression", diagnostic.render(&c.expression)))?;
+        let render = |diagnostic: Diagnostic| error("expression", diagnostic.render(&c.expression));
+        let relation = parse(&c.expression).map_err(render)?;
+        let equated = relation.rhs.is_none();
+        let mut lowered = lower_relation_from(
+            &relation,
+            c.expression.len(),
+            &scope,
+            EntityId(next_selector),
+        )
+        .map_err(render)?;
         next_selector = i32::try_from(lowered.selectors.len())
             .ok()
             .and_then(|count| next_selector.checked_add(count))
@@ -537,13 +530,6 @@ fn convert(
         named_sources,
         scenario: ScenarioLayer::new(data, capacities, selectors, entries),
     })
-}
-
-/// `diagnostic`, located in a source whose first `len` bytes are the text it is rendered
-/// against, with its span clamped to that text's end.
-fn within(mut diagnostic: Diagnostic, len: usize) -> Diagnostic {
-    diagnostic.span = diagnostic.span.start.min(len)..diagnostic.span.end.min(len);
-    diagnostic
 }
 
 // ── Named-expression declarations ───────────────────────────────────────────

@@ -1561,37 +1561,6 @@ fn cancelled_variables_leave_the_bound() {
     }
 }
 
-/// derived: `h0 + h1` without an operator keeps `[1.0, 1.0]` and targets no endpoint.
-#[test]
-fn an_operator_free_constant_is_rejected() {
-    for src in [
-        "hydro_generation(0) + 5",
-        "(hydro_generation(0) + 2)",
-        "hydro_generation(0) + 0",
-        "hydro_generation(0) + (hydro_generation(1) + 5)",
-        "2 * (hydro_generation(1) - 3)",
-        "3",
-        "@p * @q",
-    ] {
-        assert_eq!(
-            relation_rejection(src),
-            format!(
-                "`{src}`: an expression without a relational operator cannot have a constant \
-                 part; put the bound in generic_constraint_bounds.parquet or use <=, >= or =="
-            ),
-            "{src:?}"
-        );
-    }
-
-    let src = "hydro_generation(0) + hydro_generation(1)";
-    assert_eq!(
-        relation_terms(src),
-        [(hg(0), 1.0_f64.to_bits()), (hg(1), 1.0_f64.to_bits())]
-    );
-    let free = relation(src);
-    assert_eq!((free.lower, free.upper), (None, None));
-}
-
 /// derived: `@p * @q * h0 <= 1` gives `h0` the program `p, q, mul`, at `p = 3`, `q = 0.5`
 /// equal to `1.5`, and the upper endpoint `1.0`; `@p * @q + h0 >= 0` keeps `h0` at `1.0`
 /// with the lower endpoint `0, p, q, mul, sub`.
@@ -1756,25 +1725,6 @@ fn an_affine_body_moves_its_constant_to_the_bound() {
     let parameter = named_relation(&decls, "@e >= @p");
     assert_eq!(parameter.lower, Some(lit(0.0) + p() - lit(5.0)));
     assert_eq!(parameter.upper, None);
-}
-
-#[test]
-fn an_affine_body_in_an_operator_free_expression_is_rejected() {
-    let decls = [
-        ("e", "hydro_generation(0) + 5"),
-        ("f", "hydro_generation(0)"),
-    ];
-    for src in ["@e", "2 * @e + hydro_generation(1)"] {
-        assert_eq!(
-            named_rejection(&decls, src),
-            format!(
-                "`{src}`: an expression without a relational operator cannot have a constant \
-                 part; put the bound in generic_constraint_bounds.parquet or use <=, >= or =="
-            ),
-            "{src:?}"
-        );
-    }
-    assert_eq!(named_relation(&decls, "@f").terms, [(hg(0), lit(1.0))]);
 }
 
 /// derived: `outer = 2 * @middle`, `middle = @inner + h1`, `inner = h0`, so `@outer` is
@@ -2340,7 +2290,7 @@ fn with_constraint_scope<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T)
 
 fn constraint_result(decls: &[(&str, &str)], src: &str) -> Result<LoweredRelation, Diagnostic> {
     with_constraint_scope(decls, |scope| {
-        lower_relation_from(src, scope, EntityId(FIRST_SELECTOR))
+        lower_relation_from(&parse(src)?, src.len(), scope, EntityId(FIRST_SELECTOR))
     })
 }
 
@@ -2729,7 +2679,7 @@ fn selector_ids_run_out_at_the_largest_id() {
     let two = "hydro_generation(14) <= if(bus_load_value(7) <= 1, 1, 2) + if(bus_load_value(7) <= 2, 3, 4)";
     let lower_from_max = |src: &str| {
         with_constraint_scope(&[], |scope| {
-            lower_relation_from(src, scope, EntityId(i32::MAX))
+            lower_relation_from(&parse(src)?, src.len(), scope, EntityId(i32::MAX))
         })
     };
     assert_eq!(

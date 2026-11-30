@@ -39,7 +39,7 @@
 //! A relation moves every variable term to the left and the constant to the right: the
 //! remainder is the right side's constant minus the left side's. `<=` assigns it to the upper
 //! bound, `>=` to the lower bound and `==` to both. An expression without a relational operator
-//! is the left-hand side alone and cannot carry a constant.
+//! lowers as `== 0`, so its constant, negated, is the remainder on both bounds.
 //!
 //! # Named expressions
 //!

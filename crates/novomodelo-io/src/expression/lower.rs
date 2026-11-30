@@ -34,7 +34,7 @@ use super::catalog::{
     DataAtom, LineBusPairIndex, LinePairOrientation, data_param, is_data_term,
     unknown_name_refusal, variable_from_call,
 };
-use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, parse};
+use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, Relation, parse};
 use crate::constraints::scenario::{ConditionalScalar, ResolvedCondition};
 
 /// The most operations the coefficient programs and constant of one form may hold together; a
@@ -343,29 +343,30 @@ pub(crate) struct LoweredRelation {
     pub(crate) selectors: Vec<(EntityId, ConditionalScalar)>,
 }
 
-/// [`lower_relation_from`] numbering the selectors from id 0.
+/// Parses `src` and lowers it with [`lower_relation_from`], numbering the selectors from id 0.
 #[cfg(test)]
 pub(crate) fn lower_relation(src: &str, scope: &Scope) -> Result<LoweredRelation, Diagnostic> {
-    lower_relation_from(src, scope, EntityId(0))
+    lower_relation_from(&parse(src)?, src.len(), scope, EntityId(0))
 }
 
-/// Parses and lowers a constraint expression, numbering the selectors of its `if()` calls from
-/// `first_selector`. A relation `L op R` moves every right-side variable left with a flipped
-/// sign and targets its endpoint(s) with a remainder that starts from `literal(0.0)`, adds `R.c`
-/// and subtracts `L.c`, each only when present, so it is never `-0.0`; `R.c` alone or `-L.c`
-/// would keep or create one. An expression without an operator targets no endpoint and cannot
-/// have a constant part; a named body's constant counts as its side's.
+/// Lowers `relation`, parsed from a source of `len` bytes, numbering the selectors of its
+/// `if()` calls from `first_selector`. A relation `L op R` moves every right-side variable left
+/// with a flipped sign and targets its endpoint(s) with a remainder that starts from
+/// `literal(0.0)`, adds `R.c` and subtracts `L.c`, each only when present, so it is never
+/// `-0.0`; `R.c` alone or `-L.c` would keep or create one. An expression without an operator
+/// lowers as `L == 0`, so its constant part, negated, is the remainder on both endpoints; a
+/// named body's constant counts as its side's.
 pub(crate) fn lower_relation_from(
-    src: &str,
+    relation: &Relation,
+    len: usize,
     scope: &Scope,
     first_selector: EntityId,
 ) -> Result<LoweredRelation, Diagnostic> {
-    let relation = parse(src)?;
     let rhs = relation.rhs.as_ref().map(|(_, rhs)| rhs);
     let mut lowering = Lowering::new(scope, &relation.lhs, rhs);
     lowering.selectors.first = first_selector.0;
     lowering
-        .relation(&relation.lhs, relation.rhs.as_ref(), 0..src.len())
+        .relation(&relation.lhs, relation.rhs.as_ref(), 0..len)
         .map_err(Fault::into_diagnostic)
 }
 
@@ -751,24 +752,15 @@ impl<'a> Lowering<'a> {
         whole: Range<usize>,
     ) -> Result<LoweredRelation, Fault> {
         let named_sources = self.named_sources();
-        let Some((op, rhs)) = rhs else {
-            let form = self.form(lhs)?;
-            if form.constant.is_some() {
-                return Err(Fault::Local(Diagnostic {
-                    span: whole,
-                    message: "an expression without a relational operator cannot have a constant \
-                              part; put the bound in generic_constraint_bounds.parquet or use <=, \
-                              >= or =="
-                        .to_owned(),
-                }));
-            }
-            return Ok(LoweredRelation {
-                terms: form.into_terms(),
-                lower: None,
-                upper: None,
-                named_sources,
-                selectors: mem::take(&mut self.selectors.items),
-            });
+        let zero;
+        let (op, rhs) = if let Some((op, rhs)) = rhs {
+            (op, rhs)
+        } else {
+            zero = Expr {
+                kind: ExprKind::Number(0.0),
+                span: whole.end..whole.end,
+            };
+            (&RelOp::Eq, &zero)
         };
 
         let left = self.form(lhs)?;
