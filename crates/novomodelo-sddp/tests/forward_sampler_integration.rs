@@ -2340,8 +2340,7 @@ fn differential_lag_chain_negative_control_primary_only_advance_diverges_at_tran
 //
 // `build_opening_tree_library` derives `downstream_par_order` via
 // `derive_downstream_par_order` and threads it into
-// `standardize_historical_windows`; it used to pass a literal `0` there
-// instead. This drives the same DLC monthly->quarterly fixture through
+// `standardize_historical_windows`. This drives the same DLC monthly->quarterly fixture through
 // `standardize_historical_windows` twice — once with the derived value, once
 // with the literal-`0` regression — and checks the derived-value run against
 // the independent forward-chain oracle while the literal-`0` run reproduces
