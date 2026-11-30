@@ -43,6 +43,7 @@ use novomodelo_solver::{ActiveSolver, SolverInterface};
 use novomodelo_stochastic::par::HydroEstimationEntry;
 
 mod common;
+use common::constraint_oracle_cases::{cells, write_generic};
 use common::selection_fingerprint::SelectionFingerprint;
 use common::{
     D03_EXPECTED_COST, StubComm, build_setup_for_case, d51_with_dead_bus1_group, edit_json,
@@ -1863,6 +1864,88 @@ fn d14_block_factors() {
         "D14: gap={:.2e}",
         result.final_gap
     );
+}
+
+fn d14_with_t0_cap(active_when: Option<&str>) -> tempfile::TempDir {
+    let case = copy_case_dir(Path::new("../../examples/deterministic/d14-block-factors"));
+    let mut constraint = serde_json::json!({
+        "id": 1, "name": "t0_cap", "expression": "thermal_generation(0)",
+        "slack": { "enabled": false },
+    });
+    if let Some(condition) = active_when {
+        constraint["active_when"] = condition.into();
+    }
+    write_generic(
+        &case,
+        &serde_json::json!({ "constraints": [constraint] }),
+        &cells(case.path(), 1, .., None, Some(10.0)),
+    );
+    case
+}
+
+/// derived: on d14 (T0 at $5/MWh and T1 at $10/MWh, 15 MW each; 16 MW for 400 h, then 24 MW for
+/// 330 h) the 16 MW block opens the `bus_load_value(0) <= 20` gate, so T0 = 10 and T1 = 6 at
+/// (10·5 + 6·10)·400 = 44,000; the 24 MW block closes it, so T0 = 15 and T1 = 9 at
+/// (15·5 + 9·10)·330 = 54,450. Ungated, the cap also binds in the 24 MW block: T0 = 10 and
+/// T1 = 14 at (10·5 + 14·10)·330 = 62,700. Both stages repeat the dispatch.
+#[test]
+fn an_active_when_gate_caps_only_the_block_it_opens() {
+    for (active_when, dispatch, stage_cost) in [
+        (
+            Some("bus_load_value(0) <= 20"),
+            [(10.0, 6.0), (15.0, 9.0)],
+            44_000.0 + 54_450.0,
+        ),
+        (None, [(10.0, 6.0), (10.0, 14.0)], 44_000.0 + 62_700.0),
+    ] {
+        let label = format!("active_when {active_when:?}");
+        let case = d14_with_t0_cap(active_when);
+        let (result, scenarios, _) = run_with_simulation(case.path());
+
+        assert_cost(result.final_lb, 2.0 * stage_cost, 1e-4, &label);
+        let [scenario] = scenarios.as_slice() else {
+            panic!(
+                "{label}: expected one simulated scenario, got {}",
+                scenarios.len()
+            );
+        };
+        assert_eq!(scenario.stages.len(), 2, "{label}");
+        for stage in &scenario.stages {
+            for (block, expected) in dispatch.into_iter().enumerate() {
+                let generation = |thermal_id| {
+                    stage
+                        .thermals
+                        .iter()
+                        .find(|t| t.thermal_id == thermal_id && t.block_id == Some(block as u32))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "{label}: no T{thermal_id} result at stage {} block {block}",
+                                stage.stage_id
+                            )
+                        })
+                        .generation_mw
+                };
+                let actual = (generation(0), generation(1));
+                assert!(
+                    (actual.0 - expected.0).abs() < 1e-6 && (actual.1 - expected.1).abs() < 1e-6,
+                    "{label}: stage {} block {block}: (T0, T1) = {actual:?}, expected {expected:?}",
+                    stage.stage_id
+                );
+            }
+            let mut gate: Vec<_> = stage
+                .generic_activation
+                .iter()
+                .map(|row| (row.block_id, row.active))
+                .collect();
+            gate.sort_unstable();
+            let expected_gate: &[_] = if active_when.is_some() {
+                &[(Some(0), true), (Some(1), false)]
+            } else {
+                &[]
+            };
+            assert_eq!(gate, expected_gate, "{label}: stage {}", stage.stage_id);
+        }
+    }
 }
 
 /// Two-stage thermal + NCS dispatch.
