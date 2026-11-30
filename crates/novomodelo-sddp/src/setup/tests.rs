@@ -780,6 +780,100 @@ fn a_gate_at_a_deterministic_load_holds_under_a_non_dyadic_row_scale() {
     );
 }
 
+/// derived: bus 1 loads a deterministic 0 MW, so the upper bound `1000 / bus_load_value(1)` of
+/// constraint 800 is `+inf` at every solve: training stops at its first, the forward solve of
+/// stage 0 at iteration 1 and scenario 0, and a simulation at the solve of stage 0 of scenario 0.
+#[test]
+fn a_bound_a_zero_load_makes_non_finite_stops_the_solve_that_reads_it() {
+    use novomodelo_comm::LocalBackend;
+    use novomodelo_core::{GenericConstraint, ScalarExpr};
+    use novomodelo_io::constraints::scenario::DataAtom;
+    use novomodelo_solver::ActiveSolver;
+
+    use crate::SimulationError;
+
+    let constraint = GenericConstraint {
+        bound_upper: Some(ScalarExpr::literal(1000.0) / ScalarExpr::param(EntityId(1000))),
+        ..hydro_3_floor()
+    };
+    let layer = ScenarioLayer {
+        data_atoms: vec![(
+            EntityId(1000),
+            DataAtom::BusLoadValue {
+                bus_id: EntityId(1),
+                block_id: None,
+            },
+        )],
+        ..ScenarioLayer::default()
+    };
+    let system = system_with_generic_constraints_and_load(vec![constraint], 1, (0.0, 0.0));
+    let setup = |config: &Config| setup_over_generic_system(&system, layer.clone(), config);
+
+    let mut training = setup(&minimal_config(1, 10));
+    assert_eq!(
+        training
+            .inputs
+            .stage_data
+            .stage_templates
+            .deterministic_loads_per_stage[0],
+        [0.0]
+    );
+    let mut solver = ActiveSolver::new().expect("solver");
+    let outcome = training
+        .train(&mut solver, &LocalBackend, 1, ActiveSolver::new, None, None)
+        .expect("train");
+    let Some(err) = outcome.error else {
+        panic!("training must stop at the non-finite bound");
+    };
+    assert_eq!(outcome.result.iterations, 0);
+    assert!(
+        matches!(
+            err,
+            SddpError::NonFiniteGenericConstraint {
+                constraint_id: 800,
+                location: "the upper bound",
+                value,
+                stage: 0,
+                block: 0,
+                iteration: 1,
+                scenario: 0,
+            } if value == f64::INFINITY
+        ),
+        "{err:?}"
+    );
+
+    let simulation = setup(&simulation_config(1));
+    let mut pool = simulation
+        .create_workspace_pool(&LocalBackend, 1, ActiveSolver::new)
+        .expect("sim pool");
+    let (result_tx, _result_rx) = std::sync::mpsc::sync_channel(8);
+    let Err(err) = simulation.simulate(
+        &mut pool.workspaces,
+        &LocalBackend,
+        &result_tx,
+        None,
+        None,
+        &[],
+    ) else {
+        panic!("simulation must stop at the non-finite bound");
+    };
+    let stage_0_id = u32::try_from(system.stages()[0].id).expect("a study stage id");
+    assert!(
+        matches!(
+            err,
+            SimulationError::NonFiniteGenericConstraint {
+                scenario_id: 0,
+                stage_id,
+                block: 0,
+                constraint_id: 800,
+                location: "the upper bound",
+                value,
+            } if stage_id == stage_0_id && value == f64::INFINITY
+        ),
+        "{err:?}"
+    );
+}
+
 /// derived: the load of bus 1 is `100 + 10η`: 120 at `η = +2`, where the condition holds and the
 /// row takes its operator's bound 10, and 80 at `η = -2`, where it is open. The template's own
 /// bounds on the row are cleared first, so only the solve's patch can write them.

@@ -181,7 +181,8 @@ fn lb_cut_slots_into(map: Option<&CutRowMap>, pool: &CutPool, out: &mut Vec<usiz
 ///
 /// # Errors
 ///
-/// Returns [`SddpError::Infeasible`] if any opening LP is infeasible, or
+/// Returns [`SddpError::NonFiniteGenericConstraint`] if a generic-constraint row of an opening
+/// evaluates to a non-finite value, [`SddpError::Infeasible`] if any opening LP is infeasible, or
 /// [`SddpError::Solver`] for other LP solve failures.
 fn lb_evaluate_stage_0<S: SolverInterface>(
     solver: &mut S,
@@ -267,7 +268,8 @@ fn lb_evaluate_stage_0<S: SolverInterface>(
             &rows,
             NoiseTermSource::OnTheFly,
             &StageOpeningSolver::Frozen,
-        );
+        )
+        .map_err(|fault| fault.at_solve(0, 0, opening_idx))?;
 
         let view = solver.solve(None).map_err(|e| match e {
             SolverError::Infeasible => {

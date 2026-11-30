@@ -62,6 +62,28 @@ pub enum SddpError {
         scenario: usize,
     },
 
+    /// A generic constraint's `active_when` condition or present bound side, evaluated for one
+    /// solve, is not finite, as where a divisor reads a load or capacity that is `0`.
+    #[error(
+        "generic constraint {constraint_id}: {location} evaluates to the non-finite value {value} at stage {stage}, block {block}, iteration {iteration}, scenario {scenario}"
+    )]
+    NonFiniteGenericConstraint {
+        /// The constraint's id.
+        constraint_id: i32,
+        /// `the lower bound`, `the upper bound` or `the active_when condition`.
+        location: &'static str,
+        /// The value; for a condition, the first non-finite side it read.
+        value: f64,
+        /// Stage index (0-based).
+        stage: usize,
+        /// Block index (0-based) of the row; `0` for a stage-level row.
+        block: usize,
+        /// Iteration number (1-based); `0` for the lower-bound solve.
+        iteration: u64,
+        /// Scenario index (0-based) of the solve.
+        scenario: usize,
+    },
+
     /// A simulation phase operation failed; the detailed type is
     /// [`SimulationError`](crate::SimulationError), stringified here.
     #[error("simulation error: {0}")]
@@ -168,6 +190,7 @@ impl SddpError {
                 | StochasticError::MissingScenarioSource { .. },
             )
             | Self::Validation(_)
+            | Self::NonFiniteGenericConstraint { .. }
             | Self::Io(
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
@@ -303,6 +326,24 @@ mod tests {
         assert!(msg.contains('5'), "{msg}");
         assert!(msg.contains("42"), "{msg}");
         assert!(msg.contains('3'), "{msg}");
+    }
+
+    #[test]
+    fn display_non_finite_generic_constraint_names_the_constraint_and_the_solve() {
+        let err = SddpError::NonFiniteGenericConstraint {
+            constraint_id: 7,
+            location: "the upper bound",
+            value: f64::INFINITY,
+            stage: 2,
+            block: 1,
+            iteration: 3,
+            scenario: 4,
+        };
+        assert_eq!(
+            err.to_string(),
+            "generic constraint 7: the upper bound evaluates to the non-finite value inf at \
+             stage 2, block 1, iteration 3, scenario 4"
+        );
     }
 
     #[test]
@@ -588,6 +629,18 @@ mod tests {
                     scenario: 0,
                 },
                 ErrorClass::Solver,
+            ),
+            (
+                SddpError::NonFiniteGenericConstraint {
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                    stage: 2,
+                    block: 1,
+                    iteration: 3,
+                    scenario: 4,
+                },
+                ErrorClass::InvalidInput,
             ),
             (
                 SddpError::Solver(SolverError::Infeasible),

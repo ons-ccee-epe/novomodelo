@@ -160,24 +160,52 @@ fn a_probe_reports_the_gate_and_the_bounds_it_evaluates() {
     }
 }
 
+/// derived: the gate `bus_load_value(0) <= 0` of 703 holds at the load `-0.0` only, so that
+/// probe bounds 703 above at 1000000 and the smallest subnormal and the largest load leave it open.
 #[test]
 fn facts_round_trip_through_json_bit_for_bit() {
     let setup = setup(&case(&gated_pair(1000.0)));
-    let specials = [-0.0_f64, f64::INFINITY, f64::NEG_INFINITY];
+    let specials = [-0.0_f64, f64::from_bits(1), f64::MAX];
     let facts = constraint_row_facts(&setup, &probes(&setup, &specials));
 
     let text = serde_json::to_string_pretty(&facts).expect("facts must serialize");
     let read: ConstraintRowFacts = serde_json::from_str(&text).expect("facts must deserialize");
 
     assert_eq!(read, facts);
+    let bits = |value: &String| value.parse::<f64>().expect("a fact parses").to_bits();
+    let open = [f64::NEG_INFINITY, f64::INFINITY];
     for stage in &read.stages {
-        let bits: Vec<u64> = stage
+        let loads: Vec<u64> = stage
             .probes
             .iter()
             .flat_map(|probe| &probe.loads)
-            .map(|load| load.parse::<f64>().expect("a load parses").to_bits())
+            .map(bits)
             .collect();
-        assert_eq!(bits, specials.map(f64::to_bits), "stage {}", stage.stage_id);
+        assert_eq!(
+            loads,
+            specials.map(f64::to_bits),
+            "stage {}",
+            stage.stage_id
+        );
+        let bounds: Vec<u64> = stage
+            .probes
+            .iter()
+            .flat_map(|probe| &probe.rows)
+            .flat_map(|row| [&row.lower, &row.upper])
+            .map(bits)
+            .collect();
+        let expected = [[f64::NEG_INFINITY, 1_000_000.0], open, open];
+        assert_eq!(
+            bounds,
+            expected
+                .as_flattened()
+                .iter()
+                .copied()
+                .map(f64::to_bits)
+                .collect::<Vec<_>>(),
+            "stage {}",
+            stage.stage_id
+        );
     }
 }
 

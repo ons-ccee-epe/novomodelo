@@ -384,17 +384,19 @@ fn stage_facts(
                 n_loads,
                 "stage {stage_id}: probe {p} needs one load per load-noise bus and block"
             );
-            generic.evaluate_bounds(
-                stage_idx,
-                &geometry.per_solve_rows,
-                &StageLoads {
-                    noise,
-                    deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
-                        [stage_idx],
-                    n_blks,
-                },
-                scratch,
-            );
+            generic
+                .evaluate_bounds(
+                    stage_idx,
+                    &geometry.per_solve_rows,
+                    &StageLoads {
+                        noise,
+                        deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
+                            [stage_idx],
+                        n_blks,
+                    },
+                    scratch,
+                )
+                .unwrap_or_else(|fault| panic!("stage {stage_id}: probe {p}: {fault:?}"));
             let mut rows: Vec<ProbeRowFacts> = geometry
                 .per_solve_rows
                 .iter()

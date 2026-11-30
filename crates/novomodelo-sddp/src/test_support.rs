@@ -1830,6 +1830,10 @@ pub fn prep_for_probe_with_partial_sum<S: SolverInterface + Send>(
     );
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a probe prepares a case whose generic-constraint rows evaluate to finite bounds"
+)]
 fn prep_for_probe_from<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
@@ -1854,7 +1858,8 @@ fn prep_for_probe_from<S: SolverInterface + Send>(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         cuts.slots.iter().copied(),
-    );
+    )
+    .expect("prep_for_probe: the generic-constraint rows evaluate to finite bounds");
 }
 
 /// Prepares one stage-LP solve as [`opening_cut_for_probe`] does, for a deliberate counterfactual
@@ -3538,7 +3543,7 @@ pub fn node_opening_noise(setup: &StudySetup, node_pos: NodePos, opening: usize)
 
 #[expect(
     clippy::expect_used,
-    reason = "TemplateCaptureSolver::template is set before StageSolvePrep::prepare_single and only load_model/set_row_bounds/set_col_bounds touch it, so it is always Some after run"
+    reason = "TemplateCaptureSolver::template is set before StageSolvePrep::prepare_single and only load_model/set_row_bounds/set_col_bounds touch it, so it is always Some after run; a capture case's generic-constraint rows evaluate to finite bounds"
 )]
 fn capture_patched_node_with_raw_noise(
     setup: &StudySetup,
@@ -3578,7 +3583,8 @@ fn capture_patched_node_with_raw_noise(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         std::iter::empty(),
-    );
+    )
+    .expect("capture_patched_node_template: the generic-constraint rows evaluate to finite bounds");
 
     let template = solver
         .template

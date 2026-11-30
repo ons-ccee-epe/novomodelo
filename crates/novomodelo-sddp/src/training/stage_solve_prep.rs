@@ -25,7 +25,7 @@ use crate::{
         apply_inflow_slack_col_bounds, apply_ncs_col_bounds, realize_inflow, transform_load_noise,
         transform_ncs_noise,
     },
-    policy::resolved_generic_coefficients::StageLoads,
+    policy::resolved_generic_coefficients::{NonFiniteRowBound, StageLoads},
     setup::node_graph::StageIdx,
     solve::StageOpeningSolver,
     workspace::ScratchBuffers,
@@ -274,6 +274,11 @@ impl StageSolvePrep {
 
     /// Opening phase: runs once per solve, after the pin phase of the unit.
     /// Allocates nothing once the scratch buffers are sized.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteRowBound`] when a per-solve generic-constraint row evaluates to a non-finite
+    /// value.
     // Rationale (too_many_arguments): solver, patch_buf, and scratch are three
     // disjoint mutable borrows of the workspace that must stay separate
     // parameters — a bundling struct would reborrow the whole workspace and
@@ -290,7 +295,8 @@ impl StageSolvePrep {
         cut_rows: &LoadedCutRows<'_>,
         noise: NoiseTermSource<'_>,
         opening_solver: &StageOpeningSolver,
-    ) where
+    ) -> Result<(), NonFiniteRowBound>
+    where
         S: SolverInterface,
     {
         let stage_noise_term = match noise {
@@ -315,7 +321,7 @@ impl StageSolvePrep {
             &geometry.per_solve_rows,
             &loads,
             &mut scratch.generic,
-        );
+        )?;
         patch_buf.fill_row_list_patches(
             geometry.per_solve_rows.iter().map(|row| row.row),
             scratch.generic.lower(),
@@ -366,12 +372,17 @@ impl StageSolvePrep {
             }
         }
         opening_solver.push_cut_rhs(solver, cut_rows.first_row, &scratch.cut_rhs_buf);
+        Ok(())
     }
 
     /// The prep of a site that solves one opening per loaded LP and
     /// pinned state: the pin phase, then the opening phase through
     /// `params.opening_solver`. `slots` are the pool slots of the loaded LP's
     /// cut rows in row order. Allocates nothing once the slot buffer has grown.
+    ///
+    /// # Errors
+    ///
+    /// As [`patch_opening`](Self::patch_opening).
     pub(crate) fn prepare_single<S>(
         solver: &mut S,
         patch_buf: &mut PatchBuffer,
@@ -381,7 +392,8 @@ impl StageSolvePrep {
         stage: StageIdx,
         params: &SingleSolvePrepParams<'_>,
         slots: impl Iterator<Item = usize>,
-    ) where
+    ) -> Result<(), NonFiniteRowBound>
+    where
         S: SolverInterface,
     {
         let mut slot_buf = std::mem::take(&mut scratch.cut_slots_buf);
@@ -404,7 +416,7 @@ impl StageSolvePrep {
             &rows,
             BracketSource::Computed,
         );
-        Self::patch_opening(
+        let patched = Self::patch_opening(
             solver,
             patch_buf,
             scratch,
@@ -417,6 +429,7 @@ impl StageSolvePrep {
             params.opening_solver,
         );
         scratch.cut_slots_buf = slot_buf;
+        patched
     }
 
     fn patch_load_rows(

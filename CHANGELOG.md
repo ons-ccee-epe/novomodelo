@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
   for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
   a data-only condition; its branches may differ only in constants and data.
+- A bound or `active_when` side of `constraints/generic_constraints.json` that
+  evaluates to infinity or NaN at a solve, as a division by a zero load does,
+  stops the run.
 - A `constraints/generic_constraints.json` expression without a relational
   operator may have a constant and data part, which shifts each endpoint
   `constraints/generic_constraint_bounds.parquet` gives. It does not add an

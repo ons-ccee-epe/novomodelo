@@ -3,6 +3,8 @@
 use novomodelo_core::{EntityId, ScalarExpr};
 use novomodelo_io::constraints::scenario::{ConditionalScalar, ResolvedCondition};
 
+use crate::SddpError;
+
 /// Where a solve finds the load of a bus.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LoadSource {
@@ -54,8 +56,9 @@ pub(crate) struct RowBoundScratch {
     loads: Vec<f64>,
     /// The value of each load atom and then of each selector, value-major and block-minor.
     values: Vec<f64>,
-    /// Whether each condition holds, condition-major and block-minor.
-    active: Vec<bool>,
+    /// Whether each condition holds, or the first non-finite side value it read,
+    /// condition-major and block-minor.
+    active: Vec<Result<bool, f64>>,
     stack: Vec<f64>,
     /// The block count of the stage [`PerSolveTables::begin_stage`] last began: the stride of
     /// `loads`, `values` and `active`.
@@ -70,6 +73,31 @@ pub(crate) struct StageLoads<'a> {
     /// The stage's [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage).
     pub(crate) deterministic: &'a [f64],
     pub(crate) n_blks: usize,
+}
+
+/// A row a solve bounds whose `active_when` condition or present side it evaluated to a
+/// non-finite value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct NonFiniteRowBound {
+    pub(crate) constraint_id: i32,
+    pub(crate) block: usize,
+    pub(crate) location: &'static str,
+    pub(crate) value: f64,
+}
+
+impl NonFiniteRowBound {
+    /// The error of the solve of study stage `stage` at `iteration` and `scenario`.
+    pub(crate) fn at_solve(self, stage: usize, iteration: u64, scenario: usize) -> SddpError {
+        SddpError::NonFiniteGenericConstraint {
+            constraint_id: self.constraint_id,
+            location: self.location,
+            value: self.value,
+            stage,
+            block: self.block,
+            iteration,
+            scenario,
+        }
+    }
 }
 
 impl RowBoundScratch {
@@ -114,11 +142,10 @@ impl RowBoundScratch {
     }
 
     /// Whether the condition at position `gate` of [`PerSolveTables::conditions`] holds at block
-    /// `block_idx` of the stage [`PerSolveTables::begin_stage`] last began; always without a
-    /// gate.
-    #[must_use]
-    pub(crate) fn holds(&self, gate: Option<usize>, block_idx: usize) -> bool {
-        gate.is_none_or(|gate| self.active[gate * self.n_blks + block_idx])
+    /// `block_idx` of the stage [`PerSolveTables::begin_stage`] last began, or the first
+    /// non-finite side value it read; always without a gate.
+    pub(crate) fn gate(&self, gate: Option<usize>, block_idx: usize) -> Result<bool, f64> {
+        gate.map_or(Ok(true), |gate| self.active[gate * self.n_blks + block_idx])
     }
 
     /// Push the bounds and activation of the next row.
@@ -148,15 +175,16 @@ impl RowBoundScratch {
 
     /// The address and capacity of every buffer.
     pub(crate) fn footprint(&self) -> [(*const (), usize); 7] {
-        let of = |buffer: &Vec<f64>| (buffer.as_ptr().cast(), buffer.capacity());
-        let of_flags = |buffer: &Vec<bool>| (buffer.as_ptr().cast(), buffer.capacity());
+        fn of<T>(buffer: &Vec<T>) -> (*const (), usize) {
+            (buffer.as_ptr().cast(), buffer.capacity())
+        }
         [
             of(&self.lower),
             of(&self.upper),
-            of_flags(&self.row_active),
+            of(&self.row_active),
             of(&self.loads),
             of(&self.values),
-            of_flags(&self.active),
+            of(&self.active),
             of(&self.stack),
         ]
     }
@@ -207,7 +235,8 @@ impl PerSolveTables {
     /// Clear the rows of `scratch` and set, per block of study stage `stage_idx` under the
     /// scenario load `loads`, the load of each load bus, the value of each load atom, the value
     /// its condition picks for each selector, in ascending id order so a selector another reads
-    /// is already set, and whether each condition holds.
+    /// is already set, and whether each condition holds. A selector whose condition reads a
+    /// non-finite side is `NaN`, which the side or condition reading it then reports.
     pub(crate) fn begin_stage(
         &self,
         stage_idx: usize,
@@ -233,15 +262,12 @@ impl PerSolveTables {
             for blk in 0..n_blks {
                 let leaf = |id| self.per_solve_value(id, stage_idx, blk, n_blks, &scratch.values);
                 let stack = &mut scratch.stack;
-                let branch = if selector
-                    .cond
-                    .holds(&mut |side| side.evaluate_in(stack, leaf))
-                {
-                    &selector.then
-                } else {
-                    &selector.else_
+                let holds = finite_holds(&selector.cond, |side| side.evaluate_in(stack, leaf));
+                let value = match holds {
+                    Ok(true) => selector.then.evaluate_in(stack, leaf),
+                    Ok(false) => selector.else_.evaluate_in(stack, leaf),
+                    Err(_) => f64::NAN,
                 };
-                let value = branch.evaluate_in(stack, leaf);
                 scratch.values.push(value);
             }
         }
@@ -250,7 +276,7 @@ impl PerSolveTables {
             for blk in 0..n_blks {
                 let leaf = |id| self.per_solve_value(id, stage_idx, blk, n_blks, &scratch.values);
                 let stack = &mut scratch.stack;
-                let holds = condition.holds(&mut |side| side.evaluate_in(stack, leaf));
+                let holds = finite_holds(condition, |side| side.evaluate_in(stack, leaf));
                 scratch.active.push(holds);
             }
         }
@@ -305,4 +331,21 @@ impl PerSolveTables {
         );
         slot.map_or(f64::NAN, |slot| values[slot * n_blks + block_idx])
     }
+}
+
+/// Whether `condition` holds, `side` giving the value of each side of a comparison it reads, or
+/// the first such value that is not finite.
+fn finite_holds(
+    condition: &ResolvedCondition,
+    mut side: impl FnMut(&ScalarExpr) -> f64,
+) -> Result<bool, f64> {
+    let mut non_finite = None;
+    let holds = condition.holds(&mut |expr| {
+        let value = side(expr);
+        if !value.is_finite() {
+            non_finite.get_or_insert(value);
+        }
+        value
+    });
+    non_finite.map_or(Ok(holds), Err)
 }

@@ -24,7 +24,7 @@ use crate::lp::builder::PerSolveRow;
 use crate::policy::resolved_parameters::ResolvedParameters;
 
 use per_solve::{BusLoadRead, LoadSource};
-pub(crate) use per_solve::{PerSolveTables, RowBoundScratch, StageLoads};
+pub(crate) use per_solve::{NonFiniteRowBound, PerSolveTables, RowBoundScratch, StageLoads};
 
 /// One resolved number per study stage, or per block of every study stage when
 /// `block_varying` (then indexed through the owner's `block_offsets`).
@@ -636,17 +636,31 @@ impl ResolvedGenericCoefficients {
     /// [`endpoints`](Self::endpoints) folds it, a per-solve remainder or shift taking its value
     /// this solve, and a present side then moves by the row's `volume_shift`; an absent side is
     /// open.
+    ///
+    /// # Errors
+    ///
+    /// [`NonFiniteRowBound`] for the first row whose condition reads a non-finite side, or one
+    /// of whose present sides is not finite, as where a divisor reads a load or capacity that is
+    /// `0`; `scratch` then holds only the rows before it.
     pub(crate) fn evaluate_bounds(
         &self,
         stage_idx: usize,
         rows: &[PerSolveRow],
         loads: &StageLoads<'_>,
         scratch: &mut RowBoundScratch,
-    ) {
+    ) -> Result<(), NonFiniteRowBound> {
         self.tables.begin_stage(stage_idx, loads, scratch);
         for row in rows {
             let constraint = &self.constraints[row.constraint_idx];
-            let active = scratch.holds(constraint.gate, row.block_idx);
+            let fault = |location, value| NonFiniteRowBound {
+                constraint_id: row.constraint_id,
+                block: row.block_idx,
+                location,
+                value,
+            };
+            let active = scratch
+                .gate(constraint.gate, row.block_idx)
+                .map_err(|value| fault("the active_when condition", value))?;
             let (lower, upper) = if active {
                 let lower = self.solved_side(
                     constraint,
@@ -664,21 +678,23 @@ impl ResolvedGenericCoefficients {
                     row.block_idx,
                     scratch,
                 );
-                let moved = |side: Option<f64>| {
-                    side.map(|side| {
-                        row.volume_shift
-                            .map_or(side, |volume_shift| side + volume_shift)
-                    })
+                let moved = |side: Option<f64>, location| match side.map(|side| {
+                    row.volume_shift
+                        .map_or(side, |volume_shift| side + volume_shift)
+                }) {
+                    Some(side) if !side.is_finite() => Err(fault(location, side)),
+                    side => Ok(side),
                 };
                 (
-                    moved(lower).unwrap_or(f64::NEG_INFINITY),
-                    moved(upper).unwrap_or(f64::INFINITY),
+                    moved(lower, "the lower bound")?.unwrap_or(f64::NEG_INFINITY),
+                    moved(upper, "the upper bound")?.unwrap_or(f64::INFINITY),
                 )
             } else {
                 (f64::NEG_INFINITY, f64::INFINITY)
             };
             scratch.push_row_bounds(lower, upper, active);
         }
+        Ok(())
     }
 
     /// One side of a row at block `block_idx` this solve: `base` folded with `remainder`, then
@@ -1072,8 +1088,9 @@ mod tests {
     use novomodelo_io::{AvailabilityError, resolve_hydro_availability};
 
     use super::{
-        BoundSide, LoadBuses, ResolvedGenericCoefficients, ResolvedGenericCoefficientsError,
-        RowBoundScratch, RowEndpoints, ScenarioSources, StageLoads, fold_endpoint,
+        BoundSide, LoadBuses, NonFiniteRowBound, ResolvedGenericCoefficients,
+        ResolvedGenericCoefficientsError, RowBoundScratch, RowEndpoints, ScenarioSources,
+        StageLoads, fold_endpoint,
     };
     use crate::lp::builder::PerSolveRow;
     use crate::policy::resolved_parameters::ResolvedParameters;
@@ -1760,7 +1777,7 @@ mod tests {
             deterministic: &[],
             n_blks: noise.len(),
         };
-        rgc.evaluate_bounds(0, rows, &loads, scratch);
+        rgc.evaluate_bounds(0, rows, &loads, scratch).unwrap();
         (0..rows.len())
             .map(|i| {
                 (
@@ -1802,9 +1819,9 @@ mod tests {
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
         let reserved = scratch.footprint();
 
-        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
         let before_second = scratch.footprint();
-        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+        rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
 
         assert_eq!(before_second, reserved);
 
@@ -2304,7 +2321,7 @@ mod tests {
         let reserved = scratch.footprint();
 
         for _ in 0..2 {
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
             assert_eq!(scratch.upper()[..2], [60.0, 55.0]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..4], [6.0, 7.0]);
@@ -2339,7 +2356,7 @@ mod tests {
                 deterministic: &[],
                 n_blks: 2,
             };
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
             assert_eq!(scratch.upper(), upper);
             assert_eq!(scratch.lower(), [f64::NEG_INFINITY; 2]);
         }
@@ -2388,7 +2405,7 @@ mod tests {
         let reserved = scratch.footprint();
 
         for _ in 0..2 {
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
             assert_eq!(scratch.upper()[..2], [10.0, f64::INFINITY]);
             assert_eq!(scratch.lower()[..2], [f64::NEG_INFINITY; 2]);
             assert_eq!(scratch.lower()[2..], [2.0, 5.0]);
@@ -2411,7 +2428,7 @@ mod tests {
             deterministic: &[0.0, bus_3],
             n_blks: 1,
         };
-        rgc.evaluate_bounds(0, rows, &loads, scratch);
+        rgc.evaluate_bounds(0, rows, &loads, scratch).unwrap();
         (0..rows.len())
             .map(|i| {
                 (
@@ -2469,6 +2486,95 @@ mod tests {
 
         let sum = upper_bounds(lit(0.1) * sum_of_bus_loads(), &buses_2_and_3_loads());
         assert_eq!(sum, [8.0, 10.0]);
+    }
+
+    /// derived: bus 2, noise member 0, realizes the load 0, so `100 / bus_load_value(2)` is
+    /// `+inf` as a bound and as a side of `active_when`, and the selector whose condition reads
+    /// it is `NaN`. A guard read before the quotient skips it: the gate
+    /// `bus_load_value(2) > 0 & 100 / bus_load_value(2) >= 1` fails and the selector
+    /// `if(bus_load_value(2) > 0, 100 / bus_load_value(2), 0)` is 0. At the load 50 the quotient
+    /// is 2.
+    #[test]
+    fn a_solve_refuses_a_bound_or_condition_a_zero_load_makes_non_finite() {
+        let quotient = || lit(100.0) / param(BUS_2_LOAD);
+        let solve = |bound: ScalarExpr,
+                     gate: Option<ResolvedCondition>,
+                     selector: Option<ConditionalScalar>,
+                     bus_2: f64| {
+            let mut layer = buses_2_and_3_loads();
+            if gate.is_some() {
+                layer.constraints = layer_entry(gate, None).constraints;
+            }
+            layer.selectors = selector.map(|s| (EntityId(950), s)).into_iter().collect();
+            let mut c = probe();
+            c.bound_upper = Some(bound);
+            let rgc =
+                build_with_loads(&[c], &layer, &table(vec![], &[]), &[1], buses_2_and_3()).unwrap();
+            let rows = [per_solve_row(0, (None, None))];
+            let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
+            let loads = StageLoads {
+                noise: &[bus_2],
+                deterministic: &[0.0, 30.0],
+                n_blks: 1,
+            };
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch)
+                .map(|()| (scratch.upper()[0], scratch.row_active()[0]))
+        };
+        let fault = |location, value| {
+            Err(NonFiniteRowBound {
+                constraint_id: 500,
+                block: 0,
+                location,
+                value,
+            })
+        };
+
+        assert_eq!(
+            solve(quotient(), None, None, 0.0),
+            fault("the upper bound", f64::INFINITY)
+        );
+        let unguarded_gate = compare(quotient(), CompareOp::Ge, lit(1.0));
+        assert_eq!(
+            solve(lit(10.0), Some(unguarded_gate), None, 0.0),
+            fault("the active_when condition", f64::INFINITY)
+        );
+        let unguarded = ConditionalScalar {
+            cond: compare(quotient(), CompareOp::Gt, lit(1.0)),
+            then: lit(5.0),
+            else_: lit(6.0),
+        };
+        let Err(through_selector) = solve(param(950), None, Some(unguarded), 0.0) else {
+            panic!("a selector reading +inf must make the bound reading it non-finite");
+        };
+        assert_eq!(
+            (through_selector.constraint_id, through_selector.location),
+            (500, "the upper bound")
+        );
+        assert!(through_selector.value.is_nan());
+
+        let positive = compare(param(BUS_2_LOAD), CompareOp::Gt, lit(0.0));
+        let guarded_gate = ResolvedCondition::And(
+            Box::new(positive.clone()),
+            Box::new(compare(quotient(), CompareOp::Ge, lit(1.0))),
+        );
+        assert_eq!(
+            solve(lit(10.0), Some(guarded_gate.clone()), None, 0.0),
+            Ok((f64::INFINITY, false))
+        );
+        assert_eq!(
+            solve(lit(10.0), Some(guarded_gate), None, 50.0),
+            Ok((10.0, true))
+        );
+        let guarded = ConditionalScalar {
+            cond: positive,
+            then: quotient(),
+            else_: lit(0.0),
+        };
+        assert_eq!(
+            solve(param(950), None, Some(guarded.clone()), 0.0),
+            Ok((0.0, true))
+        );
+        assert_eq!(solve(param(950), None, Some(guarded), 50.0), Ok((2.0, true)));
     }
 
     /// derived: a per-solve bound, a selector and a condition read `@PISO` from the setup values,
@@ -2565,7 +2671,7 @@ mod tests {
                 n_blks: 2,
             };
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
-            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch);
+            rgc.evaluate_bounds(0, &rows, &loads, &mut scratch).unwrap();
             let mut solved = Vec::new();
             let mut resolved = Vec::new();
             for (constraint_idx, c) in constraints.iter().enumerate() {
