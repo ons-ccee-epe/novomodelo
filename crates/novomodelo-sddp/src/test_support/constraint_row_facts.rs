@@ -164,7 +164,11 @@ pub fn constraint_row_facts(setup: &StudySetup, probes: &[Vec<Vec<f64>>]) -> Con
         .max()
         .unwrap_or(0);
     let mut scratch = RowBoundScratch::new(
-        setup.inputs.stage_data.generic_rows.per_solve_tables(),
+        setup
+            .inputs
+            .stage_data
+            .resolved_generic_coefficients
+            .per_solve_tables(),
         max_rows,
     );
     let stages = templates
@@ -217,7 +221,7 @@ fn stage_facts(
     );
     let entries = &stage_data.stage_templates.generic_constraint_row_entries[stage_idx];
     let geometry = &stage_data.stage_templates.geometry_per_stage[stage_idx];
-    let generic = &stage_data.generic_rows;
+    let generic = &stage_data.resolved_generic_coefficients;
     let n_blks = geometry.n_blks;
     let family_start = *num_rows - entries.len();
 

@@ -1143,7 +1143,7 @@ impl<'a> StageContextFixture<'a> {
             cumulative_discount_factors: self.cumulative_discount_factors,
             stage_lag_transitions: self.stage_lag_transitions,
             noise_group_ids: self.noise_group_ids,
-            generic_rows: &NO_GENERIC_ROWS,
+            resolved_generic_coefficients: &NO_GENERIC_ROWS,
             deterministic_loads: &self.deterministic_loads,
         }
     }

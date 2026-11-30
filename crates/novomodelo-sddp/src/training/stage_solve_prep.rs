@@ -316,7 +316,7 @@ impl StageSolvePrep {
             deterministic: &ctx.deterministic_loads[stage.0],
             n_blks: geometry.n_blks,
         };
-        ctx.generic_rows.evaluate_bounds(
+        ctx.resolved_generic_coefficients.evaluate_bounds(
             stage.0,
             &geometry.per_solve_rows,
             &loads,

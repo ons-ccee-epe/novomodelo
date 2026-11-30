@@ -74,5 +74,5 @@ pub struct StageData {
 
     /// Every generic-constraint term value, bound and condition per study stage and block, read
     /// by the template build, the per-solve patch and the generic-constraint echo.
-    pub(crate) generic_rows: ResolvedGenericCoefficients,
+    pub(crate) resolved_generic_coefficients: ResolvedGenericCoefficients,
 }

@@ -2096,7 +2096,7 @@ fn resolve_stage_data(
         stage_lag_transitions,
         noise_group_ids,
         scaling_report,
-        generic_rows: resolved_generic_coefficients,
+        resolved_generic_coefficients,
     };
 
     Ok(ResolvedStageInputs {

@@ -719,15 +719,26 @@ fn the_stage_context_lends_the_generic_row_owner() {
     let setup = setup_with_a_generic_constraint(load_value_gate());
     let ctx = setup.inputs.stage_ctx();
     assert!(std::ptr::eq(
-        ctx.generic_rows,
-        &raw const setup.inputs.stage_data.generic_rows
+        ctx.resolved_generic_coefficients,
+        &raw const setup.inputs.stage_data.resolved_generic_coefficients
     ));
-    assert_eq!(ctx.generic_rows.per_solve_tables().conditions.len(), 1);
+    assert_eq!(
+        ctx.resolved_generic_coefficients
+            .per_solve_tables()
+            .conditions
+            .len(),
+        1
+    );
 
     let setup =
         setup_with_a_generic_constraint(novomodelo_io::constraints::ScenarioLayer::default());
     let ctx = setup.inputs.stage_ctx();
-    assert!(ctx.generic_rows.per_solve_tables().conditions.is_empty());
+    assert!(
+        ctx.resolved_generic_coefficients
+            .per_solve_tables()
+            .conditions
+            .is_empty()
+    );
     assert!(
         ctx.geometry_per_stage
             .iter()

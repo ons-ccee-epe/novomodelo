@@ -1086,7 +1086,7 @@ impl ScratchBuffers {
             current_node_buf: Vec::with_capacity(max_local_fwd),
             trial_lag_chains: Vec::with_capacity(max_local_fwd),
             generic: RowBoundScratch::new(
-                stage_ctx.generic_rows.per_solve_tables(),
+                stage_ctx.resolved_generic_coefficients.per_solve_tables(),
                 stage_ctx
                     .geometry_per_stage
                     .iter()
@@ -1648,7 +1648,7 @@ mod tests {
             cumulative_discount_factors: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
-            generic_rows: &NO_GENERIC_ROWS,
+            resolved_generic_coefficients: &NO_GENERIC_ROWS,
             deterministic_loads: &[],
         }
     }

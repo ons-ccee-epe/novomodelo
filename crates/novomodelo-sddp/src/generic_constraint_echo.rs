@@ -38,7 +38,7 @@ pub fn build_generic_constraint_echo(
             .stage_templates
             .generic_constraint_row_entries,
         &setup.inputs.study_stage_ids,
-        &setup.inputs.stage_data.generic_rows,
+        &setup.inputs.stage_data.resolved_generic_coefficients,
         system.generic_constraints(),
     )
 }
