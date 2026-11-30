@@ -55,9 +55,9 @@
 //! data.
 //!
 //! `if(cond, X, Y)` lowers to a selector, a scalar parameter numbered by the caller that stands
-//! for the branch the condition picks. The condition reads only data. A branch that reads LP
-//! variables must read the same ones as the other, so a selector replaces only a coefficient or
-//! a constant and the structure of the constraint does not depend on the condition.
+//! for the branch the condition picks. The condition reads only data. The branches may differ
+//! only in constants and data, so a selector replaces only a constant and neither the structure
+//! nor the coefficients of the constraint depend on the condition.
 //!
 //! # Budgets
 //!

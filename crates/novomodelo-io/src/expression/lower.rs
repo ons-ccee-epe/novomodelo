@@ -19,9 +19,10 @@
 //! types as scalar, the bodies it references typed first, and a reference to it lowers to its
 //! body's program wherever a scalar may stand. An `if()` lowers to a selector: a scalar
 //! parameter, numbered by the caller, that stands for the branch its condition picks. The
-//! condition reads data only, and the branches of an `if()` that reads LP variables must read
-//! the same ones, so a selector replaces a coefficient or a constant and the structure of the
-//! constraint stays fixed. The body of a scalar parameter reads neither data nor `if()`.
+//! condition reads data only, and the branches of an `if()` may differ only in constants and
+//! data, so a selector replaces only a constant, never scales an LP variable, and the structure
+//! and coefficients of the constraint stay fixed. The body of a scalar parameter reads neither
+//! data nor `if()`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::mem;
@@ -647,6 +648,8 @@ fn conditional_unsupported(span: &Range<usize>) -> Diagnostic {
 
 const CONDITION_READS_A_VARIABLE: &str = "a condition may read only data, not an LP variable";
 
+const BRANCHES_DIFFER: &str = "the branches of if() may differ only in constants and data";
+
 fn capacity_in_condition(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
@@ -1035,12 +1038,15 @@ impl<'a> Lowering<'a> {
                             Acc::Scalar(checked_div(lhs, rhs, &step)?)
                         }
                         (Acc::Scalar(s), MulOp::Mul, Acc::Form(form)) => {
+                            self.check_scale(&s, &form, &step)?;
                             Acc::Form(self.map_form(form, Scaling::ScaleLeft(&s), &step)?)
                         }
                         (Acc::Form(form), MulOp::Mul, Acc::Scalar(s)) => {
+                            self.check_scale(&s, &form, &step)?;
                             Acc::Form(self.map_form(form, Scaling::ScaleRight(&s), &step)?)
                         }
                         (Acc::Form(form), MulOp::Div, Acc::Scalar(s)) => {
+                            self.check_scale(&s, &form, &step)?;
                             Acc::Form(self.map_form(form, Scaling::DivideBy(&s), &step)?)
                         }
                         (Acc::Form(_), MulOp::Mul, Acc::Form(_))
@@ -1065,60 +1071,42 @@ impl<'a> Lowering<'a> {
                 let cond = self.condition(cond, self.names())?;
                 let then_form = self.form(then_br)?;
                 let else_form = self.form(else_br)?;
-                let variables_known = !self.opaque_references || {
+                let terms_known = !self.opaque_references || {
                     let mut references = Vec::new();
                     collect_named_references(then_br, &self.scope.named.index, &mut references);
                     collect_named_references(else_br, &self.scope.named.index, &mut references);
                     references.is_empty()
                 };
-                self.select(&cond, then_form, else_form, variables_known, &expr.span)
+                self.select(&cond, then_form, else_form, terms_known, &expr.span)
             }
             _ => self.constant(expr),
         }
     }
 
     /// The form that takes `then_form` where `cond` holds and `else_form` elsewhere: the
-    /// branches read the same variables, and each coefficient and the constant that differs
-    /// between them becomes a selector. Without `variables_known` a branch reads an opaque
-    /// reference, so the variables are checked only once a constraint inlines it.
+    /// branches give each variable the same coefficient, and a constant that differs between
+    /// them becomes a selector. Without `terms_known` a branch reads an opaque reference, so the
+    /// terms are checked only once a constraint inlines it.
     fn select(
         &mut self,
         cond: &ResolvedCondition,
         then_form: LinearForm,
         else_form: LinearForm,
-        variables_known: bool,
+        terms_known: bool,
         span: &Range<usize>,
     ) -> Result<LinearForm, Fault> {
-        let same_variables = then_form.terms.len() == else_form.terms.len()
-            && then_form
-                .terms
-                .iter()
-                .all(|(variable, _)| else_form.terms.iter().any(|(other, _)| other == variable));
-        if variables_known && !same_variables {
+        let unit = |coefficient: &Option<ScalarExpr>| coefficient.clone().unwrap_or_else(one);
+        let same_terms = then_form.terms.len() == else_form.terms.len()
+            && then_form.terms.iter().all(|(variable, coefficient)| {
+                else_form.terms.iter().any(|(other, other_coefficient)| {
+                    other == variable && unit(other_coefficient) == unit(coefficient)
+                })
+            });
+        if terms_known && !same_terms {
             return Err(Fault::Local(Diagnostic {
                 span: span.clone(),
-                message: "the branches of if() must read the same LP variables; they may differ \
-                          only in coefficients and constants"
-                    .to_owned(),
+                message: BRANCHES_DIFFER.to_owned(),
             }));
-        }
-        let mut terms = Vec::with_capacity(then_form.terms.len());
-        for (variable, then_coefficient) in then_form.terms {
-            let else_coefficient = else_form
-                .terms
-                .iter()
-                .find(|(other, _)| *other == variable)
-                .and_then(|(_, coefficient)| coefficient.clone());
-            let coefficient = match (then_coefficient, else_coefficient) {
-                (None, None) => None,
-                (then, other) => Some(self.choose(
-                    cond,
-                    then.unwrap_or_else(one),
-                    other.unwrap_or_else(one),
-                    span,
-                )?),
-            };
-            terms.push((variable, coefficient));
         }
         let constant = match (then_form.constant, else_form.constant) {
             (None, None) => None,
@@ -1129,7 +1117,36 @@ impl<'a> Lowering<'a> {
                 span,
             )?),
         };
-        Ok(LinearForm { terms, constant })
+        Ok(LinearForm {
+            terms: then_form.terms,
+            constant,
+        })
+    }
+
+    /// Refuses `scale` multiplying or dividing the terms of `form` when it reads a selector of
+    /// this lowering, which would make a coefficient depend on a condition. An opaque lowering
+    /// creates no real selector, so it leaves the check to the constraint that inlines the body.
+    fn check_scale(
+        &self,
+        scale: &ScalarExpr,
+        form: &LinearForm,
+        span: &Range<usize>,
+    ) -> Result<(), Fault> {
+        let reads_selector = || {
+            scale.params().any(|id| {
+                self.selectors
+                    .items
+                    .iter()
+                    .any(|(selector, _)| *selector == id)
+            })
+        };
+        if self.opaque_references || form.terms.is_empty() || !reads_selector() {
+            return Ok(());
+        }
+        Err(Fault::Local(Diagnostic {
+            span: span.clone(),
+            message: BRANCHES_DIFFER.to_owned(),
+        }))
     }
 
     /// `then` when the branches agree, else the parameter of a new selector over both.

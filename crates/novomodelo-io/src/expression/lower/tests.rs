@@ -2119,8 +2119,7 @@ fn an_evicted_body_is_lowered_again_for_the_next_constraint() {
 }
 
 const CONDITIONAL_UNSUPPORTED: &str = "()` is not supported in this expression context";
-const BRANCHES_DIFFER: &str =
-    "() must read the same LP variables; they may differ only in coefficients and constants";
+const BRANCHES_DIFFER: &str = "() may differ only in constants and data";
 
 /// Asserts that `message` is `before`, then `if`, then `after`.
 fn assert_around_conditional(message: &str, before: &str, after: &str) {
@@ -2378,23 +2377,33 @@ fn a_conditional_bound_lowers_to_a_selector_parameter() {
 }
 
 #[test]
-fn a_conditional_coefficient_lowers_to_a_selector_parameter() {
-    let relation = constraint_relation(
+fn a_conditional_that_scales_a_variable_is_rejected() {
+    for (src, step) in [
+        (
+            "if(bus_load_value(7) <= 85000, 2, 3) * hydro_generation(14) <= 1",
+            "if(bus_load_value(7) <= 85000, 2, 3) * hydro_generation(14)",
+        ),
+        (
+            "hydro_generation(14) * (1 + if(bus_load_value(7) <= 85000, 2, 3)) <= 1",
+            "hydro_generation(14) * (1 + if(bus_load_value(7) <= 85000, 2, 3))",
+        ),
+        (
+            "hydro_generation(14) / if(bus_load_value(7) <= 85000, 2, 3) <= 1",
+            "hydro_generation(14) / if(bus_load_value(7) <= 85000, 2, 3)",
+        ),
+    ] {
+        assert_around_conditional(
+            &constraint_rejection(&[], src),
+            &format!("`{step}`: the branches of "),
+            BRANCHES_DIFFER,
+        );
+    }
+    let constant = constraint_relation(
         &[],
-        "if(bus_load_value(7) <= 85000, 2, 3) * hydro_generation(14) <= 1",
+        "hydro_generation(14) + 2 * if(bus_load_value(7) <= 85000, 2, 3) <= 1",
     );
-    assert_eq!(relation.terms, [(hg(14), param(30))]);
-    assert_eq!(
-        relation.selectors,
-        [(
-            EntityId(30),
-            selector(
-                compare(param(21), CompareOp::Le, lit(85000.0)),
-                lit(2.0),
-                lit(3.0)
-            )
-        )]
-    );
+    assert_eq!(constant.terms, [(hg(14), lit(1.0))]);
+    assert_eq!(constant.selectors.len(), 1);
 }
 
 /// derived: the branches `h14 + 1` and `h14 + 2` share the variable and the unit coefficient, so
@@ -2419,13 +2428,6 @@ fn conditional_branches_over_the_same_variables_select_only_the_difference() {
         )]
     );
 
-    let coefficient = constraint_relation(
-        &[],
-        "if(bus_load_value(7) <= 1, 2 * hydro_generation(14), 3 * hydro_generation(14)) >= 0",
-    );
-    assert_eq!(coefficient.terms, [(hg(14), param(30))]);
-    assert_eq!(coefficient.selectors.len(), 1);
-
     let same = constraint_relation(
         &[],
         "if(bus_load_value(7) <= 1, 2 * hydro_generation(14), 2 * hydro_generation(14)) >= 0",
@@ -2435,13 +2437,15 @@ fn conditional_branches_over_the_same_variables_select_only_the_difference() {
 }
 
 #[test]
-fn conditional_branches_over_different_variables_are_rejected() {
+fn conditional_branches_over_different_terms_are_rejected() {
     for src in [
         "if(bus_load_value(7) <= 1, hydro_generation(14), 0) <= 1",
         "if(bus_load_value(7) <= 1, 0, hydro_generation(14)) <= 1",
         "if(bus_load_value(7) <= 1, hydro_generation(14), hydro_generation(14, 1)) <= 1",
         "if(bus_load_value(7) <= 1, hydro_generation(14) + hydro_generation(14, 1), \
          hydro_generation(14)) <= 1",
+        "if(bus_load_value(7) <= 1, 2 * hydro_generation(14), 3 * hydro_generation(14)) >= 0",
+        "if(bus_load_value(7) <= 1, hydro_generation(14), 2 * hydro_generation(14)) >= 0",
     ] {
         let rejection = constraint_rejection(&[], src);
         let message = rejection
@@ -2523,7 +2527,7 @@ fn a_condition_naming_a_plant_capacity_says_so() {
     );
     let relation = constraint_relation(
         &[],
-        "hydro_generation(14) <= if(bus_load_value(7) <= 1, 2 * hydro_availability(14), \
+        "hydro_generation(14) <= if(bus_load_value(7) <= 1, hydro_availability(14) + 1, \
          hydro_availability(14))",
     );
     let variables: Vec<_> = relation.terms.into_iter().map(|(v, _)| v).collect();
@@ -2706,52 +2710,37 @@ fn a_named_expression_with_a_conditional_creates_its_selector_once() {
     assert_eq!(relation.selectors.len(), 1);
 }
 
-/// derived: `restriction_405_formula` is `h14 - 5` and `FNS` is `h14`, against `2 * h14`, so the
-/// coefficient selects 1 or 2 (parameter 30) and, for `restriction_405_formula`, the constant
-/// selects -5 or 0 (parameter 31), which `@E <= 10` moves to the bound `10 - p31`.
+/// derived: `restriction_405_formula` is `h14 - 5` against `h14`, so the coefficient stays 1 and
+/// the constant selects -5 or 0 (parameter 30), which `@E <= 10` moves to the bound `10 - p30`.
 #[test]
 fn a_named_body_whose_conditional_branch_reads_a_reference_is_accepted_at_declaration() {
-    let cond = || compare(param(21), CompareOp::Le, lit(1.0));
     let restriction = constraint_relation(
         &[
             ("restriction_405_formula", "hydro_generation(14) - 5"),
             (
                 "E",
-                "if(bus_load_value(7) <= 1, @restriction_405_formula, 2 * hydro_generation(14))",
+                "if(bus_load_value(7) <= 1, @restriction_405_formula, hydro_generation(14))",
             ),
         ],
         "@E <= 10",
     );
-    assert_eq!(restriction.terms, [(hg(14), param(30))]);
-    assert_eq!(restriction.upper, Some(lit(10.0) - param(31)));
+    assert_eq!(restriction.terms, [(hg(14), lit(1.0))]);
+    assert_eq!(restriction.upper, Some(lit(10.0) - param(30)));
     assert_eq!(
         restriction.selectors,
-        [
-            (EntityId(30), selector(cond(), lit(1.0), lit(2.0))),
-            (EntityId(31), selector(cond(), lit(-5.0), lit(0.0))),
-        ]
-    );
-
-    let expression = constraint_relation(
-        &[
-            ("FNS", "hydro_generation(14)"),
-            (
-                "E",
-                "if(bus_load_value(7) <= 1, @FNS, 2 * hydro_generation(14))",
-            ),
-        ],
-        "@E <= 10",
-    );
-    assert_eq!(expression.terms, [(hg(14), param(30))]);
-    assert_eq!(expression.upper, Some(lit(10.0)));
-    assert_eq!(
-        expression.selectors,
-        [(EntityId(30), selector(cond(), lit(1.0), lit(2.0)))]
+        [(
+            EntityId(30),
+            selector(
+                compare(param(21), CompareOp::Le, lit(1.0)),
+                lit(-5.0),
+                lit(0.0)
+            )
+        )]
     );
 }
 
 #[test]
-fn a_reference_in_a_conditional_branch_over_different_variables_is_rejected_at_the_constraint() {
+fn a_reference_in_a_conditional_branch_over_different_terms_is_rejected_at_the_constraint() {
     let composed =
         format!("{BRANCHES_DIFFER} (composing \"@E\", the named expression at expressions[1])");
     let restriction = [
@@ -2775,6 +2764,18 @@ fn a_reference_in_a_conditional_branch_over_different_variables_is_rejected_at_t
     ];
     assert_around_conditional(
         &constraint_rejection(&expression, "@E <= 10"),
+        "`@E`: the branches of ",
+        &composed,
+    );
+    let coefficient = [
+        ("FNS", "hydro_generation(14)"),
+        (
+            "E",
+            "if(bus_load_value(7) <= 1, @FNS, 2 * hydro_generation(14))",
+        ),
+    ];
+    assert_around_conditional(
+        &constraint_rejection(&coefficient, "@E <= 10"),
         "`@E`: the branches of ",
         &composed,
     );

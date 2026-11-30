@@ -18,9 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hold. It reads only data, compared with `<`, `<=`, `>`, `>=` or `==` and
   joined by `&` and `|`; a condition reading an LP variable is refused.
 - `constraints/generic_constraints.json` expressions read scenario data:
-  `bus_load_value(n)` and `bus_load_value(n, k)` are the load of bus `n`, and
-  `if(cond, a, b)` picks by a data-only condition. Reading a bus
-  with no load, or a block its stage does not have, is refused.
+  `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
+  for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
+  a data-only condition; its branches may differ only in constants and data.
 - `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
   the maximum generation of plant `h`'s unit groups at each stage and block,
   read as data into the constraint's bounds. A condition may not read it.

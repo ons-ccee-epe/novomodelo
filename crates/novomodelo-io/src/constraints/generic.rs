@@ -127,8 +127,8 @@ struct RawConstraint {
     /// load of bus `n` in the scenario being solved, `bus_load_value(n, k)` that load at block
     /// `k`, and the load of several buses is their written sum, e.g.
     /// `bus_load_value(0) + bus_load_value(1)`. It may choose a value with `if(cond, a, b)`:
-    /// `cond` reads data only, as `active_when` does, and the branches read the same LP
-    /// variables, differing only in coefficients and constants.
+    /// `cond` reads data only, as `active_when` does, and the branches may differ only in
+    /// constants and data: each LP variable takes the same coefficient in both.
     /// An optional inline relational operator (`<=`, `>=`, `==`) moves every variable term to
     /// the left and assigns the remainder to the bound it targets. Without one,
     /// `constraints/generic_constraint_bounds.parquet` bounds the whole expression: its constant
@@ -208,7 +208,7 @@ struct RawNamedExpression {
 /// | `slack.enabled = false` with `penalty` or `penalty_basis` set | [`LoadError::SchemaError`] |
 /// | Named expression: duplicate or parameter-colliding name | [`LoadError::SchemaError`] |
 /// | No scalar-parameter id left above `name_to_id` for the data terms and selectors | [`LoadError::SchemaError`] |
-/// | Named expression: body rejected (syntax error, unknown name, not linear, `if()` whose condition reads an LP variable or whose branches read different ones) | [`LoadError::SchemaError`] |
+/// | Named expression: body rejected (syntax error, unknown name, not linear, `if()` whose condition reads an LP variable or whose branches differ in an LP variable or its coefficient) | [`LoadError::SchemaError`] |
 /// | Named expression: reference cycle              | [`LoadError::SchemaError`] |
 /// | Constraint expression rejected (syntax error, unknown variable or `@name`, not linear, `if()` as for a named expression) | [`LoadError::SchemaError`] |
 /// | Constraint `active_when` rejected (syntax error, unknown name, reads an LP variable, `hydro_availability` or `if()`) | [`LoadError::SchemaError`] |
@@ -2347,20 +2347,23 @@ mod tests {
     }
 
     #[test]
-    fn if_branches_over_different_variables_are_a_schema_error() {
-        let conditional = "if(bus_load_value(0) > 1, hydro_generation(0), hydro_generation(1))";
-        let (field, message) = schema_error(
-            &constraint_json(&format!("{conditional} <= 5")),
-            &HashMap::new(),
-        );
-        assert_eq!(field, "constraints[0].expression");
-        assert_eq!(
-            message,
-            format!(
-                "`{conditional}`: the branches of if() must read the same LP variables; they may \
-                 differ only in coefficients and constants"
-            )
-        );
+    fn if_branches_over_different_terms_are_a_schema_error() {
+        for conditional in [
+            "if(bus_load_value(0) > 1, hydro_generation(0), hydro_generation(1))",
+            "if(bus_load_value(0) > 1, hydro_generation(0), 2 * hydro_generation(0))",
+        ] {
+            let (field, message) = schema_error(
+                &constraint_json(&format!("{conditional} <= 5")),
+                &HashMap::new(),
+            );
+            assert_eq!(field, "constraints[0].expression");
+            assert_eq!(
+                message,
+                format!(
+                    "`{conditional}`: the branches of if() may differ only in constants and data"
+                )
+            );
+        }
     }
 
     /// derived: with `k` at the largest id no data id fits; with `k` one below it the only
@@ -3347,7 +3350,7 @@ mod tests {
             ));
             assert_eq!(field, "constraints[0].expression");
             assert!(
-                message.contains("must read the same LP variables"),
+                message.contains("may differ only in constants and data"),
                 "{message}"
             );
         }
