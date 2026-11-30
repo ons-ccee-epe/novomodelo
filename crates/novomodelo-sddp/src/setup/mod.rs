@@ -944,9 +944,8 @@ fn build_postprocessed_templates(
 /// [`SddpError::Validation`] on energy-conversion or resolved-parameter
 /// construction failure, or on any error of
 /// [`ResolvedGenericCoefficients::build_with_scenario`]: a plant capacity that
-/// cannot be resolved, a generic-constraint term with no column in a
-/// generic-constraint row, a coefficient or bound that references an unresolved id or resolves to a
-/// non-finite value at some study stage and block, a coefficient reading
+/// cannot be resolved, a coefficient or bound that references an unresolved id
+/// or resolves to a non-finite value at some study stage and block, a coefficient reading
 /// scenario data, or a load read of a bus without a load or at a block some
 /// study stage does not have.
 fn build_energy_conversion_and_resolved_parameters(
@@ -3533,8 +3532,8 @@ mod transit_seed_round_trip_tests {
 mod scalar_parameter_construction_tests {
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_core::{
-        ComputedParameter, ConstraintExpression, EntityId, GenericConstraint, LinearTerm,
-        ParameterKind, ScalarExpr, ScalarParameter, System, SystemBuilder, VariableRef,
+        ComputedParameter, ConstraintExpression, EntityId, GenericConstraint, ParameterKind,
+        ScalarExpr, ScalarParameter, System, SystemBuilder,
     };
     use novomodelo_io::Config;
     use novomodelo_io::constraints::ScenarioLayer;
@@ -3716,59 +3715,6 @@ mod scalar_parameter_construction_tests {
         assert!(
             matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("999")),
             "expected the same fail-loud message the construction path emits, got: {err:?}"
-        );
-    }
-
-    #[test]
-    fn validate_generic_constraint_parameters_rejects_an_unsupported_term() {
-        let base = k_fan_system(3, false);
-        let hydro_id = base.hydros()[0].id;
-        let constraint = GenericConstraint {
-            id: EntityId(500),
-            name: "probe_constraint".to_string(),
-            description: None,
-            expression: ConstraintExpression {
-                terms: vec![LinearTerm::literal(
-                    1.0,
-                    VariableRef::HydroAvailability {
-                        hydro_id,
-                        block_id: None,
-                    },
-                )],
-            },
-            slack: None,
-            bound_lower: Some(ScalarExpr::literal(0.0)),
-            bound_upper: None,
-        };
-        let system = SystemBuilder::new()
-            .buses(base.buses().to_vec())
-            .hydros(base.hydros().to_vec())
-            .stages(base.stages().to_vec())
-            .inflow_models(base.inflow_models().to_vec())
-            .load_models(base.load_models().to_vec())
-            .bounds(base.bounds().clone())
-            .penalties(base.penalties().clone())
-            .initial_conditions(base.initial_conditions().clone())
-            .policy_graph(base.policy_graph().clone())
-            .generic_constraints(vec![constraint])
-            .build()
-            .expect("adding a generic constraint keeps the fixture valid");
-        let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-        let err = super::validate_generic_constraint_parameters(
-            &system,
-            &hydro_models,
-            &[],
-            crate::DEFAULT_COST_SCALE_FACTOR,
-            &ScenarioLayer::default(),
-            &[],
-        )
-        .expect_err(
-            "a term with no generic-constraint column must reject before any template builds",
-        );
-        let term = format!("hydro_availability(id={}, block=all)", hydro_id.0);
-        assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains(&term)),
-            "expected the rejection naming the constraint and the term, got: {err:?}"
         );
     }
 

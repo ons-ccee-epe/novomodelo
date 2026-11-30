@@ -333,13 +333,6 @@ pub enum VariableRef {
         /// Pumping station identifier.
         station_id: EntityId,
     },
-    /// Availability of a hydro plant.
-    HydroAvailability {
-        /// Hydro plant identifier.
-        hydro_id: EntityId,
-        /// Block selector.
-        block_id: Option<usize>,
-    },
 }
 
 /// One term in a linear constraint expression: `coefficient * variable`.
@@ -467,7 +460,6 @@ fn canonical_variable_key(v: &VariableRef) -> (u8, i32, i64, i64) {
         VariableRef::HydroOutflowVolume { hydro_id } => (26, hydro_id.0, -1, -1),
         VariableRef::HydroDiversionVolume { hydro_id } => (27, hydro_id.0, -1, -1),
         VariableRef::PumpingVolume { station_id } => (28, station_id.0, -1, -1),
-        VariableRef::HydroAvailability { hydro_id, block_id } => block_key(29, hydro_id, block_id),
     }
 }
 
@@ -772,19 +764,12 @@ mod tests {
                     station_id: EntityId(0),
                 },
             ),
-            (
-                "HydroAvailability",
-                VariableRef::HydroAvailability {
-                    hydro_id: EntityId(0),
-                    block_id: None,
-                },
-            ),
         ];
 
         assert_eq!(
             variants.len(),
-            30,
-            "VariableRef must have exactly 30 variants"
+            29,
+            "VariableRef must have exactly 29 variants"
         );
 
         for (name, variant) in variants {
@@ -886,16 +871,6 @@ mod tests {
         assert_eq!(
             pumping_volume[0], 0x1C,
             "PumpingVolume must serialize to postcard discriminant 0x1C"
-        );
-
-        let availability = postcard::to_allocvec(&VariableRef::HydroAvailability {
-            hydro_id: EntityId(0),
-            block_id: None,
-        })
-        .expect("HydroAvailability serializes");
-        assert_eq!(
-            availability[0], 0x1D,
-            "HydroAvailability must serialize to postcard discriminant 0x1D"
         );
     }
 
@@ -1036,20 +1011,6 @@ mod tests {
         let bytes = postcard::to_allocvec(&v).expect("serialize");
         let recovered: VariableRef = postcard::from_bytes(&bytes).expect("deserialize");
         assert_eq!(v, recovered);
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn hydro_availability_postcard_roundtrip() {
-        for block_id in [None, Some(2)] {
-            let variable = VariableRef::HydroAvailability {
-                hydro_id: EntityId(7),
-                block_id,
-            };
-            let bytes = postcard::to_allocvec(&variable).expect("serialize");
-            let recovered: VariableRef = postcard::from_bytes(&bytes).expect("deserialize");
-            assert_eq!(variable, recovered);
-        }
     }
 
     #[test]
@@ -1252,10 +1213,6 @@ mod tests {
             },
             VariableRef::PumpingVolume {
                 station_id: EntityId(0),
-            },
-            VariableRef::HydroAvailability {
-                hydro_id: EntityId(0),
-                block_id: None,
             },
         ];
         let mut keys: Vec<_> = vars.iter().map(canonical_variable_key).collect();

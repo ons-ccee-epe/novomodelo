@@ -29,9 +29,8 @@
 //! scalar-parameter id allocated above every id of `name_to_id`, and an `if(cond, a, b)` lowers
 //! to a selector, a further id that stands for the branch its data-only condition picks. A named
 //! expression that reads no LP variable is data, written in place wherever it is referenced.
-//! `hydro_availability(h)` is the plant's capacity, read as data through a scalar-parameter id of
-//! its own, allocated as a data term's is: the term leaves the left side, and its coefficient
-//! times that id is subtracted from each bound, or from the endpoint shift.
+//! `hydro_availability(h)` is the plant's capacity, a data term with a scalar-parameter id of its
+//! own; it may scale no LP variable.
 //!
 //! An expression without an operator is bounded by the bounds table. Its constant and data part,
 //! negated, is the constraint's endpoint shift in the [`ScenarioLayer`]: it moves each endpoint
@@ -57,12 +56,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use super::reference_cycles::detect_cycles;
-use super::scenario::{
-    AtomScan, ConstraintScenario, Ids, ScenarioLayer, allocate_ids, fold_availability,
-};
+use super::scenario::{AtomScan, ConstraintScenario, Ids, ScenarioLayer, allocate_ids};
 use crate::LoadError;
 use crate::expression::Diagnostic;
-use crate::expression::catalog::{DataAtom, LineBusPairIndex};
+use crate::expression::catalog::{DataIds, LineBusPairIndex};
 use crate::expression::lower::{
     NamedSource, NamedTable, Scope, lower_activation_condition, lower_relation_from,
 };
@@ -140,8 +137,8 @@ struct RawConstraint {
     /// `constraints/hydro_unit_group_bounds.parquet`, where it resolves one, and the group's
     /// declared maximum elsewhere. The value is 0 at a stage where the plant does not operate.
     /// The term reads the capacity of the row's block; `hydro_availability(h, k)` reads that of
-    /// block `k`. The term leaves the left side: its coefficient times that value moves into the
-    /// bounds. A condition does not read it.
+    /// block `k`. It is data, as a load is, except that it scales no LP variable and a condition
+    /// does not read it.
     expression: String,
 
     /// Optional condition under which the constraint holds, tested per stage, block and scenario;
@@ -272,7 +269,7 @@ pub(crate) fn parse_generic_constraints_with_provenance(
 
     let AtomScan {
         atoms, capacities, ..
-    } = scan_atoms(&raw, line_index);
+    } = scan_atoms(&raw);
     let ids =
         allocate_ids(name_to_id, atoms, capacities).ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
@@ -305,11 +302,8 @@ pub(crate) fn parse_generic_constraints_with_provenance(
 /// The data atoms and plant capacities read by every named-expression body, constraint
 /// expression and `active_when` that parses; one that does not parse is reported when it is
 /// lowered.
-fn scan_atoms<'a>(
-    raw: &RawGenericConstraintsFile,
-    line_index: &'a LineBusPairIndex,
-) -> AtomScan<'a> {
-    let mut scan = AtomScan::new(line_index);
+fn scan_atoms(raw: &RawGenericConstraintsFile) -> AtomScan {
+    let mut scan = AtomScan::default();
     let texts = raw.expressions.iter().map(|entry| &entry.expression).chain(
         raw.constraints
             .iter()
@@ -429,7 +423,6 @@ fn convert(
 ) -> Result<LoadedGenericConstraints, LoadError> {
     let Ids {
         data,
-        capacities,
         first_selector,
     } = ids;
     let scope = Scope {
@@ -454,7 +447,7 @@ fn convert(
         let render = |diagnostic: Diagnostic| error("expression", diagnostic.render(&c.expression));
         let relation = parse(&c.expression).map_err(render)?;
         let equated = relation.rhs.is_none();
-        let mut lowered = lower_relation_from(
+        let lowered = lower_relation_from(
             &relation,
             c.expression.len(),
             &scope,
@@ -482,13 +475,6 @@ fn convert(
                 .collect(),
         };
         expression.canonicalize();
-        expression.terms = fold_availability(
-            expression.terms,
-            &mut lowered.lower,
-            &mut lowered.upper,
-            &capacities,
-        )
-        .map_err(|message| error("expression", message))?;
         let active_when = c
             .active_when
             .as_deref()
@@ -539,7 +525,7 @@ fn convert(
     Ok(LoadedGenericConstraints {
         constraints: result,
         named_sources,
-        scenario: ScenarioLayer::new(data, capacities, selectors, entries),
+        scenario: ScenarioLayer::new(data, selectors, entries),
     })
 }
 
@@ -598,7 +584,7 @@ fn declare_named_expressions(
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
     hydros: &[Hydro],
-    data_ids: &BTreeMap<DataAtom, EntityId>,
+    data_ids: &DataIds,
 ) -> Result<NamedTable, LoadError> {
     let declarations: Vec<(&str, &str)> = entries
         .iter()
@@ -626,7 +612,7 @@ fn declare_named_expressions(
 mod tests {
     use super::*;
     use crate::constraints::scenario::{
-        AvailabilityAtom, CompareOp, ConditionalScalar, ResolvedCondition,
+        AvailabilityAtom, CompareOp, ConditionalScalar, DataAtom, ResolvedCondition,
     };
     use crate::expression::catalog::build_line_bus_pair_index;
     use crate::expression::lower::lower_relation;
@@ -1631,7 +1617,7 @@ mod tests {
             &HashMap::new(),
             &LineBusPairIndex::default(),
             &[],
-            &BTreeMap::new(),
+            &DataIds::default(),
         )
         .unwrap();
         assert!(table.reference_graph().is_empty());
@@ -1653,7 +1639,7 @@ mod tests {
             &params,
             &line_index,
             &[],
-            &BTreeMap::new(),
+            &DataIds::default(),
         )
         .unwrap();
         let names: Vec<&str> = table
@@ -2711,8 +2697,8 @@ mod tests {
         )
     }
 
-    /// derived: no parameter is declared, so the capacity is id 0, and moving it to the left of
-    /// `<=` leaves `0 - (-1 · p)`, which is `p`.
+    /// derived: no parameter is declared, so the capacity is id 0, and the remainder of `<=` is
+    /// `0 + p`, which is `p`.
     #[test]
     fn availability_folds_into_the_bound_as_data() {
         let json = r#"{ "constraints": [
@@ -3008,8 +2994,8 @@ mod tests {
         }
 
         /// derived: with `cap` at id 7 the capacity without a block is id 8 and the one of
-        /// block 2 is id 9, so the bound is `0.0 - p8 - p9`, which at 100 and 20 is exactly
-        /// -120 in either order.
+        /// block 2 is id 9, so the bound is `0.0 - (p8 + p9)`, which at 100 and 20 is exactly
+        /// -120.
         #[test]
         fn a_block_selector_gives_a_capacity_of_its_own() {
             let LoadedGenericConstraints {
@@ -3040,7 +3026,7 @@ mod tests {
 
         /// derived: `cap` is id 7, the load of bus 3 the condition reads is data id 8,
         /// the capacity of plant 14 is id 9 and the selector is id 10; the bound is
-        /// `(0.0 + p10) - 1.0 * p9`.
+        /// `(0.0 + p10) - p9`.
         #[test]
         fn selectors_are_numbered_after_the_capacities() {
             let LoadedGenericConstraints {
@@ -3067,7 +3053,7 @@ mod tests {
             );
             assert_eq!(
                 constraints[0].bound_lower,
-                Some((literal(0.0) + param(10)) - literal(1.0) * param(9))
+                Some((literal(0.0) + param(10)) - param(9))
             );
             let ids: Vec<i32> = scenario.selectors.iter().map(|(id, _)| id.0).collect();
             assert_eq!(ids, [10]);

@@ -373,8 +373,7 @@ fn decision_block(variable: &VariableRef) -> Option<usize> {
         | VariableRef::AnticipatedDecision { .. }
         | VariableRef::HydroOutflowVolume { .. }
         | VariableRef::HydroDiversionVolume { .. }
-        | VariableRef::PumpingVolume { .. }
-        | VariableRef::HydroAvailability { .. } => None,
+        | VariableRef::PumpingVolume { .. } => None,
     }
 }
 
@@ -481,8 +480,7 @@ fn is_stage_amount(variable: &VariableRef) -> bool {
         | VariableRef::ContractExport { .. }
         | VariableRef::NonControllableGeneration { .. }
         | VariableRef::NonControllableCurtailment { .. }
-        | VariableRef::AnticipatedDecision { .. }
-        | VariableRef::HydroAvailability { .. } => false,
+        | VariableRef::AnticipatedDecision { .. } => false,
     }
 }
 
@@ -1231,21 +1229,6 @@ mod tests {
                     "{block_mode:?}"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn a_load_or_availability_term_naming_a_block_past_its_stage_is_not_a_decision_term() {
-        let variable = VariableRef::HydroAvailability {
-            hydro_id: EntityId::from(1),
-            block_id: Some(3),
-        };
-        for block_mode in [BlockMode::Parallel, BlockMode::Chronological] {
-            let errors = interior_errors(&make_data_storage_ref(block_mode, 3, variable));
-            assert!(
-                errors.is_empty(),
-                "{variable:?}, {block_mode:?}: {errors:?}"
-            );
         }
     }
 

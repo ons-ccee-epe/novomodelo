@@ -15,16 +15,17 @@
 //! where a scalar stands, so a fault in its source is reported there and only faults of the
 //! composition reach a constraint.
 //!
-//! A constraint scope holds the ids of the data atoms. A body there may read no LP variable: it
-//! types as scalar, the bodies it references typed first, and a reference to it lowers to its
-//! body's program wherever a scalar may stand. An `if()` lowers to a selector: a scalar
-//! parameter, numbered by the caller, that stands for the branch its condition picks. The
-//! condition reads data only, and the branches of an `if()` may differ only in constants and
-//! data, so a selector replaces only a constant, never scales an LP variable, and the structure
-//! and coefficients of the constraint stay fixed. The body of a scalar parameter reads neither
-//! data nor `if()`.
+//! A constraint scope holds the ids of the data atoms and plant capacities. A body there may read
+//! no LP variable: it types as scalar, the bodies it references typed first, and a reference to
+//! it lowers to its body's program wherever a scalar may stand. An `if()` lowers to a selector:
+//! a scalar parameter, numbered by the caller, that stands for the branch its condition picks.
+//! The condition reads data only, and the branches of an `if()` may differ only in constants
+//! and data, so a selector replaces only a constant, never scales an LP variable, and the
+//! structure and coefficients of the constraint stay fixed. A plant capacity scales no LP
+//! variable either, and no condition reads it. The body of a scalar parameter reads neither data
+//! nor `if()`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::ops::Range;
 
@@ -32,8 +33,8 @@ use novomodelo_core::{EntityId, Hydro, ScalarExpr, VariableRef, is_exact_zero};
 
 use super::Diagnostic;
 use super::catalog::{
-    DataAtom, LineBusPairIndex, LinePairOrientation, data_param, is_data_term,
-    unknown_name_refusal, variable_from_call,
+    DataIds, LineBusPairIndex, LinePairOrientation, data_param, is_data_term, unknown_name_refusal,
+    variable_from_call,
 };
 use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, Relation, parse};
 use crate::constraints::scenario::{ConditionalScalar, ResolvedCondition};
@@ -49,9 +50,9 @@ pub(crate) struct Scope<'a> {
     pub(crate) line_index: &'a LineBusPairIndex,
     pub(crate) hydros: &'a [Hydro],
     pub(crate) named: &'a NamedTable,
-    /// The scalar-parameter id of each data atom; `None` in the body of a scalar parameter,
-    /// which reads no scenario data.
-    pub(crate) data_ids: Option<&'a BTreeMap<DataAtom, EntityId>>,
+    /// The scalar-parameter id of each data atom and plant capacity; `None` in the body of a
+    /// scalar parameter, which reads neither.
+    pub(crate) data_ids: Option<&'a DataIds>,
 }
 
 /// The named expressions of one file, parsed, typed and checked, but expanded only where a
@@ -99,7 +100,7 @@ impl NamedTable {
         params: &HashMap<String, EntityId>,
         line_index: &LineBusPairIndex,
         hydros: &[Hydro],
-        data_ids: &BTreeMap<DataAtom, EntityId>,
+        data_ids: &DataIds,
     ) -> Result<NamedTable, (usize, Diagnostic)> {
         let index: HashMap<String, usize> = decls
             .iter()
@@ -414,7 +415,7 @@ struct Names<'a> {
     named: &'a HashMap<String, usize>,
     /// The type of each declaration; one without an entry reads as linear.
     types: &'a [Type],
-    data_ids: Option<&'a BTreeMap<DataAtom, EntityId>>,
+    data_ids: Option<&'a DataIds>,
     in_condition: bool,
 }
 
@@ -519,8 +520,8 @@ fn capacity_or_unknown_fault(side: &Expr, names: Names) -> Option<Diagnostic> {
 }
 
 /// The first term of `expr` in source order that a condition cannot read as data: a call that
-/// is not a data term, or a name that is neither a scalar parameter nor a named expression
-/// reading no LP variable.
+/// is not a data term or reads a plant capacity, or a name that is neither a scalar parameter nor
+/// a named expression reading no LP variable.
 fn first_refused_term<'e>(expr: &'e Expr, names: Names) -> Option<&'e Expr> {
     let first = |operand: &'e Expr| first_refused_term(operand, names);
     match &expr.kind {
@@ -533,7 +534,9 @@ fn first_refused_term<'e>(expr: &'e Expr, names: Names) -> Option<&'e Expr> {
                     .is_some_and(|&j| names.named_type(j) == Type::Scalar);
             (!readable).then_some(expr)
         }
-        ExprKind::Variable(call) => (!is_data_term(&call.name)).then_some(expr),
+        ExprKind::Variable(call) => {
+            (!is_data_term(&call.name) || call.name == "hydro_availability").then_some(expr)
+        }
         ExprKind::Neg(operand) => first(operand),
         ExprKind::Sum { head, tail } => {
             first(head).or_else(|| tail.iter().find_map(|(_, e)| first(e)))
@@ -653,6 +656,9 @@ fn conditional_unsupported(span: &Range<usize>) -> Diagnostic {
 const CONDITION_READS_A_VARIABLE: &str = "a condition may read only data, not an LP variable";
 
 const BRANCHES_DIFFER: &str = "the branches of if() may differ only in constants and data";
+
+const CAPACITY_SCALES: &str =
+    "hydro_availability cannot scale an LP variable: a plant capacity moves only into the bounds";
 
 fn capacity_in_condition(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
@@ -854,7 +860,12 @@ impl<'a> Lowering<'a> {
             ExprKind::Name(name) => match (names.params.get(name), names.named.get(name)) {
                 (Some(id), _) => Ok(ScalarExpr::param(*id)),
                 (None, Some(&j)) if names.named_type(j) == Type::Scalar => {
-                    self.scalar_reference(j, &expr.span)
+                    let value = self.scalar_reference(j, &expr.span)?;
+                    if names.in_condition && !self.opaque_references && self.reads_capacity(&value)
+                    {
+                        return Err(capacity_in_condition(&expr.span).into());
+                    }
+                    Ok(value)
                 }
                 (None, Some(_)) if names.in_condition => Err(Fault::Local(Diagnostic {
                     span: expr.span.clone(),
@@ -868,6 +879,9 @@ impl<'a> Lowering<'a> {
                     ),
                 })),
             },
+            ExprKind::Variable(call) if names.in_condition && call.name == "hydro_availability" => {
+                Err(capacity_in_condition(&expr.span).into())
+            }
             ExprKind::Variable(call) if is_data_term(&call.name) => {
                 Ok(data_param(call, names.data_ids)
                     .map(ScalarExpr::param)
@@ -875,9 +889,6 @@ impl<'a> Lowering<'a> {
                         span: expr.span.clone(),
                         message,
                     })?)
-            }
-            ExprKind::Variable(call) if names.in_condition && call.name == "hydro_availability" => {
-                Err(capacity_in_condition(&expr.span).into())
             }
             ExprKind::Variable(call) => Err(Fault::Local(Diagnostic {
                 span: expr.span.clone(),
@@ -1129,30 +1140,61 @@ impl<'a> Lowering<'a> {
         })
     }
 
-    /// Refuses `scale` multiplying or dividing the terms of `form` when it reads a selector of
-    /// this lowering, which would make a coefficient depend on a condition. An opaque lowering
-    /// creates no real selector, so it leaves the check to the constraint that inlines the body.
+    /// Refuses `scale` multiplying or dividing the terms of `form` when it reads a plant
+    /// capacity, or a selector of this lowering, which would make a coefficient depend on a
+    /// condition. An opaque lowering reads a reference as a parameter whose id may be any of
+    /// these, so it leaves the check to the constraint that inlines the body.
     fn check_scale(
         &self,
         scale: &ScalarExpr,
         form: &LinearForm,
         span: &Range<usize>,
     ) -> Result<(), Fault> {
-        let reads_selector = || {
-            scale.params().any(|id| {
-                self.selectors
-                    .items
-                    .iter()
-                    .any(|(selector, _)| *selector == id)
-            })
-        };
-        if self.opaque_references || form.terms.is_empty() || !reads_selector() {
+        if self.opaque_references || form.terms.is_empty() {
             return Ok(());
         }
+        let message = if scale.params().any(|id| self.is_capacity(id)) {
+            CAPACITY_SCALES
+        } else if scale.params().any(|id| self.selector(id).is_some()) {
+            BRANCHES_DIFFER
+        } else {
+            return Ok(());
+        };
         Err(Fault::Local(Diagnostic {
             span: span.clone(),
-            message: BRANCHES_DIFFER.to_owned(),
+            message: message.to_owned(),
         }))
+    }
+
+    fn is_capacity(&self, id: EntityId) -> bool {
+        self.scope
+            .data_ids
+            .is_some_and(|data_ids| data_ids.capacities.values().any(|&capacity| capacity == id))
+    }
+
+    fn selector(&self, id: EntityId) -> Option<&ConditionalScalar> {
+        self.selectors
+            .items
+            .iter()
+            .find_map(|(selector, value)| (*selector == id).then_some(value))
+    }
+
+    /// Whether `value` reads a plant capacity, directly or through a branch of a selector.
+    fn reads_capacity(&self, value: &ScalarExpr) -> bool {
+        let mut pending: Vec<EntityId> = value.params().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if self.is_capacity(id) {
+                return true;
+            }
+            if let Some(selector) = self.selector(id) {
+                pending.extend(selector.then.params().chain(selector.else_.params()));
+            }
+        }
+        false
     }
 
     /// `then` when the branches agree, else the parameter of a new selector over both.

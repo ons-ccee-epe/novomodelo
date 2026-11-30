@@ -1002,8 +1002,7 @@ pub(super) fn variable_ref_is_block_independent(var_ref: &VariableRef) -> bool {
         | VariableRef::ContractImport { .. }
         | VariableRef::ContractExport { .. }
         | VariableRef::NonControllableGeneration { .. }
-        | VariableRef::NonControllableCurtailment { .. }
-        | VariableRef::HydroAvailability { .. } => false,
+        | VariableRef::NonControllableCurtailment { .. } => false,
     }
 }
 

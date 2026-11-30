@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint the file leaves unbounded.
 - `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
   the maximum generation of plant `h`'s unit groups at each stage and block,
-  read as data into the constraint's bounds. A condition may not read it.
+  read as data. A condition may not read it, nor may it scale an LP variable.
 - `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
   the generation of unit group `g` of plant `h`. A group sharing its bus with
   another group of the plant is refused.

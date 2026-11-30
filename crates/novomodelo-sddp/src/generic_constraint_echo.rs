@@ -105,18 +105,18 @@ fn build_echo_rows_from_parts(
                 });
             }
             for &(atom, id) in coefficients.capacity_reads(constraint_idx) {
-                let (kind, rendered) = render_variable(&VariableRef::HydroAvailability {
-                    hydro_id: atom.hydro_id,
-                    block_id: atom.block_id,
-                });
                 let value = coefficients.setup_value(id, stage_idx, entry.block_idx);
                 debug_assert!(
                     value.is_some(),
                     "a capacity a constraint reads has no setup value"
                 );
                 rows.push(GenericConstraintEchoRow {
-                    variable_kind: Some(kind.to_string()),
-                    variable: Some(rendered),
+                    variable_kind: Some("hydro_availability".to_string()),
+                    variable: Some(format!(
+                        "hydro_availability(id={}, block={})",
+                        atom.hydro_id.0,
+                        block_label(atom.block_id)
+                    )),
                     value,
                     ..marker.clone()
                 });
@@ -328,10 +328,6 @@ pub(crate) fn render_variable(v: &VariableRef) -> (&'static str, String) {
         VariableRef::PumpingVolume { station_id } => {
             ("pumping_volume", format!("id={}", station_id.0))
         }
-        VariableRef::HydroAvailability { hydro_id, block_id } => (
-            "hydro_availability",
-            format!("id={}, block={}", hydro_id.0, block_label(block_id)),
-        ),
     };
     (kind, format!("{kind}({args})"))
 }
@@ -1232,12 +1228,5 @@ mod tests {
         });
         assert_eq!(kind, "pumping_volume");
         assert_eq!(r, "pumping_volume(id=3)");
-
-        let (kind, r) = render_variable(&VariableRef::HydroAvailability {
-            hydro_id: EntityId(14),
-            block_id: Some(1),
-        });
-        assert_eq!(kind, "hydro_availability");
-        assert_eq!(r, "hydro_availability(id=14, block=1)");
     }
 }

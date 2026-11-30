@@ -197,12 +197,10 @@ pub(super) fn resolve_variable_ref(
         }),
 
         // Registered in the data model but no LP decision column: withdrawal is a
-        // schedule fixed by bounds; curtailment is availability minus generation;
-        // plant availability is data: a bound reads it as a setup value, and setup
-        // rejects a term that reads it.
-        VariableRef::HydroWithdrawal { .. }
-        | VariableRef::NonControllableCurtailment { .. }
-        | VariableRef::HydroAvailability { .. } => vec![],
+        // schedule fixed by bounds; curtailment is availability minus generation.
+        VariableRef::HydroWithdrawal { .. } | VariableRef::NonControllableCurtailment { .. } => {
+            vec![]
+        }
     }
 }
 

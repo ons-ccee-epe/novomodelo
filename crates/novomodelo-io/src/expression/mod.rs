@@ -51,8 +51,9 @@
 //! # Scenario data
 //!
 //! A constraint scope resolves data terms. A data term such as `bus_load_value(1)` is a scalar
-//! parameter standing for a scenario value. The body of a scalar parameter reads no scenario
-//! data.
+//! parameter standing for a scenario value; `hydro_availability(h)`, a plant capacity, is one
+//! that no condition reads and that scales no LP variable. The body of a scalar parameter reads no
+//! scenario data.
 //!
 //! `if(cond, X, Y)` lowers to a selector, a scalar parameter numbered by the caller that stands
 //! for the branch the condition picks. The condition reads only data. The branches may differ

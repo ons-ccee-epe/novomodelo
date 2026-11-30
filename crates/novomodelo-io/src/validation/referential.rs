@@ -1275,8 +1275,6 @@ fn validate_variable_ref_entity(
         | VariableRef::NonControllableCurtailment { source_id, .. } => {
             undeclared(&ids.ncs, "NonControllableSource", source_id)
         }
-        // Unchecked: a plant capacity is never a term.
-        VariableRef::HydroAvailability { .. } => None,
     }
 }
 

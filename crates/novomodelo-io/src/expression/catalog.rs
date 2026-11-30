@@ -275,10 +275,6 @@ pub(crate) fn build_variable_ref(
             source_id: entity_id,
             block_id,
         }),
-        "hydro_availability" => Ok(VariableRef::HydroAvailability {
-            hydro_id: entity_id,
-            block_id,
-        }),
         "anticipated_decision" => {
             if block_id.is_some() {
                 return Err(format!(
@@ -400,9 +396,6 @@ pub(crate) fn variable_call(variable: &VariableRef) -> String {
             ("hydro_diversion_volume", hydro_id, None, None)
         }
         VariableRef::PumpingVolume { station_id } => ("pumping_volume", station_id, None, None),
-        VariableRef::HydroAvailability { hydro_id, block_id } => {
-            ("hydro_availability", hydro_id, block_id, None)
-        }
     };
     let block = block_id.map_or_else(String::new, |k| format!(", {k}"));
     let bus = bus_id.map_or_else(String::new, |b| format!(", bus={b}"));
@@ -423,9 +416,26 @@ pub enum DataAtom {
     },
 }
 
-/// Whether `name` is a value read from the scenario, not an LP variable.
+/// The capacity of a plant that a scalar parameter stands for: `hydro_availability(h)` or, with a
+/// block, `hydro_availability(h, k)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AvailabilityAtom {
+    /// The plant.
+    pub hydro_id: EntityId,
+    /// Block of the stage whose capacity is read; `None` for the block of the row.
+    pub block_id: Option<usize>,
+}
+
+/// The scalar-parameter id standing for each data atom and each plant capacity a file reads.
+#[derive(Debug, Default)]
+pub(crate) struct DataIds {
+    pub(crate) atoms: BTreeMap<DataAtom, EntityId>,
+    pub(crate) capacities: BTreeMap<AvailabilityAtom, EntityId>,
+}
+
+/// Whether `name` is a value read as data, not an LP variable.
 pub(crate) fn is_data_term(name: &str) -> bool {
-    name == "bus_load_value"
+    matches!(name, "bus_load_value" | "hydro_availability")
 }
 
 fn bus_selector_error(name: &str) -> String {
@@ -650,7 +660,7 @@ pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<String> {
     variable_from_call(call, &LineBusPairIndex::default(), &[]).err()
 }
 
-/// The data atom a call reads: a name [`is_data_term`] accepts.
+/// The data atom a call reads: a name [`is_data_term`] accepts other than `hydro_availability`.
 pub(crate) fn data_atom(call: &VariableCall) -> Result<DataAtom, String> {
     let name = call.name.as_str();
     match name {
@@ -671,18 +681,40 @@ fn bus_load_value(call: &VariableCall) -> Result<DataAtom, String> {
     })
 }
 
-/// The scalar-parameter id standing for the data atom [`data_atom`] reads from a call.
+/// The plant capacity a `hydro_availability` call reads.
+pub(crate) fn availability_atom(call: &VariableCall) -> Result<AvailabilityAtom, String> {
+    let EntityCall {
+        entity_id,
+        block_id,
+        ..
+    } = read_entity_call_without_bus(call)?;
+    Ok(AvailabilityAtom {
+        hydro_id: entity_id,
+        block_id,
+    })
+}
+
+/// The scalar-parameter id standing for the data atom or plant capacity a call reads.
 pub(crate) fn data_param(
     call: &VariableCall,
-    data_ids: Option<&BTreeMap<DataAtom, EntityId>>,
+    data_ids: Option<&DataIds>,
 ) -> Result<EntityId, String> {
     let name = call.name.as_str();
+    let capacity = name == "hydro_availability";
     let data_ids = data_ids.ok_or_else(|| {
-        format!("\"{name}\" reads scenario data, which a scalar parameter cannot read")
+        let read = if capacity {
+            "a plant capacity"
+        } else {
+            "scenario data"
+        };
+        format!("\"{name}\" reads {read}, which a scalar parameter cannot read")
     })?;
-    data_ids
-        .get(&data_atom(call)?)
-        .copied()
+    let id = if capacity {
+        data_ids.capacities.get(&availability_atom(call)?)
+    } else {
+        data_ids.atoms.get(&data_atom(call)?)
+    };
+    id.copied()
         .ok_or_else(|| format!("data term \"{name}\" has no parameter id"))
 }
 
@@ -942,7 +974,7 @@ mod tests {
 
     #[test]
     fn variable_call_round_trips_through_the_parser() {
-        const NAMES: [&str; 30] = [
+        const NAMES: [&str; 29] = [
             "hydro_storage",
             "hydro_withdrawal",
             "hydro_outflow_volume",
@@ -972,7 +1004,6 @@ mod tests {
             "non_controllable_generation",
             "non_controllable_curtailment",
             "anticipated_decision",
-            "hydro_availability",
         ];
         for name in NAMES {
             assert_eq!(unknown_name_refusal(&call(name, vec![])), None, "{name}");
@@ -996,13 +1027,6 @@ mod tests {
             }
             assert!(accepted, "{name}: no block and bus combination is accepted");
         }
-    }
-
-    #[test]
-    fn test_build_load_and_availability_terms_bus_selector_rejected() {
-        assert!(
-            build_variable_ref("hydro_availability", EntityId(3), None, Some(EntityId(1))).is_err()
-        );
     }
 
     fn positional(value: f64) -> Arg {
@@ -1040,7 +1064,7 @@ mod tests {
                     .to_owned()
             )
         );
-        for name in ["line_flow", "bus_load_value"] {
+        for name in ["line_flow", "bus_load_value", "hydro_availability"] {
             assert_eq!(unknown_name_refusal(&call(name, vec![])), None, "{name}");
         }
     }
@@ -1271,32 +1295,23 @@ mod tests {
         assert_eq!(data_atom(&selected), Err(other_name("bus_load_value")));
     }
 
-    /// The load and availability names take ids, as variables, as data atoms and in a call
-    /// shape; a data term is no LP variable and a scalar parameter cannot read it.
+    /// The load and availability names are data terms that take ids, as data atoms and plant
+    /// capacities; neither is an LP variable, and a scalar parameter cannot read either.
     #[test]
     fn load_and_availability_terms_take_ids() {
         let index = LineBusPairIndex::default();
-        let availability = |block_id| VariableRef::HydroAvailability {
-            hydro_id: EntityId(14),
-            block_id,
-        };
-        let variable =
-            |name: &str, args: Vec<Arg>| variable_from_call(&call(name, args), &index, &[]).map(|r| r.0);
-        for (name, args, expected) in [
-            (
-                "hydro_availability",
-                vec![positional(14.0)],
-                availability(None),
-            ),
-            (
-                "hydro_availability",
-                vec![positional(14.0), positional(2.0)],
-                availability(Some(2)),
-            ),
+        for (args, block_id) in [
+            (vec![positional(14.0)], None),
+            (vec![positional(14.0), positional(2.0)], Some(2)),
         ] {
-            assert_eq!(variable(name, args), Ok(expected), "{name}");
+            assert_eq!(
+                availability_atom(&call("hydro_availability", args)),
+                Ok(AvailabilityAtom {
+                    hydro_id: EntityId(14),
+                    block_id,
+                })
+            );
         }
-
         assert_eq!(
             data_atom(&call("bus_load_value", vec![positional(0.0)])),
             Ok(DataAtom::BusLoadValue {
@@ -1304,10 +1319,6 @@ mod tests {
                 block_id: None,
             })
         );
-
-        for name in ["bus_load_value", "hydro_availability"] {
-            assert_eq!(is_data_term(name), name == "bus_load_value", "{name}");
-        }
 
         for well_formed in [
             call("bus_load_value", vec![positional(0.0)]),
@@ -1321,21 +1332,31 @@ mod tests {
         ] {
             assert!(data_atom(&bad).is_err(), "{bad:?}");
         }
-        let data = call("bus_load_value", vec![positional(0.0)]);
         assert_eq!(
-            data_param(&data, None),
-            Err(format!(
-                "\"{}\" reads scenario data, which a scalar parameter cannot read",
-                data.name
-            ))
+            availability_atom(&call(
+                "hydro_availability",
+                vec![positional(14.0), named("bus", 1.0)]
+            )),
+            Err(bus_selector_error("hydro_availability"))
         );
-        assert_eq!(
-            variable_from_call(&data, &index, &[]),
-            Err(format!(
-                "\"{}\" is a data term, not an LP variable",
-                data.name
-            ))
-        );
+
+        for (name, read) in [
+            ("bus_load_value", "scenario data"),
+            ("hydro_availability", "a plant capacity"),
+        ] {
+            assert!(is_data_term(name), "{name}");
+            let data = call(name, vec![positional(0.0)]);
+            assert_eq!(
+                data_param(&data, None),
+                Err(format!(
+                    "\"{name}\" reads {read}, which a scalar parameter cannot read"
+                ))
+            );
+            assert_eq!(
+                variable_from_call(&data, &index, &[]),
+                Err(format!("\"{name}\" is a data term, not an LP variable"))
+            );
+        }
     }
 
     /// Two distinct lines sharing one unordered bus pair make the index build fail loudly,

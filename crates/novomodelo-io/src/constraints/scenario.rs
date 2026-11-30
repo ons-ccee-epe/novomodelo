@@ -1,29 +1,18 @@
 //! The types with which a constraint reads data that depends on the scenario: the data atoms and
 //! plant capacities a scalar parameter stands for, the data-only conditions, the selectors an
-//! `if()` lowers to, and the layer that carries them beside the constraints; the scan that finds
-//! the atoms and capacities an expression reads and the ids allocated to them; and the fold that
-//! moves the capacities a relation reads into its bounds.
+//! `if()` lowers to, and the layer that carries them beside the constraints; and the scan that
+//! finds the atoms and capacities an expression reads and the ids allocated to them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use novomodelo_core::{EntityId, LinearTerm, ScalarExpr, VariableRef};
+use novomodelo_core::{EntityId, ScalarExpr};
 use serde::{Deserialize, Serialize};
 
-use crate::expression::catalog::{LineBusPairIndex, data_atom, is_data_term, variable_from_call};
+use crate::expression::catalog::{DataIds, availability_atom, data_atom};
 use crate::expression::parser::{Condition, Expr, ExprKind, VariableCall};
 
-pub use crate::expression::catalog::DataAtom;
+pub use crate::expression::catalog::{AvailabilityAtom, DataAtom};
 pub use crate::expression::parser::CompareOp;
-
-/// The capacity of a plant that a scalar parameter stands for: `hydro_availability(h)` or, with a
-/// block, `hydro_availability(h, k)`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct AvailabilityAtom {
-    /// The plant.
-    pub hydro_id: EntityId,
-    /// Block of the stage whose capacity is read; `None` for the block of the row.
-    pub block_id: Option<usize>,
-}
 
 /// The value of an `if()`: `then` where the condition holds, `else_` elsewhere.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,15 +100,18 @@ pub struct ScenarioLayer {
 
 impl ScenarioLayer {
     pub(crate) fn new(
-        data_ids: BTreeMap<DataAtom, EntityId>,
-        capacity_ids: BTreeMap<AvailabilityAtom, EntityId>,
+        data_ids: DataIds,
         mut selectors: Vec<(EntityId, ConditionalScalar)>,
         mut constraints: Vec<ConstraintScenario>,
     ) -> Self {
-        let mut data_atoms: Vec<(EntityId, DataAtom)> =
-            data_ids.into_iter().map(|(atom, id)| (id, atom)).collect();
+        let mut data_atoms: Vec<(EntityId, DataAtom)> = data_ids
+            .atoms
+            .into_iter()
+            .map(|(atom, id)| (id, atom))
+            .collect();
         data_atoms.sort_unstable_by_key(|&(id, _)| id);
-        let mut availability_atoms: Vec<(EntityId, AvailabilityAtom)> = capacity_ids
+        let mut availability_atoms: Vec<(EntityId, AvailabilityAtom)> = data_ids
+            .capacities
             .into_iter()
             .map(|(atom, id)| (id, atom))
             .collect();
@@ -156,21 +148,13 @@ pub struct ConstraintScenario {
 }
 
 /// The data atoms and plant capacities read by the expressions and conditions visited.
-pub(crate) struct AtomScan<'a> {
-    line_index: &'a LineBusPairIndex,
+#[derive(Default)]
+pub(crate) struct AtomScan {
     pub(crate) atoms: BTreeSet<DataAtom>,
     pub(crate) capacities: BTreeSet<AvailabilityAtom>,
 }
 
-impl<'a> AtomScan<'a> {
-    pub(crate) fn new(line_index: &'a LineBusPairIndex) -> Self {
-        Self {
-            line_index,
-            atoms: BTreeSet::new(),
-            capacities: BTreeSet::new(),
-        }
-    }
-
+impl AtomScan {
     pub(crate) fn visit_expr(&mut self, expr: &Expr) {
         for_each_call(expr, &mut |call| self.visit(call));
     }
@@ -181,15 +165,12 @@ impl<'a> AtomScan<'a> {
 
     /// Records the data atom or plant capacity `call` reads.
     fn visit(&mut self, call: &VariableCall) {
-        if is_data_term(&call.name) {
-            if let Ok(atom) = data_atom(call) {
-                self.atoms.insert(atom);
+        if call.name == "hydro_availability" {
+            if let Ok(capacity) = availability_atom(call) {
+                self.capacities.insert(capacity);
             }
-        } else if let Ok((VariableRef::HydroAvailability { hydro_id, block_id }, _)) =
-            variable_from_call(call, self.line_index, &[])
-        {
-            self.capacities
-                .insert(AvailabilityAtom { hydro_id, block_id });
+        } else if let Ok(atom) = data_atom(call) {
+            self.atoms.insert(atom);
         }
     }
 }
@@ -250,48 +231,17 @@ pub(crate) fn allocate_ids(
         .map(|id| id.0)
         .max()
         .map_or(Some(0), |max| max.checked_add(1))?;
-    let (data, first) = assign_ids(atoms, first)?;
+    let (atoms, first) = assign_ids(atoms, first)?;
     let (capacities, first_selector) = assign_ids(capacities, first)?;
     Some(Ids {
-        data,
-        capacities,
+        data: DataIds { atoms, capacities },
         first_selector,
     })
 }
 
 pub(crate) struct Ids {
-    pub(crate) data: BTreeMap<DataAtom, EntityId>,
-    pub(crate) capacities: BTreeMap<AvailabilityAtom, EntityId>,
+    pub(crate) data: DataIds,
     pub(crate) first_selector: i32,
-}
-
-/// The terms of `terms` that are not a plant capacity; each capacity term is subtracted from each
-/// bound present as its coefficient times the parameter `capacity_ids` gives it. `terms` must be
-/// canonical, so that a plant read twice subtracts one summed coefficient.
-///
-/// # Errors
-///
-/// The message for the first capacity `capacity_ids` gives no parameter id.
-pub(crate) fn fold_availability(
-    terms: Vec<LinearTerm>,
-    lower: &mut Option<ScalarExpr>,
-    upper: &mut Option<ScalarExpr>,
-    capacity_ids: &BTreeMap<AvailabilityAtom, EntityId>,
-) -> Result<Vec<LinearTerm>, String> {
-    let mut kept = Vec::with_capacity(terms.len());
-    for term in terms {
-        let VariableRef::HydroAvailability { hydro_id, block_id } = term.variable else {
-            kept.push(term);
-            continue;
-        };
-        let id = capacity_ids
-            .get(&AvailabilityAtom { hydro_id, block_id })
-            .ok_or_else(|| format!("the availability of hydro {hydro_id} has no parameter id"))?;
-        let capacity = term.coefficient * ScalarExpr::param(*id);
-        *lower = lower.take().map(|bound| bound - capacity.clone());
-        *upper = upper.take().map(|bound| bound - capacity);
-    }
-    Ok(kept)
 }
 
 pub(crate) fn assign_ids<K: Ord>(
@@ -426,66 +376,6 @@ mod tests {
         assert!(!CompareOp::Eq.holds(1.0, 1.0 + f64::EPSILON));
     }
 
-    /// derived: with the capacities at 100 and 40, each bound moves by `-(2 · 100) - (-3 · 40)`,
-    /// so 10 becomes -70 and 20 becomes -60.
-    #[test]
-    fn availability_folds_out_of_the_terms_into_both_bounds() {
-        let availability = |block_id| VariableRef::HydroAvailability {
-            hydro_id: EntityId(7),
-            block_id,
-        };
-        let generation = LinearTerm::literal(
-            1.0,
-            VariableRef::HydroGeneration {
-                hydro_id: EntityId(7),
-                block_id: None,
-                bus_id: None,
-            },
-        );
-        let terms = vec![
-            generation.clone(),
-            LinearTerm::literal(2.0, availability(None)),
-            LinearTerm::literal(-3.0, availability(Some(1))),
-        ];
-        let capacity_ids = BTreeMap::from([
-            (
-                AvailabilityAtom {
-                    hydro_id: EntityId(7),
-                    block_id: None,
-                },
-                EntityId(5),
-            ),
-            (
-                AvailabilityAtom {
-                    hydro_id: EntityId(7),
-                    block_id: Some(1),
-                },
-                EntityId(6),
-            ),
-        ]);
-        let (mut lower, mut upper) = (Some(lit(10.0)), Some(lit(20.0)));
-
-        let kept = fold_availability(terms.clone(), &mut lower, &mut upper, &capacity_ids)
-            .expect("every capacity has an id");
-
-        assert_eq!(kept, [generation]);
-        let capacity = |id: EntityId| match id.0 {
-            5 => 100.0,
-            6 => 40.0,
-            other => panic!("no value for parameter {other}"),
-        };
-        let evaluate =
-            |bound: Option<ScalarExpr>| bound.expect("the bound stays").evaluate(capacity);
-        assert_eq!(evaluate(lower).to_bits(), (-70.0_f64).to_bits());
-        assert_eq!(evaluate(upper).to_bits(), (-60.0_f64).to_bits());
-
-        let (mut lower, mut upper) = (None, Some(lit(20.0)));
-        assert_eq!(
-            fold_availability(terms, &mut lower, &mut upper, &BTreeMap::new()),
-            Err("the availability of hydro 7 has no parameter id".to_owned())
-        );
-    }
-
     #[test]
     fn an_atom_scan_collects_data_atoms_and_capacities() {
         let relation = parse(
@@ -493,8 +383,7 @@ mod tests {
              + if(bus_load_value(3, 1) > 10, 1, 2) * hydro_availability(7)",
         )
         .expect("the expression parses");
-        let line_index = LineBusPairIndex::default();
-        let mut scan = AtomScan::new(&line_index);
+        let mut scan = AtomScan::default();
         scan.visit_expr(&relation.lhs);
         assert_eq!(
             scan.atoms,

@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use novomodelo_core::{
     EntityId, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr, StageId,
-    VariableRef,
 };
 use novomodelo_io::constraints::scenario::{AvailabilityAtom, ConditionalScalar, DataAtom};
 use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
@@ -65,8 +64,8 @@ struct ResolvedConstraint {
     gate: Option<usize>,
     /// Whether a program a solve evaluates for the constraint depends on the block.
     per_solve_block_varying: bool,
-    /// The plant capacities the bounds and the shift read, each with its parameter id,
-    /// ascending by plant and then block.
+    /// The plant capacities the bounds and the shift read, directly or through a selector, each
+    /// with its parameter id, ascending by plant and then block.
     capacity_reads: Vec<(AvailabilityAtom, EntityId)>,
 }
 
@@ -158,15 +157,6 @@ pub(crate) enum ResolvedGenericCoefficientsError {
         hydro_id: EntityId,
         block: usize,
         stage_id: i32,
-    },
-
-    #[error(
-        "generic constraint {constraint_id} '{constraint_name}' references {variable}, a term the stage LP cannot place in a generic-constraint row"
-    )]
-    UnsupportedTerm {
-        constraint_id: i32,
-        constraint_name: String,
-        variable: String,
     },
 
     #[error(
@@ -379,8 +369,6 @@ impl ResolvedGenericCoefficients {
     /// [`ResolvedGenericCoefficientsError::Availability`] and
     /// [`ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange`] when a capacity cannot
     /// be resolved. Then, per constraint and in this order:
-    /// [`ResolvedGenericCoefficientsError::UnsupportedTerm`] for a term the stage LP cannot
-    /// place in a generic-constraint row,
     /// [`ResolvedGenericCoefficientsError::UnresolvedParameter`] for an id that is neither a
     /// parameter `resolved` holds, a capacity, a data atom nor a selector,
     /// [`ResolvedGenericCoefficientsError::ScenarioCoefficient`] for a coefficient reading
@@ -618,7 +606,8 @@ impl ResolvedGenericCoefficients {
     }
 
     /// The plant capacities the bounds and the endpoint shift of constraint `constraint_idx`
-    /// read, each with its parameter id, ascending by plant and then block.
+    /// read, directly or through a selector, each with its parameter id, ascending by plant and
+    /// then block.
     #[must_use]
     pub(crate) fn capacity_reads(&self, constraint_idx: usize) -> &[(AvailabilityAtom, EntityId)] {
         &self.constraints[constraint_idx].capacity_reads
@@ -758,19 +747,6 @@ fn resolve_constraint(
     leaves: &Leaves<'_>,
     grid: &StudyGrid<'_>,
 ) -> Result<ResolvedConstraint, ResolvedGenericCoefficientsError> {
-    // `resolve_variable_ref` alone would drop or misplace these terms.
-    if let Some(term) = constraint
-        .expression
-        .terms
-        .iter()
-        .find(|term| matches!(term.variable, VariableRef::HydroAvailability { .. }))
-    {
-        return Err(ResolvedGenericCoefficientsError::UnsupportedTerm {
-            constraint_id: constraint.id.0,
-            constraint_name: constraint.name.clone(),
-            variable: render_variable(&term.variable).1,
-        });
-    }
     let shift = scenario.and_then(|entry| entry.endpoint_shift.as_ref());
     let mut condition_operands = Vec::new();
     if let Some(condition) = scenario.and_then(|entry| entry.active_when.as_ref()) {
@@ -815,14 +791,27 @@ fn resolve_constraint(
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut capacity_reads: Vec<(AvailabilityAtom, EntityId)> = constraint
+    let mut programs: Vec<&ScalarExpr> = constraint
         .bound_lower
         .iter()
         .chain(&constraint.bound_upper)
         .chain(shift)
-        .flat_map(ScalarExpr::params)
-        .filter_map(|id| find(&leaves.layer.availability_atoms, id).map(|&atom| (atom, id)))
         .collect();
+    let mut capacity_reads: Vec<(AvailabilityAtom, EntityId)> = Vec::new();
+    let mut traversed = BTreeSet::new();
+    let mut next = 0;
+    while let Some(&program) = programs.get(next) {
+        next += 1;
+        for id in program.params() {
+            if let Some(&atom) = find(&leaves.layer.availability_atoms, id) {
+                capacity_reads.push((atom, id));
+            } else if let Some(selector) = find(&leaves.layer.selectors, id)
+                && traversed.insert(id)
+            {
+                selector_programs(selector, &mut programs);
+            }
+        }
+    }
     capacity_reads.sort_unstable();
     capacity_reads.dedup();
     let resolve_optional = |program: Option<&ScalarExpr>, location: &str| {
@@ -1340,40 +1329,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unsupported_term_names_the_constraint_and_the_variable() {
-        let c = constraint(vec![LinearTerm::literal(
-                1.0,
-                VariableRef::HydroAvailability {
-                    hydro_id: EntityId(14),
-                    block_id: None,
-                },
-            ),
-        ]);
-        let err =
-            ResolvedGenericCoefficients::build(&[c], &table(vec![], &[]), &TWO_STAGES, &[1, 1])
-                .unwrap_err();
-        assert!(matches!(
-            err,
-            ResolvedGenericCoefficientsError::UnsupportedTerm {
-                constraint_id: 500,
-                ..
-            }
-        ));
-        let message = err.to_string();
-        for expected in [
-            "500",
-            "'probe'",
-            "hydro_availability(id=14",
-            "cannot place in a generic-constraint row",
-        ] {
-            assert!(
-                message.contains(expected),
-                "{expected} missing from: {message}"
-            );
-        }
-    }
-
     const DECLARED_MW: f64 = 300.0;
     const BLOCK_1_MW: f64 = 120.0;
 
@@ -1568,6 +1523,32 @@ mod tests {
                 assert_eq!(rgc.setup_value(EntityId(900), stage, block), Some(cells[1]));
             }
         }
+    }
+
+    /// derived: the upper bound reads selector 950, whose `then` reads capacity 900.
+    #[test]
+    fn a_capacity_read_through_a_selector_is_a_capacity_the_constraint_reads() {
+        let atom = AvailabilityAtom {
+            hydro_id: EntityId(14),
+            block_id: None,
+        };
+        let layer = ScenarioLayer {
+            availability_atoms: vec![(EntityId(900), atom)],
+            selectors: vec![(
+                EntityId(950),
+                ConditionalScalar {
+                    cond: compare(lit(1.0), CompareOp::Gt, lit(0.0)),
+                    then: param(900),
+                    else_: lit(0.0),
+                },
+            )],
+            ..ScenarioLayer::default()
+        };
+        let mut c = probe();
+        c.bound_upper = Some(param(950));
+        let rgc = build_with_layer(c, &layer, &table(vec![], &[]), &[2, 2]).unwrap();
+        assert_eq!(rgc.capacity_reads(0), [(atom, EntityId(900))]);
+        assert_eq!(rgc.setup_value(EntityId(900), 0, 0), Some(DECLARED_MW));
     }
 
     #[test]

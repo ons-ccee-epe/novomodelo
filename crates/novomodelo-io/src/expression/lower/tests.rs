@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 use novomodelo_core::{EntityId, Line, ScalarExpr, VariableRef};
 
 use super::{
-    Fault, LinearForm, LoweredRelation, Lowering, NamedTable, Scope, Slot,
+    CAPACITY_SCALES, Fault, LinearForm, LoweredRelation, Lowering, NamedTable, Scope, Slot,
     collect_named_references, lower_activation_condition, lower_relation, lower_relation_from,
     lower_scalar_body,
 };
 use crate::constraints::scenario::{CompareOp, ConditionalScalar, ResolvedCondition};
 use crate::expression::Diagnostic;
-use crate::expression::catalog::{DataAtom, LineBusPairIndex, build_line_bus_pair_index};
+use crate::expression::catalog::{
+    AvailabilityAtom, DataAtom, DataIds, LineBusPairIndex, build_line_bus_pair_index,
+};
 use crate::expression::parser::{Expr, parse, parse_condition};
 use crate::test_support::make_line;
 
@@ -200,7 +202,7 @@ fn scalar_body_rejects_a_relation() {
 fn with_named<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T) -> T {
     let params = params();
     let line_index = line_index();
-    let named = match NamedTable::declare(decls, &params, &line_index, &[], &BTreeMap::new()) {
+    let named = match NamedTable::declare(decls, &params, &line_index, &[], &DataIds::default()) {
         Ok(named) => named,
         Err((j, d)) => panic!("expressions[{j}]: {}", d.render(decls[j].1)),
     };
@@ -1619,7 +1621,7 @@ fn named_rejection(decls: &[(&str, &str)], src: &str) -> String {
 }
 
 fn declaration_rejection(decls: &[(&str, &str)]) -> (usize, String) {
-    match NamedTable::declare(decls, &params(), &line_index(), &[], &BTreeMap::new()) {
+    match NamedTable::declare(decls, &params(), &line_index(), &[], &DataIds::default()) {
         Ok(_) => panic!("{decls:?} declared"),
         Err((j, d)) => (j, d.render(decls[j].1)),
     }
@@ -2185,7 +2187,7 @@ fn with_atoms<T>(f: impl FnOnce(&Scope) -> T) -> T {
     let params = params();
     let line_index = line_index();
     let named = NamedTable::default();
-    let data_ids = BTreeMap::from([
+    let atoms = BTreeMap::from([
         (
             DataAtom::BusLoadValue {
                 bus_id: EntityId(3),
@@ -2201,6 +2203,10 @@ fn with_atoms<T>(f: impl FnOnce(&Scope) -> T) -> T {
             EntityId(21),
         ),
     ]);
+    let data_ids = DataIds {
+        atoms,
+        capacities: BTreeMap::new(),
+    };
     f(&Scope {
         params: &params,
         line_index: &line_index,
@@ -2249,29 +2255,25 @@ fn a_data_term_needs_data_ids_and_a_listed_atom() {
 
 const FIRST_SELECTOR: i32 = 30;
 
-/// Runs `f` with the data atoms of a constraint scope: parameters 20 (load of bus 3) and 21 (load
-/// of bus 7).
+/// Runs `f` with the data ids of a constraint scope: parameters 20 (load of bus 3), 21 (load of
+/// bus 7) and 22 (capacity of plant 14).
 fn with_data_ids<T>(
-    f: impl FnOnce(&BTreeMap<DataAtom, EntityId>, &HashMap<String, EntityId>, &LineBusPairIndex) -> T,
+    f: impl FnOnce(&DataIds, &HashMap<String, EntityId>, &LineBusPairIndex) -> T,
 ) -> T {
     let params = params();
     let line_index = line_index();
-    let data_ids = BTreeMap::from([
-        (
-            DataAtom::BusLoadValue {
-                bus_id: EntityId(3),
-                block_id: None,
-            },
-            EntityId(20),
-        ),
-        (
-            DataAtom::BusLoadValue {
-                bus_id: EntityId(7),
-                block_id: None,
-            },
-            EntityId(21),
-        ),
-    ]);
+    let load = |bus_id| DataAtom::BusLoadValue {
+        bus_id: EntityId(bus_id),
+        block_id: None,
+    };
+    let capacity = AvailabilityAtom {
+        hydro_id: EntityId(14),
+        block_id: None,
+    };
+    let data_ids = DataIds {
+        atoms: BTreeMap::from([(load(3), EntityId(20)), (load(7), EntityId(21))]),
+        capacities: BTreeMap::from([(capacity, EntityId(22))]),
+    };
     f(&data_ids, &params, &line_index)
 }
 
@@ -2492,8 +2494,8 @@ fn activation_rejection(decls: &[(&str, &str)], src: &str) -> String {
     .render(src)
 }
 
-/// The fault sits on the call, not on the side that holds it; outside a condition the term keeps
-/// its meaning.
+/// The fault sits on the call, or on the reference to a named expression that reads it, not on
+/// the side that holds it; outside a condition the term is data.
 #[test]
 fn a_condition_naming_a_plant_capacity_says_so() {
     let capacity = CAPACITY_IN_CONDITION;
@@ -2525,26 +2527,68 @@ fn a_condition_naming_a_plant_capacity_says_so() {
         assert!(!rejection.contains("LP variable"), "{rejection}");
     }
 
+    let decls = [
+        ("CAP", "hydro_availability(14)"),
+        ("PICK", "if(bus_load_value(7) <= 1, @CAP, 0)"),
+    ];
+    for (rejection, reference) in [
+        (activation_rejection(&decls, "@CAP > 10"), "@CAP"),
+        (
+            constraint_rejection(&decls, "hydro_generation(14) <= if(@CAP > 1, 1, 2)"),
+            "@CAP",
+        ),
+        (
+            constraint_rejection(&decls, "hydro_generation(14) <= if(@PICK > 1, 1, 2)"),
+            "@PICK",
+        ),
+    ] {
+        assert_eq!(rejection, format!("`{reference}`: {capacity}"));
+    }
+
     assert_eq!(
         rendered_rejection("2 * hydro_availability(14)"),
-        "`hydro_availability(14)`: an LP variable cannot appear in a scalar-parameter expression"
+        "`hydro_availability(14)`: \"hydro_availability\" reads a plant capacity, which a scalar \
+         parameter cannot read"
     );
     let relation = constraint_relation(
         &[],
         "hydro_generation(14) <= if(bus_load_value(7) <= 1, hydro_availability(14) + 1, \
          hydro_availability(14))",
     );
-    let variables: Vec<_> = relation.terms.into_iter().map(|(v, _)| v).collect();
+    assert_eq!(relation.terms, [(hg(14), lit(1.0))]);
+    assert_eq!(relation.upper, Some(lit(0.0) + param(FIRST_SELECTOR)));
     assert_eq!(
-        variables,
-        [
-            hg(14),
-            VariableRef::HydroAvailability {
-                hydro_id: EntityId(14),
-                block_id: None,
-            },
-        ]
+        relation.selectors[0].1.then,
+        param(22) + lit(1.0),
+        "{:?}",
+        relation.selectors
     );
+}
+
+/// A capacity is data that never scales an LP variable, directly or through a named expression.
+#[test]
+fn a_plant_capacity_scales_no_variable() {
+    let decls = [("CAP", "hydro_availability(14)")];
+    for (src, at) in [
+        (
+            "hydro_availability(14) * hydro_generation(14) <= 1",
+            "hydro_availability(14) * hydro_generation(14)",
+        ),
+        (
+            "hydro_generation(14) / hydro_availability(14) <= 1",
+            "hydro_generation(14) / hydro_availability(14)",
+        ),
+        (
+            "@CAP * hydro_generation(14) <= 1",
+            "@CAP * hydro_generation(14)",
+        ),
+    ] {
+        assert_eq!(
+            constraint_rejection(&decls, src),
+            format!("`{at}`: {CAPACITY_SCALES}"),
+            "{src}"
+        );
+    }
 }
 
 /// An unknown name is refused in a condition as it is in an expression, not as an LP variable.
