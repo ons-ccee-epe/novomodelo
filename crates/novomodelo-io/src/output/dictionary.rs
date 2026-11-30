@@ -675,7 +675,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "buses",
         "spot_price",
-        "Bus spot price (dual of balance constraint)",
+        "Bus spot price: the energy-balance dual, excluding load-dependent generic-constraint terms",
     ),
     ("pumping_stations", "stage_id", "Stage index"),
     (

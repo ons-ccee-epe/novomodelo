@@ -298,7 +298,8 @@ pub struct BusWriteRecord {
     pub deficit_mw: f64,
     /// Load excess in MW.
     pub excess_mw: f64,
-    /// Marginal cost of energy (spot price) in cost/MWh.
+    /// Spot price in cost/MWh: the energy-balance dual, excluding load-dependent
+    /// generic-constraint terms.
     pub spot_price: f64,
 }
 
