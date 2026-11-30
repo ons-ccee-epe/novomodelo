@@ -15,12 +15,13 @@
 //! use novomodelo_sddp::setup::StudySetup;
 //! use novomodelo_sddp::hydro_models::PrepareHydroModelsResult;
 //! use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
+//! use novomodelo_io::constraints::ScenarioLayer;
 //!
 //! # fn example(system: &novomodelo_core::System, config: &novomodelo_io::Config)
 //! #     -> Result<(), novomodelo_sddp::SddpError> {
 //! let stochastic = build_stochastic_context(system, 42, None, &[], &[], OpeningTreeInputs::default(), ClassSchemes { inflow: None, load: None, ncs: None })?;
 //! let hydro_models = PrepareHydroModelsResult::default_from_system(system);
-//! let setup = StudySetup::new(system, config, stochastic, hydro_models, Vec::new())?;
+//! let setup = StudySetup::new(system, config, stochastic, hydro_models, Vec::new(), ScenarioLayer::default())?;
 //! assert!(!setup.inputs.stage_data.stage_templates.templates.is_empty());
 //! # Ok(())
 //! # }
@@ -301,6 +302,7 @@ impl StudySetup {
         stochastic: StochasticContext,
         hydro_models: PrepareHydroModelsResult,
         scalar_parameters: Vec<ScalarParameter>,
+        generic_scenario: ScenarioLayer,
     ) -> Result<Self, SddpError> {
         Self::new_with_boundary_requirements(
             system,
@@ -309,6 +311,7 @@ impl StudySetup {
             hydro_models,
             unresolved_boundary_requirements(config),
             scalar_parameters,
+            generic_scenario,
         )
     }
 
@@ -331,8 +334,9 @@ impl StudySetup {
         hydro_models: PrepareHydroModelsResult,
         boundary: BoundaryStateRequirements,
         scalar_parameters: Vec<ScalarParameter>,
+        generic_scenario: ScenarioLayer,
     ) -> Result<Self, SddpError> {
-        let params = StudyParams::from_config(config, scalar_parameters)?;
+        let params = StudyParams::from_config(config, scalar_parameters, generic_scenario)?;
         Self::new_from_params(system, config, stochastic, hydro_models, boundary, params)
     }
 
@@ -3572,6 +3576,7 @@ mod scalar_parameter_construction_tests {
             hydro_models,
             BoundaryStateRequirements::present(0),
             scalar_parameters,
+            ScenarioLayer::default(),
         )
     }
 

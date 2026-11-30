@@ -6875,6 +6875,7 @@ mod fixed_delivery_output {
     //! for the canonical-order and declaration-order-invariance regressions.
     //! No training solve: [`build_fixed_delivery_rows`] reads only the
     //! resolved input the setup already carries.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use chrono::{NaiveDate, TimeDelta};
 
@@ -7111,8 +7112,15 @@ mod fixed_delivery_output {
 
         let hydro_models = PrepareHydroModelsResult::default_from_system(system);
 
-        StudySetup::new(system, config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new")
+        StudySetup::new(
+            system,
+            config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new")
     }
 
     fn assert_row_matches_window(row: &FixedDeliveryRow, expected: &DeclaredWindow) {

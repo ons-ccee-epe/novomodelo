@@ -19,6 +19,7 @@ use novomodelo_io::config::{
     BackwardScheduler, Config, InflowResidualDistribution, SelectionMethod, SimulationSelection,
     StoppingRuleConfig,
 };
+use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -1425,6 +1426,7 @@ fn d12_checkpoint_round_trip() {
         stochastic,
         hydro_models,
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("StudySetup must build");
 
@@ -3781,8 +3783,15 @@ fn d29_weekly_par_noise_sharing() {
     let hydro_models =
         prepare_hydro_models(&system, case_dir, false).expect("prepare_hydro_models must succeed");
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup must build");
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup must build");
 
     let groups = &setup.inputs.stage_data.noise_group_ids;
     assert_eq!(groups.len(), 4, "expected 4 study stages");
@@ -3888,8 +3897,15 @@ fn d30_multi_resolution_loads_and_trains() {
     let hydro_models =
         prepare_hydro_models(&system, case_dir, false).expect("prepare_hydro_models must succeed");
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup must build");
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup must build");
 
     let comm = StubComm;
     let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -3953,6 +3969,7 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
         stochastic,
         hydro_models,
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("StudySetup must build");
 

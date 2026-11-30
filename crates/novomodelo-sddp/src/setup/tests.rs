@@ -18,6 +18,7 @@ use crate::test_support::builders::{
     self, BusSpec, ContractSpec, HydroSpec, NcsSpec, StageSpec, ThermalSpec,
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
+use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_io::test_support::owned_piece_defaults;
 use novomodelo_stochastic::ExternalScenarioLibrary;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
@@ -452,6 +453,7 @@ fn new_minimal_valid_system_returns_ok() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
     assert!(result.is_ok(), "expected Ok, got {result:?}");
     let setup = result.unwrap();
@@ -626,8 +628,7 @@ fn setup_over_generic_system(
         },
     )
     .expect("stochastic context");
-    let mut params = super::StudyParams::from_config(config, Vec::new()).expect("from_config");
-    params.generic_scenario = layer;
+    let params = super::StudyParams::from_config(config, Vec::new(), layer).expect("from_config");
     let mut hydro_models = PrepareHydroModelsResult::default_from_system(system);
     hydro_models.production = ProductionModelSet::new(
         vec![vec![
@@ -1744,6 +1745,7 @@ fn new_zero_stages_returns_validation_error() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
     assert!(result.is_err(), "expected Err, got Ok");
     let err = result.unwrap_err();
@@ -1780,6 +1782,7 @@ fn accessor_methods_return_expected_values() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -1881,6 +1884,7 @@ fn stage_ctx_fields_match_study_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let ctx = setup.stage_ctx();
@@ -1928,6 +1932,7 @@ fn training_ctx_fields_match_study_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let ctx = setup.training_ctx();
@@ -1988,6 +1993,7 @@ fn simulation_ctx_propagates_dynamic_dcs_from_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let ctx = setup.simulation_ctx();
@@ -2033,6 +2039,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2071,6 +2078,7 @@ fn training_and_simulation_contexts_default_the_inflow_residual_to_normal() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2112,6 +2120,7 @@ fn train_completes_within_iteration_limit() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let comm = LocalBackend;
@@ -2161,6 +2170,7 @@ fn train_generates_cuts_in_fcf() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let comm = LocalBackend;
@@ -2308,6 +2318,7 @@ fn node_native_binary_tree_loads_and_constructs_node_graph() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup: node-native binary tree must load end-to-end");
 
@@ -2378,6 +2389,7 @@ fn chain_fcf_pools_len_equals_num_stages_with_pool_id_identity() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup: chain must load end-to-end");
 
@@ -2425,6 +2437,7 @@ fn simulation_config_reflects_setup_fields() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2464,6 +2477,7 @@ fn create_workspace_pool_returns_correct_size() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2503,6 +2517,7 @@ fn simulation_pool_scratch_is_sized_from_the_study_owners() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2561,6 +2576,7 @@ fn build_training_output_non_empty() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
     let comm = LocalBackend;
@@ -2622,6 +2638,7 @@ fn simulate_after_train_returns_nonempty_costs() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2690,7 +2707,8 @@ fn study_params_from_config_defaults() {
         estimation: EstimationConfig::default(),
     };
 
-    let params = StudyParams::from_config(&config, Vec::new()).expect("from_config");
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+        .expect("from_config");
 
     assert_eq!(
         params.seed, DEFAULT_SEED,
@@ -2800,7 +2818,8 @@ fn study_params_from_config_explicit() {
         estimation: EstimationConfig::default(),
     };
 
-    let params = StudyParams::from_config(&config, Vec::new()).expect("from_config");
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+        .expect("from_config");
 
     // Seed: i64::unsigned_abs(1234) == 1234
     assert_eq!(params.seed, 1234, "seed mismatch");
@@ -3200,8 +3219,15 @@ fn hydro_models_accessor_returns_stored_result() {
     .expect("stochastic context");
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
 
-    let setup =
-        StudySetup::new(&system, &config, stochastic, hydro_result, Vec::new()).expect("setup");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_result,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("setup");
 
     let models = &setup.hydro_models;
     assert_eq!(
@@ -3262,6 +3288,7 @@ fn energy_conversion_accessor_returns_built_set() {
         stochastic,
         hydro_models_result,
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -3301,6 +3328,7 @@ fn study_setup_propagates_fpha_missing_equivalent_productivity() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect_err("setup must reject misconfigured FPHA hydro");
 
@@ -4269,6 +4297,7 @@ fn study_setup_initial_state_has_nonzero_lags_from_derived_inflow_history() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with inflow_history");
 
@@ -5314,6 +5343,7 @@ fn historical_library_none_for_insample() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -5502,6 +5532,7 @@ fn historical_library_built_when_scheme_is_historical() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -5666,6 +5697,7 @@ fn external_inflow_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -5825,6 +5857,7 @@ fn external_load_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -6028,6 +6061,7 @@ fn external_load_library_includes_zero_sigma_bus_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup must accept a sigma=0 External-scheme load bus");
 
@@ -6100,6 +6134,7 @@ fn sim_external_load_with_sigma_zero_bus_rejects_width_mismatch() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     match result {
@@ -6277,6 +6312,7 @@ fn external_ncs_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -6421,6 +6457,7 @@ fn historical_library_fails_when_no_valid_windows() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     assert!(result.is_err(), "expected Err when no historical data");
@@ -6468,6 +6505,7 @@ fn test_simulate_uses_simulation_scheme() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -6518,6 +6556,7 @@ fn simulation_config_carries_the_simulation_sources_forward_seed() {
             stochastic,
             PrepareHydroModelsResult::default_from_system(&system),
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("setup")
         .simulation_config()
@@ -6567,6 +6606,7 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7129,6 +7169,7 @@ fn stage_data_state_matches_indexer_role_a_uniform() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7170,6 +7211,7 @@ fn resolve_state_layout_widens_dense_stride_and_mask_to_declared_depth() {
         PrepareHydroModelsResult::default_from_system(&system),
         BoundaryStateRequirements::present(24),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with a boundary depth exceeding the AR order");
 
@@ -7222,6 +7264,7 @@ fn resolve_state_layout_floors_declared_depth_at_ar_order() {
         PrepareHydroModelsResult::default_from_system(&system),
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with a boundary depth below the AR order");
 
@@ -7279,6 +7322,7 @@ fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7319,6 +7363,7 @@ fn stage_id_resolver_agrees_with_study_stage_ids() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7370,6 +7415,7 @@ fn stage_data_geometry_role_b_matches_reference_build() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7483,6 +7529,7 @@ fn cut_row_from_state_matches_reference_loop() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -7715,6 +7762,7 @@ fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
         stochastic,
         PrepareHydroModelsResult::default_from_system(system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup")
 }
@@ -8409,6 +8457,7 @@ fn lead_time_fanout_rejected_at_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err = result.expect_err("a fan-out LeadTime study must be rejected at setup, not panic");
@@ -8557,6 +8606,7 @@ fn lead_time_fanout_rejection_is_declaration_order_invariant() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err = result.expect_err(

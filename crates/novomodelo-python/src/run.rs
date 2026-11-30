@@ -994,11 +994,13 @@ pub(crate) fn build_study_setup(
     let simulation_source = config
         .simulation_scenario_source(&case_dir.join("config.json"))
         .map_err(|e| format!("{SCENARIO_SOURCE_ERROR_PREFIX}: {e}"))?;
-    let mut construction =
-        StudyParams::from_config(&config, Vec::new()).map_err(|e| setup_phase_error(e, None))?;
+    let mut construction = StudyParams::from_config(
+        &config,
+        artifacts.scalar_parameters,
+        artifacts.generic_scenario,
+    )
+    .map_err(|e| setup_phase_error(e, None))?;
     construction.boundary = boundary_requirements;
-    construction.scalar_parameters = artifacts.scalar_parameters;
-    construction.generic_scenario = artifacts.generic_scenario;
     let setup = StudySetup::from_broadcast_params(
         &system,
         result.stochastic,

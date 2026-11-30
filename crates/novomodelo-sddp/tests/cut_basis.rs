@@ -36,6 +36,7 @@ mod boundary_cuts {
     //! Terminal-stage boundary cuts: a consumer study loads boundary cuts from a
     //! source checkpoint; they must inject into the terminal pool and the lower
     //! bound must not degrade versus the same study without them.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -172,6 +173,7 @@ mod boundary_cuts {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new");
         (setup, prep.system)
@@ -785,6 +787,7 @@ mod basis_reconstruct_churn {
     //! eviction and new cuts, with no churn, or with every earlier cut
     //! deactivated; under the churn the lower bound reaches the d03 optimum.
     //! Slot pairing is pinned by `hybrid_reconstruction`, not here.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
     use std::path::Path;
@@ -867,8 +870,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -993,8 +1003,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -1072,8 +1089,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup phase1 must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup phase1 must build");
 
         let comm = StubComm;
         let mut solver1 = ActiveSolver::new().expect("ActiveSolver phase1 must succeed");
@@ -1147,8 +1171,15 @@ mod basis_reconstruct_churn {
             let hydro2 = prepare_hydro_models(&system2, &case_dir, false)
                 .expect("prepare_hydro_models phase2");
 
-            let mut setup2 = StudySetup::new(&system2, &config, stochastic2, hydro2, Vec::new())
-                .expect("StudySetup phase2");
+            let mut setup2 = StudySetup::new(
+                &system2,
+                &config,
+                stochastic2,
+                hydro2,
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("StudySetup phase2");
 
             // Read the placeholder-FCF metadata before the mutable borrow below
             // (borrow checker).
@@ -1253,8 +1284,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut train_solver = ActiveSolver::new().expect("ActiveSolver for training must succeed");
@@ -1324,6 +1362,7 @@ mod basis_reconstruct_churn {
 }
 
 mod selection_in_a_training_run {
+    use novomodelo_io::constraints::ScenarioLayer;
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1418,6 +1457,7 @@ mod selection_in_a_training_run {
             prepared.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
         (setup, system)
@@ -3087,6 +3127,7 @@ mod hybrid_reconstruction {
 mod warm_start {
     //! Warm-start training: a run resumed from saved cuts reuses them
     //! (`prefix_len() > 0`) and yields a lower bound no worse than fresh training.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -3193,6 +3234,7 @@ mod warm_start {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new")
     }
@@ -3557,6 +3599,7 @@ mod test_backward_cache_reduces_pivots {
     //!
     //! The 20× bound on the baseline mean sits well above the observed ~4× state-drift
     //! regression while still catching order-of-magnitude blowups.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -3633,8 +3676,15 @@ mod test_backward_cache_reduces_pivots {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let (tx, _rx) = mpsc::channel();
@@ -4005,6 +4055,7 @@ mod range_warm_start_determinism {
     //! LP is economically forced to rest exactly at the row's upper bound — a
     //! degenerate coincident-bound row (`bound_lower == bound_upper`) could never
     //! demonstrate this economic forcing, since it would pin there trivially.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -4943,8 +4994,15 @@ mod range_warm_start_determinism {
             let stochastic = pr.stochastic;
             let hydro_models = prepare_hydro_models(&system, dir, false)
                 .expect("prepare_hydro_models must succeed");
-            let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-                .expect("StudySetup::new must succeed");
+            let mut setup = StudySetup::new(
+                &system,
+                &config,
+                stochastic,
+                hydro_models,
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("StudySetup::new must succeed");
 
             let comm = StubComm;
             let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -5097,6 +5155,7 @@ mod simulation_cut_set {
     //! training basis by slot over its rows: under `All` the LP holds the cuts
     //! selection and the cap deactivated, and a run with nothing deactivated
     //! has one set.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -5164,6 +5223,7 @@ mod simulation_cut_set {
             prepared.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
 

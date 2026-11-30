@@ -11,6 +11,7 @@
 
 #![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -3125,8 +3126,15 @@ pub fn single_path_enumerated_setup(max_iterations: u32) -> StudySetup {
     )
     .expect("single_path_enumerated_setup: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("single_path_enumerated_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("single_path_enumerated_setup: StudySetup::new must succeed")
 }
 
 /// Shared build for [`k_fan_setup`]/[`k_fan_setup_enumerated`]: builds the
@@ -3163,8 +3171,15 @@ fn k_fan_fixture(k: usize, reversed: bool, config: Config) -> KFanFixture {
     .expect("k_fan_fixture: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
 
-    let setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("k_fan_fixture: StudySetup::new must succeed");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("k_fan_fixture: StudySetup::new must succeed");
     let enumerated = enumerated_scenario_count(&setup.inputs.node_graph)
         .expect("k_fan_fixture: enumerated_scenario_count must not overflow at this scale");
 
@@ -3262,7 +3277,14 @@ pub fn try_k_fan_simulation_enumerated(k: usize) -> Result<StudySetup, SddpError
     )
     .expect("try_k_fan_simulation_enumerated: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
 }
 
 // ── Branching value oracle: per-node patched-template capture ─────────────────
@@ -3915,8 +3937,15 @@ fn oracle_setup(
         hydro_models.production =
             ProductionModelSet::new(vec![per_stage], system.hydros(), productivity.len());
     }
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("oracle_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("oracle_setup: StudySetup::new must succeed")
 }
 
 /// Declared graph for the terminal-Generated fan control: root (id `0`,
@@ -4027,6 +4056,7 @@ fn build_terminal_generated_fan_setup(
         hydro_models,
         unresolved_boundary_requirements(&config),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("terminal_generated_fan_setup: StudySetup::new must succeed")
 }
@@ -4248,6 +4278,7 @@ fn build_external_distinct_fan_setup(
             BoundaryStateRequirements::present,
         ),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("build_external_distinct_fan_setup: StudySetup::new must succeed")
 }
@@ -4351,8 +4382,15 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
     )
     .expect("external_root_fan_setup: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("external_root_fan_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("external_root_fan_setup: StudySetup::new must succeed")
 }
 
 /// Injected constant productivity (MW per m³/s) for the water-binding fan's hydro —
@@ -4483,8 +4521,15 @@ fn build_water_binding_external_fan(k: usize, max_iterations: u32, reversed: boo
     .expect("water_binding_external_fan_setup: build_stochastic_context must succeed");
     let mut hydro_models = PrepareHydroModelsResult::default_from_system(&system);
     inject_water_binding_production(&mut hydro_models, &system, 2);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("water_binding_external_fan_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("water_binding_external_fan_setup: StudySetup::new must succeed")
 }
 
 /// Replaces `default_from_system`'s zero-MW production placeholder with
@@ -4668,6 +4713,7 @@ fn build_non_uniform_branching_setup(
         hydro_models,
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("non_uniform_branching_setup: StudySetup::new must succeed")
 }
@@ -5174,6 +5220,7 @@ pub fn dual_folding_setup(fold: LagFold, forward_passes: u32, max_iterations: u3
         hydro_models,
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("dual_folding_setup: StudySetup::new must succeed")
 }
@@ -5318,8 +5365,15 @@ fn trunk_fan_fixture(t_trunk: usize, k: usize, config: Config) -> TrunkFanFixtur
         system.hydros(),
         n_stages,
     );
-    let setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("trunk_fan_fixture: StudySetup::new must succeed");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("trunk_fan_fixture: StudySetup::new must succeed");
 
     let n_nonleaf_nodes = (0..setup.inputs.node_graph.nodes.len())
         .map(NodePos)

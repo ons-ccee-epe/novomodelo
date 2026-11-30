@@ -439,6 +439,7 @@ mod self_reproducibility_regression {
     //! floating-point reductions, RNG re-seeding drift, scheduler ordering — that
     //! would surface as a hash that drifts between consecutive runs of the same
     //! `(seed, config, input)`.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -494,8 +495,9 @@ mod self_reproducibility_regression {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let params = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let params =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let mut setup = StudySetup::from_broadcast_params(
             &system,
@@ -1970,6 +1972,7 @@ mod water_travel_time_no_arc_byte_identity {
     //!   `StateSpace` and its full train+simulate parity hash, reusing
     //!   [`common::parity_hash::run_golden_case`](super::common::parity_hash::run_golden_case)
     //!   against the EXISTING committed baseline — no new baseline is written.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::TrainingSelection;
     use std::path::{Path, PathBuf};
@@ -2269,7 +2272,7 @@ mod water_travel_time_no_arc_byte_identity {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("StudyParams::from_config must succeed");
 
         StudySetup::from_broadcast_params(

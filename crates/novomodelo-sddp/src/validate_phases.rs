@@ -452,10 +452,12 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
         .policy
         .check_dir(&config_path, output_dir, config.policy_dir_intent())
         .map_err(ValidateFailure::ConfigLoad)?;
-    let mut params =
-        StudyParams::from_config(config, std::mem::take(&mut artifacts.scalar_parameters))
-            .map_err(at(PrepPhase::Config))?;
-    params.generic_scenario = std::mem::take(&mut artifacts.generic_scenario);
+    let params = StudyParams::from_config(
+        config,
+        std::mem::take(&mut artifacts.scalar_parameters),
+        std::mem::take(&mut artifacts.generic_scenario),
+    )
+    .map_err(at(PrepPhase::Config))?;
     let training_source = config
         .training_scenario_source(&config_path)
         .map_err(ValidateFailure::ConfigLoad)?;

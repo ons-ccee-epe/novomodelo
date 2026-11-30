@@ -7,6 +7,7 @@
 //! values and plant-axis `hydro_bounds.parquet` override, and must never
 //! collapse to the fold-after-sum plant product.
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::path::Path;
 
 use novomodelo_core::EntityId;
@@ -43,7 +44,7 @@ fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageT
 
     let hydro_models = prepare_hydro_models(&system, case_dir, false)
         .expect("prepare_hydro_models must succeed for d51");
-    let params = StudyParams::from_config(&config, Vec::new())
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
         .expect("StudyParams::from_config must succeed");
 
     let templates = build_stage_templates_resolving_layout(

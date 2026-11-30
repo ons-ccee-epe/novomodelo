@@ -26,6 +26,7 @@
     clippy::print_stdout
 )]
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::process::ExitCode;
 
 #[cfg(feature = "highs")]
@@ -124,11 +125,18 @@ fn run_probe(config_path: &Path) -> Result<(), ExitCode> {
         ExitCode::from(1)
     })?;
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .map_err(|e| {
-            eprintln!("error: StudySetup::new failed: {e}");
-            ExitCode::from(1)
-        })?;
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .map_err(|e| {
+        eprintln!("error: StudySetup::new failed: {e}");
+        ExitCode::from(1)
+    })?;
 
     // Guards direct reads of max_iterations.
     setup.loop_params.max_iterations = u64::from(PROBE_MAX_ITERATIONS);
