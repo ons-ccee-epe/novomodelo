@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::StudySetup;
-use crate::lp::builder::RowOrigin;
 use crate::policy::resolved_generic_coefficients::{BoundSide, RowBoundScratch, StageLoads};
 
 /// The row family of every study stage.
@@ -302,7 +301,7 @@ fn stage_facts(
         .iter()
         .enumerate()
         .map(|(i, entry)| {
-            let RowOrigin::Generic { constraint_idx } = entry.origin;
+            let constraint_idx = entry.constraint_idx;
             let row = family_start + i;
             let mut keyed = Vec::new();
             let mut own_slack = Vec::new();

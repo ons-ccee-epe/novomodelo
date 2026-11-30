@@ -30,7 +30,7 @@ use super::hydro_state::{
 };
 use super::{
     EVAP_COLS_PER_HYDRO, EVAP_F_MINUS_OFFSET, EVAP_F_PLUS_OFFSET, EVAP_FLOW_OFFSET,
-    GenericConstraintRowEntry, ResolvedTailraceLateral, RowOrigin,
+    GenericConstraintRowEntry, ResolvedTailraceLateral,
 };
 use crate::block_clock::BlockClock;
 use crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficients;
@@ -1169,7 +1169,7 @@ fn enumerate_generic_constraint_rows(
                 );
                 n_generic_rows += 1;
                 generic_constraint_rows.push(GenericConstraintRowEntry {
-                    origin: RowOrigin::Generic { constraint_idx },
+                    constraint_idx,
                     entity_id: constraint.id.0,
                     block_idx,
                     is_stage_level,

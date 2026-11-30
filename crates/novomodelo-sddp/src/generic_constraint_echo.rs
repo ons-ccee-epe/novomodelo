@@ -13,7 +13,7 @@ use novomodelo_core::{EntityId, GenericConstraint, PenaltyBasis, System, Variabl
 use novomodelo_io::GenericConstraintEchoRow;
 
 use crate::StudySetup;
-use crate::lp::builder::{GenericConstraintRowEntry, RowOrigin};
+use crate::lp::builder::GenericConstraintRowEntry;
 use crate::policy::resolved_generic_coefficients::{BoundSide, ResolvedGenericCoefficients};
 
 /// Build the resolved generic-constraint echo rows for `setup`/`system` in
@@ -53,7 +53,7 @@ fn build_echo_rows_from_parts(
     for (stage_idx, entries) in entries_per_stage.iter().enumerate() {
         let stage_id = stage_ids[stage_idx];
         for entry in entries {
-            let RowOrigin::Generic { constraint_idx } = entry.origin;
+            let constraint_idx = entry.constraint_idx;
             let constraint = &constraints[constraint_idx];
             let block_id = if entry.is_stage_level {
                 None
@@ -390,7 +390,7 @@ mod tests {
         slack: Option<SlackConfig>,
     ) -> GenericConstraintRowEntry {
         GenericConstraintRowEntry {
-            origin: RowOrigin::Generic { constraint_idx },
+            constraint_idx,
             entity_id,
             block_idx,
             is_stage_level,

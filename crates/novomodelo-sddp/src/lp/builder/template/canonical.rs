@@ -8,7 +8,7 @@ use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, 
 use novomodelo_solver::StageTemplate;
 
 use crate::lp::builder::layout::PerSolveRow;
-use crate::lp::builder::{GenericConstraintRowEntry, RowOrigin, StageGeometry, StateBox};
+use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
 };
@@ -208,7 +208,7 @@ fn put_hydro_sys_slice(buf: &mut Vec<u8>, values: &[HydroSys]) {
 
 fn put_gc_entry(buf: &mut Vec<u8>, entry: &GenericConstraintRowEntry) {
     let GenericConstraintRowEntry {
-        origin,
+        constraint_idx,
         entity_id,
         block_idx,
         is_stage_level,
@@ -218,8 +218,7 @@ fn put_gc_entry(buf: &mut Vec<u8>, entry: &GenericConstraintRowEntry) {
         slack_plus_col,
         slack_minus_col,
     } = entry;
-    let RowOrigin::Generic { constraint_idx } = *origin;
-    put_usize(buf, constraint_idx);
+    put_usize(buf, *constraint_idx);
     put_i32(buf, *entity_id);
     put_usize(buf, *block_idx);
     put_bool(buf, *is_stage_level);

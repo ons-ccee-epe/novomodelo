@@ -126,16 +126,6 @@ pub(crate) const EVAP_F_MINUS_OFFSET: usize = 2;
 // Shared types
 // ---------------------------------------------------------------------------
 
-/// Where a row of the generic-constraint row family comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RowOrigin {
-    /// A generic constraint.
-    Generic {
-        /// Index into `System::generic_constraints()`.
-        constraint_idx: usize,
-    },
-}
-
 /// Per-row metadata for one active row of the generic-constraint row family at a
 /// single stage, used by the LP builder (CSC entries, bounds, objective) and the
 /// simulation extraction pipeline (LP index → constraint identity + block).
@@ -147,8 +137,8 @@ pub enum RowOrigin {
 /// one entry per block; a `block_id = Some(k)` bound generates exactly one.
 #[derive(Debug, Clone)]
 pub struct GenericConstraintRowEntry {
-    /// The constraint the row stands for.
-    pub origin: RowOrigin,
+    /// Index into `System::generic_constraints()` for the parent constraint.
+    pub constraint_idx: usize,
     /// `GenericConstraint::id`.
     pub entity_id: i32,
     /// Block index within the stage (0-indexed); the sentinel `0` for a collapsed

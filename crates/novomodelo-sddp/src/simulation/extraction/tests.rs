@@ -19,7 +19,7 @@ use crate::energy_conversion::EnergyConversionSet;
 use crate::horizon_mode::HorizonMode;
 use crate::lead_time::{AnticipatedResolution, PointResolution};
 use crate::lp::builder::{
-    GenericConstraintRowEntry, PerSolveRow, RowOrigin, StageGeometry, evaporation_slot_count,
+    GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot_count,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockIdx, BlockRowFamily, FillingTargetLocal, FloorLocal, FphaCellLocal,
@@ -7933,7 +7933,7 @@ fn two_slack_row_entry(
     s_minus: f64,
 ) -> (GenericConstraintRowEntry, Vec<f64>) {
     let entry = GenericConstraintRowEntry {
-        origin: RowOrigin::Generic { constraint_idx: 0 },
+        constraint_idx: 0,
         entity_id: 42,
         block_idx,
         is_stage_level,
@@ -8160,7 +8160,7 @@ fn generic_rows_report_one_record_each_and_sum_their_cost() {
         ..two_sided
     };
     let hard = GenericConstraintRowEntry {
-        origin: RowOrigin::Generic { constraint_idx: 1 },
+        constraint_idx: 1,
         entity_id: 704,
         block_idx: 0,
         slack: None,
@@ -8256,7 +8256,7 @@ fn stage_level_per_unit_slack_ignores_stage_hours() {
 #[test]
 fn two_sided_slack_disabled_reports_zero_and_contributes_nothing() {
     let entry = GenericConstraintRowEntry {
-        origin: RowOrigin::Generic { constraint_idx: 0 },
+        constraint_idx: 0,
         entity_id: 42,
         block_idx: 0,
         is_stage_level: false,
