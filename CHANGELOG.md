@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
   for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
   a data-only condition; its branches may differ only in constants and data.
+- A `constraints/generic_constraints.json` expression without a relational
+  operator may have a constant and data part, which shifts each endpoint
+  `constraints/generic_constraint_bounds.parquet` gives. It does not add an
+  endpoint the file leaves unbounded.
 - `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
   the maximum generation of plant `h`'s unit groups at each stage and block,
   read as data into the constraint's bounds. A condition may not read it.
@@ -44,9 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING:** `generic_constraints/resolved_echo.parquet` gains `value`,
   `lower_per_solve`, `upper_per_solve` and `has_active_when` after
   `slack_penalty_basis`. Update readers of the file.
-- A `constraints/generic_constraints.json` expression without a relational
-  operator may have a constant and data part, which shifts each endpoint
-  `constraints/generic_constraint_bounds.parquet` gives. It adds none.
 - A scalar-parameter expression that names an unknown variable is refused
   with the unknown-name message an expression gives, not as an LP variable.
 
