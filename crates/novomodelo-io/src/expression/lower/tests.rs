@@ -200,13 +200,14 @@ fn scalar_body_rejects_a_relation() {
 fn with_named<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T) -> T {
     let params = params();
     let line_index = line_index();
-    let named = match NamedTable::declare(decls, &params, &line_index, &BTreeMap::new()) {
+    let named = match NamedTable::declare(decls, &params, &line_index, &[], &BTreeMap::new()) {
         Ok(named) => named,
         Err((j, d)) => panic!("expressions[{j}]: {}", d.render(decls[j].1)),
     };
     f(&Scope {
         params: &params,
         line_index: &line_index,
+        hydros: &[],
         named: &named,
         data_ids: None,
     })
@@ -643,6 +644,7 @@ fn line_flow_lowers_to_the_directional_variable_of_its_line() {
     let scope = Scope {
         params: &params,
         line_index: &line_index,
+        hydros: &[],
         named: &named,
         data_ids: None,
     };
@@ -1617,7 +1619,7 @@ fn named_rejection(decls: &[(&str, &str)], src: &str) -> String {
 }
 
 fn declaration_rejection(decls: &[(&str, &str)]) -> (usize, String) {
-    match NamedTable::declare(decls, &params(), &line_index(), &BTreeMap::new()) {
+    match NamedTable::declare(decls, &params(), &line_index(), &[], &BTreeMap::new()) {
         Ok(_) => panic!("{decls:?} declared"),
         Err((j, d)) => (j, d.render(decls[j].1)),
     }
@@ -2202,6 +2204,7 @@ fn with_atoms<T>(f: impl FnOnce(&Scope) -> T) -> T {
     f(&Scope {
         params: &params,
         line_index: &line_index,
+        hydros: &[],
         named: &named,
         data_ids: Some(&data_ids),
     })
@@ -2274,13 +2277,14 @@ fn with_data_ids<T>(
 
 fn with_constraint_scope<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T) -> T {
     with_data_ids(|data_ids, params, line_index| {
-        let named = match NamedTable::declare(decls, params, line_index, data_ids) {
+        let named = match NamedTable::declare(decls, params, line_index, &[], data_ids) {
             Ok(named) => named,
             Err((j, d)) => panic!("declaration {j}: {}", d.render(decls[j].1)),
         };
         f(&Scope {
             params,
             line_index,
+            hydros: &[],
             named: &named,
             data_ids: Some(data_ids),
         })
@@ -2800,6 +2804,7 @@ fn a_named_body_whose_conditional_branches_read_different_variables_is_rejected_
             ],
             params,
             line_index,
+            &[],
             data_ids,
         )
         .unwrap_err();
@@ -3024,6 +3029,7 @@ fn a_data_only_reference_folds_only_once_a_constraint_composes_it() {
             &[("K", "bus_load_value(3) / 0")],
             params,
             line_index,
+            &[],
             data_ids,
         )
         .unwrap_err();

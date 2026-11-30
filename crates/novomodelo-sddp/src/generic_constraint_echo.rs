@@ -332,19 +332,6 @@ pub(crate) fn render_variable(v: &VariableRef) -> (&'static str, String) {
             "hydro_availability",
             format!("id={}, block={}", hydro_id.0, block_label(block_id)),
         ),
-        VariableRef::HydroGroupGeneration {
-            hydro_id,
-            group_id,
-            block_id,
-        } => (
-            "hydro_generation",
-            format!(
-                "id={}, unit_group={}, block={}",
-                hydro_id.0,
-                group_id.0,
-                block_label(block_id)
-            ),
-        ),
     };
     (kind, format!("{kind}({args})"))
 }
@@ -1245,14 +1232,6 @@ mod tests {
         });
         assert_eq!(kind, "pumping_volume");
         assert_eq!(r, "pumping_volume(id=3)");
-
-        let (kind, r) = render_variable(&VariableRef::HydroGroupGeneration {
-            hydro_id: EntityId(14),
-            group_id: EntityId(0),
-            block_id: None,
-        });
-        assert_eq!(kind, "hydro_generation");
-        assert_eq!(r, "hydro_generation(id=14, unit_group=0, block=all)");
 
         let (kind, r) = render_variable(&VariableRef::HydroAvailability {
             hydro_id: EntityId(14),

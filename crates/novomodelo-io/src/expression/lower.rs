@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::mem;
 use std::ops::Range;
 
-use novomodelo_core::{EntityId, ScalarExpr, VariableRef, is_exact_zero};
+use novomodelo_core::{EntityId, Hydro, ScalarExpr, VariableRef, is_exact_zero};
 
 use super::Diagnostic;
 use super::catalog::{
@@ -47,6 +47,7 @@ pub(crate) const MAX_INLINED_OPS: usize = 100_000;
 pub(crate) struct Scope<'a> {
     pub(crate) params: &'a HashMap<String, EntityId>,
     pub(crate) line_index: &'a LineBusPairIndex,
+    pub(crate) hydros: &'a [Hydro],
     pub(crate) named: &'a NamedTable,
     /// The scalar-parameter id of each data atom; `None` in the body of a scalar parameter,
     /// which reads no scenario data.
@@ -97,6 +98,7 @@ impl NamedTable {
         decls: &[(&str, &str)],
         params: &HashMap<String, EntityId>,
         line_index: &LineBusPairIndex,
+        hydros: &[Hydro],
         data_ids: &BTreeMap<DataAtom, EntityId>,
     ) -> Result<NamedTable, (usize, Diagnostic)> {
         let index: HashMap<String, usize> = decls
@@ -151,6 +153,7 @@ impl NamedTable {
             let scope = Scope {
                 params,
                 line_index,
+                hydros,
                 named: &table,
                 data_ids: Some(data_ids),
             };
@@ -396,6 +399,7 @@ pub(crate) fn lower_scalar_body(
     let scope = Scope {
         params,
         line_index: &line_index,
+        hydros: &[],
         named: &named,
         data_ids: None,
     };
@@ -998,11 +1002,13 @@ impl<'a> Lowering<'a> {
         }
         match &expr.kind {
             ExprKind::Variable(call) if linear => {
-                let (variable, orientation) = variable_from_call(call, self.scope.line_index)
-                    .map_err(|message| Diagnostic {
-                        span: expr.span.clone(),
-                        message,
-                    })?;
+                let (variable, orientation) =
+                    variable_from_call(call, self.scope.line_index, self.scope.hydros).map_err(
+                        |message| Diagnostic {
+                            span: expr.span.clone(),
+                            message,
+                        },
+                    )?;
                 let coefficient = match orientation {
                     LinePairOrientation::Forward => None,
                     LinePairOrientation::Reversed => Some(ScalarExpr::literal(-1.0)),

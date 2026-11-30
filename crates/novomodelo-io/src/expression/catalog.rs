@@ -1,4 +1,4 @@
-use novomodelo_core::{EntityId, Line, VariableRef};
+use novomodelo_core::{EntityId, Hydro, Line, VariableRef};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -403,14 +403,6 @@ pub(crate) fn variable_call(variable: &VariableRef) -> String {
         VariableRef::HydroAvailability { hydro_id, block_id } => {
             ("hydro_availability", hydro_id, block_id, None)
         }
-        VariableRef::HydroGroupGeneration {
-            hydro_id,
-            group_id,
-            block_id,
-        } => {
-            let block = block_id.map_or_else(String::new, |k| format!(", {k}"));
-            return format!("hydro_generation({hydro_id}{block}, unit_group={group_id})");
-        }
     };
     let block = block_id.map_or_else(String::new, |k| format!(", {k}"));
     let bus = bus_id.map_or_else(String::new, |b| format!(", bus={b}"));
@@ -561,10 +553,12 @@ fn read_entity_call_without_bus(call: &VariableCall) -> Result<EntityCall, Strin
 /// Resolves a parsed variable call: a positional entity id, an optional positional block and
 /// an optional `bus=` or, on `hydro_generation`, `unit_group=` after them, or the
 /// `(source_bus=, target_bus=)` pair form of `line_exchange` and `line_flow`, which reads its line
-/// and orientation from `line_index`. The direct forms are `Forward`.
+/// and orientation from `line_index`. `unit_group=` names the generation on the bus of that group
+/// of the plant in `hydros`. The direct forms are `Forward`.
 pub(crate) fn variable_from_call(
     call: &VariableCall,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
 ) -> Result<(VariableRef, LinePairOrientation), String> {
     let name = call.name.as_str();
     if is_data_term(name) {
@@ -595,10 +589,10 @@ pub(crate) fn variable_from_call(
             ));
         }
         return Ok((
-            VariableRef::HydroGroupGeneration {
+            VariableRef::HydroGeneration {
                 hydro_id: entity_id,
-                group_id,
                 block_id,
+                bus_id: Some(unit_group_bus(hydros, entity_id, group_id)?),
             },
             LinePairOrientation::Forward,
         ));
@@ -607,6 +601,38 @@ pub(crate) fn variable_from_call(
         build_variable_ref(name, entity_id, block_id, bus_id)?,
         LinePairOrientation::Forward,
     ))
+}
+
+/// The bus of unit group `group_id` of plant `hydro_id`. The stage LP holds one generation per
+/// bus of a plant, so a group sharing its bus with another group of the plant has none of its own.
+fn unit_group_bus(
+    hydros: &[Hydro],
+    hydro_id: EntityId,
+    group_id: EntityId,
+) -> Result<EntityId, String> {
+    let group_name = format!("unit group {group_id} of hydro {hydro_id}");
+    let hydro = hydros
+        .iter()
+        .find(|hydro| hydro.id == hydro_id)
+        .ok_or_else(|| format!("{group_name}: the case declares no hydro {hydro_id}"))?;
+    let group = hydro
+        .unit_groups
+        .iter()
+        .find(|group| group.id == group_id)
+        .ok_or_else(|| {
+            format!("{group_name}: hydro {hydro_id} declares no unit group {group_id}")
+        })?;
+    if hydro
+        .unit_groups
+        .iter()
+        .any(|other| other.id != group_id && other.bus_id == group.bus_id)
+    {
+        return Err(format!(
+            "{group_name} shares bus {} with another group of the plant, so the stage LP has no generation of the group alone",
+            group.bus_id
+        ));
+    }
+    Ok(group.bus_id)
 }
 
 /// The refusal [`variable_from_call`] gives a call whose name is neither a data term nor in the
@@ -621,7 +647,7 @@ pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<String> {
     {
         return None;
     }
-    variable_from_call(call, &LineBusPairIndex::default()).err()
+    variable_from_call(call, &LineBusPairIndex::default(), &[]).err()
 }
 
 /// The data atom a call reads: a name [`is_data_term`] accepts.
@@ -741,7 +767,7 @@ fn directional_line(line_id: EntityId, orientation: LinePairOrientation) -> Vari
 mod tests {
     use super::*;
     use crate::expression::parser::{ExprKind, parse};
-    use crate::test_support::make_line;
+    use crate::test_support::{make_hydro, make_line, make_unit_group};
 
     /// Build a one-line index: a line `id` connecting `source_bus_id`→`target_bus_id`.
     fn line(id: i32, source: i32, target: i32) -> Line {
@@ -962,29 +988,13 @@ mod tests {
                         panic!("`{call}` did not parse to a bare variable call");
                     };
                     assert_eq!(
-                        variable_from_call(&parsed, &LineBusPairIndex::default()),
+                        variable_from_call(&parsed, &LineBusPairIndex::default(), &[]),
                         Ok((variable, LinePairOrientation::Forward)),
                         "`{call}` did not resolve back to its variant"
                     );
                 }
             }
             assert!(accepted, "{name}: no block and bus combination is accepted");
-        }
-        for block_id in [None, Some(2)] {
-            let variable = VariableRef::HydroGroupGeneration {
-                hydro_id: EntityId(7),
-                group_id: EntityId(1),
-                block_id,
-            };
-            let call = variable_call(&variable);
-            let ExprKind::Variable(parsed) = parse(&call).unwrap().lhs.kind else {
-                panic!("`{call}` did not parse to a bare variable call");
-            };
-            assert_eq!(
-                variable_from_call(&parsed, &LineBusPairIndex::default()),
-                Ok((variable, LinePairOrientation::Forward)),
-                "`{call}` did not resolve back to its variant"
-            );
         }
     }
 
@@ -1020,7 +1030,7 @@ mod tests {
             vec![named("source_bus", 1.0), named("target_bus", 2.0)],
         ] {
             let unknown = call("no_such_term", args);
-            let refusal = variable_from_call(&unknown, &index).unwrap_err();
+            let refusal = variable_from_call(&unknown, &index, &[]).unwrap_err();
             assert_eq!(unknown_name_refusal(&unknown), Some(refusal));
         }
         assert_eq!(
@@ -1049,7 +1059,7 @@ mod tests {
     fn line_flow_follows_the_declared_direction() {
         let index = build_line_bus_pair_index(&[line(10, 3, 7)]).unwrap();
         let (line_id, block_id) = (EntityId(10), None);
-        let flow = |args| variable_from_call(&call("line_flow", args), &index);
+        let flow = |args| variable_from_call(&call("line_flow", args), &index, &[]);
         assert_eq!(
             flow(vec![named("source_bus", 3.0), named("target_bus", 7.0)]),
             Ok((
@@ -1102,48 +1112,88 @@ mod tests {
         ] {
             let flow = call("line_flow", args);
             assert_eq!(
-                variable_from_call(&flow, &index),
+                variable_from_call(&flow, &index, &[]),
                 Err(message.to_owned()),
                 "{flow:?}"
             );
         }
     }
 
-    /// `hydro_generation(X, unit_group=G)` is the generation of unit group G of hydro X, at the
-    /// block when one precedes the selector. Any other name, `bus=` beside it, a repeat, a value
-    /// that is not a non-negative integer and a block after it are each rejected.
+    /// `hydro_generation(X, unit_group=G)` is the generation of hydro X on the bus of its unit
+    /// group G, at the block when one precedes the selector, whatever the order the plant declares
+    /// its groups in. A group the case does not declare, or one sharing its bus with another group
+    /// of the plant, any other name, `bus=` beside it, a repeat, a value that is not a
+    /// non-negative integer and a block after it are each rejected.
     #[test]
     fn hydro_generation_reads_a_unit_group_selector() {
         let index = LineBusPairIndex::default();
-        let group = |block_id| VariableRef::HydroGroupGeneration {
-            hydro_id: EntityId(14),
-            group_id: EntityId(0),
-            block_id,
+        let plant = |groups: &[(i32, i32)]| {
+            let mut hydro = make_hydro(14, None);
+            hydro.unit_groups = groups
+                .iter()
+                .map(|&(id, bus)| make_unit_group(id, bus, 0.0, 100.0, 0.0, 100.0))
+                .collect();
+            vec![hydro]
         };
-        let resolve = |args| variable_from_call(&call("hydro_generation", args), &index);
-        assert_eq!(
-            resolve(vec![positional(14.0), named("unit_group", 0.0)]),
-            Ok((group(None), LinePairOrientation::Forward))
-        );
-        assert_eq!(
-            resolve(vec![
-                positional(14.0),
-                positional(2.0),
-                named("unit_group", 0.0)
-            ]),
-            Ok((group(Some(2)), LinePairOrientation::Forward))
-        );
-        assert_eq!(
-            resolve(vec![positional(14.0), named("bus", 1.0)]),
-            Ok((
-                VariableRef::HydroGeneration {
-                    hydro_id: EntityId(14),
-                    block_id: None,
-                    bus_id: Some(EntityId(1)),
-                },
-                LinePairOrientation::Forward
-            ))
-        );
+        let generation = |block_id, bus_id| VariableRef::HydroGeneration {
+            hydro_id: EntityId(14),
+            block_id,
+            bus_id: Some(EntityId(bus_id)),
+        };
+        for hydros in [plant(&[(0, 10), (1, 20)]), plant(&[(1, 20), (0, 10)])] {
+            let resolve =
+                |args| variable_from_call(&call("hydro_generation", args), &index, &hydros);
+            assert_eq!(
+                resolve(vec![positional(14.0), named("unit_group", 0.0)]),
+                Ok((generation(None, 10), LinePairOrientation::Forward))
+            );
+            assert_eq!(
+                resolve(vec![
+                    positional(14.0),
+                    positional(2.0),
+                    named("unit_group", 1.0)
+                ]),
+                Ok((generation(Some(2), 20), LinePairOrientation::Forward))
+            );
+            assert_eq!(
+                resolve(vec![positional(14.0), named("bus", 1.0)]),
+                Ok((generation(None, 1), LinePairOrientation::Forward))
+            );
+        }
+
+        for (hydro_id, group_id, hydros, message) in [
+            (
+                99.0,
+                0.0,
+                plant(&[(0, 10)]),
+                "unit group 0 of hydro 99: the case declares no hydro 99",
+            ),
+            (
+                14.0,
+                7.0,
+                plant(&[(0, 10)]),
+                "unit group 7 of hydro 14: hydro 14 declares no unit group 7",
+            ),
+            (
+                14.0,
+                1.0,
+                plant(&[(0, 10), (1, 10), (2, 20)]),
+                "unit group 1 of hydro 14 shares bus 10 with another group of the plant, so the \
+                 stage LP has no generation of the group alone",
+            ),
+        ] {
+            assert_eq!(
+                variable_from_call(
+                    &call(
+                        "hydro_generation",
+                        vec![positional(hydro_id), named("unit_group", group_id)]
+                    ),
+                    &index,
+                    &hydros
+                ),
+                Err(message.to_owned())
+            );
+        }
 
         let other_name = |name: &str| {
             format!(
@@ -1208,7 +1258,11 @@ mod tests {
             ),
         ] {
             let call = call(name, args);
-            assert_eq!(variable_from_call(&call, &index), Err(message), "{call:?}");
+            assert_eq!(
+                variable_from_call(&call, &index, &plant(&[(0, 10)])),
+                Err(message),
+                "{call:?}"
+            );
         }
         let selected = call(
             "bus_load_value",
@@ -1227,7 +1281,7 @@ mod tests {
             block_id,
         };
         let variable =
-            |name: &str, args: Vec<Arg>| variable_from_call(&call(name, args), &index).map(|r| r.0);
+            |name: &str, args: Vec<Arg>| variable_from_call(&call(name, args), &index, &[]).map(|r| r.0);
         for (name, args, expected) in [
             (
                 "hydro_availability",
@@ -1276,7 +1330,7 @@ mod tests {
             ))
         );
         assert_eq!(
-            variable_from_call(&data, &index),
+            variable_from_call(&data, &index, &[]),
             Err(format!(
                 "\"{}\" is a data term, not an LP variable",
                 data.name

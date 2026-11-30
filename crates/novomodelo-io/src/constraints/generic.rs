@@ -49,8 +49,8 @@
 //! - Block ID validity for the referenced stage — Layer 3/5.
 
 use novomodelo_core::{
-    ConstraintExpression, EntityId, GenericConstraint, LinearTerm, PenaltyBasis, SlackConfig,
-    is_exact_zero,
+    ConstraintExpression, EntityId, GenericConstraint, Hydro, LinearTerm, PenaltyBasis,
+    SlackConfig, is_exact_zero,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -239,6 +239,7 @@ struct RawNamedExpression {
 ///     Path::new("case/constraints/generic_constraints.json"),
 ///     &HashMap::new(),
 ///     &LineBusPairIndex::default(),
+///     &[],
 /// ).expect("valid generic constraints file");
 /// println!("loaded {} generic constraints", constraints.len());
 /// ```
@@ -247,8 +248,9 @@ pub fn parse_generic_constraints(
     path: &Path,
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
 ) -> Result<Vec<GenericConstraint>, LoadError> {
-    parse_generic_constraints_with_provenance(path, name_to_id, line_index)
+    parse_generic_constraints_with_provenance(path, name_to_id, line_index, hydros)
         .map(|loaded| loaded.constraints)
 }
 
@@ -258,6 +260,7 @@ pub(crate) fn parse_generic_constraints_with_provenance(
     path: &Path,
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
 ) -> Result<LoadedGenericConstraints, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
@@ -280,8 +283,14 @@ pub(crate) fn parse_generic_constraints_with_provenance(
                     .to_string(),
         })?;
 
-    let table =
-        declare_named_expressions(&raw.expressions, path, name_to_id, line_index, &ids.data)?;
+    let table = declare_named_expressions(
+        &raw.expressions,
+        path,
+        name_to_id,
+        line_index,
+        hydros,
+        &ids.data,
+    )?;
     detect_cycles(&table.reference_graph(), "named-expression").map_err(|message| {
         LoadError::SchemaError {
             path: path.to_path_buf(),
@@ -290,7 +299,7 @@ pub(crate) fn parse_generic_constraints_with_provenance(
         }
     })?;
 
-    convert(raw, path, name_to_id, &table, line_index, ids)
+    convert(raw, path, name_to_id, &table, line_index, hydros, ids)
 }
 
 /// The data atoms and plant capacities read by every named-expression body, constraint
@@ -415,6 +424,7 @@ fn convert(
     name_to_id: &HashMap<String, EntityId>,
     table: &NamedTable,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
     ids: Ids,
 ) -> Result<LoadedGenericConstraints, LoadError> {
     let Ids {
@@ -425,6 +435,7 @@ fn convert(
     let scope = Scope {
         params: name_to_id,
         line_index,
+        hydros,
         named: table,
         data_ids: Some(&data),
     };
@@ -586,13 +597,14 @@ fn declare_named_expressions(
     path: &Path,
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
     data_ids: &BTreeMap<DataAtom, EntityId>,
 ) -> Result<NamedTable, LoadError> {
     let declarations: Vec<(&str, &str)> = entries
         .iter()
         .map(|entry| (entry.name.as_str(), entry.expression.as_str()))
         .collect();
-    NamedTable::declare(&declarations, name_to_id, line_index, data_ids).map_err(
+    NamedTable::declare(&declarations, name_to_id, line_index, hydros, data_ids).map_err(
         |(i, diagnostic)| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("expressions[{i}].expression"),
@@ -681,7 +693,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
 
         let mut hand_flattened = ConstraintExpression {
@@ -723,7 +735,7 @@ mod tests {
         let mut tbl = HashMap::new();
         tbl.insert("target".to_string(), EntityId(99));
         let result =
-            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default()).unwrap();
+            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default(), &[]).unwrap();
         let bound = result[0].bound_lower.as_ref().expect("lower bound present");
         assert_eq!(params_of(bound), [EntityId(99)]);
         assert_eq!(eval(bound, &[(99, 3.5)]).to_bits(), 3.5_f64.to_bits());
@@ -742,7 +754,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert!(result[0].expression.terms.is_empty());
         assert_eq!(result[0].bound_upper, Some(ScalarExpr::literal(5.0)));
@@ -759,7 +771,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         let terms = &result[0].expression.terms;
         assert_eq!(terms.len(), 3);
@@ -795,7 +807,7 @@ mod tests {
         tbl.insert("external_load".to_string(), EntityId(50));
         tbl.insert("small_plants".to_string(), EntityId(51));
         let result =
-            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default()).unwrap();
+            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default(), &[]).unwrap();
 
         assert_eq!(result[0].expression.terms.len(), 1);
         assert!((lit(&result[0].expression.terms[0]) - 1.0).abs() < f64::EPSILON);
@@ -819,7 +831,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result[0].expression.terms.len(), 1);
         assert_eq!(result[0].bound_upper, Some(ScalarExpr::literal(73.0)));
@@ -831,7 +843,7 @@ mod tests {
     fn test_parse_valid_two_constraints() {
         let f = write_json(VALID_JSON);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
 
         // Should be 2 constraints, sorted by id ascending: 0, 1.
@@ -879,10 +891,20 @@ mod tests {
 }"#;
         let ff = write_json(forward);
         let rf = write_json(reversed);
-        let a = parse_generic_constraints(ff.path(), &HashMap::new(), &LineBusPairIndex::default())
-            .unwrap();
-        let b = parse_generic_constraints(rf.path(), &HashMap::new(), &LineBusPairIndex::default())
-            .unwrap();
+        let a = parse_generic_constraints(
+            ff.path(),
+            &HashMap::new(),
+            &LineBusPairIndex::default(),
+            &[],
+        )
+        .unwrap();
+        let b = parse_generic_constraints(
+            rf.path(),
+            &HashMap::new(),
+            &LineBusPairIndex::default(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(a[0].expression.terms, b[0].expression.terms);
         // Canonical order is by entity id: hydro_generation(0) then hydro_generation(1).
         assert_eq!(
@@ -910,7 +932,7 @@ mod tests {
     fn test_parse_coefficient_and_subtraction_expression() {
         let f = write_json(VALID_JSON);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
 
         // result[0] is id=0 "max_thermal"
@@ -953,7 +975,7 @@ mod tests {
         let f = write_json(json);
         let tbl = one_param_table();
         let result =
-            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default()).unwrap();
+            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default(), &[]).unwrap();
         assert_eq!(result.len(), 1);
         let expr = &result[0].expression;
         assert_eq!(expr.terms.len(), 2);
@@ -999,7 +1021,7 @@ mod tests {
         let f = write_json(json);
         let tbl = one_param_table();
         let result =
-            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default()).unwrap();
+            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default(), &[]).unwrap();
         assert_eq!(result.len(), 1);
         let bound = result[0].bound_upper.as_ref().expect("upper bound present");
         assert_eq!(params_of(bound), [EntityId(7)]);
@@ -1024,7 +1046,7 @@ mod tests {
         let f = write_json(json);
         let tbl = one_param_table();
         let result =
-            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default()).unwrap();
+            parse_generic_constraints(f.path(), &tbl, &LineBusPairIndex::default(), &[]).unwrap();
         let bound = result[0].bound_lower.as_ref().expect("lower bound present");
         assert_eq!(params_of(bound), [EntityId(7)]);
         assert_eq!(eval(bound, &[(7, 4.25)]).to_bits(), 4.25_f64.to_bits());
@@ -1047,7 +1069,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1079,7 +1101,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(
@@ -1121,7 +1143,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         assert!(
             matches!(err, LoadError::ParseError { .. }),
@@ -1135,7 +1157,7 @@ mod tests {
     fn test_parse_absent_bound_refs_are_none() {
         let f = write_json(VALID_JSON);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         for gc in &result {
             assert_eq!(gc.bound_lower, None);
@@ -1159,7 +1181,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1191,7 +1213,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1218,7 +1240,7 @@ mod tests {
 }"#;
         let f = write_json(in_constraint);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1241,7 +1263,7 @@ mod tests {
 }"#;
         let f = write_json(in_named_expression);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1271,7 +1293,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         let terms = &result[0].expression.terms;
         assert_eq!(terms.len(), 2);
@@ -1318,7 +1340,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1350,7 +1372,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -1385,7 +1407,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         assert!(
             matches!(err, LoadError::ParseError { .. }),
@@ -1401,7 +1423,7 @@ mod tests {
         let json = r#"{ "constraints": [] }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert!(result.is_empty());
     }
@@ -1433,7 +1455,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].id, EntityId(0));
@@ -1456,7 +1478,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].name, "net_exchange");
@@ -1501,7 +1523,7 @@ mod tests {
     fn test_parse_slack_resolves_penalty_and_basis() {
         let f = write_json(VALID_JSON);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(
             result[0].slack,
@@ -1527,7 +1549,7 @@ mod tests {
 }}"#
         );
         let f = write_json(&json);
-        parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+        parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
             .unwrap_err()
     }
 
@@ -1586,7 +1608,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         assert!(result[0].description.is_none());
@@ -1608,6 +1630,7 @@ mod tests {
             Path::new("generic_constraints.json"),
             &HashMap::new(),
             &LineBusPairIndex::default(),
+            &[],
             &BTreeMap::new(),
         )
         .unwrap();
@@ -1629,6 +1652,7 @@ mod tests {
             Path::new("generic_constraints.json"),
             &params,
             &line_index,
+            &[],
             &BTreeMap::new(),
         )
         .unwrap();
@@ -1642,6 +1666,7 @@ mod tests {
         let scope = Scope {
             params: &params,
             line_index: &line_index,
+            hydros: &[],
             named: &table,
             data_ids: None,
         };
@@ -1727,7 +1752,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].id, EntityId(0));
@@ -1748,7 +1773,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         assert!(
             matches!(&err, LoadError::SchemaError { message, .. } if message.contains("unknown name \"@other\"")),
@@ -1767,12 +1792,14 @@ mod tests {
             with_file.path(),
             &HashMap::new(),
             &LineBusPairIndex::default(),
+            &[],
         )
         .unwrap();
         let b = parse_generic_constraints(
             without_file.path(),
             &HashMap::new(),
             &LineBusPairIndex::default(),
+            &[],
         )
         .unwrap();
         assert_eq!(a.len(), b.len());
@@ -1791,7 +1818,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         assert!(
             matches!(err, LoadError::ParseError { .. }),
@@ -1816,7 +1843,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         let terms = &result[0].expression.terms;
@@ -1865,7 +1892,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         let terms = &result[0].expression.terms;
@@ -1891,7 +1918,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result.len(), 1);
         let terms = &result[0].expression.terms;
@@ -1929,7 +1956,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { message, .. } => {
@@ -1958,7 +1985,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         assert!(
             matches!(&err, LoadError::SchemaError { message, .. }
@@ -1979,7 +2006,7 @@ mod tests {
 }"#;
         let f = write_json(json);
         let err =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -2006,9 +2033,13 @@ mod tests {
   ]
 }"#;
         let f = write_json(json);
-        let result =
-            parse_generic_constraints(f.path(), &one_param_table(), &LineBusPairIndex::default())
-                .unwrap();
+        let result = parse_generic_constraints(
+            f.path(),
+            &one_param_table(),
+            &LineBusPairIndex::default(),
+            &[],
+        )
+        .unwrap();
         let terms = &result[0].expression.terms;
         assert_eq!(terms.len(), 1);
         assert_eq!(
@@ -2049,9 +2080,13 @@ mod tests {
             doubling_chain_expressions(60)
         );
         let f = write_json(&json);
-        let result =
-            parse_generic_constraints(f.path(), &one_param_table(), &LineBusPairIndex::default())
-                .unwrap();
+        let result = parse_generic_constraints(
+            f.path(),
+            &one_param_table(),
+            &LineBusPairIndex::default(),
+            &[],
+        )
+        .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].expression.terms.len(), 1);
     }
@@ -2065,9 +2100,13 @@ mod tests {
             doubling_chain_expressions(60)
         );
         let f = write_json(&json);
-        let err =
-            parse_generic_constraints(f.path(), &one_param_table(), &LineBusPairIndex::default())
-                .unwrap_err();
+        let err = parse_generic_constraints(
+            f.path(),
+            &one_param_table(),
+            &LineBusPairIndex::default(),
+            &[],
+        )
+        .unwrap_err();
         assert!(
             matches!(&err, LoadError::SchemaError { field, message, .. }
                 if field.contains("constraints[0].expression")
@@ -2090,7 +2129,7 @@ mod tests {
         );
         let f = write_json(&json);
         let result =
-            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default())
+            parse_generic_constraints(f.path(), &HashMap::new(), &LineBusPairIndex::default(), &[])
                 .unwrap();
         assert_eq!(result[0].expression.terms.len(), 1000);
     }
@@ -2106,7 +2145,12 @@ mod tests {
         params: &HashMap<String, EntityId>,
     ) -> Result<LoadedGenericConstraints, LoadError> {
         let file = write_json(json);
-        parse_generic_constraints_with_provenance(file.path(), params, &LineBusPairIndex::default())
+        parse_generic_constraints_with_provenance(
+            file.path(),
+            params,
+            &LineBusPairIndex::default(),
+            &[],
+        )
     }
 
     fn schema_error(json: &str, params: &HashMap<String, EntityId>) -> (String, String) {
@@ -2144,6 +2188,7 @@ mod tests {
             file.path(),
             &HashMap::from([("k".to_owned(), EntityId(4))]),
             &line_index,
+            &[],
         )
         .unwrap();
 
@@ -2856,6 +2901,7 @@ mod tests {
                 file.path(),
                 &params(),
                 &build_line_bus_pair_index(lines).expect("distinct line pairs"),
+                &[],
             )
         }
 
@@ -3800,6 +3846,7 @@ mod tests {
                 file.path(),
                 &HashMap::new(),
                 &LineBusPairIndex::default(),
+                &[],
             )
             .unwrap();
 
@@ -3829,7 +3876,8 @@ mod tests {
                 parse_generic_constraints(
                     file.path(),
                     &HashMap::new(),
-                    &LineBusPairIndex::default()
+                    &LineBusPairIndex::default(),
+                    &[],
                 )
                 .unwrap(),
                 constraints

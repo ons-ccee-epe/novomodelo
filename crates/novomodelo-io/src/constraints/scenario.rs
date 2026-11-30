@@ -186,7 +186,7 @@ impl<'a> AtomScan<'a> {
                 self.atoms.insert(atom);
             }
         } else if let Ok((VariableRef::HydroAvailability { hydro_id, block_id }, _)) =
-            variable_from_call(call, self.line_index)
+            variable_from_call(call, self.line_index, &[])
         {
             self.capacities
                 .insert(AvailabilityAtom { hydro_id, block_id });

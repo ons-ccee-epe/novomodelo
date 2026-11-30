@@ -356,7 +356,6 @@ fn decision_block(variable: &VariableRef) -> Option<usize> {
         | VariableRef::HydroStorageFinal { block_id, .. }
         | VariableRef::HydroUsefulVolumeInitial { block_id, .. }
         | VariableRef::HydroUsefulVolumeFinal { block_id, .. }
-        | VariableRef::HydroGroupGeneration { block_id, .. }
         | VariableRef::ThermalGeneration { block_id, .. }
         | VariableRef::LineDirect { block_id, .. }
         | VariableRef::LineReverse { block_id, .. }
@@ -483,8 +482,7 @@ fn is_stage_amount(variable: &VariableRef) -> bool {
         | VariableRef::NonControllableGeneration { .. }
         | VariableRef::NonControllableCurtailment { .. }
         | VariableRef::AnticipatedDecision { .. }
-        | VariableRef::HydroAvailability { .. }
-        | VariableRef::HydroGroupGeneration { .. } => false,
+        | VariableRef::HydroAvailability { .. } => false,
     }
 }
 
@@ -1215,15 +1213,9 @@ mod tests {
             "non_controllable_generation",
             "non_controllable_curtailment",
         ];
-        let group_generation = VariableRef::HydroGroupGeneration {
-            hydro_id: EntityId::from(1),
-            group_id: EntityId::from(1),
-            block_id: Some(3),
-        };
         let terms: Vec<VariableRef> = PER_BLOCK_NAMES
             .iter()
             .map(|name| build_variable_ref(name, EntityId::from(1), Some(3), None).unwrap())
-            .chain([group_generation])
             .collect();
         for block_mode in [BlockMode::Parallel, BlockMode::Chronological] {
             for &variable in &terms {
@@ -2136,6 +2128,7 @@ mod tests {
             write_json(json).path(),
             &params,
             &LineBusPairIndex::default(),
+            &[],
         )
     }
 

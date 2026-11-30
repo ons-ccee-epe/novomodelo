@@ -945,10 +945,7 @@ fn build_postprocessed_templates(
 /// construction failure, or on any error of
 /// [`ResolvedGenericCoefficients::build_with_scenario`]: a plant capacity that
 /// cannot be resolved, a generic-constraint term with no column in a
-/// generic-constraint row, the generation of a unit group without a bus of its
-/// own in its plant
-/// ([`GroupGenerationUnresolvable`](crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficientsError::GroupGenerationUnresolvable)),
-/// a coefficient or bound that references an unresolved id or resolves to a
+/// generic-constraint row, a coefficient or bound that references an unresolved id or resolves to a
 /// non-finite value at some study stage and block, a coefficient reading
 /// scenario data, or a load read of a bus without a load or at a block some
 /// study stage does not have.

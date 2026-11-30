@@ -108,19 +108,6 @@ pub(super) fn resolve_variable_ref(
             bus_id,
         } => resolve_hydro_generation(*hydro_id, *bus_id, at(*block_id), stage_idx, ctx, layout),
 
-        VariableRef::HydroGroupGeneration {
-            hydro_id,
-            group_id,
-            block_id,
-        } => resolve_hydro_group_generation(
-            *hydro_id,
-            *group_id,
-            at(*block_id),
-            stage_idx,
-            ctx,
-            layout,
-        ),
-
         VariableRef::ThermalGeneration {
             thermal_id,
             block_id,
@@ -636,31 +623,6 @@ fn resolve_hydro_generation(
             resolve_turbine_cells(hydro_id, bus_id, blk, *productivity, ctx, layout)
         }
     }
-}
-
-/// Resolve `HydroGroupGeneration` to the `HydroGeneration` of the cell on the bus of
-/// unit group `group_id`, which is that group's generation only because setup rejects
-/// a group sharing its bus with another group of the plant. Returns an empty vec on an
-/// `EntityPositions::hydro` miss or when the plant has no unit group `group_id`.
-fn resolve_hydro_group_generation(
-    hydro_id: EntityId,
-    group_id: EntityId,
-    blk: BlockIdx,
-    stage_idx: usize,
-    ctx: &TemplateBuildCtx<'_>,
-    layout: &StageLayout<'_>,
-) -> Vec<(usize, f64)> {
-    let Some(pos) = ctx.positions.hydro(hydro_id) else {
-        return vec![];
-    };
-    let Some(group) = ctx.hydros[pos]
-        .unit_groups
-        .iter()
-        .find(|group| group.id == group_id)
-    else {
-        return vec![];
-    };
-    resolve_hydro_generation(hydro_id, Some(group.bus_id), blk, stage_idx, ctx, layout)
 }
 
 /// Resolve `LineExchange` (net = forward − reverse) to two columns with signs.

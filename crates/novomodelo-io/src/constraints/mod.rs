@@ -51,7 +51,7 @@ pub use penalty_overrides::{
 };
 pub use scenario::{ConstraintScenario, ScenarioLayer};
 
-use novomodelo_core::{EntityId, GenericConstraint};
+use novomodelo_core::{EntityId, GenericConstraint, Hydro};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -246,6 +246,7 @@ pub fn load_penalty_overrides_ncs(
 ///
 /// `line_index` resolves the `line_exchange(source_bus=X, target_bus=Y)` addressing
 /// form; pass [`LineBusPairIndex::default`] when no line topology is available.
+/// `hydros` resolves the `hydro_generation(h, unit_group=g)` form to the bus of the group.
 ///
 /// # Errors
 ///
@@ -258,7 +259,7 @@ pub fn load_penalty_overrides_ncs(
 /// use std::collections::HashMap;
 ///
 /// let constraints =
-///     load_generic_constraints(None, &HashMap::new(), &LineBusPairIndex::default())
+///     load_generic_constraints(None, &HashMap::new(), &LineBusPairIndex::default(), &[])
 ///         .expect("no file is fine");
 /// assert!(constraints.is_empty());
 /// ```
@@ -267,9 +268,10 @@ pub fn load_generic_constraints(
     path: Option<&Path>,
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
 ) -> Result<Vec<GenericConstraint>, LoadError> {
     load_optional(path, |p| {
-        parse_generic_constraints(p, name_to_id, line_index)
+        parse_generic_constraints(p, name_to_id, line_index, hydros)
     })
 }
 

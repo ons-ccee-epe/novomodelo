@@ -170,17 +170,6 @@ pub(crate) enum ResolvedGenericCoefficientsError {
     },
 
     #[error(
-        "generic constraint {constraint_id} '{constraint_name}' reads the generation of unit group {group_id} of hydro {hydro_id}, which the stage LP cannot resolve: {reason}"
-    )]
-    GroupGenerationUnresolvable {
-        constraint_id: i32,
-        constraint_name: String,
-        hydro_id: EntityId,
-        group_id: EntityId,
-        reason: &'static str,
-    },
-
-    #[error(
         "generic constraint {constraint_id} '{constraint_name}' references scalar parameter id={parameter_id} not present in the resolved parameter table"
     )]
     UnresolvedParameter {
@@ -392,8 +381,6 @@ impl ResolvedGenericCoefficients {
     /// be resolved. Then, per constraint and in this order:
     /// [`ResolvedGenericCoefficientsError::UnsupportedTerm`] for a term the stage LP cannot
     /// place in a generic-constraint row,
-    /// [`ResolvedGenericCoefficientsError::GroupGenerationUnresolvable`] for the generation of a
-    /// unit group of `sources.hydros` without a bus of its own in its plant,
     /// [`ResolvedGenericCoefficientsError::UnresolvedParameter`] for an id that is neither a
     /// parameter `resolved` holds, a capacity, a data atom nor a selector,
     /// [`ResolvedGenericCoefficientsError::ScenarioCoefficient`] for a coefficient reading
@@ -485,14 +472,7 @@ impl ResolvedGenericCoefficients {
                 n_conditions += 1;
                 n_conditions - 1
             });
-            resolved_constraints.push(resolve_constraint(
-                constraint,
-                entry,
-                gate,
-                sources.hydros,
-                &leaves,
-                &grid,
-            )?);
+            resolved_constraints.push(resolve_constraint(constraint, entry, gate, &leaves, &grid)?);
             entries.push(entry);
         }
         let mut tables = per_solve_tables(
@@ -775,7 +755,6 @@ fn resolve_constraint(
     constraint: &GenericConstraint,
     scenario: Option<&ConstraintScenario>,
     gate: Option<usize>,
-    hydros: &[Hydro],
     leaves: &Leaves<'_>,
     grid: &StudyGrid<'_>,
 ) -> Result<ResolvedConstraint, ResolvedGenericCoefficientsError> {
@@ -791,26 +770,6 @@ fn resolve_constraint(
             constraint_name: constraint.name.clone(),
             variable: render_variable(&term.variable).1,
         });
-    }
-    let unresolvable = constraint.expression.terms.iter().find_map(|term| {
-        let VariableRef::HydroGroupGeneration {
-            hydro_id, group_id, ..
-        } = term.variable
-        else {
-            return None;
-        };
-        unresolvable_group(hydros, hydro_id, group_id).map(|reason| (hydro_id, group_id, reason))
-    });
-    if let Some((hydro_id, group_id, reason)) = unresolvable {
-        return Err(
-            ResolvedGenericCoefficientsError::GroupGenerationUnresolvable {
-                constraint_id: constraint.id.0,
-                constraint_name: constraint.name.clone(),
-                hydro_id,
-                group_id,
-                reason,
-            },
-        );
     }
     let shift = scenario.and_then(|entry| entry.endpoint_shift.as_ref());
     let mut condition_operands = Vec::new();
@@ -887,27 +846,6 @@ fn resolve_constraint(
         per_solve_block_varying: false,
         capacity_reads,
     })
-}
-
-/// Why the stage LP has no generation column of its own for unit group `group_id` of plant
-/// `hydro_id`: it holds one generation per bus of a plant, so a group sharing its bus shares
-/// that column.
-fn unresolvable_group(
-    hydros: &[Hydro],
-    hydro_id: EntityId,
-    group_id: EntityId,
-) -> Option<&'static str> {
-    let Some(hydro) = hydros.iter().find(|hydro| hydro.id == hydro_id) else {
-        return Some("no such plant");
-    };
-    let Some(group) = hydro.unit_groups.iter().find(|group| group.id == group_id) else {
-        return Some("no such unit group");
-    };
-    hydro
-        .unit_groups
-        .iter()
-        .any(|other| other.id != group_id && other.bus_id == group.bus_id)
-        .then_some("unit group shares its bus with another group of the plant")
 }
 
 /// What a solve reads for `resolved`, the resolved `constraints` whose layer entries are
@@ -1150,9 +1088,7 @@ mod tests {
     };
     use crate::lp::builder::PerSolveRow;
     use crate::policy::resolved_parameters::ResolvedParameters;
-    use crate::test_support::{
-        equipment_free_geometry, geometry_with_load_balance, make_unit_group,
-    };
+    use crate::test_support::{equipment_free_geometry, geometry_with_load_balance};
 
     fn hydro_storage(id: i32) -> VariableRef {
         VariableRef::HydroStorage {
@@ -1404,12 +1340,9 @@ mod tests {
         }
     }
 
-    /// Built without plants, so the unit-group term would fail if it were checked first.
     #[test]
     fn an_unsupported_term_names_the_constraint_and_the_variable() {
-        let c = constraint(vec![
-            LinearTerm::literal(1.0, group_generation(1)),
-            LinearTerm::literal(
+        let c = constraint(vec![LinearTerm::literal(
                 1.0,
                 VariableRef::HydroAvailability {
                     hydro_id: EntityId(14),
@@ -1438,99 +1371,6 @@ mod tests {
                 message.contains(expected),
                 "{expected} missing from: {message}"
             );
-        }
-        assert!(!message.contains("unit_group"), "{message}");
-    }
-
-    fn group_generation(group_id: i32) -> VariableRef {
-        VariableRef::HydroGroupGeneration {
-            hydro_id: EntityId(14),
-            group_id: EntityId(group_id),
-            block_id: None,
-        }
-    }
-
-    /// Plant 14 of [`plant_14`] holding the unit groups `(id, bus)` of `groups`.
-    fn plant_14_with_groups(groups: &[(i32, i32)]) -> Vec<Hydro> {
-        let (mut hydros, _) = plant_14();
-        hydros[0].unit_groups = groups
-            .iter()
-            .map(|&(id, bus)| {
-                make_unit_group(EntityId(id), EntityId(bus), 0.0, DECLARED_MW, 0.0, 1.0)
-            })
-            .collect();
-        hydros
-    }
-
-    /// The owner of `probe` reading the generation of unit group 1 of plant 14, over `hydros`
-    /// and two stages of two blocks.
-    fn build_with_hydros(
-        hydros: &[Hydro],
-    ) -> Result<ResolvedGenericCoefficients, ResolvedGenericCoefficientsError> {
-        ResolvedGenericCoefficients::build_with_scenario(
-            &[constraint(vec![LinearTerm::literal(
-                1.0,
-                group_generation(1),
-            )])],
-            &ScenarioSources {
-                layer: &ScenarioLayer::default(),
-                hydros,
-                group_bounds: &ResolvedHydroUnitGroupBounds::default(),
-                loads: LoadBuses::default(),
-            },
-            &table(vec![], &[]),
-            &TWO_STAGES,
-            &[2, 2],
-        )
-    }
-
-    #[test]
-    fn a_unit_group_alone_on_its_bus_keeps_its_generation_term() {
-        let rgc = build_with_hydros(&plant_14_with_groups(&[(1, 10), (2, 20)])).unwrap();
-        for stage in 0..2 {
-            for block in 0..2 {
-                assert_eq!(
-                    rgc.term_value(0, 0, stage, block).to_bits(),
-                    1.0_f64.to_bits()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_generation_of_a_unit_group_the_lp_cannot_resolve_names_its_reason() {
-        let mut plant_15 = plant_14_with_groups(&[(1, 10), (2, 20)]);
-        plant_15[0].id = EntityId(15);
-        for (hydros, expected) in [
-            (plant_15, "no such plant"),
-            (
-                plant_14_with_groups(&[(0, 10), (2, 20)]),
-                "no such unit group",
-            ),
-            (
-                plant_14_with_groups(&[(1, 10), (2, 10)]),
-                "unit group shares its bus with another group of the plant",
-            ),
-        ] {
-            let error = build_with_hydros(&hydros).unwrap_err();
-            let message = error.to_string();
-            let ResolvedGenericCoefficientsError::GroupGenerationUnresolvable {
-                constraint_id,
-                hydro_id,
-                group_id,
-                reason,
-                ..
-            } = error
-            else {
-                panic!("{error:?}");
-            };
-            assert_eq!(
-                (constraint_id, hydro_id, group_id, reason),
-                (500, EntityId(14), EntityId(1), expected)
-            );
-            for needle in ["500", "'probe'", "unit group 1 of hydro 14", expected] {
-                assert!(message.contains(needle), "{needle} missing from: {message}");
-            }
         }
     }
 

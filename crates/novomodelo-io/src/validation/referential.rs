@@ -7,7 +7,6 @@
 //!
 //! The primary entry point is `validate_referential_integrity`.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
@@ -920,7 +919,7 @@ fn check_generic_constraint_expression_references(
                     &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
                     file,
                     &label,
-                    &entity,
+                    entity,
                     id,
                 ),
                 TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.emit(
@@ -1201,9 +1200,8 @@ fn emit_undeclared_term_entity(
 
 /// A reference of a term to an entity the case does not declare.
 enum TermFault {
-    /// The entity, as a diagnostic names it, and its id; a unit group is `unit group <g> of Hydro`
-    /// with the id of its plant.
-    Undeclared(Cow<'static, str>, i32),
+    /// The entity, as a diagnostic names it, and its id.
+    Undeclared(&'static str, i32),
     /// A `bus` selector naming a bus on which the plant has no unit group.
     BusWithoutUnitGroup { hydro_id: i32, bus_id: i32 },
     /// A contract, which generic constraints report as a stub rather than an error.
@@ -1211,7 +1209,7 @@ enum TermFault {
 }
 
 /// The reference of `var` to an entity the case does not declare, if any. A plant the case does
-/// not declare is the only fault of a term that also selects a bus or a unit group of it.
+/// not declare is the only fault of a term that also selects a bus of it.
 fn validate_variable_ref_entity(
     var: &novomodelo_core::VariableRef,
     ids: &LookupSets,
@@ -1219,7 +1217,7 @@ fn validate_variable_ref_entity(
     use novomodelo_core::VariableRef;
 
     let undeclared = |declared: &HashSet<i32>, entity: &'static str, id: EntityId| {
-        (!declared.contains(&id.0)).then_some(TermFault::Undeclared(entity.into(), id.0))
+        (!declared.contains(&id.0)).then_some(TermFault::Undeclared(entity, id.0))
     };
     match *var {
         VariableRef::HydroStorage { hydro_id, .. }
@@ -1251,20 +1249,6 @@ fn validate_variable_ref_entity(
             .then_some(TermFault::BusWithoutUnitGroup {
                 hydro_id: hydro_id.0,
                 bus_id: bus_id.0,
-            })
-        }),
-        VariableRef::HydroGroupGeneration {
-            hydro_id, group_id, ..
-        } => undeclared(&ids.hydro, "Hydro", hydro_id).or_else(|| {
-            (!ids
-                .hydro_unit_group
-                .get(&hydro_id.0)
-                .is_some_and(|groups| groups.contains(&group_id.0)))
-            .then(|| {
-                TermFault::Undeclared(
-                    format!("unit group {} of Hydro", group_id.0).into(),
-                    hydro_id.0,
-                )
             })
         }),
         VariableRef::ThermalGeneration { thermal_id, .. }
@@ -3898,35 +3882,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn generic_unit_group_terms_must_name_declared_groups() {
-        use novomodelo_core::VariableRef;
-
-        let group = |hydro_id: i32, group_id: i32| VariableRef::HydroGroupGeneration {
-            hydro_id: EntityId(hydro_id),
-            group_id: EntityId(group_id),
-            block_id: None,
-        };
-        let messages = |variables| -> Vec<String> {
-            scenario_errors(&plant_14_case(
-                vec![generic_constraint(7, variables)],
-                ScenarioLayer::default(),
-            ))
-            .into_iter()
-            .map(|(_, message)| message)
-            .collect()
-        };
-
-        assert_eq!(
-            messages(vec![group(14, 7), group(99, 0)]),
-            [
-                "GenericConstraint 7 term[0] references non-existent unit group 7 of Hydro 14",
-                "GenericConstraint 7 term[1] references non-existent Hydro 99",
-            ]
-        );
-        assert!(messages(vec![group(14, 0)]).is_empty());
-    }
-
     /// Every entity named — by a term of each kind and by each kind of data read — is declared, so
     /// the referential layer reports nothing at all.
     #[test]
@@ -3935,18 +3890,11 @@ mod tests {
 
         let constraint = generic_constraint(
             7,
-            vec![
-                VariableRef::HydroGeneration {
-                    hydro_id: EntityId(14),
-                    block_id: None,
-                    bus_id: Some(EntityId(1)),
-                },
-                VariableRef::HydroGroupGeneration {
-                    hydro_id: EntityId(14),
-                    group_id: EntityId(1),
-                    block_id: None,
-                },
-            ],
+            vec![VariableRef::HydroGeneration {
+                hydro_id: EntityId(14),
+                block_id: None,
+                bus_id: Some(EntityId(1)),
+            }],
         );
         let layer = ScenarioLayer {
             data_atoms: vec![(EntityId(500), bus_load_value(1, None))],

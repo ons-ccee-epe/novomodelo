@@ -579,6 +579,7 @@ pub(crate) fn validate_schema(
                 &case_root.join("constraints/generic_constraints.json"),
                 &scalar_name_to_id,
                 &line_pair_index,
+                hydros.as_deref().unwrap_or_default(),
             )
         },
         LoadedGenericConstraints::default,
