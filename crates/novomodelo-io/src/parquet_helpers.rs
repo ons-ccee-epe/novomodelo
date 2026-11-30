@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn every_listed_input_codec_reads_the_rows_of_the_uncompressed_file() {
         let batch = codec_fixture_batch();
-        let uncompressed = write_parquet_compressed(&batch, Compression::UNCOMPRESSED);
+        let uncompressed = write_parquet(&batch);
         let expected = read_input_batches(uncompressed.path());
         assert_eq!(expected, vec![batch.clone()]);
 
