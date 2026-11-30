@@ -18,7 +18,7 @@ def test_version_info_returns_dict() -> None:
     info = novomodelo.version_info()
 
     assert isinstance(info, dict)
-    for key in ("version", "solver", "comm", "zstd", "arch", "build"):
+    for key in ("version", "solver", "comm", "zstd", "codecs", "arch", "build"):
         assert key in info
 
 
