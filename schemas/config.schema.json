@@ -415,7 +415,7 @@
     },
     "ParallelismConfig": {
       "additionalProperties": false,
-      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the result-preserving knobs that shape how training work is\nscheduled across workers, apart from the algorithm-semantics fields at the\n`training` root. Thread count itself stays a CLI concern (`--threads`).",
+      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the knobs that shape how training work is scheduled across workers,\napart from the algorithm-semantics fields at the `training` root. The\nscheduler and its block size can change the results; the thread count, a\nCLI concern (`--threads`), does not.",
       "properties": {
         "backward_scheduler": {
           "$ref": "#/$defs/BackwardScheduler",
