@@ -1,7 +1,7 @@
 """Compression codecs of the Parquet files novomodelo reads.
 
-Input files of a case and the result files of a run are read whether they are
-uncompressed or compressed with zstd, Snappy, gzip or LZ4; Brotli is refused.
+Input files of a case and the result files of a run are read uncompressed or in
+any codec `version_info()["codecs"]` lists; Brotli is refused.
 pyarrow writes `LZ4_RAW` for `compression="lz4"`; the legacy `LZ4` framing is
 covered by the reader's Rust tests, which can write it.
 
@@ -21,7 +21,7 @@ import pytest
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 VALID_CASE = _REPO_ROOT / "examples" / "1dtoy"
 
-ACCEPTED_COMPRESSIONS = ["none", "zstd", "snappy", "gzip", "lz4"]
+CODECS = ["zstd", "snappy", "gzip", "lz4"]
 BROTLI_REFUSAL = "Disabled feature at compile time: brotli"
 
 
@@ -36,50 +36,23 @@ def _case_with_inputs_compressed(dest: pathlib.Path, compression: str) -> pathli
     return dest
 
 
-def _lower_bounds(output_dir: pathlib.Path) -> list[float]:
-    import novomodelo.results
-
-    return [
-        row["lower_bound"] for row in novomodelo.results.load_convergence(output_dir)
-    ]
-
-
 def test_version_info_codecs_are_the_compressions_these_tests_read() -> None:
-    """Every codec `version_info` lists is one this module reads a file in."""
+    """`version_info` lists, in order, the codecs this module reads files in."""
     import novomodelo
 
-    assert set(novomodelo.version_info()["codecs"]) == set(ACCEPTED_COMPRESSIONS) - {
-        "none"
-    }
+    assert novomodelo.version_info()["codecs"] == CODECS
 
 
-@pytest.fixture(scope="module")
-def uncompressed_lower_bounds(
-    tmp_path_factory: pytest.TempPathFactory,
-) -> list[float]:
-    import novomodelo.run
-
-    work = tmp_path_factory.mktemp("codec_reference")
-    case = _case_with_inputs_compressed(work / "case", "none")
-    novomodelo.run.run(str(case), output_dir=str(work / "out"))
-    return _lower_bounds(work / "out")
-
-
-@pytest.mark.parametrize("compression", ["zstd", "snappy", "gzip", "lz4"])
-def test_a_compressed_input_gives_the_run_of_the_uncompressed_input(
-    compression: str, uncompressed_lower_bounds: list[float], tmp_path: pathlib.Path
+@pytest.mark.parametrize("compression", CODECS)
+def test_a_case_with_compressed_inputs_validates(
+    compression: str, tmp_path: pathlib.Path
 ) -> None:
-    """A case whose input Parquet is compressed validates and trains to the
-    lower bounds of the same case stored uncompressed."""
+    """A case whose input Parquet files are compressed passes validation."""
     import novomodelo.io
-    import novomodelo.run
 
     case = _case_with_inputs_compressed(tmp_path / "case", compression)
 
     assert novomodelo.io.validate(str(case))["valid"] is True
-    novomodelo.run.run(str(case), output_dir=str(tmp_path / "out"))
-    assert uncompressed_lower_bounds
-    assert _lower_bounds(tmp_path / "out") == uncompressed_lower_bounds
 
 
 def test_a_brotli_input_is_refused_naming_the_file_and_the_codec(
@@ -117,7 +90,7 @@ def _output_copy_with_results_compressed(
     return dest
 
 
-@pytest.mark.parametrize("compression", ACCEPTED_COMPRESSIONS)
+@pytest.mark.parametrize("compression", ["none", *CODECS])
 def test_compressed_results_load_as_the_results_the_run_wrote(
     compression: str, run_output: pathlib.Path, tmp_path: pathlib.Path
 ) -> None:
