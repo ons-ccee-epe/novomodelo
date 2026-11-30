@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `line_flow(source_bus=, target_bus=)` in
   `constraints/generic_constraints.json`: the flow on the line from
   `source_bus` to `target_bus`.
+- Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
+  `novomodelo version` lists the accepted codecs in a new `codecs` line.
 
 #### Results and outputs
 
