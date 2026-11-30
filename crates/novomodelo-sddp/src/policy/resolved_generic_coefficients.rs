@@ -207,6 +207,11 @@ pub(crate) enum ResolvedGenericCoefficientsError {
         stage_id: i32,
         block: usize,
     },
+
+    #[error(
+        "scenario selector {selector} reads selector {reads}, which is not below it: a solve sets the selectors in ascending id order"
+    )]
+    SelectorOrder { selector: EntityId, reads: EntityId },
 }
 
 struct NonFiniteCell {
@@ -307,11 +312,7 @@ impl Leaves<'_> {
         if let Some(DataAtom::BusLoadValue { block_id, .. }) = find(&self.layer.data_atoms, id) {
             return block_id.is_none();
         }
-        debug_assert!(
-            selectors.contains_key(&id),
-            "selector {id:?} reads a selector of a higher id"
-        );
-        selectors.get(&id).copied().unwrap_or(false)
+        selectors[&id]
     }
 }
 
@@ -379,7 +380,8 @@ impl ResolvedGenericCoefficients {
     /// that nothing resolves, [`ResolvedGenericCoefficientsError::UnknownLoadBus`] for the load
     /// of a bus outside `sources.loads.buses_with_load` or without a load source, and
     /// [`ResolvedGenericCoefficientsError::LoadBlockOutOfRange`] for a load at a block some
-    /// study stage does not have.
+    /// study stage does not have. Last, [`ResolvedGenericCoefficientsError::SelectorOrder`] for
+    /// the lowest-id selector a solve reads that reads a selector whose id is not below its own.
     pub(crate) fn build_with_scenario(
         constraints: &[GenericConstraint],
         sources: &ScenarioSources<'_>,
@@ -943,11 +945,16 @@ fn per_solve_tables(
     for (&id, selector) in &selectors {
         programs.clear();
         selector_programs(selector, &mut programs);
-        let varies = programs.iter().any(|program| {
-            program
-                .params()
-                .any(|id| leaves.varies_by_block(id, &selector_varies))
-        });
+        let mut varies = false;
+        for read in programs.iter().flat_map(|program| program.params()) {
+            if read >= id && selectors.contains_key(&read) {
+                return Err(ResolvedGenericCoefficientsError::SelectorOrder {
+                    selector: id,
+                    reads: read,
+                });
+            }
+            varies |= leaves.varies_by_block(read, &selector_varies);
+        }
         selector_varies.insert(id, varies);
     }
     for constraint in resolved.iter_mut() {
@@ -1974,6 +1981,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_selector_reading_a_selector_not_below_it_is_refused() {
+        let compare = |rhs| ResolvedCondition::Compare {
+            lhs: param(LOAD),
+            op: CompareOp::Gt,
+            rhs: lit(rhs),
+        };
+        let selector = |cond, then, else_| ConditionalScalar { cond, then, else_ };
+        for reads in [952, 951] {
+            let mut layer = bus_1_load();
+            layer.selectors = vec![
+                (
+                    EntityId(951),
+                    selector(compare(0.0), param(reads), lit(0.0)),
+                ),
+                (EntityId(952), selector(compare(100.0), lit(5.0), lit(2.0))),
+            ];
+            let mut c = probe();
+            c.bound_upper = Some(param(951));
+
+            let err = build_with_loads(&[c], &layer, &table(vec![], &[]), &[1], bus_1_noise())
+                .unwrap_err();
+
+            assert!(
+                matches!(
+                    err,
+                    ResolvedGenericCoefficientsError::SelectorOrder {
+                        selector: EntityId(951),
+                        reads: EntityId(id),
+                    } if id == reads
+                ),
+                "{err:?}"
+            );
+        }
+    }
+
     /// derived: parameter 42 varies by block and 43 does not; capacity 901 and the load atom 939
     /// name block 1 and block 0, so only the reads without a block of their own vary.
     #[test]
@@ -2574,7 +2617,10 @@ mod tests {
             solve(param(950), None, Some(guarded.clone()), 0.0),
             Ok((0.0, true))
         );
-        assert_eq!(solve(param(950), None, Some(guarded), 50.0), Ok((2.0, true)));
+        assert_eq!(
+            solve(param(950), None, Some(guarded), 50.0),
+            Ok((2.0, true))
+        );
     }
 
     /// derived: a per-solve bound, a selector and a condition read `@PISO` from the setup values,
