@@ -2171,9 +2171,7 @@ mod tests {
                     ),
                     (
                         CONDITION_FIELDS[1].to_owned(),
-                        format!(
-                            "`{call}`: an LP variable cannot appear in a scalar-parameter expression"
-                        ),
+                        format!("`{call}`: a condition may read only data, not an LP variable"),
                     ),
                 ],
                 "{name}"
@@ -2282,8 +2280,7 @@ mod tests {
                 ),
                 (
                     CONDITION_FIELDS[1].to_owned(),
-                    "`hydro_generation(1)`: an LP variable cannot appear in a scalar-parameter \
-                     expression"
+                    "`hydro_generation(1)`: a condition may read only data, not an LP variable"
                         .to_owned(),
                 ),
             ]

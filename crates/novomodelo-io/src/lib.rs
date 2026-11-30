@@ -523,8 +523,7 @@ mod tests {
             constraint_error(&generic_case(json, &[(401, Some(6300.0))])),
             format!(
                 "[SchemaViolation] {GENERIC_FILE}: field constraints[0].active_when: \
-                 `hydro_generation(7)`: an LP variable cannot appear in a scalar-parameter \
-                 expression"
+                 `hydro_generation(7)`: a condition may read only data, not an LP variable"
             )
         );
     }

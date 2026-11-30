@@ -2609,8 +2609,7 @@ mod tests {
             ),
             (
                 "constraints[0].active_when".to_owned(),
-                "`hydro_generation(0)`: an LP variable cannot appear in a scalar-parameter \
-                 expression"
+                "`hydro_generation(0)`: a condition may read only data, not an LP variable"
                     .to_owned()
             )
         );

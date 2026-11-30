@@ -2593,18 +2593,15 @@ fn a_condition_side_is_faulted_at_its_first_refused_term() {
     for (lhs, activation) in [
         (
             "hydro_generation(14) + hydro_availability(14)",
-            "`hydro_generation(14)`: an LP variable cannot appear in a scalar-parameter \
-             expression",
+            "`hydro_generation(14)`: a condition may read only data, not an LP variable",
         ),
         (
             "2 * hydro_generation(14) - 3 * hydro_availability(14, 2)",
-            "`hydro_generation(14)`: an LP variable cannot appear in a scalar-parameter \
-             expression",
+            "`hydro_generation(14)`: a condition may read only data, not an LP variable",
         ),
         (
             "@RSUL + hydro_availability(14)",
-            "`@RSUL`: unknown scalar parameter \"@RSUL\"; a named expression cannot appear in a \
-             scalar-parameter expression",
+            "`@RSUL`: a condition may read only data, not an LP variable",
         ),
     ] {
         assert_eq!(in_if(lhs), side_reads_a_variable(lhs), "{lhs}");
@@ -2618,7 +2615,7 @@ fn a_condition_side_is_faulted_at_its_first_refused_term() {
     assert_eq!(in_if(nested), side_reads_a_variable("hydro_generation(14)"));
     assert_eq!(
         in_activation(nested),
-        "`hydro_generation(14)`: an LP variable cannot appear in a scalar-parameter expression"
+        "`hydro_generation(14)`: a condition may read only data, not an LP variable"
     );
 }
 

@@ -645,6 +645,8 @@ fn conditional_unsupported(span: &Range<usize>) -> Diagnostic {
     }
 }
 
+const CONDITION_READS_A_VARIABLE: &str = "a condition may read only data, not an LP variable";
+
 fn capacity_in_condition(span: &Range<usize>) -> Diagnostic {
     Diagnostic {
         span: span.clone(),
@@ -847,6 +849,10 @@ impl<'a> Lowering<'a> {
                 (None, Some(&j)) if names.named_type(j) == Type::Scalar => {
                     self.scalar_reference(j, &expr.span)
                 }
+                (None, Some(_)) if names.in_condition => Err(Fault::Local(Diagnostic {
+                    span: expr.span.clone(),
+                    message: CONDITION_READS_A_VARIABLE.to_owned(),
+                })),
                 _ => Err(Fault::Local(Diagnostic {
                     span: expr.span.clone(),
                     message: format!(
@@ -869,7 +875,12 @@ impl<'a> Lowering<'a> {
             ExprKind::Variable(call) => Err(Fault::Local(Diagnostic {
                 span: expr.span.clone(),
                 message: unknown_name_refusal(call).unwrap_or_else(|| {
-                    "an LP variable cannot appear in a scalar-parameter expression".to_owned()
+                    if names.in_condition {
+                        CONDITION_READS_A_VARIABLE
+                    } else {
+                        "an LP variable cannot appear in a scalar-parameter expression"
+                    }
+                    .to_owned()
                 }),
             })),
             ExprKind::Neg(operand) => {
