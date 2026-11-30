@@ -34,7 +34,7 @@ use super::catalog::{
     DataAtom, LineBusPairIndex, LinePairOrientation, data_param, is_data_term,
     unknown_name_refusal, variable_from_call,
 };
-use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, VariableCall, parse};
+use super::parser::{AddOp, Condition, Expr, ExprKind, MulOp, RelOp, parse};
 use crate::constraints::scenario::{ConditionalScalar, ResolvedCondition};
 
 /// The most operations the coefficient programs and constant of one form may hold together; a
@@ -418,20 +418,6 @@ impl Names<'_> {
     }
 }
 
-pub(crate) enum CallClass {
-    Data,
-    Variable,
-}
-
-/// Classifies `call` as a data term or an LP variable.
-pub(crate) fn classify_call(call: &VariableCall) -> CallClass {
-    if is_data_term(&call.name) {
-        CallClass::Data
-    } else {
-        CallClass::Variable
-    }
-}
-
 /// The selectors a lowering has created, numbered from `first`.
 #[derive(Default)]
 struct Selectors {
@@ -587,10 +573,8 @@ fn type_of(expr: &Expr, names: Names) -> Result<Type, Diagnostic> {
                 ),
             }),
         },
-        ExprKind::Variable(call) => match classify_call(call) {
-            CallClass::Data => Ok(Type::Scalar),
-            CallClass::Variable => Ok(Type::Linear),
-        },
+        ExprKind::Variable(call) if is_data_term(&call.name) => Ok(Type::Scalar),
+        ExprKind::Variable(_) => Ok(Type::Linear),
         ExprKind::Neg(operand) => type_of(operand, names),
         ExprKind::Sum { head, tail } => {
             let mut ty = type_of(head, names)?;
@@ -879,23 +863,23 @@ impl<'a> Lowering<'a> {
                     ),
                 })),
             },
-            ExprKind::Variable(call) => match classify_call(call) {
-                CallClass::Data => Ok(data_param(call, names.data_ids)
+            ExprKind::Variable(call) if is_data_term(&call.name) => {
+                Ok(data_param(call, names.data_ids)
                     .map(ScalarExpr::param)
                     .map_err(|message| Diagnostic {
                         span: expr.span.clone(),
                         message,
-                    })?),
-                CallClass::Variable if names.in_condition && call.name == "hydro_availability" => {
-                    Err(capacity_in_condition(&expr.span).into())
-                }
-                CallClass::Variable => Err(Fault::Local(Diagnostic {
-                    span: expr.span.clone(),
-                    message: unknown_name_refusal(call).unwrap_or_else(|| {
-                        "an LP variable cannot appear in a scalar-parameter expression".to_owned()
-                    }),
-                })),
-            },
+                    })?)
+            }
+            ExprKind::Variable(call) if names.in_condition && call.name == "hydro_availability" => {
+                Err(capacity_in_condition(&expr.span).into())
+            }
+            ExprKind::Variable(call) => Err(Fault::Local(Diagnostic {
+                span: expr.span.clone(),
+                message: unknown_name_refusal(call).unwrap_or_else(|| {
+                    "an LP variable cannot appear in a scalar-parameter expression".to_owned()
+                }),
+            })),
             ExprKind::Neg(operand) => {
                 let value = self.scalar_in(operand, names)?;
                 self.check_budget(unary_ops(Some(&value)), &expr.span)?;
@@ -1007,24 +991,21 @@ impl<'a> Lowering<'a> {
             return self.reference(j, &expr.span);
         }
         match &expr.kind {
-            ExprKind::Variable(call) => match classify_call(call) {
-                CallClass::Data => self.constant(expr),
-                CallClass::Variable => {
-                    let (variable, orientation) = variable_from_call(call, self.scope.line_index)
-                        .map_err(|message| Diagnostic {
+            ExprKind::Variable(call) if linear => {
+                let (variable, orientation) = variable_from_call(call, self.scope.line_index)
+                    .map_err(|message| Diagnostic {
                         span: expr.span.clone(),
                         message,
                     })?;
-                    let coefficient = match orientation {
-                        LinePairOrientation::Forward => None,
-                        LinePairOrientation::Reversed => Some(ScalarExpr::literal(-1.0)),
-                    };
-                    Ok(LinearForm {
-                        terms: vec![(variable, coefficient)],
-                        constant: None,
-                    })
-                }
-            },
+                let coefficient = match orientation {
+                    LinePairOrientation::Forward => None,
+                    LinePairOrientation::Reversed => Some(ScalarExpr::literal(-1.0)),
+                };
+                Ok(LinearForm {
+                    terms: vec![(variable, coefficient)],
+                    constant: None,
+                })
+            }
             ExprKind::Neg(inner) if linear => {
                 let form = self.form(inner)?;
                 self.map_form(form, Scaling::Negate, &expr.span)

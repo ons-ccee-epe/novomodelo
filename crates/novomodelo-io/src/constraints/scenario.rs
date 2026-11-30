@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use novomodelo_core::{EntityId, LinearTerm, ScalarExpr, VariableRef};
 use serde::{Deserialize, Serialize};
 
-use crate::expression::catalog::{LineBusPairIndex, data_atom, variable_from_call};
-use crate::expression::lower::{CallClass, classify_call};
+use crate::expression::catalog::{LineBusPairIndex, data_atom, is_data_term, variable_from_call};
 use crate::expression::parser::{Condition, Expr, ExprKind, VariableCall};
 
 pub use crate::expression::catalog::DataAtom;
@@ -182,20 +181,15 @@ impl<'a> AtomScan<'a> {
 
     /// Records the data atom or plant capacity `call` reads.
     fn visit(&mut self, call: &VariableCall) {
-        match classify_call(call) {
-            CallClass::Data => {
-                if let Ok(atom) = data_atom(call) {
-                    self.atoms.insert(atom);
-                }
+        if is_data_term(&call.name) {
+            if let Ok(atom) = data_atom(call) {
+                self.atoms.insert(atom);
             }
-            CallClass::Variable => {
-                if let Ok((VariableRef::HydroAvailability { hydro_id, block_id }, _)) =
-                    variable_from_call(call, self.line_index)
-                {
-                    self.capacities
-                        .insert(AvailabilityAtom { hydro_id, block_id });
-                }
-            }
+        } else if let Ok((VariableRef::HydroAvailability { hydro_id, block_id }, _)) =
+            variable_from_call(call, self.line_index)
+        {
+            self.capacities
+                .insert(AvailabilityAtom { hydro_id, block_id });
         }
     }
 }
