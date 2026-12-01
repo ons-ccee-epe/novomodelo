@@ -600,7 +600,7 @@ fn simulate_fixture(
             energy_conversion: &ec,
             hydro_min_storage_hm3: &[0.0; N_HYDROS],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::default(),
+            extended_stage_dates: &ExtendedStageDates::empty(),
             transit_seed_arcs: &[],
             past_defluences: &[],
             study_stage_dates: &[],

@@ -295,10 +295,9 @@ pub(crate) struct DeliveryStageDates {
 /// `delivery[m]` holds the dates of delivery target stage `m`, matching the
 /// policy manifest's `delivery_anchor_at` walk over the same extended calendar.
 /// `arrival[m]` is the `YYYYMMDD` interval of water-calendar stage `m`, the dating
-/// the manifest gives its `HydroTransitBucket` slots. `default()` is the empty
-/// tables, valid only for studies with no post-study anticipated decision and no
-/// transit bucket; tables with dates are built inside the crate.
-#[derive(Debug, Clone, Default)]
+/// the manifest gives its `HydroTransitBucket` slots. Tables with dates are built
+/// inside the crate.
+#[derive(Debug, Clone)]
 pub struct ExtendedStageDates {
     delivery: Vec<DeliveryStageDates>,
     arrival: Vec<(i32, i32)>,
@@ -307,6 +306,14 @@ pub struct ExtendedStageDates {
 impl ExtendedStageDates {
     pub(crate) fn new(delivery: Vec<DeliveryStageDates>, arrival: Vec<(i32, i32)>) -> Self {
         Self { delivery, arrival }
+    }
+
+    /// The empty tables, valid only for a study with no post-study anticipated
+    /// decision and no transit bucket.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::new(Vec::new(), Vec::new())
     }
 
     pub(crate) fn delivery(&self) -> &[DeliveryStageDates] {
