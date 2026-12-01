@@ -36,7 +36,7 @@ use novomodelo_comm::LocalBackend;
 #[cfg(feature = "highs")]
 use novomodelo_core::scenario::ScenarioSource;
 #[cfg(feature = "highs")]
-use novomodelo_io::{config::StoppingRuleConfig, parse_config};
+use novomodelo_io::{config::StoppingRuleConfig, constraints::ScenarioLayer, parse_config};
 #[cfg(feature = "highs")]
 use novomodelo_sddp::{StudySetup, hydro_models::prepare_hydro_models, setup::prepare_stochastic};
 #[cfg(feature = "highs")]
@@ -125,11 +125,18 @@ fn run_probe(config_path: &Path) -> Result<(), ExitCode> {
         ExitCode::from(1)
     })?;
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .map_err(|e| {
-            eprintln!("error: StudySetup::new failed: {e}");
-            ExitCode::from(1)
-        })?;
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .map_err(|e| {
+        eprintln!("error: StudySetup::new failed: {e}");
+        ExitCode::from(1)
+    })?;
 
     // Guards direct reads of max_iterations.
     setup.loop_params.max_iterations = u64::from(PROBE_MAX_ITERATIONS);

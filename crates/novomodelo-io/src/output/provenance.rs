@@ -1,4 +1,5 @@
-//! JSON writer for the model provenance report.
+//! JSON writers for the model provenance report and the boundary
+//! reconciliation record.
 //!
 //! The provenance report is a one-time diagnostic artifact produced after
 //! stochastic preprocessing. It captures which data sources were used for
@@ -25,6 +26,21 @@ pub fn write_provenance_report(path: &Path, report: &impl Serialize) -> Result<(
     ensure_parent_dir(path)?;
 
     write_json_atomic(path, report, "model_provenance")
+}
+
+/// Write a boundary reconciliation record as pretty-printed JSON, atomically.
+///
+/// # Errors
+///
+/// Returns [`OutputError::IoError`] on filesystem failures, or
+/// [`OutputError::SerializationError`] if JSON serialization fails.
+pub fn write_boundary_reconciliation(
+    path: &Path,
+    record: &impl Serialize,
+) -> Result<(), OutputError> {
+    ensure_parent_dir(path)?;
+
+    write_json_atomic(path, record, "boundary_reconciliation")
 }
 
 #[cfg(test)]

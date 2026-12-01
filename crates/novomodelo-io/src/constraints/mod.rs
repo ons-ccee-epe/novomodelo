@@ -23,6 +23,7 @@
 //! is deferred to Layer 3.
 //! Semantic bound validation (e.g., min < max) is deferred.
 
+mod availability;
 pub mod bounds;
 pub mod generic;
 pub mod generic_bounds;
@@ -30,8 +31,10 @@ pub mod hydro_unit_group_bounds;
 pub mod ncs_bounds;
 pub mod penalty_overrides;
 pub(crate) mod reference_cycles;
+pub mod scenario;
 
 pub use crate::expression::catalog::{LineBusPairIndex, build_line_bus_pair_index};
+pub use availability::{AvailabilityError, resolve_hydro_availability};
 pub use bounds::{
     ContractBoundsRow, HydroBoundsRow, LineBoundsRow, PumpingBoundsRow, ThermalBoundsRow,
     parse_contract_bounds, parse_hydro_bounds, parse_line_bounds, parse_pumping_bounds,
@@ -46,8 +49,9 @@ pub use penalty_overrides::{
     parse_penalty_overrides_bus, parse_penalty_overrides_hydro, parse_penalty_overrides_line,
     parse_penalty_overrides_ncs,
 };
+pub use scenario::{ConstraintScenario, ScenarioLayer};
 
-use novomodelo_core::{EntityId, GenericConstraint};
+use novomodelo_core::{EntityId, GenericConstraint, Hydro};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -242,6 +246,7 @@ pub fn load_penalty_overrides_ncs(
 ///
 /// `line_index` resolves the `line_exchange(source_bus=X, target_bus=Y)` addressing
 /// form; pass [`LineBusPairIndex::default`] when no line topology is available.
+/// `hydros` resolves the `hydro_generation(h, unit_group=g)` form to the bus of the group.
 ///
 /// # Errors
 ///
@@ -254,7 +259,7 @@ pub fn load_penalty_overrides_ncs(
 /// use std::collections::HashMap;
 ///
 /// let constraints =
-///     load_generic_constraints(None, &HashMap::new(), &LineBusPairIndex::default())
+///     load_generic_constraints(None, &HashMap::new(), &LineBusPairIndex::default(), &[])
 ///         .expect("no file is fine");
 /// assert!(constraints.is_empty());
 /// ```
@@ -263,9 +268,10 @@ pub fn load_generic_constraints(
     path: Option<&Path>,
     name_to_id: &HashMap<String, EntityId>,
     line_index: &LineBusPairIndex,
+    hydros: &[Hydro],
 ) -> Result<Vec<GenericConstraint>, LoadError> {
     load_optional(path, |p| {
-        parse_generic_constraints(p, name_to_id, line_index)
+        parse_generic_constraints(p, name_to_id, line_index, hydros)
     })
 }
 

@@ -894,7 +894,7 @@ mod tests {
         ContractBoundsRow, GenericConstraintBoundsRow, HydroBoundsRow, HydroUnitGroupBoundsRow,
         LineBoundsRow, PumpingBoundsRow, ThermalBoundsRow,
     };
-    use crate::stages::StagesData;
+    use crate::stages::{PostStudyCalendars, StagesData};
     use crate::test_support::*;
     use crate::validation::schema::ParsedData;
     use crate::validation::{ErrorKind, ValidationContext};
@@ -921,6 +921,7 @@ mod tests {
         stage_1.end_date = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
         StagesData {
             openings_declared: std::collections::HashSet::new(),
+            post_study: PostStudyCalendars::default(),
             stages: vec![stage_0, stage_1],
             policy_graph: HorizonGraph {
                 stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -1171,6 +1172,7 @@ mod tests {
             vec![],
             StagesData {
                 openings_declared: std::collections::HashSet::new(),
+                post_study: PostStudyCalendars::default(),
                 stages: vec![make_stage_with_blocks(0, 1), make_stage_with_blocks(1, 3)],
                 policy_graph: HorizonGraph {
                     stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -1625,6 +1627,60 @@ mod tests {
     }
 
     #[test]
+    fn test_generic_constraint_bounds_duplicate_column_rejected() {
+        let mut data = make_data(
+            vec![],
+            vec![],
+            vec![],
+            two_stage_study_stages(),
+            vec![],
+            vec![],
+        );
+        data.generic_constraint_bounds = vec![
+            generic_constraint_row(1, 0, Some(1)),
+            GenericConstraintBoundsRow {
+                bound_upper: Some(20.0),
+                ..generic_constraint_row(1, 0, Some(1))
+            },
+            GenericConstraintBoundsRow {
+                bound_lower: Some(0.0),
+                bound_upper: None,
+                ..generic_constraint_row(2, 1, None)
+            },
+            GenericConstraintBoundsRow {
+                bound_lower: Some(5.0),
+                bound_upper: None,
+                ..generic_constraint_row(2, 1, None)
+            },
+        ];
+
+        let errors: Vec<(String, Option<String>, String)> = duplicate_errors(&data)
+            .into_iter()
+            .map(|e| (e.file.to_string_lossy().into_owned(), e.entity, e.message))
+            .collect();
+        let file = "constraints/generic_constraint_bounds.parquet".to_owned();
+        assert_eq!(
+            errors,
+            [
+                (
+                    file.clone(),
+                    Some("constraint_id=1, stage_id=0".to_owned()),
+                    "GenericConstraint 1: generic_constraint_bounds sets bound_upper twice for \
+                     stage_id=0, block_id=1"
+                        .to_owned()
+                ),
+                (
+                    file,
+                    Some("constraint_id=2, stage_id=1".to_owned()),
+                    "GenericConstraint 2: generic_constraint_bounds sets bound_lower twice for \
+                     stage_id=1, stage-wide"
+                        .to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn test_stage_wide_and_block_row_on_same_column_accepted() {
         let mut data = make_data(
             vec![],
@@ -1795,6 +1851,7 @@ mod tests {
             vec![],
             StagesData {
                 openings_declared: std::collections::HashSet::new(),
+                post_study: PostStudyCalendars::default(),
                 stages: vec![make_stage_with_blocks(0, 2)],
                 policy_graph: HorizonGraph {
                     stage_discount_rate_overrides: std::collections::BTreeMap::new(),

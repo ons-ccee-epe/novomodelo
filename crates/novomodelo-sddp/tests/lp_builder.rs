@@ -47,6 +47,7 @@ mod extraction_nonuniform_block_bases {
     //!    reconciles exactly. D33/D34 declare no generic constraints and no NCS, so
     //!    every cost category is an objective·primal·scale sum and the breakdown is
     //!    expected to reconcile to the LP objective to within floating-point round-off.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -97,8 +98,9 @@ mod extraction_nonuniform_block_bases {
         config_with_sim.simulation.selection =
             Some(SimulationSelection::Sampled { num_scenarios: 1 });
 
-        let params = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let params =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let sentinel = Path::new("config.json");
         let training_source = config_with_sim
@@ -486,6 +488,7 @@ mod policy_entity_manifest {
     //! asserts the manifest classification, identity, and per-stage length — including
     //! the reduced-stage (`inflow_lags: false`) d43 case, whose pool drops its
     //! inflow-lag slots.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -530,8 +533,15 @@ mod policy_entity_manifest {
         let hydro_models =
             prepare_hydro_models(&system, &dir, false).expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");

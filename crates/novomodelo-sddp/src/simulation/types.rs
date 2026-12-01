@@ -303,7 +303,8 @@ pub struct SimulationBusResult {
     pub deficit_mw: f64,
     /// Load excess at this bus in MW.
     pub excess_mw: f64,
-    /// Marginal cost of energy (spot price) at this bus in cost/MWh.
+    /// Spot price at this bus in cost/MWh: the energy-balance dual, excluding load-dependent
+    /// generic-constraint terms.
     pub spot_price: f64,
 }
 
@@ -422,6 +423,13 @@ pub struct SimulationTransitBucketResult {
     /// this stage — the incoming lag-1 bucket `b_1^in`. Non-zero only at
     /// `lag == 1` (deeper maturities deliver in later stages).
     pub delayed_arrival_hm3: f64,
+    /// First day of stage `t + lag`, `YYYYMMDD`: where `in_transit_volume_hm3`
+    /// (not `delayed_arrival_hm3`) arrives. `None` past the water calendar.
+    /// Filled by the simulation pipeline; `extract_stage_result` leaves it `None`.
+    pub arrival_start_date: Option<i32>,
+    /// Day after the arrival stage's last, `YYYYMMDD` (end exclusive); `None`
+    /// exactly when `arrival_start_date` is.
+    pub arrival_end_date: Option<i32>,
 }
 
 /// One rolling-seed release window for a declared travel-time arc's upstream
@@ -467,6 +475,25 @@ pub struct SimulationGenericViolationResult {
     pub slack_cost: f64,
 }
 
+/// Generic constraint activation for one (stage, block, constraint) tuple.
+///
+/// Corresponds to one row in the `generic_activation` output schema.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SimulationGenericActivationResult {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Block index within the stage, `None` for a stage-level row.
+    pub block_id: Option<u32>,
+    /// Generic constraint entity ID.
+    pub constraint_id: i32,
+    /// Whether the constraint is active.
+    pub active: bool,
+    /// Lower bound, if the row carries one.
+    pub bound_lower: Option<f64>,
+    /// Upper bound, if the row carries one.
+    pub bound_upper: Option<f64>,
+}
+
 /// Post-horizon commitment lane result for one resolved post-study lane, one
 /// terminal scenario.
 ///
@@ -490,6 +517,10 @@ pub struct SimulationAnticipatedLaneResult {
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW, read from the lane's `commit_out` ring slot.
     pub carried_committed_mw: f64,
+    /// First day of the delivery stage, `YYYYMMDD`.
+    pub delivery_start_date: i32,
+    /// Day after the delivery stage's last, `YYYYMMDD` (end exclusive).
+    pub delivery_end_date: i32,
 }
 
 /// All simulation results for a single stage within one scenario.
@@ -538,6 +569,8 @@ pub struct SimulationStageResult {
     /// Empty if no generic constraints exist or no violations occurred.
     /// Only non-zero violations are included.
     pub generic_violations: Vec<SimulationGenericViolationResult>,
+    /// Generic constraint activation records for this stage, one per row its solve bounds.
+    pub generic_activation: Vec<SimulationGenericActivationResult>,
     /// Post-horizon commitment lane records for this stage.
     /// Empty except at a declared window's own in-study decider stage.
     pub anticipated_lanes: Vec<SimulationAnticipatedLaneResult>,
@@ -1031,6 +1064,8 @@ mod tests {
             lag: 1,
             in_transit_volume_hm3: 12.5,
             delayed_arrival_hm3: 3.0,
+            arrival_start_date: None,
+            arrival_end_date: None,
         };
 
         assert_eq!(r.stage_id, 4);
@@ -1093,6 +1128,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
 
@@ -1129,6 +1165,7 @@ mod tests {
                 inflow_lags: vec![],
                 transit_buckets: vec![],
                 generic_violations: vec![],
+                generic_activation: vec![],
                 anticipated_lanes: vec![],
             })
             .collect();

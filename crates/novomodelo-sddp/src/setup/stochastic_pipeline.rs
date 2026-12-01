@@ -439,6 +439,7 @@ mod tests {
             SeasonDefinition, SeasonMap, Stage, StageLagTransition, StageStateConfig,
         },
     };
+    use novomodelo_io::constraints::ScenarioLayer;
     use novomodelo_io::scenarios::parse_load_factors;
     use novomodelo_stochastic::par::lag_transition::{
         derive_downstream_par_order, precompute_stage_lag_transitions,
@@ -972,6 +973,7 @@ mod tests {
             crate::hydro_models::PrepareHydroModelsResult::default_from_system(&system),
             crate::setup::BoundaryStateRequirements::present(3),
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
 

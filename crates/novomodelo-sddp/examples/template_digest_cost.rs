@@ -88,6 +88,7 @@ fn build(case: &Path) -> Result<StudySetup, String> {
         stochastic,
         hydro_models,
         loaded.artifacts.scalar_parameters,
+        loaded.artifacts.generic_scenario,
     )
     .map_err(|e| e.to_string())
 }

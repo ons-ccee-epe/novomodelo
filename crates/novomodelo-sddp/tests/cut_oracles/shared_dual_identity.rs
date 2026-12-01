@@ -1,3 +1,4 @@
+use novomodelo_io::constraints::ScenarioLayer;
 use std::path::Path;
 
 use novomodelo_core::System;
@@ -645,7 +646,7 @@ fn widened_lag_study(boundary_dir: &Path) -> (System, StudySetup) {
     let simulation_source = config
         .simulation_scenario_source(sentinel)
         .expect("simulation_scenario_source must parse");
-    let mut params = StudyParams::from_config(&config, Vec::new())
+    let mut params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
         .expect("StudyParams::from_config must succeed");
     params.boundary = BoundaryStateRequirements::present(WIDENED_LAG_DEPTH);
     let mut compact = StudySetup::from_broadcast_params(

@@ -16,10 +16,12 @@ use novomodelo_sddp::SddpError::Communication;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
 use novomodelo_sddp::SddpError::LpIndexOverflow;
+use novomodelo_sddp::SddpError::NonFiniteGenericConstraint;
 use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
 use novomodelo_sddp::SddpError::Solver;
 use novomodelo_sddp::SddpError::Stochastic;
+use novomodelo_sddp::SddpError::UnresolvedGenericCapacity;
 use novomodelo_sddp::SddpError::Validation;
 use novomodelo_sddp::SddpError::WireVersionMismatch;
 use novomodelo_sddp::SimulationError;
@@ -336,7 +338,9 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             | WireVersionMismatch { .. }
             | BasisShapeMismatch { .. }
             | PolicySoftwareMismatch { .. }
-            | LpIndexOverflow { .. }) => other.to_string(),
+            | LpIndexOverflow { .. }
+            | NonFiniteGenericConstraint { .. }
+            | UnresolvedGenericCapacity { .. }) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -717,7 +721,6 @@ mod tests {
 
     #[test]
     fn cli_exit_code_follows_the_error_class() {
-        use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
         use std::path::PathBuf;
 
         let errors = vec![
@@ -752,6 +755,15 @@ mod tests {
                 iteration: 1,
                 scenario: 0,
             },
+            NonFiniteGenericConstraint {
+                constraint_id: 7,
+                location: "the upper bound",
+                value: f64::INFINITY,
+                stage: 0,
+                block: 0,
+                iteration: 1,
+                scenario: 0,
+            },
             Solver(novomodelo_solver::SolverError::Infeasible),
             Communication(CommError::InvalidCommunicator),
             Simulation(SimulationError::ChannelClosed),
@@ -764,6 +776,12 @@ mod tests {
                 total_basic: 9,
                 col_basic: 4,
                 row_basic: 5,
+            },
+            UnresolvedGenericCapacity {
+                constraint_id: 7,
+                hydro_id: 14,
+                stage: 0,
+                block: 0,
             },
             CheckpointWrite {
                 iteration: 2,
@@ -792,6 +810,12 @@ mod tests {
             let description = err.to_string();
             assert_eq!(CliError::from(err).exit_code(), expected, "{description}");
         }
+    }
+
+    #[test]
+    fn cli_exit_code_follows_the_policy_load_error_class() {
+        use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
+        use std::path::PathBuf;
 
         let mut policy_load_errors = vec![
             FullFcfLoadError::Refused(Validation("state_dimension mismatch".to_string())),
@@ -980,6 +1004,25 @@ mod tests {
             "SimulationError::SolverError must map to CliError::Solver, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 3);
+    }
+
+    #[test]
+    fn from_simulation_error_non_finite_generic_constraint_maps_to_validation() {
+        let sim_err = SimulationError::NonFiniteGenericConstraint {
+            scenario_id: 2,
+            stage_id: 1,
+            block: 0,
+            constraint_id: 7,
+            location: "the upper bound",
+            value: f64::INFINITY,
+        };
+        let cli_err = CliError::from(sim_err);
+        assert!(
+            matches!(cli_err, CliError::Validation { .. }),
+            "SimulationError::NonFiniteGenericConstraint must map to CliError::Validation, got: \
+             {cli_err:?}"
+        );
+        assert_eq!(cli_err.exit_code(), 1);
     }
 
     #[test]

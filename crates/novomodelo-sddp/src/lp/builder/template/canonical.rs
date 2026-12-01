@@ -8,6 +8,7 @@ use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, 
 use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
+use crate::lp::builder::layout::PerSolveRow;
 use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
@@ -178,6 +179,21 @@ fn put_evap_indices(buf: &mut Vec<u8>, indices: &EvaporationIndices) {
     put_usize(buf, *evap_row);
 }
 
+fn put_per_solve_row(buf: &mut Vec<u8>, per_solve_row: &PerSolveRow) {
+    let PerSolveRow {
+        row,
+        entry,
+        base_lower,
+        base_upper,
+        volume_shift,
+    } = per_solve_row;
+    put_usize(buf, *row);
+    put_usize(buf, *entry);
+    put_option_f64(buf, *base_lower);
+    put_option_f64(buf, *base_upper);
+    put_option_f64(buf, *volume_shift);
+}
+
 fn put_hydro_sys_slice(buf: &mut Vec<u8>, values: &[HydroSys]) {
     put_usize(buf, values.len());
     for &v in values {
@@ -271,6 +287,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         fpha_slack,
         plant_max_turbine,
         plant_max_generation,
+        per_solve_rows,
         n_blks,
         storage_internal_start,
         block_mode,
@@ -320,6 +337,10 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_range(buf, fpha_slack);
     put_range(buf, plant_max_turbine);
     put_range(buf, plant_max_generation);
+    put_usize(buf, per_solve_rows.len());
+    for row in per_solve_rows {
+        put_per_solve_row(buf, row);
+    }
 
     put_usize(buf, *n_blks);
 
@@ -364,6 +385,7 @@ pub(crate) fn encode_stage_templates_facts(
         generic_constraint_row_entries,
         geometry_per_stage,
         inflow_coupling_per_stage,
+        deterministic_loads_per_stage,
         diversion_upstream,
         hydro_productivities_per_stage,
     } = templates;
@@ -428,6 +450,12 @@ pub(crate) fn encode_stage_templates_facts(
     let buf = group(groups, "stochastic.load_buses");
     put_usize(buf, load_bus_indices.len());
     put_usize_slice(buf, load_bus_indices);
+
+    let buf = group(groups, "lp.deterministic_loads");
+    for (stage, loads) in deterministic_loads_per_stage.iter().enumerate() {
+        put_usize(buf, stage);
+        put_f64_slice(buf, loads);
+    }
 
     put_f64(
         group(groups, "reporting.cost_scale_factor"),
@@ -611,10 +639,11 @@ mod tests {
         "lp.values",
     ];
 
-    const INTERNAL_GROUPS: [&str; 17] = [
+    const INTERNAL_GROUPS: [&str; 18] = [
         "layout.geometry",
         "layout.ncs_cols",
         "layout.pumping_cols",
+        "lp.deterministic_loads",
         "lp.inflow_coupling",
         "reporting.block_hours_per_stage",
         "reporting.cost_scale_factor",
