@@ -77,6 +77,7 @@ use novomodelo_io::parse_config;
 use novomodelo_io::remove_simulation_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_io::validate_case_with_artifacts;
+use novomodelo_io::write_boundary_reconciliation;
 use novomodelo_io::write_fixed_delivery;
 use novomodelo_io::write_generic_constraint_echo;
 use novomodelo_io::write_hydro_model_summary;
@@ -1118,7 +1119,7 @@ pub(crate) fn apply_training_policy_mode(
     if let Some(ref bp) = config.policy.boundary {
         let recon =
             reconcile_boundary_policy(setup, system, bp, case_dir).map_err(boundary_phase_error)?;
-        write_provenance_report(
+        write_boundary_reconciliation(
             &output_dir.join(BOUNDARY_RECONCILIATION_FILE),
             &recon.record(),
         )

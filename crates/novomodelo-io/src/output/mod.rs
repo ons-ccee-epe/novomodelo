@@ -58,7 +58,7 @@ pub use manifest::{
     TrainingMetadata, get_hostname, now_iso8601, read_simulation_metadata, read_training_metadata,
     write_simulation_metadata, write_training_metadata,
 };
-pub use provenance::write_provenance_report;
+pub use provenance::{write_boundary_reconciliation, write_provenance_report};
 pub use results_writer::{
     remove_success_marker, write_results, write_simulation_results,
     write_skipped_simulation_results, write_success_marker, write_training_results,

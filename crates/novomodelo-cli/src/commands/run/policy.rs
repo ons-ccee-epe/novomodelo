@@ -10,7 +10,7 @@ use novomodelo_io::PolicyMode;
 use novomodelo_io::PolicyMode::Fresh;
 use novomodelo_io::PolicyMode::Resume;
 use novomodelo_io::PolicyMode::WarmStart;
-use novomodelo_io::write_provenance_report;
+use novomodelo_io::write_boundary_reconciliation;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::TrainingResult;
 use novomodelo_sddp::ValidatedBoundaryCuts;
@@ -116,7 +116,7 @@ pub(super) fn apply_training_policy(
                 })?;
             let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)
                 .map_err(CliError::from)?;
-            write_provenance_report(
+            write_boundary_reconciliation(
                 &ctx.output_dir
                     .join(novomodelo_io::BOUNDARY_RECONCILIATION_FILE),
                 &reconciled.record(),
