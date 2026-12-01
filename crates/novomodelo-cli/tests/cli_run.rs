@@ -2963,6 +2963,10 @@ fn run_twin_side(
 }
 
 #[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "runs the CLI twice for each legacy-twin deck; pass --features slow-tests"
+)]
 fn legacy_twin_writes_the_outputs_of_its_migrated_deck() {
     let mut first_generation: Vec<&str> = LEGACY_TWIN_DECKS
         .iter()
