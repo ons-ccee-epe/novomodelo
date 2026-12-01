@@ -90,13 +90,13 @@ pub use model::post_study::{
 };
 pub use model::resolved::{
     BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-    ContractBlockBounds, ContractBlockOverride, HydroBlockBounds, HydroBlockOverride,
-    HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride, LineBlockBounds,
-    LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
+    ContractBlockBounds, ContractBlockOverride, DeficitDepthOverride, HydroBlockBounds,
+    HydroBlockOverride, HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride,
+    LineBlockBounds, LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
     PenaltiesDefaults, PumpingBlockBounds, PumpingBlockOverride, ResolvedBlockBounds,
-    ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedHydroUnitGroupBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties,
-    ThermalBlockBounds, ThermalBlockOverride,
+    ResolvedBounds, ResolvedDeficitDepths, ResolvedGenericConstraintBounds,
+    ResolvedHydroUnitGroupBounds, ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors,
+    ResolvedPenalties, ThermalBlockBounds, ThermalBlockOverride,
 };
 pub use model::scalar_expr::{ScalarExpr, is_exact_zero};
 pub use model::scenario::{

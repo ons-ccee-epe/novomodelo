@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `source_bus` to `target_bus`.
 - Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
   `novomodelo version` lists the accepted codecs in a new `codecs` line.
+- `constraints/penalty_overrides_bus_deficit.parquet` sets a bus's deficit
+  segment depths per stage, or per block with `block_id`. Each override lists
+  every `segment_index` of the bus's curve; costs stay the curve's.
 
 #### Inflow model
 
@@ -79,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** `system/hydros.json` now refuses an unknown key inside
   `tailrace`, `hydraulic_losses` or `efficiency`; remove or rename the key.
+- **BREAKING:** `deficit_segments` in `system/buses.json` and
+  `bus.deficit_segments` in `penalties.json` refuse a negative `depth_mw`, and
+  a `null` `depth_mw` on any segment but the last. Give each segment but the
+  last a depth of 0 or more.
 - A scalar-parameter expression that names an unknown variable is refused
   with the unknown-name message an expression gives, not as an LP variable.
 
@@ -110,6 +117,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `non_controllable_generation(...)` in `constraints/generic_constraints.json`
   had no effect on the dispatch; it now constrains the plant's generation.
   Results change for cases that use it.
+- A `bus_deficit` term in `constraints/generic_constraints.json`, on a bus with
+  fewer deficit segments than another bus, could be met at no cost and the bus
+  reported deficit it was never charged for. Results change for such cases.
 - A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`
   aborted `novomodelo run` with a panic after the first iteration. It is now
   refused by `novomodelo run` and `novomodelo validate`, as is a negative

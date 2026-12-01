@@ -291,3 +291,30 @@ impl CtxFixture {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use novomodelo_core::{DeficitDepthOverride, ResolvedDeficitDepths};
+
+    use super::CtxFixture;
+
+    #[test]
+    fn ctx_passes_an_installed_deficit_override_through_unchanged() {
+        let mut depths = ResolvedDeficitDepths::new(&[2], 1, 1);
+        *depths.stage_override_mut(0, 0, 1).unwrap() = DeficitDepthOverride::Capped(55.0);
+        let mut fixture = CtxFixture::default();
+        fixture.penalties.set_bus_deficit_depths(depths.clone());
+
+        let penalties = &fixture.ctx().resolved.penalties;
+
+        assert_eq!(penalties.bus_deficit_depths(), &depths);
+        assert!(matches!(
+            penalties.bus_deficit_depth_at_block(0, 0, 0, 1),
+            DeficitDepthOverride::Capped(d) if d == 55.0
+        ));
+        assert!(matches!(
+            penalties.bus_deficit_depth_at_block(0, 0, 0, 0),
+            DeficitDepthOverride::Inherit
+        ));
+    }
+}

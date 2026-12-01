@@ -878,6 +878,7 @@ pub(crate) fn base_parsed_data(stages: StagesData, buses: Vec<Bus>) -> ParsedDat
         penalty_overrides_ncs: vec![],
         ncs_bounds: vec![],
         hydro_unit_group_bounds: vec![],
+        penalty_overrides_bus_deficit: vec![],
     }
 }
 
@@ -1001,6 +1002,20 @@ pub fn make_bus_with_deficit(id: i32, cost_per_mwh: f64) -> Bus {
         }],
         excess_cost: 100.0,
     }
+}
+
+/// Build a bus with `n` deficit segments: depth 100 MW except the last
+/// (uncapped), cost `500 * j` for segment `j` counted from 1.
+#[must_use]
+pub fn make_bus_with_segments(id: i32, n: u8) -> Bus {
+    let mut bus = make_bus_with_deficit(id, 500.0);
+    bus.deficit_segments = (1..=n)
+        .map(|j| DeficitSegment {
+            depth_mw: (j < n).then_some(100.0),
+            cost_per_mwh: 500.0 * f64::from(j),
+        })
+        .collect();
+    bus
 }
 
 // ── Geometry and FPHA row builders ────────────────────────────────────────────

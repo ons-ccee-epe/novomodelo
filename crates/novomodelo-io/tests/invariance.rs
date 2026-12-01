@@ -305,7 +305,8 @@ mod permuted_declaration {
     use arrow::array::{Float64Array, Int32Array};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
-    use novomodelo_core::System;
+    use novomodelo_core::{DeficitDepthOverride, EntityId, System};
+    use novomodelo_io::constraints::BusDeficitOverrideRow;
     use novomodelo_io::load_case;
     use parquet::arrow::ArrowWriter;
     use proptest::prelude::*;
@@ -316,8 +317,26 @@ mod permuted_declaration {
     const DECLARED: [(i32, &str); 3] = [(1, "2030-01-01"), (2, "2020-01-01"), (3, "2020-01-01")];
     const CANONICAL_IDS: [i32; 3] = [2, 3, 1];
 
+    /// Bus `id` carries `id` deficit segments, so the counts follow neither the
+    /// declaration order nor the canonical one.
     fn bus(id: i32, date: &str) -> String {
-        format!(r#"{{ "id": {id}, "name": "BUS_{id}", "operational_start_date": "{date}" }}"#)
+        let segments: Vec<String> = (0..id)
+            .map(|seg| {
+                let depth = if seg == id - 1 {
+                    "null".to_string()
+                } else {
+                    format!("{}.0", 100 * (seg + 1))
+                };
+                format!(
+                    r#"{{ "depth_mw": {depth}, "cost": {}.0 }}"#,
+                    1000 * (seg + 1)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{ "id": {id}, "name": "BUS_{id}", "operational_start_date": "{date}", "deficit_segments": [{}] }}"#,
+            segments.join(",")
+        )
     }
     fn line(id: i32, date: &str) -> String {
         let to = id % 3 + 1;
@@ -434,6 +453,27 @@ mod permuted_declaration {
         rows
     }
 
+    /// Per bus, a stage-wide key at stage 0 and a block-0 key at stage 1, each over
+    /// the bus's whole curve with the last depth unbounded and every other depth unique.
+    fn deficit_rows() -> Vec<BusDeficitOverrideRow> {
+        let mut rows = Vec::new();
+        for (id, _) in DECLARED {
+            for (stage_id, block_id) in [(0, None), (1, Some(0))] {
+                for segment_index in 0..id {
+                    rows.push(BusDeficitOverrideRow {
+                        bus_id: EntityId::from(id),
+                        stage_id,
+                        block_id,
+                        segment_index,
+                        depth_mw: (segment_index < id - 1)
+                            .then(|| f64::from(2000 + 100 * id + 10 * stage_id + segment_index)),
+                    });
+                }
+            }
+        }
+        rows
+    }
+
     fn write_override(root: &Path, c: &Collection, rows: &[(i32, i32, f64)]) {
         let schema = Arc::new(Schema::new(vec![
             Field::new(c.id_column, DataType::Int32, false),
@@ -461,7 +501,7 @@ mod permuted_declaration {
         writer.close().unwrap();
     }
 
-    fn load_permuted(orders: &[(Vec<usize>, Vec<usize>)]) -> System {
+    fn load_permuted(orders: &[(Vec<usize>, Vec<usize>)], deficit_order: &[usize]) -> System {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
         helpers::make_multi_entity_case(&dir);
@@ -486,6 +526,9 @@ mod permuted_declaration {
             let permuted: Vec<_> = row_order.iter().map(|&i| rows[i]).collect();
             write_override(root, c, &permuted);
         }
+        let deficit = deficit_rows();
+        let permuted: Vec<_> = deficit_order.iter().map(|&i| deficit[i].clone()).collect();
+        helpers::write_bus_deficit_override_parquet(root, &permuted);
         load_case(root).unwrap_or_else(|e| panic!("permuted deck must load: {e}"))
     }
 
@@ -495,11 +538,19 @@ mod permuted_declaration {
             .collect()
     }
 
+    fn declared_deficit_order() -> Vec<usize> {
+        (0..deficit_rows().len()).collect()
+    }
+
     fn orders() -> impl Strategy<Value = (Vec<usize>, Vec<usize>)> {
         (
             Just((0..3).collect::<Vec<usize>>()).prop_shuffle(),
             Just((0..6).collect::<Vec<usize>>()).prop_shuffle(),
         )
+    }
+
+    fn deficit_order() -> impl Strategy<Value = Vec<usize>> {
+        Just(declared_deficit_order()).prop_shuffle()
     }
 
     fn ids<T>(items: &[T], id: fn(&T) -> i32) -> Vec<i32> {
@@ -508,7 +559,7 @@ mod permuted_declaration {
 
     #[test]
     fn declared_deck_loads_in_canonical_order() {
-        let system = load_permuted(&declared_orders());
+        let system = load_permuted(&declared_orders(), &declared_deficit_order());
         assert_eq!(ids(system.buses(), |e| e.id.0), CANONICAL_IDS);
         assert_eq!(ids(system.lines(), |e| e.id.0), CANONICAL_IDS);
         assert_eq!(ids(system.hydros(), |e| e.id.0), CANONICAL_IDS);
@@ -535,16 +586,65 @@ mod permuted_declaration {
             (ncs_3_stage_1 - 531.0).abs() < 1e-12,
             "ncs 3, stage 1: {ncs_3_stage_1}"
         );
+
+        let depth = |bus, stage, seg| {
+            system
+                .penalties()
+                .bus_deficit_depth_at_block(bus, stage, 0, seg)
+        };
+        assert_eq!(
+            depth(0, 0, 0),
+            DeficitDepthOverride::Capped(2200.0),
+            "bus 2, stage 0"
+        );
+        assert_eq!(
+            depth(0, 1, 0),
+            DeficitDepthOverride::Capped(2210.0),
+            "bus 2, stage 1"
+        );
+        assert_eq!(
+            depth(0, 0, 1),
+            DeficitDepthOverride::Unbounded,
+            "bus 2, last segment"
+        );
+        assert_eq!(
+            depth(1, 0, 0),
+            DeficitDepthOverride::Capped(2300.0),
+            "bus 3, stage 0"
+        );
+        assert_eq!(
+            depth(1, 1, 1),
+            DeficitDepthOverride::Capped(2311.0),
+            "bus 3, stage 1"
+        );
+        assert_eq!(
+            depth(1, 1, 2),
+            DeficitDepthOverride::Unbounded,
+            "bus 3, last segment"
+        );
+        assert_eq!(
+            depth(2, 0, 0),
+            DeficitDepthOverride::Unbounded,
+            "bus 1, only segment"
+        );
+        assert_eq!(
+            depth(2, 1, 0),
+            DeficitDepthOverride::Unbounded,
+            "bus 1, only segment"
+        );
     }
 
     #[test]
     fn load_case_ignores_entity_and_override_row_declaration_order() {
-        let reference = load_permuted(&declared_orders());
+        let reference = load_permuted(&declared_orders(), &declared_deficit_order());
         proptest!(ProptestConfig::with_cases(32), |(
             buses in orders(), lines in orders(), hydros in orders(), thermals in orders(),
-            pumping in orders(), contracts in orders(), ncs in orders(),
+            pumping in orders(), contracts in orders(), ncs in orders(), deficit in deficit_order(),
         )| {
-            let permuted = load_permuted(&[buses, lines, hydros, thermals, pumping, contracts, ncs]);
+            let permuted = load_permuted(
+                &[buses, lines, hydros, thermals, pumping, contracts, ncs],
+                &deficit,
+            );
             prop_assert_eq!(&permuted, &reference);
         });
     }

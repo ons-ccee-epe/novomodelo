@@ -15,11 +15,13 @@ use std::path::{Path, PathBuf};
 use arrow::array::{Array, Int32Array};
 use arrow::record_batch::RecordBatch;
 use novomodelo_core::AnticipatedConfig;
+use novomodelo_core::DeficitDepthOverride;
 use novomodelo_core::EntityId;
 use novomodelo_core::System;
 use novomodelo_io::constraints::scenario::DataAtom;
 use novomodelo_io::constraints::{
-    GenericConstraintBoundsRow, ThermalBoundsRow, parse_generic_constraint_bounds,
+    BusDeficitOverrideRow, GenericConstraintBoundsRow, ThermalBoundsRow,
+    parse_generic_constraint_bounds,
 };
 use novomodelo_io::output::simulation_writer::{
     HydroBusWriteRecord, HydroWriteRecord, ScenarioWritePayload, SimulationParquetWriter,
@@ -1691,6 +1693,192 @@ fn test_thermal_bounds_block_row_cost_accepted_by_load_case() {
         80.0_f64.to_bits(),
         "the stage-level cost must stay the registry value"
     );
+}
+
+// ── bus deficit override file ────────────────────────────────────────────────
+
+/// An override naming an undeclared bus is refused once per bus, not once per row.
+#[test]
+fn test_bus_deficit_override_unknown_bus_rejected_by_load_case() {
+    let dir = TempDir::new().unwrap();
+    helpers::make_multi_entity_case(&dir);
+
+    helpers::write_bus_deficit_override_parquet(
+        dir.path(),
+        &[
+            BusDeficitOverrideRow {
+                bus_id: EntityId::from(9),
+                stage_id: 0,
+                block_id: None,
+                segment_index: 0,
+                depth_mw: Some(100.0),
+            },
+            BusDeficitOverrideRow {
+                bus_id: EntityId::from(9),
+                stage_id: 0,
+                block_id: None,
+                segment_index: 1,
+                depth_mw: None,
+            },
+        ],
+    );
+
+    match load_case(dir.path()) {
+        Err(err) => {
+            let display = err.to_string();
+            assert_eq!(
+                display
+                    .matches("references non-existent Bus 9 via field 'bus_id'")
+                    .count(),
+                1,
+                "the undeclared bus must be reported exactly once: {display}"
+            );
+        }
+        Ok(_) => panic!("expected Err for a deficit override naming an undeclared bus, got Ok"),
+    }
+}
+
+/// Block rows beat stage rows beat the bus's curve, and the loaded overlay survives the
+/// postcard round-trip the broadcast uses.
+#[test]
+fn test_bus_deficit_override_resolves_into_loaded_system() {
+    let dir = TempDir::new().unwrap();
+    helpers::make_multi_entity_case(&dir);
+
+    let row = |stage_id, block_id, segment_index, depth_mw| BusDeficitOverrideRow {
+        bus_id: EntityId::from(1),
+        stage_id,
+        block_id,
+        segment_index,
+        depth_mw,
+    };
+    helpers::write_bus_deficit_override_parquet(
+        dir.path(),
+        &[
+            row(0, None, 0, Some(250.0)),
+            row(0, None, 1, None),
+            row(1, None, 0, Some(300.0)),
+            row(1, None, 1, None),
+            row(1, Some(0), 0, Some(400.0)),
+            row(1, Some(0), 1, None),
+        ],
+    );
+
+    let system = match load_case(dir.path()) {
+        Ok(system) => system,
+        Err(e) => panic!("expected Ok for a valid bus deficit override file, got Err: {e}"),
+    };
+    let position = |id: i32| {
+        system
+            .buses()
+            .iter()
+            .position(|b| b.id == EntityId::from(id))
+            .unwrap()
+    };
+    let (bus1, bus2) = (position(1), position(2));
+    let penalties = system.penalties();
+
+    assert_eq!(
+        penalties.bus_deficit_depth_at_block(bus1, 0, 0, 0),
+        DeficitDepthOverride::Capped(250.0)
+    );
+    assert_eq!(
+        penalties.bus_deficit_depth_at_block(bus1, 0, 0, 1),
+        DeficitDepthOverride::Unbounded
+    );
+    assert_eq!(
+        penalties.bus_deficit_depth_at_block(bus1, 1, 0, 0),
+        DeficitDepthOverride::Capped(400.0)
+    );
+    assert_eq!(
+        penalties.bus_deficit_depth_at_block(bus1, 1, 0, 1),
+        DeficitDepthOverride::Unbounded
+    );
+    for stage in 0..2 {
+        for seg in 0..2 {
+            assert_eq!(
+                penalties.bus_deficit_depth_at_block(bus2, stage, 0, seg),
+                DeficitDepthOverride::Inherit
+            );
+        }
+    }
+
+    let bytes = postcard::to_allocvec(&system).unwrap();
+    let decoded: System = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, system);
+    assert_eq!(
+        decoded
+            .penalties()
+            .bus_deficit_depth_at_block(bus1, 1, 0, 0),
+        DeficitDepthOverride::Capped(400.0)
+    );
+}
+
+/// An override key that leaves out a segment of the bus's curve is refused.
+#[test]
+fn test_bus_deficit_override_incomplete_key_rejected_by_load_case() {
+    let dir = TempDir::new().unwrap();
+    helpers::make_multi_entity_case(&dir);
+
+    helpers::write_bus_deficit_override_parquet(
+        dir.path(),
+        &[BusDeficitOverrideRow {
+            bus_id: EntityId::from(1),
+            stage_id: 0,
+            block_id: None,
+            segment_index: 0,
+            depth_mw: Some(250.0),
+        }],
+    );
+
+    match load_case(dir.path()) {
+        Err(err) => {
+            let display = err.to_string();
+            assert!(
+                display.contains("lists segment_index [0] but bus 1 has 2 deficit segment(s)"),
+                "{display}"
+            );
+        }
+        Ok(_) => panic!("expected Err for an incomplete bus deficit override key, got Ok"),
+    }
+}
+
+/// An override curve with a negative depth is refused.
+#[test]
+fn test_bus_deficit_override_negative_depth_rejected_by_load_case() {
+    let dir = TempDir::new().unwrap();
+    helpers::make_multi_entity_case(&dir);
+
+    helpers::write_bus_deficit_override_parquet(
+        dir.path(),
+        &[
+            BusDeficitOverrideRow {
+                bus_id: EntityId::from(1),
+                stage_id: 0,
+                block_id: None,
+                segment_index: 0,
+                depth_mw: Some(-10.0),
+            },
+            BusDeficitOverrideRow {
+                bus_id: EntityId::from(1),
+                stage_id: 0,
+                block_id: None,
+                segment_index: 1,
+                depth_mw: None,
+            },
+        ],
+    );
+
+    match load_case(dir.path()) {
+        Err(err) => {
+            let display = err.to_string();
+            assert!(
+                display.contains("segment_index=0: depth_mw must be >= 0.0, got -10"),
+                "{display}"
+            );
+        }
+        Ok(_) => panic!("expected Err for a negative bus deficit override depth, got Ok"),
+    }
 }
 
 fn collect_case_dirs(dir: &Path, found: &mut Vec<PathBuf>) {

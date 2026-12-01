@@ -275,10 +275,10 @@ declare_rules! {
         "A realized inflow record is negative; it is accepted as incremental inflow";
     SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE = "semantic.5a.35",
         Semantic, BusinessRuleViolation, Error,
-        "A bound-override row's block_id is outside its stage's blocks";
+        "An override row's block_id is outside its stage's blocks";
     SEMANTIC_BOUND_ROW_DUPLICATE = "semantic.5a.36",
         Semantic, DuplicateId, Error,
-        "Two bound-override rows set the same column for the same entity, stage and block";
+        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block";
     SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN = "semantic.5a.37",
         Semantic, BusinessRuleViolation, Error,
         "A bound-override row gives a block_id to a column that has no per-block variable";
@@ -311,7 +311,7 @@ declare_rules! {
         "The post-study boundary input (post_study_stages.json, or boundary_conditions.json with the post-study thermal calendar in stages.json) is not date-contiguous from the study horizon end, lacks a bound an anticipated lead reaches, or its commitments mis-tile post-study stages or fall outside the commissioning window";
     SEMANTIC_BOUND_ROW_STAGE_UNKNOWN = "semantic.5a.49",
         Semantic, BusinessRuleViolation, Error,
-        "A bound-override row's stage_id is not a study stage";
+        "An override row's stage_id is not a study stage";
     SEMANTIC_HYDRO_EVAPORATION_WITHOUT_GEOMETRY = "semantic.5a.50",
         Semantic, BusinessRuleViolation, Error,
         "A hydro with evaporation coefficients has no rows in hydro_geometry.parquet";
@@ -381,6 +381,12 @@ declare_rules! {
     SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED = "semantic.5a.73",
         Semantic, ModelQuality, Warning,
         "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro's filling starts or after it leaves operation, where it has no effect";
+    SEMANTIC_BUS_DEFICIT_OVERRIDE_INCOMPLETE = "semantic.5a.74",
+        Semantic, BusinessRuleViolation, Error,
+        "A bus deficit override key does not list each of the bus's deficit segment indices exactly once";
+    SEMANTIC_BUS_DEFICIT_OVERRIDE_CURVE_INVALID = "semantic.5a.75",
+        Semantic, InvalidValue, Error,
+        "A bus deficit override curve has a negative or non-finite depth_mw, or a last segment that is not the only uncapped one";
     TRAVEL_TIME_INVALID = "travel_time.1",
         Semantic, InvalidValue, Error,
         "A hydro's travel_time_hours is negative or not finite";
