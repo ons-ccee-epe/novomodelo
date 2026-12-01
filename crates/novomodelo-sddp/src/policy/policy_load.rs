@@ -15,6 +15,7 @@
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
+use novomodelo_core::SamplingScheme;
 use novomodelo_core::System;
 use novomodelo_io::BoundaryPolicy;
 use novomodelo_io::Config;
@@ -32,6 +33,7 @@ use novomodelo_io::STAGE_CUTS_NODE_ID_SENTINEL;
 use novomodelo_io::STAGE_CUTS_PRICED_STATE_DATE_SENTINEL;
 use novomodelo_io::SeasonManifest;
 use novomodelo_io::StageCutsReadResult;
+use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use novomodelo_io::encode_slot_date;
 use novomodelo_io::policy_checkpoint_remedy;
@@ -44,8 +46,9 @@ use crate::cut::pool::CutPool;
 use crate::policy::full_fcf_load::{LoadedSlotMap, check_dynamic_simulation_serves};
 use crate::policy::orchestration::{StudySeasonManifest, build_season_manifest};
 use crate::policy::reconcile::{
-    BoundaryReconciliationReport, SlotKey, build_boundary_fold, build_identity_index, build_rebind,
-    build_reconciliation_report, build_source_interval_index, rebind_cut,
+    BoundaryReconciliationReport, ParOrderDifference, SlotKey, build_boundary_fold,
+    build_identity_index, build_rebind, build_reconciliation_report, build_source_interval_index,
+    rebind_cut,
 };
 use crate::setup::{
     BoundaryStateRequirements, NodeId, NodePos, StudySetup, TypedVec, study_horizon_end,
@@ -805,6 +808,7 @@ pub struct BoundaryLoadRequest<'a> {
     inflow_lag_depth: Option<u32>,
     study_seasons: Option<&'a StudySeasonManifest>,
     strict: bool,
+    destination_inflow_scheme: Option<RawSamplingScheme>,
 }
 
 impl<'a> BoundaryLoadRequest<'a> {
@@ -828,6 +832,7 @@ impl<'a> BoundaryLoadRequest<'a> {
             inflow_lag_depth: None,
             study_seasons: None,
             strict: false,
+            destination_inflow_scheme: None,
         }
     }
 
@@ -865,6 +870,15 @@ impl<'a> BoundaryLoadRequest<'a> {
     #[must_use]
     pub fn with_strict(self, strict: bool) -> Self {
         Self { strict, ..self }
+    }
+
+    /// Returns `self` with `destination_inflow_scheme` set.
+    #[must_use]
+    pub fn with_destination_inflow_scheme(self, scheme: RawSamplingScheme) -> Self {
+        Self {
+            destination_inflow_scheme: Some(scheme),
+            ..self
+        }
     }
 }
 
@@ -953,24 +967,26 @@ fn season_cycle_label(code: u8) -> &'static str {
     }
 }
 
-/// Rejects a boundary load whose season cycle or per-hydro PAR order
-/// disagrees with `study`'s. `resolve_inflow_lag`'s join maps a lag depth to
-/// a season context, and the coefficient priced under it, so the two sides
-/// must share the same season definitions and PAR orders before any lag
-/// coefficient moves. Checked most-diagnostic-first: source absence, cycle,
-/// season count, then a per-hydro walk.
+/// Rejects a boundary load whose season cycle, season count or per-hydro
+/// order-vector layout disagrees with `study`'s. `resolve_inflow_lag`'s join
+/// maps a lag depth to a season context, and the coefficient priced under it,
+/// so the two sides must share the same season definitions before any lag
+/// coefficient moves. A PAR order that differs at a season `study` reaches
+/// does not mis-index a cut, so it is returned, not rejected. Checked
+/// most-diagnostic-first: source absence, cycle, season count, then a
+/// per-hydro walk.
 ///
 /// Walks `study.hydro_orders` positionally — both sides are canonical
 /// ascending `hydro_id`
 /// ([`orchestration::build_season_manifest`](crate::policy::orchestration::build_season_manifest)) —
 /// and looks each hydro up in `source.hydro_orders` by binary search, never a
 /// `HashMap`. A hydro present only in `source` is a superset drop and is
-/// never examined here.
+/// never examined here. The returned list is ascending `(hydro_id, season)`.
 fn check_season_compatibility(
     boundary_path: &Path,
     study: &StudySeasonManifest,
     source: &SeasonManifest,
-) -> Result<(), SddpError> {
+) -> Result<Vec<ParOrderDifference>, SddpError> {
     if source.cycle_code == SEASON_CYCLE_CODE_ABSENT {
         return Err(SddpError::Validation(format!(
             "boundary policy checkpoint at {} predates the season descriptor (its manifest \
@@ -998,6 +1014,12 @@ fn check_season_compatibility(
         )));
     }
 
+    debug_assert_eq!(
+        study.study_reached.len(),
+        study.n_seasons as usize,
+        "study_reached must span every season"
+    );
+    let mut differences = Vec::new();
     for study_hydro in &study.hydro_orders {
         let Ok(source_idx) = source
             .hydro_orders
@@ -1023,28 +1045,25 @@ fn check_season_compatibility(
             )));
         }
 
-        if let Some((season, study_order, source_order)) = study_hydro
-            .orders
-            .iter()
-            .zip(&source_hydro.orders)
-            .enumerate()
-            .find_map(|(season, (study, source))| {
-                study
-                    .filter(|order| order != source)
-                    .map(|order| (season, order, *source))
-            })
-        {
-            return Err(SddpError::Validation(format!(
-                "boundary policy at {}: hydro {} PAR order mismatch at season index {season} \
-                 (the season's 0-based position in the cycle, not its id; study has order \
-                 {study_order}, source has order {source_order})",
-                boundary_path.display(),
-                study_hydro.hydro_id
-            )));
-        }
+        differences.extend(
+            (0..)
+                .zip(&study_hydro.orders)
+                .zip(&source_hydro.orders)
+                .zip(&study.study_reached)
+                .filter_map(|(((season, study_order), &source_order), &reached)| {
+                    let destination_order =
+                        (*study_order).filter(|&order| reached && order != source_order)?;
+                    Some(ParOrderDifference {
+                        hydro_id: study_hydro.hydro_id,
+                        season,
+                        source_order,
+                        destination_order,
+                    })
+                }),
+        );
     }
 
-    Ok(())
+    Ok(differences)
 }
 
 /// Rejects a boundary load whose current terminal manifest declares a
@@ -1134,7 +1153,9 @@ fn check_topology_subset(
 /// An empty manifest on either side skips reconciliation, relying on
 /// `state_dimension` alone. The path never warns: every outcome is either an
 /// `Err` reject or `Ok` cuts plus a
-/// [`ValidatedBoundaryCuts::report`] tally.
+/// [`ValidatedBoundaryCuts::report`] tally. A PAR order that differs at a
+/// season the study reaches is an `Ok` too, listed in
+/// [`BoundaryReconciliationReport::par_order_differences`].
 ///
 /// The three gates ahead of [`validate_policy_load`] are ordered so each one's
 /// specific message wins over the generic `state_dimension` reject:
@@ -1186,8 +1207,8 @@ fn check_topology_subset(
 ///   (a layout-sizing coupling regression)
 /// - `study_seasons` is present and not absent, and the source's
 ///   `metadata.season_manifest` is absent, disagrees on season cycle or
-///   season count, is missing a hydro the study models, or disagrees on a
-///   modeled hydro's per-season PAR order (see [`check_season_compatibility`])
+///   season count, is missing a hydro the study models, or carries a different
+///   number of PAR orders for one (see [`check_season_compatibility`])
 /// - A current-manifest storage or inflow-lag slot has no source counterpart
 ///   under identity (when the manifest is verifiable); names every such
 ///   storage hydro, or every such `(hydro, lag depth)` pair, in one message
@@ -1210,6 +1231,10 @@ fn check_topology_subset(
 /// `boundary_date` is NOT an error: it is an in-study delivery the boundary
 /// does not price, resolved to `Zero` (see
 /// `reconcile::resolve_by_interval_overlap`).
+// Rationale (too_many_lines): one linear gate-then-rebind sequence over the shared
+// checkpoint, resolved pool and manifest-verifiability decision; splitting it would
+// only relocate those borrows into a parameter list.
+#[allow(clippy::too_many_lines)]
 pub fn load_boundary_cuts(
     request: &BoundaryLoadRequest<'_>,
 ) -> Result<ValidatedBoundaryCuts, SddpError> {
@@ -1223,6 +1248,7 @@ pub fn load_boundary_cuts(
         inflow_lag_depth: effective_inflow_lag_depth,
         study_seasons,
         strict,
+        destination_inflow_scheme,
     } = *request;
 
     let checkpoint = read_policy_checkpoint(boundary_path).map_err(|e| {
@@ -1263,15 +1289,17 @@ pub fn load_boundary_cuts(
 
     // A study declaring no season map has no PAR context to compare and, having
     // no inflow models, no lag slots to protect.
-    if let Some(study_seasons) = study_seasons
+    let par_order_differences = if let Some(study_seasons) = study_seasons
         && study_seasons.cycle_code != SEASON_CYCLE_CODE_ABSENT
     {
         check_season_compatibility(
             boundary_path,
             study_seasons,
             &checkpoint.metadata.season_manifest,
-        )?;
-    }
+        )?
+    } else {
+        Vec::new()
+    };
 
     // Hoisted above `validate_policy_load` so the topology gate below, the
     // intercept fold and the rebind all share one emptiness decision.
@@ -1358,7 +1386,7 @@ pub fn load_boundary_cuts(
         loading_cost_scale_factor,
     );
 
-    let report = match (&identity_index, &source_index) {
+    let mut report = match (&identity_index, &source_index) {
         (Some(identity_index), Some(source_index)) => {
             let rebind = build_rebind(
                 &stage_result.entity_manifest,
@@ -1379,6 +1407,8 @@ pub fn load_boundary_cuts(
         }
         _ => BoundaryReconciliationReport::default(),
     };
+    report.par_order_differences = par_order_differences;
+    report.destination_inflow_scheme = destination_inflow_scheme;
 
     if strict && let Some(summary) = report.superset_summary() {
         return Err(SddpError::Validation(format!(
@@ -1613,6 +1643,15 @@ fn terminal_boundary_pool(
     pool
 }
 
+const fn raw_sampling_scheme(scheme: SamplingScheme) -> RawSamplingScheme {
+    match scheme {
+        SamplingScheme::InSample => RawSamplingScheme::InSample,
+        SamplingScheme::OutOfSample => RawSamplingScheme::OutOfSample,
+        SamplingScheme::External => RawSamplingScheme::External,
+        SamplingScheme::Historical => RawSamplingScheme::Historical,
+    }
+}
+
 /// A boundary checkpoint reconciled against a study by [`reconcile_boundary_policy`].
 #[derive(Debug)]
 pub struct BoundaryReconciliation {
@@ -1673,7 +1712,10 @@ pub fn reconcile_boundary_policy(
         // check, never a user error.
         .with_inflow_lag_depth(setup.boundary_requirements().inflow_lag_depth())
         .with_study_seasons(&study_seasons)
-        .with_strict(bp.strict),
+        .with_strict(bp.strict)
+        .with_destination_inflow_scheme(raw_sampling_scheme(
+            setup.inputs.scenario_libraries.training.inflow_scheme,
+        )),
     )?;
     check_dynamic_simulation_serves(
         setup,
@@ -1693,7 +1735,8 @@ pub fn reconcile_boundary_policy(
 #[allow(clippy::unwrap_used, clippy::cast_possible_truncation)]
 mod tests {
     use chrono::NaiveDate;
-    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId, SamplingScheme};
+    use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::{
         owned_piece_defaults, piece_defaults, stage_cuts_payload_defaults,
     };
@@ -1710,12 +1753,12 @@ mod tests {
         StoredBasisMisfit, TypedVec, UnusedStoredBases, ValidatedBoundaryCuts,
         boundary_policy_required_lag_depth, boundary_predates_self_describing_cuts,
         check_season_compatibility, compare_manifest_slot_identity, inject_boundary_cuts,
-        load_boundary_cuts, validate_policy_load,
+        load_boundary_cuts, raw_sampling_scheme, validate_policy_load,
     };
     use crate::SddpError;
     use crate::StudySetup;
     use crate::policy::orchestration::{StudyHydroSeasonOrders, StudySeasonManifest};
-    use crate::policy::reconcile::overlap_hours;
+    use crate::policy::reconcile::{ParOrderDifference, overlap_hours};
     use crate::test_support;
 
     // ── helpers ───────────────────────────────────────────────────────────────
@@ -2420,10 +2463,25 @@ mod tests {
         n_seasons: u32,
         hydro_orders: Vec<StudyHydroSeasonOrders>,
     ) -> StudySeasonManifest {
+        study_seasons_reaching(
+            cycle_code,
+            n_seasons,
+            hydro_orders,
+            vec![true; n_seasons as usize],
+        )
+    }
+
+    fn study_seasons_reaching(
+        cycle_code: u8,
+        n_seasons: u32,
+        hydro_orders: Vec<StudyHydroSeasonOrders>,
+        study_reached: Vec<bool>,
+    ) -> StudySeasonManifest {
         StudySeasonManifest {
             cycle_code,
             n_seasons,
             hydro_orders,
+            study_reached,
         }
     }
 
@@ -2562,10 +2620,8 @@ mod tests {
         );
     }
 
-    /// `[2, 4, 3]` on the source side, `load_boundary_cuts` rejects naming
-    /// hydro 7, the first differing season ordinal, and both orders there.
     #[test]
-    fn boundary_load_rejects_differing_par_order_naming_hydro_and_season() {
+    fn boundary_load_records_every_differing_par_order_at_a_reached_season_and_loads() {
         let tmp = tempfile::tempdir().unwrap();
         let source_seasons = seasons(
             SEASON_CYCLE_CODE_MONTHLY,
@@ -2585,7 +2641,7 @@ mod tests {
                 orders: vec![Some(2), Some(2), Some(3)],
             }],
         );
-        let result = load_boundary_cuts(
+        let cuts = load_boundary_cuts(
             &BoundaryLoadRequest::new(
                 tmp.path(),
                 fixture_priced_date(0),
@@ -2594,22 +2650,92 @@ mod tests {
                 NEUTRAL_LOADING_FACTOR,
             )
             .with_study_seasons(&study),
-        );
+        )
+        .unwrap();
 
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("hydro 7"), "must name the hydro: {msg}");
-        assert!(
-            msg.contains("season index 1"),
-            "must name the first differing season ordinal: {msg}"
+        assert_eq!(
+            cuts.report().par_order_differences,
+            vec![ParOrderDifference {
+                hydro_id: 7,
+                season: 1,
+                source_order: 4,
+                destination_order: 2,
+            }]
         );
-        assert!(
-            msg.contains("order 2"),
-            "must name the study's order at that season: {msg}"
+    }
+
+    #[test]
+    fn boundary_load_records_par_order_differences_on_the_dimension_only_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source_seasons = seasons(
+            SEASON_CYCLE_CODE_MONTHLY,
+            3,
+            vec![HydroSeasonOrders {
+                hydro_id: 7,
+                orders: vec![2, 4, 3],
+            }],
         );
-        assert!(
-            msg.contains("order 4"),
-            "must name the source's order at that season: {msg}"
+        write_checkpoint_with_manifest_and_seasons(tmp.path(), 1, 1, &[10.0], &[], source_seasons);
+
+        let study = study_seasons(
+            SEASON_CYCLE_CODE_MONTHLY,
+            3,
+            vec![StudyHydroSeasonOrders {
+                hydro_id: 7,
+                orders: vec![Some(2), Some(2), Some(3)],
+            }],
         );
+        let cuts = load_boundary_cuts(
+            &BoundaryLoadRequest::new(
+                tmp.path(),
+                fixture_priced_date(0),
+                1,
+                &[],
+                NEUTRAL_LOADING_FACTOR,
+            )
+            .with_study_seasons(&study),
+        )
+        .unwrap();
+
+        assert!(!cuts.report().reconciled);
+        assert!(!cuts.report().par_order_differences.is_empty());
+    }
+
+    #[test]
+    fn boundary_load_excludes_a_season_reached_only_by_pre_study_stages_from_the_differences() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source_seasons = seasons(
+            SEASON_CYCLE_CODE_MONTHLY,
+            3,
+            vec![HydroSeasonOrders {
+                hydro_id: 7,
+                orders: vec![2, 4, 3],
+            }],
+        );
+        write_checkpoint_with_manifest_and_seasons(tmp.path(), 1, 1, &[10.0], &[], source_seasons);
+
+        let study = study_seasons_reaching(
+            SEASON_CYCLE_CODE_MONTHLY,
+            3,
+            vec![StudyHydroSeasonOrders {
+                hydro_id: 7,
+                orders: vec![Some(2), Some(3), None],
+            }],
+            vec![true, false, false],
+        );
+        let cuts = load_boundary_cuts(
+            &BoundaryLoadRequest::new(
+                tmp.path(),
+                fixture_priced_date(0),
+                1,
+                &[],
+                NEUTRAL_LOADING_FACTOR,
+            )
+            .with_study_seasons(&study),
+        )
+        .unwrap();
+
+        assert!(cuts.report().par_order_differences.is_empty());
     }
 
     /// Given a study descriptor with hydro 7's season 0 fitted and seasons 1
@@ -2657,14 +2783,9 @@ mod tests {
         );
     }
 
-    /// Given a study descriptor with hydro 7's seasons 0 and 1 fitted and
-    /// season 2 unreferenced (`orders` `[Some(2), Some(2), None]`), against a
-    /// source whose `orders` are `[2, 4, 3]`, `load_boundary_cuts` still
-    /// rejects at season 1 — the genuine mismatch at a referenced season is
-    /// not swallowed by the unreferenced gap at season 2.
     #[test]
-    fn boundary_load_rejects_differing_par_order_at_a_referenced_season_despite_unreferenced_gaps()
-    {
+    fn boundary_load_records_a_differing_par_order_at_a_referenced_season_and_skips_unreferenced_gaps()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let source_seasons = seasons(
             SEASON_CYCLE_CODE_MONTHLY,
@@ -2681,10 +2802,10 @@ mod tests {
             3,
             vec![StudyHydroSeasonOrders {
                 hydro_id: 7,
-                orders: vec![Some(2), Some(2), None],
+                orders: vec![Some(3), None, None],
             }],
         );
-        let result = load_boundary_cuts(
+        let cuts = load_boundary_cuts(
             &BoundaryLoadRequest::new(
                 tmp.path(),
                 fixture_priced_date(0),
@@ -2693,21 +2814,17 @@ mod tests {
                 NEUTRAL_LOADING_FACTOR,
             )
             .with_study_seasons(&study),
-        );
+        )
+        .unwrap();
 
-        let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("hydro 7"), "must name the hydro: {msg}");
-        assert!(
-            msg.contains("season index 1"),
-            "must name the referenced differing season ordinal: {msg}"
-        );
-        assert!(
-            msg.contains("order 2"),
-            "must name the study's order at that season: {msg}"
-        );
-        assert!(
-            msg.contains("order 4"),
-            "must name the source's order at that season: {msg}"
+        assert_eq!(
+            cuts.report().par_order_differences,
+            vec![ParOrderDifference {
+                hydro_id: 7,
+                season: 0,
+                source_order: 2,
+                destination_order: 3,
+            }]
         );
     }
 
@@ -2778,6 +2895,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(cuts.len(), 1, "the load proceeds without the season gate");
+        assert!(cuts.report().par_order_differences.is_empty());
     }
 
     /// `boundary_policy_required_lag_depth` reads the deepest `HydroInflowLag`
@@ -3083,6 +3201,60 @@ mod tests {
             report.summary_line().contains("dimension-only"),
             "must state a dimension-only load: {}",
             report.summary_line()
+        );
+    }
+
+    #[test]
+    fn raw_sampling_scheme_maps_every_core_variant_to_its_config_spelling() {
+        for (scheme, spelling) in [
+            (SamplingScheme::InSample, "in_sample"),
+            (SamplingScheme::OutOfSample, "out_of_sample"),
+            (SamplingScheme::External, "external"),
+            (SamplingScheme::Historical, "historical"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(raw_sampling_scheme(scheme)).unwrap(),
+                spelling,
+                "{scheme:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_load_reports_the_destination_inflow_scheme() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manifest = storage_manifest(1, 2);
+        write_checkpoint_with_manifest(tmp.path(), 5, 2, &[10.0, 20.0], &manifest);
+
+        let current = storage_manifest(1, 2);
+        let cuts = load_boundary_cuts(
+            &BoundaryLoadRequest::new(tmp.path(), fixture_priced_date(0), 2, &current, 1_000_000.0)
+                .with_destination_inflow_scheme(RawSamplingScheme::External),
+        )
+        .unwrap();
+
+        assert!(cuts.report().reconciled);
+        assert_eq!(
+            cuts.report().destination_inflow_scheme,
+            Some(RawSamplingScheme::External)
+        );
+    }
+
+    #[test]
+    fn boundary_load_reports_the_destination_inflow_scheme_on_the_dimension_only_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_checkpoint_with_manifest(tmp.path(), 5, 2, &[10.0, 20.0], &[]);
+
+        let cuts = load_boundary_cuts(
+            &BoundaryLoadRequest::new(tmp.path(), fixture_priced_date(0), 2, &[], 1_000_000.0)
+                .with_destination_inflow_scheme(RawSamplingScheme::External),
+        )
+        .unwrap();
+
+        assert!(!cuts.report().reconciled);
+        assert_eq!(
+            cuts.report().destination_inflow_scheme,
+            Some(RawSamplingScheme::External)
         );
     }
 

@@ -108,7 +108,7 @@ pub use policy::provenance::{
     build_provenance_report,
 };
 pub use policy::reconcile::{
-    AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, SlotDetail,
+    AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, ParOrderDifference, SlotDetail,
 };
 pub use policy::resolved_parameters::{
     ResolvedParameters, ResolvedParametersError, build_resolved_parameters,

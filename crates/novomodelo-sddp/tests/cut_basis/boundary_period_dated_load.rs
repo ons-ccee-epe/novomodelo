@@ -13,15 +13,17 @@ use novomodelo_core::SeasonMap;
 use novomodelo_core::test_support::{
     MonthlyLabels, monthly_season_map, quarterly_season_map, weekly_season_map,
 };
-use novomodelo_io::config::BoundaryPolicy;
+use novomodelo_io::config::{BoundaryPolicy, RawSamplingScheme};
 use novomodelo_io::{ENTITY_SLOT_DATE_SENTINEL, EntitySlot, StateFamily, load_case};
-use novomodelo_sddp::{BoundaryReconciliation, SddpError, reconcile_boundary_policy};
+use novomodelo_sddp::{
+    BoundaryReconciliation, ParOrderDifference, SddpError, reconcile_boundary_policy,
+};
 
 use crate::common::fresh_system_and_setup_with;
 use crate::lag_calendar_fixtures::{
     CASE_B, CalendarFixture, QUARTERLY_STAGES, RV0, RV0_ONE_MONTH_EARLY, RV0_WEEKLY_CYCLE,
-    SOURCE_FOR_CASE_B, SOURCE_FOR_RV0, write_calendar_deck, write_restamped_source_checkpoint,
-    write_source_checkpoint,
+    SOURCE_FOR_CASE_B, SOURCE_FOR_RV0, write_calendar_deck, write_calendar_deck_external,
+    write_restamped_source_checkpoint, write_rv0_external_scenarios, write_source_checkpoint,
 };
 
 /// derived: the Dec and Nov 2024 period starts, the two closed periods the lags of a December
@@ -86,16 +88,18 @@ fn load_monthly_source(
 ) -> MonthlyLoad {
     let source_dir = tempfile::tempdir().expect("tempdir");
     let source = write_source_checkpoint(source, source_pool, source_dir.path(), priced, 2);
-    load_checkpoint(source_dir.path(), source, destination)
+    load_checkpoint(source_dir.path(), source, |case| {
+        write_calendar_deck(destination, case);
+    })
 }
 
 fn load_checkpoint(
     source_dir: &Path,
     source: Vec<EntitySlot>,
-    destination: &CalendarFixture,
+    write_destination: impl FnOnce(&Path),
 ) -> MonthlyLoad {
     let case = tempfile::tempdir().expect("tempdir");
-    write_calendar_deck(destination, case.path());
+    write_destination(case.path());
     let boundary = BoundaryPolicy {
         path: source_dir.to_str().expect("utf-8 path").to_string(),
         strict: false,
@@ -118,6 +122,14 @@ fn rv0_boundary() -> NaiveDate {
 
 fn load_against_rv0_source(destination: &CalendarFixture) -> MonthlyLoad {
     load_monthly_source(&SOURCE_FOR_RV0, 2, rv0_boundary(), destination)
+}
+
+fn load_against_rv0_source_with_order_zero() -> MonthlyLoad {
+    let source_dir = tempfile::tempdir().expect("tempdir");
+    let source = write_source_checkpoint(&SOURCE_FOR_RV0, 2, source_dir.path(), rv0_boundary(), 2);
+    load_checkpoint(source_dir.path(), source, |case| {
+        write_calendar_deck_external(&RV0, case, write_rv0_external_scenarios);
+    })
 }
 
 fn assert_monthly_source_loads(load: MonthlyLoad, destination: &CalendarFixture, stamps: [i32; 2]) {
@@ -180,6 +192,43 @@ fn assert_refused_by_cycle(destination: &CalendarFixture, cycles: &str) {
 #[test]
 fn rv0_destination_loads_a_monthly_source_dated_by_period() {
     assert_monthly_source_loads(load_against_rv0_source(&RV0), &RV0, RV0_STAMPS);
+}
+
+/// derived: the monthly cycle's ids run `0..=11` in calendar order, so a season's dense ordinal is
+/// its id (`season_dense_index`): November is 10 and December 11. The study stages reach those two
+/// only, the four November weeks and the week starting 29 November by its start date, then the
+/// partial December; the pre-study seasons 8 and 9 are not reached. The source is PAR(2) at every
+/// season it models, the destination order 0 on external scenarios.
+#[test]
+fn rv0_on_external_scenarios_with_par_order_zero_loads_a_monthly_par2_source_and_records_each_order_difference()
+ {
+    let loaded = load_against_rv0_source_with_order_zero()
+        .result
+        .unwrap_or_else(|err| panic!("the order-zero destination must load: {err}"));
+    let report = loaded.cuts.report();
+
+    assert_eq!(report.inflow_lag.copy, 2, "lag slots copied");
+    let difference = |season| ParOrderDifference {
+        hydro_id: 0,
+        season,
+        source_order: 2,
+        destination_order: 0,
+    };
+    assert_eq!(
+        report.par_order_differences,
+        [difference(10), difference(11)]
+    );
+    assert_eq!(
+        report.destination_inflow_scheme,
+        Some(RawSamplingScheme::External)
+    );
+
+    let json = serde_json::to_value(report).expect("the report serializes");
+    assert_eq!(json["destination_inflow_scheme"], "external");
+    assert_eq!(
+        json["par_order_differences"].as_array().map(Vec::len),
+        Some(2)
+    );
 }
 
 #[test]
@@ -321,11 +370,15 @@ fn rv0_load_is_identical_from_undated_and_period_dated_sources() {
     for (name, load) in [
         (
             "dated",
-            load_checkpoint(dated_dir.path(), dated_source, &RV0),
+            load_checkpoint(dated_dir.path(), dated_source, |case| {
+                write_calendar_deck(&RV0, case);
+            }),
         ),
         (
             "undated",
-            load_checkpoint(undated_dir.path(), undated_source, &RV0),
+            load_checkpoint(undated_dir.path(), undated_source, |case| {
+                write_calendar_deck(&RV0, case);
+            }),
         ),
     ] {
         assert_eq!(
@@ -390,7 +443,9 @@ fn rv0_load_rejects_a_source_differing_only_in_a_pre_study_lag_period() {
         "shifted source lag stamps"
     );
 
-    let load = load_checkpoint(dir.path(), shifted, &RV0);
+    let load = load_checkpoint(dir.path(), shifted, |case| {
+        write_calendar_deck(&RV0, case);
+    });
     assert_eq!(
         lag_stamps(&load.terminal),
         RV0_STAMPS_DEPTH_3,

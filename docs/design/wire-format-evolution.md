@@ -152,3 +152,34 @@ stored-value rule by `export_then_load_same_factor_round_trips_bit_for_bit`,
 `a_marked_checkpoint_converts_by_its_own_factor` and
 `a_cross_factor_load_multiplies_by_the_source_before_dividing`
 (`crates/novomodelo-sddp/src/policy/policy_load.rs`).
+
+### Semantic redefinitions
+
+#### `EntitySlot.reference_date` for `HydroInflowLag`
+
+- **What changed.** A `HydroInflowLag` slot's `reference_date` used to hold
+  the `start_date` of the past stage the lag referred to. It now holds the
+  inclusive start day of the seasonal period window that the slot's lag
+  denotes. The bytes, the field `id` and `FORMAT_VERSION` are unchanged. The
+  meaning, its `YYYYMMDD` encoding and the cases that keep the sentinel are
+  owned by the field docs: the `reference_date` comment in
+  `crates/novomodelo-io/schemas/policy.fbs` and the rustdoc of
+  `EntitySlot::reference_date` in
+  `crates/novomodelo-io/src/output/policy/records.rs`.
+- **Why this change took no version step.** The policy load gate compares the
+  checkpoint's `SoftwareIdentity` with the running build's and refuses any
+  other build's checkpoint, so no checkpoint stamped with the earlier meaning
+  is ever read. That gate does not cover `write_policy_checkpoint` in
+  `crates/novomodelo-python/src/policy.rs`: it stamps the running build on
+  content an external author supplies. Those writers are covered by a
+  `**BREAKING:**` CHANGELOG entry and by a notice to external writers released
+  together with the change.
+- **Guarding tests.**
+  `inflow_lag_reference_date_is_the_period_start_not_the_stage_start`
+  (`crates/novomodelo-sddp/src/policy/policy_export.rs`) and the test module
+  `inflow_lag_stamp_is_the_window_the_kernel_finalized_for_that_slot`
+  (`crates/novomodelo-sddp/tests/cut_basis/boundary_lag_period_dating.rs`,
+  one test per calendar fixture).
+- **Trigger.** Relaxing the exact identity gate, so that a build loads a
+  checkpoint another build wrote, requires a `FORMAT_VERSION` step for this
+  field.

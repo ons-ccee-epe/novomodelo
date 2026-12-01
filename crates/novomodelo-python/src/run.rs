@@ -1120,7 +1120,11 @@ pub(crate) fn apply_training_policy_mode(
             recon.checkpoint_path.display(),
             recon.boundary_date
         );
-        eprintln!("novomodelo-python: {}", recon.cuts.report().summary_line());
+        let report = recon.cuts.report();
+        eprintln!("novomodelo-python: {}", report.summary_line());
+        for line in report.par_order_difference_lines() {
+            eprintln!("novomodelo-python: {line}");
+        }
     }
 
     Ok(())
