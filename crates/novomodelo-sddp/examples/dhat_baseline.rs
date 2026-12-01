@@ -19,6 +19,7 @@
     clippy::print_stdout
 )]
 
+#[cfg(feature = "highs")]
 use novomodelo_io::config::TrainingSelection;
 #[cfg(feature = "highs")]
 use novomodelo_io::constraints::ScenarioLayer;

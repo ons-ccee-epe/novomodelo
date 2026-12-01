@@ -26,7 +26,6 @@
     clippy::print_stdout
 )]
 
-use novomodelo_io::constraints::ScenarioLayer;
 use std::process::ExitCode;
 
 #[cfg(feature = "highs")]
@@ -37,7 +36,7 @@ use novomodelo_comm::LocalBackend;
 #[cfg(feature = "highs")]
 use novomodelo_core::scenario::ScenarioSource;
 #[cfg(feature = "highs")]
-use novomodelo_io::{config::StoppingRuleConfig, parse_config};
+use novomodelo_io::{config::StoppingRuleConfig, constraints::ScenarioLayer, parse_config};
 #[cfg(feature = "highs")]
 use novomodelo_sddp::{StudySetup, hydro_models::prepare_hydro_models, setup::prepare_stochastic};
 #[cfg(feature = "highs")]
