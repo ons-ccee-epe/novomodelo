@@ -3,8 +3,6 @@
 use std::path::Path;
 use std::sync::mpsc;
 
-use console::Term;
-
 use novomodelo_comm::{Communicator, ReduceOp};
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::MetadataCost;
@@ -191,13 +189,16 @@ pub(super) fn run_simulation_phase(
     };
 
     if !ctx.quiet && ctx.is_root {
-        print_sim_summary(
+        print_simulation_summary(
             &ctx.stdout,
-            n_scenarios,
-            sim_time_ms,
-            &global_agg,
-            &cost_summary,
-            parallelism,
+            &sim_summary(
+                n_scenarios,
+                &merged_sim_output,
+                sim_time_ms,
+                &global_agg,
+                &cost_summary,
+                parallelism,
+            ),
         );
     }
 
@@ -277,32 +278,30 @@ fn write_skipped_simulation_outputs(
     write_success_marker(&output_dir.join("simulation")).map_err(CliError::from)
 }
 
-/// Print the simulation summary from aggregated solver stats and cost statistics.
-fn print_sim_summary(
-    out: &Term,
+/// The printed simulation summary: `n_scenarios` dispatched, with the cross-rank
+/// completed and failed counts of `merged`.
+fn sim_summary(
     n_scenarios: u32,
+    merged: &SimulationOutput,
     sim_time_ms: u64,
     agg: &SolverStatsDelta,
     cost_summary: &novomodelo_sddp::SimulationSummary,
     parallelism: u32,
-) {
-    print_simulation_summary(
-        out,
-        &SimulationSummary {
-            n_scenarios,
-            completed: n_scenarios,
-            failed: 0,
-            total_time_ms: sim_time_ms,
-            mean_cost: Some(cost_summary.mean_cost),
-            std_cost: Some(cost_summary.std_cost),
-            total_lp_solves: agg.lp_solves,
-            total_first_try: agg.first_try_successes,
-            total_retried: agg.lp_successes.saturating_sub(agg.first_try_successes),
-            total_failed_solves: agg.lp_failures,
-            total_solve_time_seconds: agg.solve_time_ms / 1000.0,
-            parallelism,
-        },
-    );
+) -> SimulationSummary {
+    SimulationSummary {
+        n_scenarios,
+        completed: merged.completed,
+        failed: merged.failed,
+        total_time_ms: sim_time_ms,
+        mean_cost: Some(cost_summary.mean_cost),
+        std_cost: Some(cost_summary.std_cost),
+        total_lp_solves: agg.lp_solves,
+        total_first_try: agg.first_try_successes,
+        total_retried: agg.lp_successes.saturating_sub(agg.first_try_successes),
+        total_failed_solves: agg.lp_failures,
+        total_solve_time_seconds: agg.solve_time_ms / 1000.0,
+        parallelism,
+    }
 }
 
 /// Merge each rank's local [`SimulationOutput`](novomodelo_io::SimulationOutput) via
@@ -456,14 +455,15 @@ mod tests {
         ReduceOp,
     };
     use novomodelo_io::{
-        DistributionInfo, HostLayout, OutputContext, RunStatus, read_simulation_metadata,
+        DistributionInfo, HostLayout, MetadataSimulationSolveStats, OutputContext, RunStatus,
+        SimulationOutput, read_simulation_metadata,
     };
-    use novomodelo_sddp::SimulationWeighting;
     use novomodelo_sddp::setup::{
         NodeGraph, NodeId, NodeOpenings, NodeRuntime, OpeningSource, StageIdx, Traversal,
     };
+    use novomodelo_sddp::{SimulationWeighting, SolverStatsDelta};
 
-    use super::{run_simulation_phase, write_skipped_simulation_outputs};
+    use super::{run_simulation_phase, sim_summary, write_skipped_simulation_outputs};
     use crate::commands::run::setup::broadcast_and_build_setup;
     use crate::commands::run::training::run_training_phase;
     use crate::commands::run::{CommBackendArg, RunArgs, RunContext};
@@ -717,5 +717,29 @@ mod tests {
             enumerated.simulation_weighting(),
             SimulationWeighting::Census { .. }
         ));
+    }
+
+    #[test]
+    fn sim_summary_reports_the_merged_completed_and_failed_counts() {
+        let merged = SimulationOutput {
+            n_scenarios: 3,
+            completed: 3,
+            failed: 2,
+            total_time_ms: 0,
+            cost: None,
+            solve_stats: MetadataSimulationSolveStats::default(),
+        };
+        let costs = novomodelo_sddp::SimulationSummary {
+            mean_cost: 1.0,
+            std_cost: 0.0,
+            n_scenarios: 5,
+        };
+
+        let summary = sim_summary(5, &merged, 0, &SolverStatsDelta::default(), &costs, 1);
+
+        assert_eq!(
+            (summary.n_scenarios, summary.completed, summary.failed),
+            (5, 3, 2)
+        );
     }
 }

@@ -328,13 +328,11 @@ where
         emit(
             event_sender.as_ref(),
             TrainingEvent::TrainingStarted {
-                case_name: String::new(),
                 stages: num_stages as u32,
                 hydros: state.hydro_count as u32,
                 thermals: 0,
                 ranks: ranks.num_ranks as u32,
                 threads_per_rank: n_threads as u32,
-                timestamp: String::new(),
             },
         );
 
@@ -1067,7 +1065,6 @@ where
             self.scratch.fwd_stats_unpacked = unpacked;
         }
 
-        #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
         for (stage_idx, delta) in self.scratch.fwd_stats_unpacked.iter().enumerate() {
             let mut entry = SolverStatsDelta::default();
             delta.clone_into_reuse(&mut entry);
@@ -1076,7 +1073,7 @@ where
                 .push(SolverStatsLogEntry::from_raw(
                     iteration,
                     "forward",
-                    self.stage_ctx.study_stage_ids.get(stage_idx).copied(),
+                    Some(self.stage_ctx.study_stage_id(StageIdx(stage_idx))),
                     -1,
                     self.ranks.fwd_rank,
                     -1,
@@ -1150,6 +1147,7 @@ where
                     global_n,
                     ForwardBound::Exact {
                         path_weights: &self.scratch.ub_path_weights,
+                        scratch: &mut self.scratch.ub_gather,
                     },
                 )
             } else {
@@ -1183,7 +1181,9 @@ where
                 forward_result,
                 self.comm,
                 global_n,
-                ForwardBound::Statistical,
+                ForwardBound::Statistical {
+                    scratch: &mut self.scratch.ub_gather,
+                },
             )
         }
     }
@@ -1226,7 +1226,6 @@ where
                     .stage_stats()
                     .flat_map(|(_, entries)| entries.iter().map(|(_, _, _, d)| d)),
             );
-            #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
             for (stage_idx, entries) in self.bwd_state.stage_stats() {
                 for (rank, worker_id, omega, delta) in entries {
                     let mut entry = SolverStatsDelta::default();
@@ -1236,7 +1235,7 @@ where
                         .push(SolverStatsLogEntry::from_raw(
                             iteration,
                             "backward",
-                            self.stage_ctx.study_stage_ids.get(stage_idx).copied(),
+                            Some(self.stage_ctx.study_stage_id(StageIdx(stage_idx))),
                             i32::try_from(*omega)
                                 .expect("opening index is bounded well below i32::MAX"),
                             *rank,
@@ -1421,17 +1420,12 @@ where
         (0..node_graph.n_pools)
             .map(|pool_id| {
                 let pool = &self.fcf.pools[pool_id];
-                let stage = node_graph.pool_stage[pool_id].0;
                 let rows_active = pool.active_count() as u32;
                 PoolRowCounts {
                     pool_id: pool_id as u32,
-                    // Falls back to the positional index for a short stub context.
                     stage_id: self
                         .stage_ctx
-                        .study_stage_ids
-                        .get(stage)
-                        .copied()
-                        .unwrap_or_else(|| i32::try_from(stage).unwrap_or(i32::MAX)),
+                        .study_stage_id(node_graph.pool_stage[pool_id]),
                     node_id: node_graph.sole_pool_owner(pool_id).map(|node| node.0),
                     rows_in_pool: pool.generated() as u32,
                     rows_active_before: rows_active,

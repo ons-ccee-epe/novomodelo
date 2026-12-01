@@ -415,7 +415,7 @@
     },
     "ParallelismConfig": {
       "additionalProperties": false,
-      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the result-preserving knobs that shape how training work is\nscheduled across workers, apart from the algorithm-semantics fields at the\n`training` root. Thread count itself stays a CLI concern (`--threads`).",
+      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the knobs that shape how training work is scheduled across workers,\napart from the algorithm-semantics fields at the `training` root. The\nscheduler and its block size can change the results; the thread count, a\nCLI concern (`--threads`), does not.",
       "properties": {
         "backward_scheduler": {
           "$ref": "#/$defs/BackwardScheduler",
@@ -429,7 +429,7 @@
     },
     "PhaseSolverProfileConfig": {
       "additionalProperties": false,
-      "description": "Per-phase LP solver profile (`config.json → training.solver.backward` /\n`.forward`, and `simulation.solver`).\n\nBackend-agnostic. Every field is optional: an absent field leaves the\ncorresponding option at the phase's built-in tuned-profile value.",
+      "description": "Per-phase LP solver profile (`config.json → training.solver.backward` /\n`.forward`, and `simulation.solver`).\n\nApplied by the `HiGHS` backend; a CLP build refuses a profile that sets any\nfield. Every field is optional: an absent field leaves the corresponding\noption at the phase's built-in tuned-profile value.",
       "properties": {
         "cost_perturbation": {
           "default": null,
@@ -988,7 +988,7 @@
       ]
     },
     "SimulationSelection": {
-      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively. Each method accepts only its own parameters, so pairing a\ncount with `enumerated` is a parse error.",
+      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively; `replay` simulates each member of the scenario libraries\nonce. Each method accepts only its own parameters, so pairing a count with\n`enumerated` or `replay` is a parse error.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1017,6 +1017,20 @@
           "properties": {
             "method": {
               "const": "enumerated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each member of the `historical` or `external` scenario libraries\nsimulated once, scenario s reading member s; the count is the library size.",
+          "properties": {
+            "method": {
+              "const": "replay",
               "type": "string"
             }
           },
@@ -1115,11 +1129,11 @@
         },
         {
           "additionalProperties": false,
-          "description": "Stop when the exact upper bound is within tolerance of the lower\nbound. At least one of `tolerance` / `relative_tolerance` must be\npresent (checked at `from_config`). Admissible only under enumerated\nforward selection, where the upper bound is the exact bound a gap rule\nrequires rather than a statistical estimate.",
+          "description": "Stop when the exact upper bound is within tolerance of the lower\nbound. At least one of `tolerance` / `relative_tolerance` must be\npresent (checked at `from_config`). Admissible only under enumerated\nforward selection, where the upper bound is the exact bound a gap rule\nrequires rather than a statistical estimate. A lower bound above the\nupper bound beyond the crossing allowance stated under\n`relative_tolerance` satisfies neither tolerance, so this rule does not\nstop training there.",
           "properties": {
             "relative_tolerance": {
               "default": null,
-              "description": "Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared\nagainst `100·gap / max(1, |lower_bound|)` — the same convention the\nreported `gap_percent` uses.",
+              "description": "Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared\nagainst `100·max(0, upper_bound − lower_bound) / max(1, |lower_bound|)`.\nA crossing `lower_bound − upper_bound` of more than\n`1e-7·max(1, |lower_bound|)` satisfies neither tolerance. The reported\n`gap_percent` matches it only while `lower_bound > 0` and\n`upper_bound ≥ lower_bound`: it is null at `lower_bound ≤ 0` and\nnegative when `lower_bound > upper_bound`.",
               "format": "double",
               "type": [
                 "number",
@@ -1281,7 +1295,7 @@
     },
     "TrainingSolverConfig": {
       "additionalProperties": false,
-      "description": "LP solver settings (`config.json → training.solver`): retry policy plus\noptional per-phase solver profiles.",
+      "description": "LP solver settings (`config.json → training.solver`): reserved retry fields\nplus optional per-phase solver profiles.",
       "properties": {
         "backward": {
           "anyOf": [
@@ -1309,14 +1323,14 @@
         },
         "retry_max_attempts": {
           "default": 5,
-          "description": "Maximum solver retry attempts before propagating a hard error.",
+          "description": "Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
         "retry_time_budget_seconds": {
           "default": 30.0,
-          "description": "Total time budget in seconds across all retry attempts for one solve.",
+          "description": "Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.",
           "format": "double",
           "type": "number"
         }

@@ -47,6 +47,7 @@ mod extraction_nonuniform_block_bases {
     //!    reconciles exactly. D33/D34 declare no generic constraints and no NCS, so
     //!    every cost category is an objective·primal·scale sum and the breakdown is
     //!    expected to reconcile to the LP objective to within floating-point round-off.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -73,10 +74,19 @@ mod extraction_nonuniform_block_bases {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -88,8 +98,9 @@ mod extraction_nonuniform_block_bases {
         config_with_sim.simulation.selection =
             Some(SimulationSelection::Sampled { num_scenarios: 1 });
 
-        let params = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let params =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let sentinel = Path::new("config.json");
         let training_source = config_with_sim
@@ -477,6 +488,7 @@ mod policy_entity_manifest {
     //! asserts the manifest classification, identity, and per-stage length — including
     //! the reduced-stage (`inflow_lags: false`) d43 case, whose pool drops its
     //! inflow-lag slots.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -502,18 +514,34 @@ mod policy_entity_manifest {
         let dir = case_dir(name);
         let config =
             novomodelo_io::parse_config(&dir.join("config.json")).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
         let hydro_models =
             prepare_hydro_models(&system, &dir, false).expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -963,7 +991,6 @@ mod cell_partition_gates {
                     .stages(vec![stage.clone()])
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         )
     }
@@ -1226,7 +1253,6 @@ mod cell_partition_gates {
                         annual: None,
                     }])
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         );
 

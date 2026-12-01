@@ -157,6 +157,12 @@ pub(super) fn is_suspended(hydro: &Hydro, stage_id: i32) -> bool {
     )
 }
 
+/// Whether `hydro`'s outflow rows bind at `stage_id`; `Filling` keeps them, since
+/// the plant still spills there.
+pub(super) fn outflow_bounds_apply(hydro: &Hydro, stage_id: i32) -> bool {
+    !matches!(hydro_phase(hydro, stage_id), Phase::PreFilling)
+}
+
 /// Resolve the cascade target an absent `PreFilling` hydro `h_idx` routes its water
 /// onto: the FIRST downstream hydro NOT `PreFilling` at this stage. `None` (SINK) when
 /// the chain reaches a terminal, an unresolved id, or stays `PreFilling` all the way
@@ -932,7 +938,7 @@ mod tests {
     }
 
     fn positions_of(hydros: &[Hydro]) -> EntityPositions {
-        EntityPositions::from_slices(hydros.iter().map(|h| h.id), [], [], [], [], [])
+        EntityPositions::from_slices(hydros.iter().map(|h| h.id), [], [], [], [], [], [])
     }
 
     #[test]

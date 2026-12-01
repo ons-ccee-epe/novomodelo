@@ -7,7 +7,7 @@
 //! per-hydro `ProductionModelSource` provenance, the `ρ_eq` override carried for
 //! energy-conversion derivation, and the computed-FPHA export rows.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -35,8 +35,9 @@ use crate::energy_conversion::{
     HydroEnergyProductivityOverride, build_hydro_energy_productivity_override,
 };
 use crate::fpha_fitting::{
-    ForebayTable, FphaDeviationPoint, FphaFitDeviation, FphaFitResult, ProductionFunction,
-    TailraceFamilies, TailraceSource, build_tailrace_families_map, fit_fpha_planes,
+    ForebayTable, FphaDeviationPoint, FphaFitDeviation, FphaFitResult, FphaFittingError,
+    ProductionFunction, TailraceFamilies, TailraceSource, build_tailrace_families_map,
+    fit_fpha_planes,
 };
 // ── FPHA production model resolution ─────────────────────────────────────────
 
@@ -115,6 +116,8 @@ pub fn resolve_production_models_from_artifacts(
         HashMap::new()
     };
 
+    let downstream_forebays = build_downstream_forebays(system, &geometry_map);
+
     let families_map: HashMap<EntityId, TailraceFamilies> =
         if uses_computed_fpha && !artifacts.tailrace_curves.is_empty() {
             build_tailrace_families_map(&artifacts.tailrace_curves)?
@@ -180,13 +183,13 @@ pub fn resolve_production_models_from_artifacts(
                 hydro,
                 &config_map,
                 &geometry_map,
+                &downstream_forebays,
                 &families_map,
                 &reference_volume_fractions,
                 &hyperplane_map,
                 &override_table,
                 &study_stages,
                 plane_reduction,
-                system,
                 n_stages,
                 collect_deviation_points,
                 &long_term_mean_inflow_table,
@@ -305,13 +308,13 @@ fn fit_one_hydro(
     hydro: &Hydro,
     config_map: &HashMap<EntityId, &ProductionModelConfig>,
     geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     families_map: &HashMap<EntityId, TailraceFamilies>,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
     hyperplane_map: &HashMap<(EntityId, Option<i32>), Vec<&FphaHyperplaneRow>>,
     override_table: &HydroEnergyProductivityOverride,
     study_stages: &[&Stage],
     plane_reduction: Option<&PlaneReductionConfig>,
-    system: &System,
     n_stages: usize,
     collect_deviation_points: bool,
     long_term_mean_inflow_table: &BTreeMap<EntityId, f64>,
@@ -355,9 +358,9 @@ fn fit_one_hydro(
                 hydro,
                 config_entry,
                 geometry_map,
+                downstream_forebays,
                 families_map,
                 reference_volume_fractions,
-                system,
                 study_stages,
                 long_term_mean_inflow_m3s,
                 plane_reduction,
@@ -412,35 +415,73 @@ fn build_geometry_map(
     geometry_map
 }
 
+type DownstreamForebays = HashMap<EntityId, Result<ForebayTable, FphaFittingError>>;
+
+/// The forebay table of every plant some hydro discharges into, built once per
+/// run; a table that fails to build is kept as its `Err`.
+fn build_downstream_forebays(
+    system: &System,
+    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+) -> DownstreamForebays {
+    let downstream_ids: HashSet<EntityId> = system
+        .hydros()
+        .iter()
+        .filter_map(|hydro| hydro.downstream_id)
+        .collect();
+    system
+        .hydros()
+        .iter()
+        .filter(|downstream| downstream_ids.contains(&downstream.id))
+        .filter_map(|downstream| {
+            let geo_refs = geometry_map
+                .get(&downstream.id)
+                .filter(|rows| !rows.is_empty())?;
+            let geo_rows: Vec<HydroGeometryRow> = geo_refs.iter().map(|r| (*r).clone()).collect();
+            Some((
+                downstream.id,
+                ForebayTable::new(&geo_rows, &downstream.name),
+            ))
+        })
+        .collect()
+}
+
 /// Resolve a plant's downstream reservoir level (m): the forebay surface
 /// elevation of the plant `hydro` discharges into, at that plant's stage
-/// reference volume. `None` when there is no downstream plant, or the downstream
-/// plant is absent / has no geometry.
+/// reference volume. `None` when there is no downstream plant, or
+/// `downstream_forebays` holds no table for it (the plant is absent or has no
+/// geometry).
 ///
 /// `stage_pos` is keyed to match the reference-volume resolver and
 /// `build_energy_conversion_set`. The resolver already holds `v_ref` resolved to
 /// absolute hm³, so it is consumed verbatim — do NOT re-apply the
 /// `v_min + fraction·(..)` span formula here.
+///
+/// # Errors
+///
+/// [`SddpError::Validation`] naming both plants when the downstream plant's table
+/// failed to build.
 fn resolve_downstream_level(
     hydro: &Hydro,
     stage_pos: StudyPos,
-    system: &System,
-    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-) -> Option<f64> {
-    let downstream_id = hydro.downstream_id?;
-    let downstream = system.hydro(downstream_id)?;
-
-    let geo_refs = geometry_map.get(&downstream_id)?;
-    if geo_refs.is_empty() {
-        return None;
-    }
-    let geo_rows: Vec<HydroGeometryRow> = geo_refs.iter().map(|r| (*r).clone()).collect();
-    let forebay = ForebayTable::new(&geo_rows, &downstream.name).ok()?;
+) -> Result<Option<f64>, SddpError> {
+    let Some(downstream_id) = hydro.downstream_id else {
+        return Ok(None);
+    };
+    let Some(forebay) = downstream_forebays.get(&downstream_id) else {
+        return Ok(None);
+    };
+    let forebay = forebay.as_ref().map_err(|err| {
+        SddpError::Validation(format!(
+            "hydro {} (id={}) cannot read its downstream forebay: {err}",
+            hydro.name, hydro.id.0
+        ))
+    })?;
 
     let v_ref = reference_volume_fractions.get(downstream_id, stage_pos);
 
-    Some(forebay.height(v_ref))
+    Ok(Some(forebay.height(v_ref)))
 }
 
 /// Fit FPHA planes for one `SelectionMode` entry's `FphaColumnLayout`, after
@@ -484,28 +525,30 @@ fn fit_planes_for_hydro(
 /// Resolve the [`TailraceSource`] for one (hydro, stage) pair: exact backwater
 /// families coupled to the resolved downstream level when the plant is in
 /// `families_map`, else the entity [`novomodelo_core::TailraceModel`] fallback.
+///
+/// # Errors
+///
+/// Propagates [`resolve_downstream_level`]'s error.
 fn resolve_tailrace_source(
     hydro: &Hydro,
     stage_pos: StudyPos,
     families_map: &HashMap<EntityId, TailraceFamilies>,
-    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-    system: &System,
-) -> TailraceSource {
+) -> Result<TailraceSource, SddpError> {
     if let Some(families) = families_map.get(&hydro.id) {
         let downstream_level_m = resolve_downstream_level(
             hydro,
             stage_pos,
-            system,
-            geometry_map,
+            downstream_forebays,
             reference_volume_fractions,
-        );
-        TailraceSource::Families {
+        )?;
+        Ok(TailraceSource::Families {
             families: families.clone(),
             downstream_level_m,
-        }
+        })
     } else {
-        TailraceSource::Entity(hydro.tailrace.clone())
+        Ok(TailraceSource::Entity(hydro.tailrace.clone()))
     }
 }
 
@@ -555,9 +598,9 @@ fn fit_computed_planes_per_stage(
     hydro: &Hydro,
     config_entry: Option<&ProductionModelConfig>,
     geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     families_map: &HashMap<EntityId, TailraceFamilies>,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-    system: &System,
     study_stages: &[&Stage],
     long_term_mean_inflow_m3s: f64,
     plane_reduction: Option<&PlaneReductionConfig>,
@@ -596,10 +639,9 @@ fn fit_computed_planes_per_stage(
             hydro,
             StudyPos(stage_pos),
             families_map,
-            geometry_map,
+            downstream_forebays,
             reference_volume_fractions,
-            system,
-        );
+        )?;
         let level_bits = match &tailrace_source {
             TailraceSource::Families {
                 downstream_level_m, ..

@@ -7,7 +7,7 @@
 
 use novomodelo_core::{HydraulicLossesModel, Hydro, TailraceModel};
 use novomodelo_io::extensions::{FphaColumnLayout, HydroGeometryRow};
-use novomodelo_io::validation::semantic::range_covers;
+use novomodelo_io::validation::semantic::{envelope_tolerance, range_covers};
 
 use super::error::FphaFittingError;
 
@@ -191,7 +191,8 @@ fn check_turbine_discretization(
 pub(crate) struct ForebayTable {
     /// Volume breakpoints (hm³), strictly increasing.
     volumes: Vec<f64>,
-    /// Surface elevation breakpoints (m), monotonically non-decreasing.
+    /// Surface elevation breakpoints (m), non-decreasing: a row that dips within
+    /// `envelope_tolerance` holds the running maximum.
     heights: Vec<f64>,
 }
 
@@ -216,7 +217,11 @@ impl ForebayTable {
     /// |-----------|---------------|
     /// | Empty (zero rows) | [`FphaFittingError::InsufficientPoints`] |
     /// | `volume_hm3` not strictly increasing | [`FphaFittingError::NonMonotonicVolume`] |
-    /// | `height_m` decreasing | [`FphaFittingError::NonMonotonicHeight`] |
+    /// | `height_m` below the previous row's by more than `envelope_tolerance` | [`FphaFittingError::NonMonotonicHeight`] |
+    ///
+    /// A dip within the tolerance is what `novomodelo validate` admits in
+    /// `system/hydro_geometry.parquet`; the table holds the running maximum there,
+    /// so `height` never decreases.
     pub(crate) fn new(
         rows: &[HydroGeometryRow],
         hydro_name: &str,
@@ -249,7 +254,7 @@ impl ForebayTable {
                 });
             }
 
-            if h_curr < h_prev {
+            if h_curr < h_prev - envelope_tolerance(h_prev) {
                 return Err(FphaFittingError::NonMonotonicHeight {
                     hydro_name: hydro_name.to_owned(),
                     index: i,
@@ -259,7 +264,7 @@ impl ForebayTable {
             }
 
             volumes.push(v_curr);
-            heights.push(h_curr);
+            heights.push(h_curr.max(heights[i - 1]));
         }
 
         Ok(Self { volumes, heights })

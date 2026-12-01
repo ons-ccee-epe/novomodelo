@@ -223,7 +223,6 @@ fn build_system(with_window: bool, fanned: bool) -> System {
             }
             builder
         },
-        1,
         |_, _, _| {},
     )
 }
@@ -733,7 +732,6 @@ fn build_accessor_system(
                 .stages(stages())
                 .initial_conditions(initial_conditions.clone())
         },
-        1,
         |_, _, _| {},
     )
 }

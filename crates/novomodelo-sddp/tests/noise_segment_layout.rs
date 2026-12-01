@@ -7,6 +7,7 @@
 mod common;
 
 use novomodelo_core::{EntityId, System};
+use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::hydro_models::PrepareHydroModelsResult;
 use novomodelo_sddp::test_support::decks::committed_decks;
@@ -57,8 +58,15 @@ fn noise_segments_match_lp_entity_sets_with_stochastic_load_and_ncs() {
     let (system, config) = common::in_code_studies::stochastic_parallel_study();
     let stochastic = common::stochastic_in_code(&system);
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    let setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup::new");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup::new");
 
     assert!(
         setup.inputs.stochastic.n_hydros() > 0,

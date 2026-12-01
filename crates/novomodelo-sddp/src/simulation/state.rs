@@ -27,7 +27,7 @@ use novomodelo_solver::freeze_rows_into_template;
 use novomodelo_solver::{RowBatch, SolverInterface, StageTemplate};
 use novomodelo_stochastic::context::ClassSchemes;
 use novomodelo_stochastic::{
-    ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, build_forward_sampler,
+    ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, LibraryDraw, build_forward_sampler,
 };
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
@@ -87,6 +87,8 @@ pub(crate) struct SimulationInputs<'a, S: SolverInterface + Send, C> {
     /// on this directly — `Sampled` keeps the existing per-scenario loop,
     /// `Enumerated` dispatches to the node-native census driver.
     pub traversal: &'a Traversal,
+    /// How the historical and external classes pick the library member a scenario reads.
+    pub library_draw: LibraryDraw,
 }
 
 /// Read-only captures shared by reference across all rayon workers; the mutable
@@ -160,7 +162,7 @@ pub(crate) struct SimulationState {
 impl SimulationState {
     /// Construct a new `SimulationState` with empty re-freeze buffers.
     #[must_use]
-    pub(crate) fn new(_num_stages: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             owned_frozen: None,
             freeze_batch: RowBatch {
@@ -258,16 +260,15 @@ impl SimulationState {
         if let Some(sender) = inputs.output.event_sender.as_ref() {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationStarted {
-                case_name: String::new(),
                 n_scenarios: inputs.config.n_scenarios,
                 n_stages: num_stages as u32,
                 ranks: world_size,
                 threads_per_rank: n_workers as u32,
-                timestamp: String::new(),
             });
         }
 
-        let sampler = build_sim_sampler(training_ctx, inputs.config.forward_seed)?;
+        let sampler = build_sim_sampler(training_ctx, inputs.config.forward_seed)?
+            .with_library_draw(inputs.library_draw);
         sampler.rebuild_noise_tables(
             SIMULATION_ITERATION,
             inputs.config.n_scenarios,
@@ -316,7 +317,6 @@ impl SimulationState {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationFinished {
                 scenarios: inputs.config.n_scenarios,
-                output_dir: String::new(),
                 elapsed_ms: sim_start.elapsed().as_millis() as u64,
             });
         }
@@ -618,7 +618,7 @@ mod tests {
 
     #[test]
     fn simulation_state_new_allocates_empty_freeze_batch() {
-        let state = SimulationState::new(3);
+        let state = SimulationState::new();
         assert!(state.owned_frozen.is_none(), "owned_frozen must be None");
         assert_eq!(
             state.freeze_batch.num_rows, 0,

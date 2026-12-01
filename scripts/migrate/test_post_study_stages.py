@@ -17,6 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 import post_study_stages as pss
+from legacy_overlays import apply_newer
 
 _EXAMPLES = Path(__file__).resolve().parents[2] / "examples" / "deterministic"
 _SCHEMA = "schema-uri"
@@ -258,6 +259,56 @@ def test_legacy_water_seed_refuses_a_malformed_stage(
 ) -> None:
     with pytest.raises(pss.Refusal, match=message):
         pss.legacy_water_seed(stages)
+
+
+def test_padded_water_calendar_matches_the_created_outcome(tmp_path: Path) -> None:
+    deck = make_deck(tmp_path, "deck", stages=_WEEKLY, travel_time_hours=1000.0)
+    copy = tmp_path / "copy"
+    shutil.copytree(deck, copy)
+
+    assert pss.main([str(copy)]) == 0
+
+    assert (
+        pss.padded_water_calendar(deck, None)
+        == migrated_doc(copy)["water_bucket_stages"]
+    )
+
+
+def test_padded_water_calendar_matches_the_migrated_outcome(tmp_path: Path) -> None:
+    legacy = {"stages": _MONTHLY_SEED, "thermal_bounds": []}
+    deck = make_deck(
+        tmp_path,
+        "deck",
+        stages=_WEEKLY,
+        travel_time_hours=1500.0,
+        post_study=legacy,
+    )
+    copy = tmp_path / "copy"
+    shutil.copytree(deck, copy)
+
+    assert pss.main([str(copy)]) == 0
+
+    assert (
+        pss.padded_water_calendar(deck, legacy["stages"])
+        == migrated_doc(copy)["water_bucket_stages"]
+    )
+
+
+def test_padded_water_calendar_is_none_without_an_arc(tmp_path: Path) -> None:
+    deck = make_deck(tmp_path, stages=_WEEKLY)
+
+    assert pss.padded_water_calendar(deck, None) is None
+    assert pss.padded_water_calendar(deck, []) is None
+
+
+def test_padded_water_calendar_keeps_a_non_whole_day_seed(tmp_path: Path) -> None:
+    deck = make_deck(tmp_path, stages=_WEEKLY, travel_time_hours=700.0)
+    seed = water(("2024-01-15", 730.0))
+
+    got = pss.padded_water_calendar(deck, seed)
+
+    assert got is not None
+    assert got[0]["duration_hours"] == 730.0
 
 
 def test_main_arc_deck_without_a_file_gets_only_water_bucket_stages(
@@ -551,6 +602,24 @@ def test_main_arc_deck_whose_water_calendar_cannot_be_built_is_refused(
     assert snapshot(deck) == before
 
 
+def test_main_arc_deck_with_null_legacy_stages_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deck = make_deck(
+        tmp_path,
+        stages=_WEEKLY,
+        travel_time_hours=360.0,
+        post_study={"stages": None, "thermal_bounds": []},
+    )
+    before = snapshot(deck)
+
+    code, out, err = run(capsys, deck)
+
+    assert (code, out) == (1, "")
+    assert err == f"{deck}: {pss.FILE_NAME}: `stages` must be a list of objects\n"
+    assert snapshot(deck) == before
+
+
 def test_main_arc_deck_without_an_in_study_stage_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -694,6 +763,7 @@ def test_write_atomic_replaces_the_file_through_a_sibling_temp_file(
 def copy_committed_deck(name: str, destination: Path, *, with_scenarios: bool) -> Path:
     ignore = None if with_scenarios else shutil.ignore_patterns("scenarios")
     shutil.copytree(_EXAMPLES / name, destination, ignore=ignore)
+    apply_newer("post_study_stages_key", f"examples/deterministic/{name}", destination)
     (destination / pss.FILE_NAME).unlink(missing_ok=True)
     return destination
 
@@ -741,7 +811,9 @@ def test_main_committed_arc_deck_gets_the_expected_water_calendar(
 
 
 @pytest.mark.parametrize("name", [_ARC_DECK, _NO_ARC_DECK], ids=["arc", "no-arc"])
-def test_migrated_decks_raise_no_post_study_warning(tmp_path: Path, name: str) -> None:
+def test_legacy_deck_is_refused_and_its_migration_validates_without_warning(
+    tmp_path: Path, name: str
+) -> None:
     binary = os.environ.get("NOVOMODELO_BIN")
     if not binary:
         pytest.skip("NOVOMODELO_BIN is unset; point it at a built novomodelo binary")
@@ -768,7 +840,9 @@ def test_migrated_decks_raise_no_post_study_warning(tmp_path: Path, name: str) -
         ]
         return proc.returncode, warnings, output
 
-    assert validate(unmigrated)[1]
+    code, _, output = validate(unmigrated)
+    assert code != 0, output
+    assert f"error: [ParseError] {pss.FILE_NAME}" in output, output
     assert pss.main([str(migrated)]) == 0
     code, warnings, output = validate(migrated)
     assert code == 0, output

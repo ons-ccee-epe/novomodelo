@@ -480,7 +480,6 @@ fn build_system(case: &StudyCase) -> System {
                     .resolved_generic_bounds(generic_bounds.clone())
             }
         },
-        0,
         |_, _, _| {},
     )
 }

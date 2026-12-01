@@ -9,9 +9,10 @@
 //!
 //! ## Window / scenario selection
 //!
-//! `Historical` and `External` selection is deterministic in `(iteration,
-//! scenario)` and excludes `stage`, so one window/scenario serves all stages of
-//! a forward trajectory.
+//! `Historical` and `External` selection excludes `stage`, so one window/scenario
+//! serves all stages of a forward trajectory. It is deterministic in `(iteration,
+//! scenario)` under [`LibraryDraw::Hashed`] and in `scenario` alone under
+//! [`LibraryDraw::ScenarioIndex`].
 
 use novomodelo_core::temporal::NoiseMethod;
 
@@ -55,8 +56,17 @@ pub struct ClassSampleRequest {
     /// See [`Self::node_opening_offset`].
     pub node_opening_len: usize,
     /// Optional scenario-column pin. `External` reads column `k` when `Some(k)`,
-    /// else hash-selects; every other arm ignores it.
+    /// else draws per its [`LibraryDraw`]; every other arm ignores it.
     pub pinned_scenario: Option<usize>,
+}
+
+/// How a library-backed class picks the member a scenario reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryDraw {
+    /// Draws the member with replacement from a hash of `(iteration, scenario)`.
+    Hashed,
+    /// Reads member `scenario % n`.
+    ScenarioIndex,
 }
 
 /// Per-class noise source for one entity class (inflow, load, or NCS).
@@ -87,11 +97,15 @@ pub enum ClassSampler<'a> {
     Historical {
         /// Borrowed pre-standardized historical library.
         library: &'a HistoricalScenarioLibrary,
+        /// Member-selection mode.
+        draw: LibraryDraw,
     },
     /// External scenario file scheme: reads from a pre-standardized external library.
     External {
         /// Borrowed pre-standardized external library.
         library: &'a ExternalScenarioLibrary,
+        /// Member-selection mode.
+        draw: LibraryDraw,
     },
 }
 
@@ -190,6 +204,14 @@ where
 }
 
 impl ClassSampler<'_> {
+    /// Sets the member-selection mode of a library-backed class; the other
+    /// variants are left unchanged.
+    pub(super) fn set_library_draw(&mut self, new_draw: LibraryDraw) {
+        if let Self::Historical { draw, .. } | Self::External { draw, .. } = self {
+            *draw = new_draw;
+        }
+    }
+
     /// Deterministic historical window index from `(iteration, scenario)`.
     #[allow(clippy::cast_possible_truncation)]
     fn select_historical_window(req: &ClassSampleRequest, n_windows: usize) -> usize {
@@ -338,16 +360,22 @@ impl ClassSampler<'_> {
                 fill_uncorrelated(spec, table, output)
             }
 
-            ClassSampler::Historical { library } => {
-                let window_idx = Self::select_historical_window(req, library.n_windows());
+            ClassSampler::Historical { library, draw } => {
+                let window_idx = match draw {
+                    LibraryDraw::Hashed => Self::select_historical_window(req, library.n_windows()),
+                    LibraryDraw::ScenarioIndex => req.scenario as usize % library.n_windows(),
+                };
                 output.copy_from_slice(library.eta_slice(window_idx, req.stage_idx));
                 Ok(())
             }
 
-            ClassSampler::External { library } => {
-                let scenario_idx = req
-                    .pinned_scenario
-                    .unwrap_or_else(|| Self::select_external_scenario(req, library.n_scenarios()));
+            ClassSampler::External { library, draw } => {
+                let scenario_idx = req.pinned_scenario.unwrap_or_else(|| match draw {
+                    LibraryDraw::Hashed => {
+                        Self::select_external_scenario(req, library.n_scenarios())
+                    }
+                    LibraryDraw::ScenarioIndex => req.scenario as usize % library.n_scenarios(),
+                });
                 output.copy_from_slice(library.eta_slice(req.stage_idx, scenario_idx));
                 Ok(())
             }
@@ -375,7 +403,7 @@ mod tests {
         test_support::uniform_tree,
     };
 
-    use super::{ClassSampleRequest, ClassSampler, select_transition_child};
+    use super::{ClassSampleRequest, ClassSampler, LibraryDraw, select_transition_child};
 
     /// `ClassNoiseTables` with one `Saa` slot per `groups` entry, built for
     /// `(iteration, total_scenarios)` — enough for every `OutOfSample` case in
@@ -743,7 +771,10 @@ mod tests {
     #[test]
     fn test_historical_fill_deterministic() {
         let lib = make_historical_library();
-        let sampler = ClassSampler::Historical { library: &lib };
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let req = ClassSampleRequest {
             iteration: 5,
@@ -776,7 +807,10 @@ mod tests {
     #[test]
     fn test_historical_fill_different_scenarios_may_differ() {
         let lib = make_historical_library();
-        let sampler = ClassSampler::Historical { library: &lib };
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let mut outputs: Vec<Vec<f64>> = (0_u32..20)
             .map(|scenario| {
@@ -810,7 +844,10 @@ mod tests {
     #[test]
     fn test_historical_window_stable_across_stages() {
         let lib = make_historical_library();
-        let sampler = ClassSampler::Historical { library: &lib };
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let req_stage0 = ClassSampleRequest {
             iteration: 2,
@@ -868,7 +905,10 @@ mod tests {
     #[test]
     fn test_external_fill_copies_eta_slice() {
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let req = ClassSampleRequest {
             iteration: 0,
@@ -902,7 +942,10 @@ mod tests {
         // fill()'s scenario selection is independent of apply_initial_state,
         // mirroring test_historical_fill_window_selection_is_deterministic.
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         for scenario in 0..20_u32 {
             let req = ClassSampleRequest {
@@ -934,7 +977,10 @@ mod tests {
     #[test]
     fn test_external_fill_deterministic() {
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let req = ClassSampleRequest {
             iteration: 3,
@@ -967,7 +1013,10 @@ mod tests {
     #[test]
     fn test_external_fill_pinned_scenario_reads_that_column() {
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         // A pinned column is read verbatim, independent of (iteration, scenario)
         // — and distinct from what the hash would have chosen for the same request.
@@ -1000,7 +1049,10 @@ mod tests {
         // With no pin the External arm reproduces the hash selection bit-for-bit
         // (the sampled path is byte-identical to the pre-pin behavior).
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         for scenario in 0..20_u32 {
             let req = ClassSampleRequest {
@@ -1030,7 +1082,10 @@ mod tests {
     #[test]
     fn test_external_scenario_stable_across_stages() {
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let req_stage0 = ClassSampleRequest {
             iteration: 1,
@@ -1093,7 +1148,10 @@ mod tests {
     #[test]
     fn test_historical_apply_initial_state_noop() {
         let lib = make_historical_library_with_lags();
-        let sampler = ClassSampler::Historical { library: &lib };
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         for scenario in 0..20_u32 {
             let req = ClassSampleRequest {
@@ -1127,7 +1185,10 @@ mod tests {
     fn test_historical_fill_window_selection_is_deterministic() {
         // fill()'s window selection is independent of apply_initial_state.
         let lib = make_historical_library_with_lags();
-        let sampler = ClassSampler::Historical { library: &lib };
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         for scenario in 0..20_u32 {
             let req = ClassSampleRequest {
@@ -1201,7 +1262,10 @@ mod tests {
     #[test]
     fn test_external_apply_initial_state_noop() {
         let lib = make_external_library();
-        let sampler = ClassSampler::External { library: &lib };
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::Hashed,
+        };
 
         let original = vec![8.0f64, 9.0, 10.0];
         let mut state = original.clone();
@@ -1212,6 +1276,142 @@ mod tests {
         assert_eq!(
             state, original,
             "External::apply_initial_state must be a no-op"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // LibraryDraw tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn scenario_index_draw_reads_historical_window_s_at_scenario_s() {
+        let lib = make_historical_library();
+        let sampler = ClassSampler::Historical {
+            library: &lib,
+            draw: LibraryDraw::ScenarioIndex,
+        };
+
+        for iteration in [0_u32, 7] {
+            for scenario in 0..6_u32 {
+                for stage_idx in 0..4_usize {
+                    let req = ClassSampleRequest {
+                        iteration,
+                        scenario,
+                        stage_idx,
+                        ..base_req()
+                    };
+                    let mut out = vec![0.0f64; 2];
+                    sampler
+                        .fill(&req, &ClassNoiseTables::default(), &mut out)
+                        .unwrap();
+                    let window = usize::try_from(scenario % 3).unwrap();
+                    assert_eq!(
+                        out.as_slice(),
+                        lib.eta_slice(window, stage_idx),
+                        "scenario {scenario} must read window {window} \
+                         (iteration {iteration}, stage_idx {stage_idx})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scenario_index_draw_reads_external_member_s_at_scenario_s() {
+        let lib = make_external_library();
+        let n = lib.n_scenarios();
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::ScenarioIndex,
+        };
+
+        for iteration in [0_u32, 7] {
+            for scenario in 0..u32::try_from(2 * n).unwrap() {
+                let req = ClassSampleRequest {
+                    iteration,
+                    scenario,
+                    stage_idx: 2,
+                    ..base_req()
+                };
+                let mut out = vec![0.0f64; 3];
+                sampler
+                    .fill(&req, &ClassNoiseTables::default(), &mut out)
+                    .unwrap();
+                let member = usize::try_from(scenario).unwrap() % n;
+                assert_eq!(
+                    out.as_slice(),
+                    lib.eta_slice(2, member),
+                    "scenario {scenario} must read member {member} (iteration {iteration})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn scenario_index_draw_keeps_the_pinned_external_column() {
+        let lib = make_external_library();
+        let sampler = ClassSampler::External {
+            library: &lib,
+            draw: LibraryDraw::ScenarioIndex,
+        };
+
+        for pinned in [7_usize, 23, 49] {
+            for scenario in 0..10_u32 {
+                let req = ClassSampleRequest {
+                    scenario,
+                    stage_idx: 1,
+                    pinned_scenario: Some(pinned),
+                    ..base_req()
+                };
+                let mut out = vec![0.0f64; 3];
+                sampler
+                    .fill(&req, &ClassNoiseTables::default(), &mut out)
+                    .unwrap();
+                assert_eq!(
+                    out.as_slice(),
+                    lib.eta_slice(1, pinned),
+                    "pinned_scenario=Some({pinned}) must win over scenario {scenario}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hashed_draw_repeats_a_window_where_scenario_index_reads_each_once() {
+        let lib = make_historical_library();
+        let windows_read = |draw| {
+            let sampler = ClassSampler::Historical {
+                library: &lib,
+                draw,
+            };
+            let mut read: Vec<f64> = (0..3_u32)
+                .map(|scenario| {
+                    let req = ClassSampleRequest {
+                        iteration: 0,
+                        scenario,
+                        ..base_req()
+                    };
+                    let mut out = vec![0.0f64; 2];
+                    sampler
+                        .fill(&req, &ClassNoiseTables::default(), &mut out)
+                        .unwrap();
+                    out[0]
+                })
+                .collect();
+            read.sort_by(f64::total_cmp);
+            read
+        };
+
+        let mut hashed = windows_read(LibraryDraw::Hashed);
+        hashed.dedup();
+        assert!(
+            hashed.len() < 3,
+            "Hashed must repeat a window over scenarios 0..3 at iteration 0, read {hashed:?}"
+        );
+        assert_eq!(
+            windows_read(LibraryDraw::ScenarioIndex),
+            [0.0, 100.0, 200.0],
+            "ScenarioIndex must read each of the three windows once"
         );
     }
 
@@ -1252,8 +1452,20 @@ mod tests {
 
         let hist_lib = make_historical_library();
         let ext_lib = make_external_library();
-        let hist_debug = format!("{:?}", ClassSampler::Historical { library: &hist_lib });
-        let ext_debug = format!("{:?}", ClassSampler::External { library: &ext_lib });
+        let hist_debug = format!(
+            "{:?}",
+            ClassSampler::Historical {
+                library: &hist_lib,
+                draw: LibraryDraw::Hashed
+            }
+        );
+        let ext_debug = format!(
+            "{:?}",
+            ClassSampler::External {
+                library: &ext_lib,
+                draw: LibraryDraw::Hashed
+            }
+        );
         assert!(hist_debug.contains("Historical"));
         assert!(ext_debug.contains("External"));
     }

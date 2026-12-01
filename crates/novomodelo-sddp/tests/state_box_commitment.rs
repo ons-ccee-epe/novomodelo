@@ -229,7 +229,6 @@ fn build_system_and_bounds() -> (novomodelo_core::System, ResolvedBounds) {
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        K_MAX,
         |_, bounds, _| {
             // The anticipated thermal is system thermal index 0 (`.thermals(vec![thermal_ant,
             // thermal_backup])`). Overriding only DELIVERY_STAGE's and
@@ -242,7 +241,7 @@ fn build_system_and_bounds() -> (novomodelo_core::System, ResolvedBounds) {
             let interior_cell = bounds.thermal_block_base_mut(0, INTERIOR_DELIVERY_STAGE);
             interior_cell.min_generation_mw = INTERIOR_MIN_MW;
             interior_cell.max_generation_mw = INTERIOR_MAX_MW;
-            for s in 0..N_STAGES + K_MAX {
+            for s in 0..N_STAGES {
                 bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
                 bounds.thermal_block_base_mut(1, s).cost_per_mwh = 0.0;
                 bounds.thermal_block_base_mut(1, s).max_generation_mw = 100.0;

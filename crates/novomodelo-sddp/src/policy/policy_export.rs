@@ -28,23 +28,17 @@ use crate::lp::indexer::{
     AnticipatedPlants, CutSlot, CutStateProjection, StateRegion, StateSpace,
     for_each_live_commitment_slot,
 };
-use crate::setup::{NodeGraph, extended_delivery_stages};
-use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
+use crate::setup::{NodeGraph, bucket_arrival, extended_delivery_stages, stage_interval};
+use crate::time_value::DeliveryCalendar;
 use crate::training::training::CheckpointBasisStore;
 use crate::workspace::CapturedBasis;
 
-/// The sentinel-or-dated `(interval_start, interval_end)` pair for a resolved
-/// delivery `stage`: sentinel when `None`; otherwise the day-accurate
-/// `YYYYMMDD` interval endpoints ([`encode_slot_date`]) of `start_date`/`end_date`.
-fn slot_interval(stage: Option<&Stage>) -> (i32, i32) {
+/// The manifest's `(interval_start, interval_end)` pair for a resolved delivery
+/// `stage`: [`stage_interval`], or the sentinel pair when there is none.
+fn slot_interval_or_sentinel(stage: Option<&Stage>) -> (i32, i32) {
     stage.map_or(
         (ENTITY_SLOT_DATE_SENTINEL, ENTITY_SLOT_DATE_SENTINEL),
-        |stage| {
-            (
-                encode_slot_date(stage.start_date),
-                encode_slot_date(stage.end_date),
-            )
-        },
+        stage_interval,
     )
 }
 
@@ -110,7 +104,7 @@ pub fn build_stage_entity_manifest(
     stage_id: i32,
 ) -> Vec<EntitySlot> {
     let thermal = DeliveryCalendar::thermal(system);
-    let water = DeliveryCalendar::water(system, WaterDeliveryBasis::of(system));
+    let water = DeliveryCalendar::water_for(system);
     build_stage_entity_manifest_dated(
         system,
         global_layout,
@@ -152,9 +146,8 @@ pub(crate) fn build_stage_entity_manifest_dated(
     let pool_pos_in_all = system.stages().iter().position(|s| s.id == stage_id);
     let ring_stages = extended_delivery_stages(&study_stages, thermal_post_study);
     let arrival_stages = extended_delivery_stages(&study_stages, water_post_study);
-    // `b_d^out(t)` arrives at stage `t + d`, never `t + 1 + d`.
     let bucket_arrival_stage =
-        |lag: usize| current_stage_idx.and_then(|t| arrival_stages.get(t + lag).copied());
+        |lag: usize| current_stage_idx.and_then(|t| bucket_arrival(&arrival_stages, t, lag));
 
     let n_anticipated = global_layout.n_anticipated;
     let mut live_target = vec![None; n_anticipated * global_layout.k_max];
@@ -169,7 +162,7 @@ pub(crate) fn build_stage_entity_manifest_dated(
         let plant = anticipated_thermals[plant_pos];
         let resolved_stage = live_target[slot_idx * n_anticipated + plant_pos]
             .and_then(|m| ring_stages.get(m).copied());
-        let (interval_start, interval_end) = slot_interval(resolved_stage);
+        let (interval_start, interval_end) = slot_interval_or_sentinel(resolved_stage);
         EntitySlot::anticipated(
             plant.id.0,
             slot_idx as u32,
@@ -210,7 +203,8 @@ pub(crate) fn build_stage_entity_manifest_dated(
             StateRegion::Buckets => {
                 let (plant_idx, lag) = global_layout.transit_bucket_column_order[offset];
                 let hydro = &hydros[plant_idx.get()];
-                let (interval_start, interval_end) = slot_interval(bucket_arrival_stage(lag));
+                let (interval_start, interval_end) =
+                    slot_interval_or_sentinel(bucket_arrival_stage(lag));
                 EntitySlot::transit_bucket(hydro.id.0, lag as u32, operating_active(hydro))
                     .with_interval(interval_start, interval_end)
             }
@@ -948,11 +942,10 @@ mod tests {
                     .stages(vec![make_stage()])
                     .post_study_stages(post_study_stages.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1369,7 +1362,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max: 0,
             },
             &bounds_defaults(),
         );
@@ -1626,11 +1618,10 @@ mod tests {
                         make_stage_ym(2, 2, 2024, 6),
                     ])
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1656,11 +1647,10 @@ mod tests {
                             .collect(),
                     )
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1691,11 +1681,10 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            3,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1743,11 +1732,10 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            7,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1794,11 +1782,10 @@ mod tests {
                         stage(1, 1, stage0_end, stage1_end, 1, 840.0),
                     ])
             },
-            1,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1839,11 +1826,10 @@ mod tests {
                     .stages(monthly_stages_ending(64, 2031, 11))
                     .post_study_stages(post_study.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }

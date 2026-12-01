@@ -5,6 +5,7 @@ use std::os::raw::c_void;
 use std::time::Instant;
 
 use super::config::ClpProfile;
+use super::retry::LADDER_RUNGS;
 use crate::Basis;
 use crate::{
     DEFAULT_PROFILE_HEURISTIC_SENTINEL, clp_ffi,
@@ -122,7 +123,10 @@ impl ClpSolver {
             num_cols: 0,
             num_rows: 0,
             has_model: false,
-            stats: SolverStatistics::default(),
+            stats: SolverStatistics {
+                retry_level_histogram: vec![0; LADDER_RUNGS],
+                ..SolverStatistics::default()
+            },
             current_profile: ClpProfile::default(),
         })
     }

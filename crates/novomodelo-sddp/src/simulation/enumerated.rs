@@ -20,11 +20,11 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelI
 
 use novomodelo_comm::Communicator;
 use novomodelo_solver::{SolverInterface, StageTemplate};
-use novomodelo_stochastic::{ForwardNoiseTables, ForwardSampler, SampleRequest};
+use novomodelo_stochastic::{ForwardNoiseTables, ForwardSampler};
 
 use crate::{
     claim_scatter::{ClaimCursor, canonical_scatter},
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     cut::FutureCostFunction,
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodeId, NodePos, StageIdx, TypedVec},
@@ -204,31 +204,23 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
             );
         }
 
-        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-        let pinned_scenario = node_graph.node_pinned_scenario(node);
-        #[allow(clippy::cast_possible_truncation)]
-        let t32 = t.0 as u32;
-        let noise = params.sampler.sample(SampleRequest {
-            iteration: SIMULATION_ITERATION,
-            scenario: global_scenario,
-            stage: t32,
-            stage_idx: t.0,
-            noise_buf: &mut raw_noise_buf,
-            corr_scratch: &mut corr_scratch,
-            total_scenarios: params.total_scenarios,
-            noise_group_id: params.ctx.noise_group_id_at(t),
-            node_opening_offset,
-            node_opening_len,
-            pinned_scenario,
-            tables: params.noise_tables,
-        })?;
+        let noise = params.sampler.sample(params.ctx.sample_request(
+            node_graph,
+            t,
+            node,
+            SampleDraw {
+                iteration: SIMULATION_ITERATION,
+                scenario: global_scenario,
+                total_scenarios: params.total_scenarios,
+                tables: params.noise_tables,
+                noise_buf: &mut raw_noise_buf,
+                corr_scratch: &mut corr_scratch,
+            },
+        ))?;
 
         let pool_id = node_graph.nodes[node].pool_id;
         let node_id = node_graph.node_ids[node];
-        let output_stage_id = params
-            .ctx
-            .study_stage_id(t)
-            .unwrap_or_else(|| i32::try_from(t.0).unwrap_or(i32::MAX));
+        let output_stage_id = params.ctx.study_stage_id(t);
         #[allow(clippy::cast_sign_loss)]
         let stage_id_u32 = output_stage_id as u32;
 
@@ -586,7 +578,7 @@ mod tests {
             energy_conversion: &setup.energy_conversion,
             hydro_min_storage_hm3: &setup.hydro_min_storage_hm3,
             event_sender: None,
-            extended_delivery_anchors: &setup.extended_delivery_anchors,
+            extended_stage_dates: &setup.extended_stage_dates,
             transit_seed_arcs: &setup.transit_seed_arcs,
             past_defluences: &setup.past_defluences,
             study_stage_dates: &setup.study_stage_dates,

@@ -39,7 +39,7 @@ use novomodelo_sddp::{
     InflowNonNegativityMethod, StoppingMode, StoppingRule, StoppingRuleSet, StudySetup,
     cut::CutSet,
     hydro_models::PrepareHydroModelsResult,
-    setup::{SimulationEnumeratedRequest, StudyParams},
+    setup::{SimulationCountRequest, StudyParams},
 };
 use novomodelo_solver::ActiveSolver;
 use novomodelo_stochastic::{
@@ -191,7 +191,6 @@ fn build_single_hydro_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -279,7 +278,6 @@ fn build_two_hydro_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -326,7 +324,7 @@ fn run_programmatic(
         first_iteration_trial_storage: novomodelo_io::config::FirstIterationTrialStorage::Forward,
         stopping_rule_set,
         n_scenarios: 0, // simulation disabled
-        simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+        simulation_count: SimulationCountRequest::Sampled,
         simulation_cut_set: CutSet::All,
         io_channel_capacity: 0,
         policy_path: String::new(),
@@ -338,6 +336,7 @@ fn run_programmatic(
         export_states: false,
         checkpoint_schedule: None,
         scalar_parameters: Vec::new(),
+        generic_scenario: novomodelo_io::constraints::ScenarioLayer::default(),
         training_solver_backward: None,
         training_solver_forward: None,
         simulation_solver: None,
@@ -628,7 +627,6 @@ fn build_historical_system(
                 .inflow_history(history.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -676,7 +674,7 @@ fn run_with_setup(
         first_iteration_trial_storage: novomodelo_io::config::FirstIterationTrialStorage::Forward,
         stopping_rule_set,
         n_scenarios: 0,
-        simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+        simulation_count: SimulationCountRequest::Sampled,
         simulation_cut_set: CutSet::All,
         io_channel_capacity: 0,
         policy_path: String::new(),
@@ -688,6 +686,7 @@ fn run_with_setup(
         export_states: false,
         checkpoint_schedule: None,
         scalar_parameters: Vec::new(),
+        generic_scenario: novomodelo_io::constraints::ScenarioLayer::default(),
         training_solver_backward: None,
         training_solver_forward: None,
         simulation_solver: None,
@@ -862,7 +861,6 @@ fn build_external_system(
                 .external_scenarios(ext_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1060,7 +1058,6 @@ fn build_mixed_system(
                 .ncs_models(ncs_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1449,7 +1446,6 @@ fn build_external_load_system(
                 .external_load_scenarios(ext_load_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1607,7 +1603,6 @@ fn build_external_ncs_system(
                 .external_ncs_scenarios(ext_ncs_rows.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1860,7 +1855,6 @@ fn build_monthly_unique_groups_system(
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -2289,7 +2283,8 @@ fn differential_lag_chain_forward_external_historical_agree_at_quarterly_transit
         },
         &fx.transitions,
         1,
-    );
+    )
+    .expect("complete inflow history");
 
     for t in 0..DLC_N_STAGES {
         for h in 0..DLC_N_HYDROS {
@@ -2347,8 +2342,7 @@ fn differential_lag_chain_negative_control_primary_only_advance_diverges_at_tran
 //
 // `build_opening_tree_library` derives `downstream_par_order` via
 // `derive_downstream_par_order` and threads it into
-// `standardize_historical_windows`; it used to pass a literal `0` there
-// instead. This drives the same DLC monthly->quarterly fixture through
+// `standardize_historical_windows`. This drives the same DLC monthly->quarterly fixture through
 // `standardize_historical_windows` twice — once with the derived value, once
 // with the literal-`0` regression — and checks the derived-value run against
 // the independent forward-chain oracle while the literal-`0` run reproduces
@@ -2403,7 +2397,8 @@ fn opening_tree_historical_standardization_ring_aware_eta_requires_derived_downs
         },
         &fx.transitions,
         derived,
-    );
+    )
+    .expect("complete inflow history");
 
     let mut hist_lib_literal_zero =
         HistoricalScenarioLibrary::new(1, DLC_N_STAGES, DLC_N_HYDROS, 1, vec![window_year]);
@@ -2424,7 +2419,8 @@ fn opening_tree_historical_standardization_ring_aware_eta_requires_derived_downs
         },
         &fx.transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     for h in 0..DLC_N_HYDROS {
         let det_base = fx.par.deterministic_base(4, h);

@@ -2,6 +2,7 @@ use novomodelo_core::commissioning::Phase;
 use novomodelo_core::{BlockMode, ContractType, Stage, VariableRef, is_exact_zero};
 
 use super::generic_constraints::resolve_variable_ref;
+use crate::SddpError;
 use crate::hydro_models::EvaporationModel;
 use crate::indexer::{
     AnticipatedLocal, BlockIdx, Boundary, BusSys, EvapLocal, FillingTargetLocal, FloorLocal,
@@ -1174,13 +1175,13 @@ pub(super) struct LpMatrixBuffers<'a> {
     pub(super) row_upper: &'a mut [f64],
 }
 
-/// Fill matrix entries, row bounds, and slack columns for every active generic constraint
-/// row at this stage, resolving each term via `resolve_variable_ref` and pricing enabled
-/// slack by `SlackConfig::unit_cost` over the row's hours. Unknown entity IDs resolve to
-/// zero contributions (the defense-in-depth fallback for referential-validation gaps).
-/// Each generic row gets one entry per column, the sum of its terms' entries on that
-/// column, and no entry when that sum is an exact zero. The realized-inflow terms go to
-/// `sink` under the same merge, one entry per hydro.
+/// Fill matrix entries, row bounds, and slack columns for every row of the generic-constraint
+/// row family at this stage, resolving each term via `resolve_variable_ref` and pricing enabled
+/// slack by `SlackConfig::unit_cost` over the row's hours. Unknown entity IDs resolve to zero
+/// contributions (the defense-in-depth fallback for
+/// referential-validation gaps). Each row gets one entry per column, the sum of its terms'
+/// entries on that column, and no entry when that sum is an exact zero. The realized-inflow
+/// terms go to `sink` under the same merge, one entry per hydro.
 pub(super) fn fill_generic_constraint_entries(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -1631,11 +1632,31 @@ pub(super) fn fill_generic_constraints_for_test(
     }
 }
 
+fn to_lp_index(value: usize, stage_id: i32, dimension: &'static str) -> Result<i32, SddpError> {
+    i32::try_from(value).map_err(|_| SddpError::LpIndexOverflow {
+        stage_id,
+        dimension,
+        value,
+    })
+}
+
 /// Assemble CSC arrays from per-column entry lists.
 ///
 /// Returns `(col_starts, row_indices, values)` in the format required by
 /// `SolverInterface::load_model`.
-pub(crate) fn assemble_csc(col_entries: &[Vec<(usize, f64)>]) -> (Vec<i32>, Vec<i32>, Vec<f64>) {
+///
+/// # Errors
+///
+/// [`SddpError::LpIndexOverflow`] when a row index or the cumulative nonzero count of
+/// stage `stage_id` does not fit the solver's `i32` indices.
+#[expect(
+    clippy::type_complexity,
+    reason = "callers destructure the CSC triple `SolverInterface::load_model` takes"
+)]
+pub(crate) fn assemble_csc(
+    col_entries: &[Vec<(usize, f64)>],
+    stage_id: i32,
+) -> Result<(Vec<i32>, Vec<i32>, Vec<f64>), SddpError> {
     // Caller owns the sort; `assemble_csc` does NOT sort. Unsorted `row_indices` within a
     // column can make HiGHS/CLP silently misfactorize, so this debug_assert surfaces a
     // missing caller-side sort rather than masking it with a re-sort.
@@ -1651,35 +1672,26 @@ pub(crate) fn assemble_csc(col_entries: &[Vec<(usize, f64)>]) -> (Vec<i32>, Vec<
     let mut row_indices = Vec::with_capacity(total_nz);
     let mut values = Vec::with_capacity(total_nz);
 
-    let mut offset: i32 = 0;
+    let mut offset = 0;
     for entries in col_entries {
-        col_starts.push(offset);
+        col_starts.push(to_lp_index(offset, stage_id, "nonzero count")?);
         for &(row, val) in entries {
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_possible_wrap,
-                reason = "the solver C API takes i32 row indices, and a stage LP's row count is far below i32::MAX"
-            )]
-            row_indices.push(row as i32);
+            row_indices.push(to_lp_index(row, stage_id, "row index")?);
             values.push(val);
         }
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_possible_wrap,
-            reason = "the solver C API takes i32 offsets, and a stage LP's nonzero count is far below i32::MAX"
-        )]
-        {
-            offset += entries.len() as i32;
-        }
+        offset += entries.len();
     }
-    col_starts.push(offset);
+    col_starts.push(to_lp_index(offset, stage_id, "nonzero count")?);
 
-    (col_starts, row_indices, values)
+    Ok((col_starts, row_indices, values))
 }
 
 #[cfg(test)]
 mod assemble_csc_tests {
-    use super::assemble_csc;
+    use super::{assemble_csc, to_lp_index};
+    use crate::SddpError;
+
+    const PAST_I32_MAX: usize = i32::MAX as usize + 1;
 
     /// Sorted columns assemble into the expected CSC triple without panicking.
     /// Columns: c0 = [(0, 1.0), (2, 2.0)], c1 = [], c2 = [(1, 3.0)].
@@ -1688,7 +1700,8 @@ mod assemble_csc_tests {
         let col_entries: Vec<Vec<(usize, f64)>> =
             vec![vec![(0, 1.0), (2, 2.0)], vec![], vec![(1, 3.0)]];
 
-        let (col_starts, row_indices, values) = assemble_csc(&col_entries);
+        let (col_starts, row_indices, values) =
+            assemble_csc(&col_entries, 0).expect("the CSC fits the solver i32 indices");
 
         // col_starts has num_cols + 1 entries; the prefix sum of per-column nnz.
         assert_eq!(col_starts, vec![0, 2, 2, 3]);
@@ -1704,7 +1717,68 @@ mod assemble_csc_tests {
         // Column 0 has rows 2 then 1 — strictly decreasing, violating the contract.
         let col_entries: Vec<Vec<(usize, f64)>> = vec![vec![(2, 1.0), (1, 2.0)]];
 
-        let _ = assemble_csc(&col_entries);
+        let _ = assemble_csc(&col_entries, 0);
+    }
+
+    #[test]
+    fn lp_index_conversion_refuses_a_row_index_past_i32_max() {
+        let err = to_lp_index(PAST_I32_MAX, 7, "row index").expect_err("past i32::MAX");
+
+        assert!(
+            matches!(
+                err,
+                SddpError::LpIndexOverflow {
+                    stage_id: 7,
+                    dimension: "row index",
+                    value: PAST_I32_MAX,
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn lp_index_conversion_refuses_a_nonzero_count_past_i32_max() {
+        let err = to_lp_index(PAST_I32_MAX, 7, "nonzero count").expect_err("past i32::MAX");
+
+        assert!(
+            matches!(
+                err,
+                SddpError::LpIndexOverflow {
+                    stage_id: 7,
+                    dimension: "nonzero count",
+                    value: PAST_I32_MAX,
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn lp_index_conversion_accepts_i32_max() {
+        assert_eq!(
+            to_lp_index(i32::MAX as usize, 7, "row index").expect("i32::MAX fits"),
+            i32::MAX
+        );
+    }
+
+    #[test]
+    fn lp_index_overflow_in_assemble_csc_names_the_stage_and_the_row_index() {
+        let col_entries: Vec<Vec<(usize, f64)>> = vec![vec![(PAST_I32_MAX, 1.0)]];
+
+        let err = assemble_csc(&col_entries, 3).expect_err("row index past i32::MAX");
+
+        assert!(
+            matches!(
+                err,
+                SddpError::LpIndexOverflow {
+                    stage_id: 3,
+                    dimension: "row index",
+                    value: PAST_I32_MAX,
+                }
+            ),
+            "{err:?}"
+        );
     }
 }
 
@@ -1832,7 +1906,6 @@ mod parameter_resolution_tests {
                     .generic_constraints(constraints.clone())
                     .resolved_generic_bounds(bounds.clone())
             },
-            0,
             |_, bounds, _| {
                 for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
@@ -2176,23 +2249,15 @@ mod zero_cost_tests {
     }
 
     impl AntFixtures {
-        /// Build a minimal `ResolvedBounds` with the given thermal count,
-        /// `n_stages`, and `k_max` (all other entity counts zero).
+        /// Build a minimal `ResolvedBounds` with the given thermal count and
+        /// `n_stages` (all other entity counts zero).
         ///
         /// `n_stages` must exceed the queried `stage_idx` so the anticipated
         /// layout the fixture builds places every plant inside the study horizon
-        /// `[0, n_stages)`. `k_max` sizes the thermal-bounds stage axis: it must
-        /// be large enough that every delivery stage `stage_idx + K_i` the test
-        /// accesses falls within `[0, n_stages + k_max)` (callers whose
-        /// deliveries all fall strictly inside `[0, n_stages)` pass `0`).
-        /// `n_thermals` sizes the thermal slot axis: tests that read or mutate
+        /// `[0, n_stages)`. `n_thermals` sizes the thermal slot axis: tests that read or mutate
         /// `thermal_block_base(t_idx, …)` for an active anticipated plant must size it
         /// to cover every `t_idx` they touch; pure state-out/row tests pass `0`.
-        fn bounds_with_n_stages(
-            n_stages: usize,
-            k_max: usize,
-            n_thermals: usize,
-        ) -> ResolvedBounds {
+        fn bounds_with_n_stages(n_stages: usize, n_thermals: usize) -> ResolvedBounds {
             ResolvedBounds::new(
                 &BoundsCountsSpec {
                     n_hydros: 0,
@@ -2201,7 +2266,6 @@ mod zero_cost_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -2307,9 +2371,9 @@ mod zero_cost_tests {
         ];
 
         let mut fixtures = AntFixtures::new();
-        // 10 stages, k_max=1; seed each thermal's resolved per-stage cost so the
+        // 10 stages; seed each thermal's resolved per-stage cost so the
         // objective write (when not skipped) is non-zero.
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 1, 2);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 2);
         for stage in 0..10 {
             fixtures
                 .base
@@ -2385,7 +2449,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_rows_fill_all_plants() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0);
         let ctx = fixtures.make_ctx(5, vec![1, 5], &[0, 1], 2);
         let stage = two_block_stage(2, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 2);
@@ -2427,7 +2491,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_rows_always_active_stage_zero() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(10, 0);
         let ctx = fixtures.make_ctx(5, vec![1, 5], &[0, 1], 2);
         let stage = two_block_stage(0, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 0);
@@ -2500,7 +2564,7 @@ mod zero_cost_tests {
     #[test]
     fn fishing_fill_on_an_empty_ring_does_not_divide_by_zero() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(1, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(1, 1);
         let ctx = fixtures.make_ctx(0, vec![0], &[0], 1);
         let stage = two_block_stage(0, [372.0, 372.0]);
         assert_eq!(
@@ -2535,12 +2599,11 @@ mod zero_cost_tests {
     /// and `fill_anticipated_state_out_def_entries`.
     fn build_anticipated_ctx_n_stages_6() -> (AntFixtures, Stage) {
         let mut fixtures = AntFixtures::new();
-        // Override bounds with a 6-stage, 2-thermal table; k_max = 3 matches the
-        // anticipated config the state-out tests pass to `make_ctx`. The two
-        // thermal slots back the active anticipated plants' delivery-stage bound
-        // reads in `fill_anticipated_columns`; the row/def tests sharing this
-        // fixture leave them unread.
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 3, 2);
+        // Override bounds with a 6-stage, 2-thermal table. The two thermal slots
+        // back the active anticipated plants' delivery-stage bound reads in
+        // `fill_anticipated_columns`; the row/def tests sharing this fixture
+        // leave them unread.
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 2);
         let stage = two_block_stage(0, [372.0, 372.0]);
         (fixtures, stage)
     }
@@ -2735,7 +2798,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_slot_masking_ships_row_cap_and_column_freeze_together() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 3, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(6, 1);
         let ctx = fixtures.make_ctx(3, vec![3], &[0], 1);
         let stage = two_block_stage(4, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 4);
@@ -2876,7 +2939,7 @@ mod zero_cost_tests {
     #[test]
     fn k0_sub_stage_lead_emits_no_anticipated_rows_or_fishing_coupling() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = AnticipatedResolution::resolve(
             &[LeadTime::Time(720.0)],
             DeliveryAxis {
@@ -2947,7 +3010,7 @@ mod zero_cost_tests {
     #[test]
     fn empty_ring_collapses_all_three_anticipated_row_families() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(2, 0, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(2, 1);
         let ctx = fixtures.make_ctx(0, vec![0], &[0], 1);
         let stage = two_block_stage(0, [372.0, 372.0]);
         assert_eq!(
@@ -3001,7 +3064,7 @@ mod zero_cost_tests {
     #[test]
     fn deposit_and_carry_never_share_an_outgoing_column() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 3, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = AnticipatedResolution::resolve(
             &[LeadTime::Time(350.0)],
             DeliveryAxis {
@@ -3052,7 +3115,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_targets_the_raw_residue_on_an_identity_axis() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(8, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(8, 0);
         let ctx = fixtures.make_ctx(4, vec![3, 4], &[0, 1], 0);
         let stage = two_block_stage(0, [372.0, 372.0]);
         let layout = StageLayout::new(&ctx, &stage, 0);
@@ -3121,7 +3184,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_targets_the_ring_axis_residue_across_an_excised_window() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 0);
         let time_value = TimeValue::from_parts(
@@ -3172,7 +3235,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_deposit_and_carry_never_share_an_outgoing_column() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 0);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 0);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 0);
         let time_value = TimeValue::from_parts(
@@ -3218,7 +3281,7 @@ mod zero_cost_tests {
     #[test]
     fn anticipated_fishing_slot_is_unchanged_by_an_excised_window() {
         let mut fixtures = AntFixtures::new();
-        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 4, 1);
+        fixtures.base.bounds = AntFixtures::bounds_with_n_stages(4, 1);
         fixtures.base.anticipated_resolution = plant0_excised_window_g3_resolution();
         let mut ctx = fixtures.make_ctx(4, vec![4], &[0], 1);
         let time_value = TimeValue::from_parts(
@@ -3676,7 +3739,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            let mut bounds = crate::test_support::resolved_tables(&probe, 0).0;
+            let mut bounds = crate::test_support::resolved_tables(&probe).0;
             // Distinct per-contract bounds from the sorted slice so a column/bound
             // mislabel under permutation is observable.
             for (c_idx, c) in contracts.iter().enumerate() {
@@ -3879,7 +3942,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            self.base.penalties = crate::test_support::resolved_tables(&probe, 0).1;
+            self.base.penalties = crate::test_support::resolved_tables(&probe).1;
             self
         }
 
@@ -3933,7 +3996,7 @@ mod pumping_water_tests {
                 )
                 .build()
                 .expect("probe system builds");
-            self.base.penalties = crate::test_support::resolved_tables(&probe, 0).1;
+            self.base.penalties = crate::test_support::resolved_tables(&probe).1;
             self
         }
 
@@ -4662,7 +4725,7 @@ mod pumping_water_tests {
             for col in &mut fill.col_entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&fill.col_entries)
+            assemble_csc(&fill.col_entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
 
         // Order A: every family declared ascending. The fixture is kept alive so
@@ -5114,7 +5177,7 @@ mod pumping_water_tests {
         for col in &mut sorted {
             col.sort_unstable_by_key(|&(row, _)| row);
         }
-        let csc = assemble_csc(&sorted);
+        let csc = assemble_csc(&sorted, stage.id).expect("the CSC fits the solver i32 indices");
 
         for blk in 0..layout.clock.n_blks() {
             let tau_h = stage.blocks[blk].duration_hours * M3S_TO_HM3;
@@ -5446,7 +5509,7 @@ mod pumping_water_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).1
+        crate::test_support::resolved_tables(&probe).1
     }
 
     /// The min-floor contract, end to end: RHS is the plain sum of a cell's OWN
@@ -5710,7 +5773,8 @@ mod pumping_water_tests {
 
             let down_row = layout.geometry.water_balance.start() + downstream_idx;
 
-            let out = super::super::template::build_single_stage_template(&ctx, &stage, 0);
+            let out = super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                .expect("the stage LP fits the solver i32 indices");
             let template = out.template;
 
             let mut solver = ActiveSolver::new().expect("ActiveSolver::new()");
@@ -5890,7 +5954,9 @@ mod pumping_water_tests {
             let stage = three_block_stage(0);
             format!(
                 "{:?}",
-                super::super::template::build_single_stage_template(&ctx, &stage, 0).template
+                super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                    .expect("the stage LP fits the solver i32 indices")
+                    .template
             )
         };
         let baseline = build(0.0, 0.0);
@@ -5987,8 +6053,9 @@ mod pumping_water_tests {
             let ctx = fixtures.make_ctx();
             let stage = three_block_stage(0);
             let layout = StageLayout::new(&ctx, &stage, 0);
-            let template =
-                super::super::template::build_single_stage_template(&ctx, &stage, 0).template;
+            let template = super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                .expect("the stage LP fits the solver i32 indices")
+                .template;
             let (cell_a, cell_b) = (HydroCell::new(0), HydroCell::new(1));
             let blocks = || (0..layout.clock.n_blks()).map(BlockIdx::new);
 
@@ -6085,8 +6152,9 @@ mod pumping_water_tests {
             let mut fixtures = build_fixtures(dead);
             let ctx = fixtures.make_ctx();
             let layout = StageLayout::new(&ctx, &stage, 0);
-            let template =
-                super::super::template::build_single_stage_template(&ctx, &stage, 0).template;
+            let template = super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                .expect("the stage LP fits the solver i32 indices")
+                .template;
             let slacks = MinFloor::ALL.map(|kind| layout.cell_below_col(kind, cell, blk));
             assert_eq!(
                 slacks.map(|col| template.objective[col]),
@@ -6699,7 +6767,7 @@ mod pumping_water_tests {
         for col in &mut entries {
             col.sort_unstable_by_key(|&(row, _)| row);
         }
-        assemble_csc(&entries)
+        assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
     }
 
     /// Sum the CSC values landing on `(col, row)`; multiple per-block pushes to
@@ -6832,7 +6900,9 @@ mod pumping_water_tests {
             let stage = three_block_stage(0);
             format!(
                 "{:?}",
-                super::super::template::build_single_stage_template(&ctx, &stage, 0).template
+                super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                    .expect("the stage LP fits the solver i32 indices")
+                    .template
             )
         };
         let baseline = build(1000.0, 1000.0);
@@ -6898,8 +6968,9 @@ mod pumping_water_tests {
             let ctx = fixtures.make_ctx();
             let stage = three_block_stage(0);
             let layout = StageLayout::new(&ctx, &stage, 0);
-            let template =
-                super::super::template::build_single_stage_template(&ctx, &stage, 0).template;
+            let template = super::super::template::build_single_stage_template(&ctx, &stage, 0)
+                .expect("the stage LP fits the solver i32 indices")
+                .template;
             let mut solver = ActiveSolver::new().expect("ActiveSolver::new()");
             solver.load_model(&template);
             let view = solver.solve(None).expect("the capped LP must be feasible");
@@ -7301,7 +7372,7 @@ mod pumping_water_tests {
         // reaches the assertion. Each cell owns a contiguous row block, so pushes to
         // a shared column stay ascending only while cells are the outer loop; nesting
         // blocks outside cells interleaves the blocks and the sequence decreases.
-        let _ = assemble_csc(&col_entries);
+        let _ = assemble_csc(&col_entries, stage.id).expect("the CSC fits the solver i32 indices");
 
         let split = HydroSys::new(1);
         let cells: Vec<HydroCell> = ctx
@@ -9211,7 +9282,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let coupling = build_stage_inflow_coupling(&ctx, &stage, 0, &layout);
         // D is the only Filling hydro at this stage, so its σ_fill target row is the
@@ -9613,7 +9684,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = TargetOffsets {
             n_target_rows: layout.geometry.filling_target_hydro_indices.len(),
@@ -9926,7 +9997,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = FloorOffsets {
             n_floor_rows: layout.geometry.filled_min_storage_floor_hydro_indices.len(),
@@ -10148,7 +10219,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = ScOffsets {
             zeta: layout.clock.zeta(),
@@ -10335,7 +10406,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let row_h = layout.geometry.water_balance.start() + h2_idx;
         let inflow_h2 = inflow_entries(&ctx, &stage, &layout, h2_idx);
@@ -10415,7 +10486,8 @@ mod pumping_water_tests {
         let h2_idx = fixtures.hydro_pos[&EntityId(2)];
         let ctx = fixtures.make_ctx();
         let stage = two_block_stage(usize::try_from(RET_PREFILLING_ID).unwrap(), [300.0, 444.0]);
-        let out = super::super::template::build_single_stage_template(&ctx, &stage, 0);
+        let out = super::super::template::build_single_stage_template(&ctx, &stage, 0)
+            .expect("the stage LP fits the solver i32 indices");
         let template = out.template;
 
         let col_v_in = ctx
@@ -10481,7 +10553,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let row_h2_c = layout.geometry.water_balance.start() + h2_idx_c;
 
@@ -10581,7 +10653,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = ScOffsets {
             zeta: layout.clock.zeta(),
@@ -10689,7 +10761,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let row_h = layout.geometry.water_balance.start() + h2_idx;
         let inflow_h2 = inflow_entries(&ctx, &stage, &layout, h2_idx);
@@ -10805,7 +10877,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = ChainOffsets {
             zeta: layout.clock.zeta(),
@@ -10957,7 +11029,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let inflow_h1 = inflow_entries(&ctx, &stage, &layout, h1_idx);
         let inflow_h2 = inflow_entries(&ctx, &stage, &layout, h2_idx);
@@ -11064,7 +11136,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         let offsets = ChrScOffsets {
             n_blks: layout.clock.n_blks(),
@@ -11271,7 +11343,7 @@ mod pumping_water_tests {
                 for col in &mut entries {
                     col.sort_unstable_by_key(|&(row, _)| row);
                 }
-                assemble_csc(&entries)
+                assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
             };
             (csc, rl, ru)
         };
@@ -11486,7 +11558,7 @@ mod pumping_water_tests {
             for col in &mut entries {
                 col.sort_unstable_by_key(|&(row, _)| row);
             }
-            assemble_csc(&entries)
+            assemble_csc(&entries, stage.id).expect("the CSC fits the solver i32 indices")
         };
         (csc, row_lower, row_upper, cols, layout)
     }

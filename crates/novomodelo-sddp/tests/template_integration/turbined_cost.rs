@@ -72,7 +72,6 @@ fn turbined_cost_mixed_system_all_hydros_carry_cost() {
                 .inflow_models(system.inflow_models().to_vec())
                 .load_models(system.load_models().to_vec())
         },
-        0,
         |_, bounds, penalties| {
             *bounds = system.bounds().clone();
             for h in 0..4 {

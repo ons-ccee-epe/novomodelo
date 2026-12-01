@@ -21,8 +21,8 @@ use novomodelo_io::test_support::owned_piece_defaults;
 
 use super::stats_aggregation::weighted_cost_reduction;
 use super::{
-    ForwardBound, ForwardPassBatch, ForwardResult, SyncResult, build_delta_cut_row_batch_into,
-    run_forward_pass, sync_forward,
+    ForwardBound, ForwardGatherScratch, ForwardPassBatch, ForwardResult, SyncResult,
+    build_delta_cut_row_batch_into, run_forward_pass, sync_forward,
 };
 use crate::cut::row::build_cut_row_batch_into;
 use crate::solve::partition;
@@ -507,6 +507,7 @@ fn single_workspace(solver: MockSolver, state: &StateSpace) -> SolverWorkspace<M
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(state.hydro_count),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
@@ -935,7 +936,15 @@ fn ub_statistics_four_scenarios_correct_mean_and_std() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 4, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        4,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     assert_eq!(result.global_ub_mean, 75.0, "mean must be 300/4 = 75");
 
@@ -975,7 +984,15 @@ fn ub_mean_of_four_scenario_costs() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 4, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        4,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     assert_eq!(result.global_ub_mean, 75.0);
     let expected_std = (500.0_f64 / 3.0).sqrt();
@@ -1005,7 +1022,15 @@ fn canonical_summation_identical_regardless_of_partition() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result_single = sync_forward(&single_rank, &comm, 4, ForwardBound::Statistical).unwrap();
+    let result_single = sync_forward(
+        &single_rank,
+        &comm,
+        4,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     // Build the full global buffer manually; sequential summation must yield
     // the same statistics as the single-rank result above.
@@ -1044,7 +1069,15 @@ fn bessel_correction_single_scenario_zero_std_and_ci() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 1, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        1,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     assert_eq!(
         result.global_ub_std, 0.0,
@@ -1073,7 +1106,15 @@ fn negative_variance_guard_produces_zero_std_not_nan() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 2, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        2,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     assert!(
         !result.global_ub_std.is_nan(),
@@ -1102,7 +1143,15 @@ fn sync_forward_local_backend_global_equals_local() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 2, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        2,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
 
     // In single-rank mode, allgatherv is an identity copy.
     assert_eq!(
@@ -1123,7 +1172,15 @@ fn sync_forward_sync_time_ms_is_valid_u64() {
         stage_stats: Vec::new(),
     };
     let comm = LocalBackend;
-    let result = sync_forward(&local, &comm, 2, ForwardBound::Statistical).unwrap();
+    let result = sync_forward(
+        &local,
+        &comm,
+        2,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap();
     // sync_time_ms is u64 — any value is a valid non-negative u64.
     // We just verify the field exists and doesn't overflow to something absurd.
     let _ = result.sync_time_ms;
@@ -1187,7 +1244,15 @@ fn sync_forward_comm_error_wraps_as_sddp_communication() {
         stage_stats: Vec::new(),
     };
     let comm = FailingComm;
-    let err = sync_forward(&local, &comm, 1, ForwardBound::Statistical).unwrap_err();
+    let err = sync_forward(
+        &local,
+        &comm,
+        1,
+        ForwardBound::Statistical {
+            scratch: &mut ForwardGatherScratch::default(),
+        },
+    )
+    .unwrap_err();
 
     assert!(
         matches!(err, SddpError::Communication(_)),
@@ -1251,6 +1316,7 @@ fn sync_forward_exact_reduces_weighted_sum_and_zeroes_ci() {
         2,
         ForwardBound::Exact {
             path_weights: &weights,
+            scratch: &mut ForwardGatherScratch::default(),
         },
     )
     .unwrap();
@@ -1282,6 +1348,7 @@ fn sync_forward_exact_single_path_returns_cost_with_zero_ci() {
         1,
         ForwardBound::Exact {
             path_weights: &weights,
+            scratch: &mut ForwardGatherScratch::default(),
         },
     )
     .unwrap();
@@ -1304,7 +1371,7 @@ fn sync_forward_exact_single_path_returns_cost_with_zero_ci() {
 /// - `Expectation` collapses to `Σ wᵢ·total = 75`, matching a plain weighted sum.
 #[test]
 fn nested_ub_recursion_is_nested_not_end_of_horizon() {
-    use super::stats_aggregation::nested_ub_recursion;
+    use super::stats_aggregation::{NestedUbRecursionScratch, nested_ub_recursion};
     use crate::setup::node_graph::{NestedUbTopology, NodePos, TypedVec};
 
     // parent map: 0=root; 1,2 = stage-1 children of 0; 3,4 = leaves of 1; 5,6 = leaves of 2.
@@ -1335,7 +1402,7 @@ fn nested_ub_recursion_is_nested_not_end_of_horizon() {
         alpha: 0.5,
         lambda: 1.0,
     };
-    let mut scratch = super::stats_aggregation::NestedUbRecursionScratch::default();
+    let mut scratch = NestedUbRecursionScratch::default();
     let nested = nested_ub_recursion(&topology, &global, 3, &cum_d, cvar, &mut scratch);
     assert!(
         (nested - 200.0).abs() < 1e-12,
@@ -2402,6 +2469,7 @@ fn forward_pass_load_noise_positive_realization() {
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2513,6 +2581,7 @@ fn forward_pass_load_noise_clamped_to_zero() {
         current_state: Vec::with_capacity(state.n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };

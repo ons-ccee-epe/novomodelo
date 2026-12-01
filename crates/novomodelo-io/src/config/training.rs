@@ -514,16 +514,16 @@ fn deserialize_max_added_per_round<'de, D: Deserializer<'de>>(
     )
 }
 
-/// LP solver settings (`config.json → training.solver`): retry policy plus
-/// optional per-phase solver profiles.
+/// LP solver settings (`config.json → training.solver`): reserved retry fields
+/// plus optional per-phase solver profiles.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TrainingSolverConfig {
-    /// Maximum solver retry attempts before propagating a hard error.
+    /// Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.
     pub retry_max_attempts: u32,
 
-    /// Total time budget in seconds across all retry attempts for one solve.
+    /// Accepted and type-checked, but reserved and not read: each backend runs its own fixed retry escalation whatever its value.
     pub retry_time_budget_seconds: f64,
 
     /// Backward-pass solver profile. Absent leaves the phase's built-in
@@ -551,8 +551,9 @@ impl Default for TrainingSolverConfig {
 /// Per-phase LP solver profile (`config.json → training.solver.backward` /
 /// `.forward`, and `simulation.solver`).
 ///
-/// Backend-agnostic. Every field is optional: an absent field leaves the
-/// corresponding option at the phase's built-in tuned-profile value.
+/// Applied by the `HiGHS` backend; a CLP build refuses a profile that sets any
+/// field. Every field is optional: an absent field leaves the corresponding
+/// option at the phase's built-in tuned-profile value.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -620,9 +621,10 @@ pub enum PresolveMode {
 
 /// Parallel-execution settings (`config.json → training.parallelism`).
 ///
-/// Groups the result-preserving knobs that shape how training work is
-/// scheduled across workers, apart from the algorithm-semantics fields at the
-/// `training` root. Thread count itself stays a CLI concern (`--threads`).
+/// Groups the knobs that shape how training work is scheduled across workers,
+/// apart from the algorithm-semantics fields at the `training` root. The
+/// scheduler and its block size can change the results; the thread count, a
+/// CLI concern (`--threads`), does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -747,14 +749,21 @@ pub enum StoppingRuleConfig {
     /// bound. At least one of `tolerance` / `relative_tolerance` must be
     /// present (checked at `from_config`). Admissible only under enumerated
     /// forward selection, where the upper bound is the exact bound a gap rule
-    /// requires rather than a statistical estimate.
+    /// requires rather than a statistical estimate. A lower bound above the
+    /// upper bound beyond the crossing allowance stated under
+    /// `relative_tolerance` satisfies neither tolerance, so this rule does not
+    /// stop training there.
     Gap {
         /// Absolute gap tolerance, canonical R$.
         #[serde(default)]
         tolerance: Option<f64>,
         /// Relative gap tolerance in percent (e.g. `0.01` means 0.01%), compared
-        /// against `100·gap / max(1, |lower_bound|)` — the same convention the
-        /// reported `gap_percent` uses.
+        /// against `100·max(0, upper_bound − lower_bound) / max(1, |lower_bound|)`.
+        /// A crossing `lower_bound − upper_bound` of more than
+        /// `1e-7·max(1, |lower_bound|)` satisfies neither tolerance. The reported
+        /// `gap_percent` matches it only while `lower_bound > 0` and
+        /// `upper_bound ≥ lower_bound`: it is null at `lower_bound ≤ 0` and
+        /// negative when `lower_bound > upper_bound`.
         #[serde(default)]
         relative_tolerance: Option<f64>,
     },

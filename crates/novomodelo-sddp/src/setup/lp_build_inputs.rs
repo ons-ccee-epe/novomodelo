@@ -272,7 +272,8 @@ pub(crate) fn resolve_in_sample_load_bus_ids(system: &System) -> Vec<EntityId> {
 /// Propagates [`super::resolve_state_and_topology`]'s `LeadTime` fan-out
 /// rejection; [`SddpError::Validation`] on a generic-constraint coefficient or
 /// bound that references an unresolved parameter or resolves to a non-finite
-/// value.
+/// value; [`SddpError::LpIndexOverflow`] when a stage LP does not fit the solver's
+/// `i32` indices.
 #[cfg(any(test, feature = "test-support"))]
 pub fn build_stage_templates_resolving_layout(
     system: &System,
@@ -331,7 +332,7 @@ pub fn build_stage_templates_resolving_layout(
         inputs.load_bus_indices.len(),
         "load noise model and LP disagree on the stochastic load buses"
     );
-    Ok(build_stage_templates(
+    build_stage_templates(
         system,
         par_lp,
         production_models,
@@ -339,7 +340,7 @@ pub fn build_stage_templates_resolving_layout(
         &layout.state,
         &topology,
         inputs,
-    ))
+    )
 }
 
 /// The [`StateSpace`] [`build_stage_templates_resolving_layout`] builds its
@@ -427,7 +428,7 @@ mod tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         for stage_idx in 0..n_stages {
             let hb = bounds.hydro_bounds_mut(0, stage_idx);
             hb.min_storage_hm3 = min_storage;

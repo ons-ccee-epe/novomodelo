@@ -89,7 +89,7 @@ pub use cut::wire::{CutWireHeader, cut_wire_size, deserialize_cut, serialize_cut
 pub use cut::{CutPool, FutureCostFunction};
 pub use error::{ErrorClass, SddpError};
 pub use fixed_delivery_echo::build_fixed_delivery_rows;
-pub use generic_constraint_echo::build_generic_constraint_echo_rows;
+pub use generic_constraint_echo::build_generic_constraint_echo;
 pub use lp::builder::StageTemplates;
 pub use novomodelo_io::scenarios::estimation::{
     CorrelationOrigin, EstimationPath, EstimationReport, HistoryEstimate, estimate_from_history,
@@ -104,11 +104,14 @@ pub use policy::policy_load::{
     validate_policy_load,
 };
 pub use policy::provenance::{
-    HydroProductionProvenance, InflowProvenance, ModelProvenanceReport, ProvenanceSource,
-    build_provenance_report,
+    HydroProductionProvenance, InflowProvenance, ModelProvenanceReport, PaddedArcProvenance,
+    PostStudyCalendarOrigin, PostStudyCalendarProvenance, PostStudyProvenance,
+    PostStudyStageProvenance, ProvenanceSource, WaterCalendarPaddingProvenance,
+    build_post_study_provenance, build_provenance_report,
 };
 pub use policy::reconcile::{
     AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, SlotDetail,
+    TransitBucketMappingEntry, TransitBucketResolution, TransitBucketSource,
 };
 pub use policy::resolved_parameters::{
     ResolvedParameters, ResolvedParametersError, build_resolved_parameters,

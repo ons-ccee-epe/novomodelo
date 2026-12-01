@@ -1,0 +1,59 @@
+# Allowlist for scripts/ci/check-infra-genericity.sh.
+#
+# The infrastructure crates carry no algorithm-specific vocabulary in their
+# production code. A name listed here keeps an `sddp`, `benders` or `cut`
+# segment because a contract outside the crate fixes it. The check fails on
+# every hit that no row exempts, and on every row that exempts none.
+#
+# Key format, one per line:
+#     path/to/file.rs::token  # class
+# A key carries no line number and no count; both drift. A hit matches a key
+# when its path and token are equal. Text from the first `#` is an annotation.
+#
+# Classes:
+#   contract  a config key, output file or column a user reads or writes.
+#   api       a public field the algorithm crate fills, named after a contract.
+#   internal  a private name; renaming it changes no contract.
+#   word      the plain English word, not the algorithm.
+
+crates/novomodelo-io/src/config/simulation.rs::cut_selection  # contract
+crates/novomodelo-io/src/config/simulation.rs::cut_set  # contract
+crates/novomodelo-io/src/config/simulation.rs::deserialize_cut_set  # internal
+crates/novomodelo-io/src/config/training.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/file_registry.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/mod.rs::CUT_SELECTION_FILE  # internal
+crates/novomodelo-io/src/output/mod.rs::cut_batch_build_ms  # contract
+crates/novomodelo-io/src/output/mod.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/mod.rs::cut_selection_ms  # contract
+crates/novomodelo-io/src/output/mod.rs::cut_selection_records  # api
+crates/novomodelo-io/src/output/mod.rs::cut_stats  # contract
+crates/novomodelo-io/src/output/mod.rs::cut_sync_ms  # contract
+crates/novomodelo-io/src/output/mod.rs::time_cut_batch_build_ms  # api
+crates/novomodelo-io/src/output/mod.rs::time_cut_selection_ms  # api
+crates/novomodelo-io/src/output/mod.rs::time_cut_sync_ms  # api
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_ACTIVE_COUNT  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_COEFFICIENTS  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_FORWARD_PASS_IDX  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_INTERCEPT  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_IS_ACTIVE  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_ITERATION  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_LAST_ACTIVE_ITERATION  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_SCORED  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::CUT_FIELD_SLOT_INDEX  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::build_cut_table  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::cut_offsets  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::cut_table_pos  # internal
+crates/novomodelo-io/src/output/policy/codec.rs::deserialize_cut_table  # internal
+crates/novomodelo-io/src/output/results_writer.rs::cut_stats  # contract
+crates/novomodelo-io/src/output/schemas.rs::cut_batch_build_ms  # contract
+crates/novomodelo-io/src/output/schemas.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/schemas.rs::cut_selection_ms  # contract
+crates/novomodelo-io/src/output/schemas.rs::cut_sync_ms  # contract
+crates/novomodelo-io/src/output/training_writer.rs::CUT_SELECTION_FILE  # internal
+crates/novomodelo-io/src/output/training_writer.rs::cut_batch_build_ms  # contract
+crates/novomodelo-io/src/output/training_writer.rs::cut_selection  # contract
+crates/novomodelo-io/src/output/training_writer.rs::cut_selection_ms  # contract
+crates/novomodelo-io/src/output/training_writer.rs::cut_selection_records  # api
+crates/novomodelo-io/src/output/training_writer.rs::cut_stats  # contract
+crates/novomodelo-io/src/output/training_writer.rs::cut_sync_ms  # contract
+crates/novomodelo-stochastic/src/season_cast/mod.rs::cut_points  # word

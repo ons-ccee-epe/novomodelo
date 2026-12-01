@@ -1,5 +1,6 @@
 //! Postcard-serializable types for MPI broadcast from rank 0 to all ranks.
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::num::NonZeroUsize;
 
 use novomodelo_comm::Communicator;
@@ -16,7 +17,7 @@ use novomodelo_sddp::{
     cut::CutSet,
     setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
-        SimulationEnumeratedRequest, StageIdx, TypedVec,
+        SimulationCountRequest, StageIdx, TypedVec,
     },
 };
 
@@ -102,8 +103,9 @@ pub(crate) struct BroadcastConfig {
     pub(crate) n_scenarios: u32,
     /// `simulation.selection`'s resolution; every rank re-resolves
     /// `n_scenarios` from the node graph once it exists when this is
-    /// [`SimulationEnumeratedRequest::Enumerated`].
-    pub(crate) simulation_enumerated: SimulationEnumeratedRequest,
+    /// [`SimulationCountRequest::Enumerated`], and from the simulation's
+    /// libraries when it is [`SimulationCountRequest::Replay`].
+    pub(crate) simulation_count: SimulationCountRequest,
     pub(crate) simulation_cut_set: CutSet,
     pub(crate) io_channel_capacity: u32,
     pub(crate) policy_path: String,
@@ -151,7 +153,7 @@ pub(crate) struct BroadcastConfig {
 
 impl BroadcastConfig {
     pub(crate) fn from_config(config: &Config) -> Result<Self, CliError> {
-        let params = StudyParams::from_config(config, Vec::new())?;
+        let params = StudyParams::from_config(config, Vec::new(), ScenarioLayer::default())?;
         // Sentinel path: the scenario-source helpers use it only for historical-years
         // look-up and error messages, neither exercised here.
         let sentinel_path = std::path::Path::new("config.json");
@@ -199,9 +201,9 @@ impl BroadcastConfig {
             stopping_rules,
             stopping_mode,
             n_scenarios: params.n_scenarios,
-            simulation_enumerated: params.simulation_enumerated,
+            simulation_count: params.simulation_count,
             simulation_cut_set: params.simulation_cut_set,
-            io_channel_capacity: u32::try_from(params.io_channel_capacity).unwrap_or(64),
+            io_channel_capacity: params.io_channel_capacity,
             policy_path: params.policy_path,
             inflow_method: params.inflow_method,
             inflow_residual: params.inflow_residual,
@@ -835,6 +837,25 @@ mod tests {
         let decoded: BroadcastConfig =
             postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
         assert_eq!(decoded.simulation_cut_set, CutSet::Active);
+    }
+
+    #[test]
+    fn broadcast_config_carries_the_io_channel_capacity() {
+        use super::BroadcastConfig;
+
+        let json = r#"{
+            "training": {
+                "stopping_rules": [{ "type": "iteration_limit", "limit": 10 }]
+            },
+            "simulation": { "io_channel_capacity": 7 }
+        }"#;
+        let config: novomodelo_io::Config = serde_json::from_str(json).unwrap();
+        let original = BroadcastConfig::from_config(&config).unwrap();
+
+        let bytes = postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+        let decoded: BroadcastConfig =
+            postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+        assert_eq!(decoded.io_channel_capacity, 7);
     }
 
     #[test]

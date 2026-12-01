@@ -18,6 +18,7 @@ Run with (from the repo root):
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import shutil
 import sys
@@ -41,12 +42,7 @@ def _copy_case_with_renamed_hydro(
     "same dimension, different hydro id" shape `validate_policy_load`'s
     slot-identity check must reject.
     """
-    for item in src.iterdir():
-        target = dest / item.name
-        if item.is_dir():
-            shutil.copytree(item, target)
-        else:
-            shutil.copy2(item, target)
+    shutil.copytree(src, dest, dirs_exist_ok=True)
 
     hydros_path = dest / "system" / "hydros.json"
     hydros = json.loads(hydros_path.read_text())
@@ -61,23 +57,20 @@ def _copy_case_with_renamed_hydro(
             model["hydro_id"] = new_hydro_id
     models_path.write_text(json.dumps(models))
 
-    ic_path = dest / "initial_conditions.json"
-    initial_conditions = json.loads(ic_path.read_text())
-    for entry in initial_conditions["storage"]:
+    boundary_path = dest / "boundary_conditions.json"
+    boundary_conditions = json.loads(boundary_path.read_text())
+    for entry in boundary_conditions["hydros"]:
         if entry["hydro_id"] == old_id:
             entry["hydro_id"] = new_hydro_id
-    ic_path.write_text(json.dumps(initial_conditions))
+    boundary_path.write_text(json.dumps(boundary_conditions))
 
-    # ZSTD to match the shipped example's codec: novomodelo's Rust parquet reader
-    # is built without the "snap" feature, so pyarrow's default (Snappy)
-    # produces an unreadable file.
     inflow_path = dest / "scenarios" / "inflow_seasonal_stats.parquet"
     table = pq.read_table(inflow_path)
     renamed_hydro_id = pa.array([new_hydro_id] * table.num_rows, type=pa.int32())
     table = table.set_column(
         table.schema.get_field_index("hydro_id"), "hydro_id", renamed_hydro_id
     )
-    pq.write_table(table, inflow_path, compression="zstd")
+    pq.write_table(table, inflow_path, compression="snappy")
 
 
 def _copy_case_with_extra_thermal(src: pathlib.Path, dest: pathlib.Path) -> None:
@@ -89,12 +82,7 @@ def _copy_case_with_extra_thermal(src: pathlib.Path, dest: pathlib.Path) -> None
     dimension, stage count, pools and slot manifest) and reaches the
     stored-basis fit rule.
     """
-    for item in src.iterdir():
-        target = dest / item.name
-        if item.is_dir():
-            shutil.copytree(item, target)
-        else:
-            shutil.copy2(item, target)
+    shutil.copytree(src, dest, dirs_exist_ok=True)
 
     thermals_path = dest / "system" / "thermals.json"
     thermals = json.loads(thermals_path.read_text())
@@ -192,7 +180,7 @@ def test_load_policy_written_by_another_version_raises_policy_incompatible(
 
 
 def test_load_policy_with_a_wider_stored_basis_loads_and_warns_once(
-    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A policy trained with an extra thermal (wider LP columns, identical
     state) loads into the original 1dtoy: each stored basis whose column count
@@ -215,12 +203,12 @@ def test_load_policy_with_a_wider_stored_basis_loads_and_warns_once(
     )
 
     study = novomodelo.Study(VALID_CASE, output_dir=str(tmp_path / "study_dir"))
-    capfd.readouterr()  # discard the source run's own stderr
+    caplog.clear()
 
     study.load_policy(output_dir=str(variant_run_dir))
 
-    err = capfd.readouterr().err
-    assert err.count("stored bases not used: ") == 1, err
+    logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+    assert logged.count("stored bases not used: ") == 1, logged
 
 
 def test_load_policy_refuses_a_dynamic_simulation_of_all_over_deactivated_cuts(
@@ -403,3 +391,36 @@ def test_warm_start_from_another_version_raises_policy_incompatible(
     message = str(exc_info.value)
     assert message.startswith("policy validation error: "), message
     assert f"written by novomodelo {other_version}" in message, message
+
+
+def test_resume_of_a_completed_checkpoint_warns_that_no_training_remains(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A `resume` whose checkpoint already holds `max_iterations` iterations
+    warns once on the `novomodelo` logger that no training remains.
+    """
+    import novomodelo.run
+
+    run_dir = tmp_path / "run"
+    overrides: dict[str, object] = {
+        "training.stopping_rules": [{"type": "iteration_limit", "limit": 2}],
+        "simulation.enabled": False,
+    }
+    novomodelo.run.run(VALID_CASE, output_dir=str(run_dir), config_overrides=overrides)
+    caplog.clear()
+
+    novomodelo.run.run(
+        VALID_CASE,
+        output_dir=str(run_dir),
+        config_overrides={**overrides, "policy.mode": "resume"},
+    )
+
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "novomodelo" and r.levelno == logging.WARNING
+    ]
+    assert warnings == [
+        "Checkpoint already completed 2 iterations (max_iterations = 2). "
+        "No additional training will occur."
+    ], warnings

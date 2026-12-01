@@ -46,8 +46,6 @@ mod stages;
 mod thermal;
 mod travel_time;
 
-pub use inflow_seeding::seed_lag_state_depth;
-
 pub(crate) fn validate_semantic_hydro_thermal(data: &ParsedData, ctx: &mut ValidationContext) {
     hydro::check_cascade_acyclic(data, ctx);
     hydro::check_hydro_bounds(data, ctx);
@@ -61,6 +59,7 @@ pub(crate) fn validate_semantic_hydro_thermal(data: &ParsedData, ctx: &mut Valid
     hydro::check_initial_storage_array(data, ctx);
     hydro::check_initial_storage_first_stage_bounds(data, ctx);
     hydro::check_rising_hard_storage_floor(data, ctx);
+    hydro::check_prefilling_min_outflow_override(data, ctx);
     hydro::check_geometry_monotonicity(data, ctx);
     hydro::check_evaporation_geometry_coverage(data, ctx);
     hydro::check_fpha_geometry_coverage(data, ctx);

@@ -507,14 +507,11 @@ impl Config {
     /// Resolve the effective simulation scenario-count method from
     /// `simulation.selection`, defaulting to [`DEFAULT_NUM_SCENARIOS`] when
     /// absent.
-    ///
-    /// An `enumerated` selection resolves to
-    /// [`NumScenariosResolution::Enumerated`] — config load holds no policy
-    /// graph, so the derived count happens downstream.
     #[must_use]
     pub fn resolve_num_scenarios(&self) -> NumScenariosResolution {
         match &self.simulation.selection {
             Some(SimulationSelection::Enumerated {}) => NumScenariosResolution::Enumerated,
+            Some(SimulationSelection::Replay {}) => NumScenariosResolution::Replay,
             Some(SimulationSelection::Sampled { num_scenarios }) => {
                 NumScenariosResolution::Sampled(*num_scenarios)
             }
@@ -3200,6 +3197,15 @@ mod tests {
             cfg.resolve_num_scenarios(),
             NumScenariosResolution::Enumerated
         );
+    }
+
+    #[test]
+    fn simulation_replay_selection_resolves() {
+        let f = write_config(
+            r#"{"training": {"selection": {"method": "sampled", "forward_passes": 4}, "stopping_rules": [{"type": "iteration_limit", "limit": 5}]}, "simulation": {"enabled": true, "selection": {"method": "replay"}}}"#,
+        );
+        let cfg = parse_config(f.path()).unwrap();
+        assert_eq!(cfg.resolve_num_scenarios(), NumScenariosResolution::Replay);
     }
 
     /// A `sampled` simulation selection resolves its scenario count; an absent

@@ -751,62 +751,19 @@ fn external_distinct_fan_heterogeneous_cut_state_matches_extensive_form() {
     );
 }
 
-// ── Terminal-pool memory-shape regression guard (ignored) ────────────────────
+// ── Terminal-pool memory-shape regression guard ──────────────────────────────
 //
-// The static terminal pool removed the terminal
-// pool's growable training capacity (fixed-capacity `CutPool::new_with_warm_start`
-// construction and `grow_pools_for_next_iteration`'s terminal skip) and stopped
-// re-baking its frozen LP template every iteration (the priming-only freeze). Both
-// changes are structural and deterministic, so they are pinned below as an
-// `#[ignore]`-gated capstone guard over a full training run on a wide terminal
-// fan, rather than left to the empirical RSS spot-check documented here.
-//
-// Structural invariant: on a study whose leaves share one terminal `CutPool` —
-// the trailing shared leaf pool the node graph assigns to every
-// all-successor-less stage — training must leave the terminal pool's
-// `capacity`, `prefix_len()`, `active_count()`, and `populated()` unchanged
-// from their pre-training values: a leaf never receives a new cut
-// (`enumerated_pool_cut_stride` sizes a leaf pool's per-iteration stride at
-// zero), so there is no growable training slack to consume and no new cut to
-// bake into a refrozen template. The two tests below capture that snapshot
-// before training, train to completion via `train_bounds`, and assert the
-// snapshot is bit-for-bit unchanged afterward — the non-growable and
-// single-materialization invariants together.
-//
-// Per-worker RSS spot-measurement (manual; commits no number): the design
-// doc's "Memory analysis" section asks for a per-worker RSS measurement on a
-// DECOMP-like terminal fan as an implementation-time regression check,
-// explicitly not a committed figure. The reproducible procedure:
-//
-// 1. Build a DECOMP-like terminal fan at production-representative scale —
-//    `terminal_generated_fan_setup`/`external_distinct_fan_setup` (or an
-//    equivalent DECOMP-format deck with a boundary policy loaded via
-//    `inject_boundary_cuts`) sized to the target `k`, `max_iterations`, and
-//    worker thread count (the `n_threads` argument to `StudySetup::train`).
-// 2. On Linux, read this process's own `VmRSS:` line from `/proc/self/status`
-//    (a text pseudo-file; the line reports resident memory in kB) immediately
-//    before calling `train`, and again immediately after `train` returns.
-// 3. Run the same procedure twice with every parameter held fixed: once
-//    against a checkout at (or before) the commit predating Change 3, and
-//    once against the tree under test.
-// 4. Compare the two post-minus-pre `VmRSS` deltas. The tree under test
-//    should show a smaller delta at higher thread counts, reflecting one
-//    fewer full copy of the terminal pool's coefficients held per worker (the
-//    growable pool plus its per-iteration refrozen template, versus the fixed
-//    pool plus its bake-once template).
-//
-// This is a manual spot check, not an automated assertion: `VmRSS` is
-// influenced by allocator behavior, resident page-cache state, and OS
-// scheduling in ways that make it unsuitable as a deterministic CI gate, and
-// no number from step 4 is recorded here or anywhere else in this file. The
-// structural guard below is the automated regression protection; this
-// procedure is its empirical companion, run by hand during implementation or
-// optimization work.
+// A leaf never receives a new cut (`enumerated_pool_cut_stride` sizes a leaf
+// pool's per-iteration stride at zero), so training must leave the shared
+// terminal `CutPool`'s `capacity`, `prefix_len()`, `active_count()` and
+// `populated()` unchanged: no growable training slack and no template refrozen
+// with a new cut. The two tests below compare a snapshot taken before training
+// with one taken after, on two terminal fans that are not interchangeable: the
+// Generated fan's interchangeable leaves and the External fan's distinct ones.
 
 /// Training-iteration budget for both terminal-pool fixtures below: enough
 /// iterations that a per-iteration growth or re-materialization regression has
-/// room to manifest, small enough to keep an `#[ignore]`-gated guard cheap to
-/// run on demand.
+/// room to manifest.
 const MAX_ITERATIONS: u32 = 30;
 
 /// Fan-out width for [`terminal_generated_fan_setup`] below — `k >= 8` per the
@@ -868,7 +825,10 @@ fn assert_fixed_no_boundary_shape(shape: TerminalPoolShape) {
 /// Training must leave the shared terminal pool's capacity, loaded-cut count,
 /// active-cut count, and populated high-water mark bit-for-bit unchanged.
 #[test]
-#[ignore = "trains a wide terminal fan; run with `-- --ignored`"]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: trains a wide terminal fan"
+)]
 fn terminal_generated_fan_pool_stays_fixed_and_single_materialized() {
     let mut setup = terminal_generated_fan_setup(WIDE_FAN_K, MAX_ITERATIONS);
     let terminal_idx = setup
@@ -897,7 +857,10 @@ fn terminal_generated_fan_pool_stays_fixed_and_single_materialized() {
 /// leaves) exercising the same shared-terminal-pool invariant under a different
 /// topology.
 #[test]
-#[ignore = "trains a wide terminal fan; run with `-- --ignored`"]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: trains a wide terminal fan"
+)]
 fn external_distinct_fan_terminal_pool_stays_fixed_and_single_materialized() {
     let mut setup = external_distinct_fan_setup(DISTINCT_FAN_K, MAX_ITERATIONS);
     let terminal_idx = setup

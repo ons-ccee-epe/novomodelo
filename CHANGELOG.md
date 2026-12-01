@@ -11,23 +11,158 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Case files
+
+- `boundary_conditions.json`, with `post_study_thermal_stages` and
+  `post_study_water_stages` in `stages.json`, replaces `initial_conditions.json`
+  and `post_study_stages.json`. `novomodelo validate` warns on the old files and
+  a mix is refused; run `python3 scripts/migrate/boundary_conditions.py <case>`.
+- `active_when` in `constraints/generic_constraints.json`: a condition tested
+  per stage, block and scenario; where it is false the constraint does not
+  hold. It reads only data, compared with `<`, `<=`, `>`, `>=` or `==` and
+  joined by `&` and `|`; a condition reading an LP variable is refused.
+- `constraints/generic_constraints.json` expressions read scenario data:
+  `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
+  for a bus with no load or a block its stage lacks. A constraint with a
+  stage-volume term must name the block `k`.
+- `if(cond, a, b)` in `constraints/generic_constraints.json` expressions picks
+  by a data-only condition; its branches may differ only in constants and data.
+- A bound or `active_when` side of `constraints/generic_constraints.json` that
+  evaluates to infinity or NaN at a solve, as a division by a zero load does,
+  stops the run.
+- A `constraints/generic_constraints.json` expression without a relational
+  operator may have a constant and data part, which shifts each endpoint
+  `constraints/generic_constraint_bounds.parquet` gives. It does not add an
+  endpoint the file leaves unbounded.
+- `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
+  the maximum generation of plant `h`'s unit groups at each stage and block,
+  read as data. A condition may not read it, nor may it scale an LP variable
+  or appear in a constraint with a stage-volume term.
+- `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
+  the generation of unit group `g` of plant `h`. A group sharing its bus with
+  another group of the plant is refused.
+- `line_flow(source_bus=, target_bus=)` in
+  `constraints/generic_constraints.json`: the flow on the line from
+  `source_bus` to `target_bus`.
+- Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
+  `novomodelo version` lists the accepted codecs in a new `codecs` line.
 - `constraints/penalty_overrides_bus_deficit.parquet` sets a bus's deficit
   segment depths per stage, or per block with `block_id`. Each override lists
-  every `segment_index` of the bus's curve; costs stay the curve's. Releases
-  up to 0.22.0 ignore the file.
+  every `segment_index` of the bus's curve; costs stay the curve's.
+
+#### Inflow model
+
+- `{"method": "replay"}` in `simulation.selection` of `config.json` simulates
+  each historical year, or each external scenario, once. It needs a
+  `historical` or `external` scheme in `scenario_source`; schemes giving
+  different scenario counts are refused.
+
+#### Results and outputs
+
+- `simulation/generic_activation/`: for each generic constraint with
+  `active_when` or a bound that reads scenario data, whether it holds at each
+  stage, block and scenario, and the bounds it took.
+- A stage LP found infeasible logs the ids of its generic constraints without
+  slack.
+- `simulation/anticipated_lanes` gains `delivery_start_date` and
+  `delivery_end_date`, the `YYYYMMDD` dates of the delivery stage. In
+  `simulation/in_transit`, `arrival_start_date` and `arrival_end_date` date the
+  stage where each bucket's water arrives.
+- `training/model_provenance.json` gains `post_study`: the stages of each
+  post-study calendar, whether it is declared or taken from the thermal one, and
+  the stages the run pads the water calendar with.
+- `training/boundary_reconciliation.json` is written when `policy.boundary`
+  applies: the boundary date and the reconciliation report. Its
+  `transit_bucket_mapping` lists each in-transit bucket's source buckets and
+  weights; `novomodelo validate --json` reports the same mapping.
 
 ### Changed
 
+#### Case files
+
+- **BREAKING:** `system/hydros.json` now refuses an unknown key inside
+  `tailrace`, `hydraulic_losses` or `efficiency`; remove or rename the key.
 - **BREAKING:** `deficit_segments` in `system/buses.json` and
   `bus.deficit_segments` in `penalties.json` refuse a negative `depth_mw`, and
   a `null` `depth_mw` on any segment but the last. Give each segment but the
   last a depth of 0 or more.
+- A scalar-parameter expression that names an unknown variable is refused
+  with the unknown-name message an expression gives, not as an LP variable.
+
+#### Inflow model
+
+- `"sampling_method": "qmc_halton"` in `stages.json` draws a different opening
+  tree and forward noise for the same seed. Results change for studies using it.
+- A group in `scenarios/correlation.json` of which only part carries noise now
+  correlates the entities that do, where it was ignored; `novomodelo run` and
+  `novomodelo validate` warn, naming the group. Results change for such
+  studies.
+
+#### Results and outputs
+
+- **BREAKING:** `generic_constraints/resolved_echo.parquet` is replaced by
+  `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`:
+  one row per resolved constraint row, LP term and data value it reads. Move
+  readers of the old file to the new ones.
+- `novomodelo run` on several MPI ranks refuses to start when the ranks build
+  different models of the case, naming the first that differs.
 
 ### Fixed
 
+#### Case files
+
+- **BREAKING:** a term of `constraints/generic_constraints.json` naming a block
+  its stage does not have is refused at load. It used to constrain another
+  variable.
+- `non_controllable_generation(...)` in `constraints/generic_constraints.json`
+  had no effect on the dispatch; it now constrains the plant's generation.
+  Results change for cases that use it.
 - A `bus_deficit` term in `constraints/generic_constraints.json`, on a bus with
   fewer deficit segments than another bus, could be met at no cost and the bus
   reported deficit it was never charged for. Results change for such cases.
+- A `bound_stalling` rule in `training.stopping_rules` with `iterations: 0`
+  aborted `novomodelo run` with a panic after the first iteration. It is now
+  refused by `novomodelo run` and `novomodelo validate`, as is a negative
+  `tolerance`, which never stopped the run.
+
+#### Inflow model
+
+- `"sampling_method": "historical_residuals"` in `stages.json` could give two
+  openings of a stage the same historical year; each opening now takes a
+  different year. Results change for studies using it.
+
+#### Hydro plants
+
+- A height dip in `system/hydro_geometry.parquet` within its tolerance made
+  `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
+  dropped the backwater of the plant upstream. Such a dip is now accepted.
+  Results change for the plants upstream of it.
+- `min_outflow_m3s` was charged as violation cost at the stages before a
+  plant's filling starts or after it leaves operation. `novomodelo validate`
+  warns about a value set there in `constraints/hydro_bounds.parquet`.
+  Results change for studies with such a plant.
+
+#### Policy
+
+- A `gap` rule in `training.stopping_rules` stopped `novomodelo run` as
+  converged when the lower bound rose above the upper bound; such a crossing
+  now keeps training, with a warning. Results change for those runs.
+
+#### Results and outputs
+
+- `novomodelo run` with the HiGHS solver could give different results on two
+  runs of the same case when an LP solve took longer than 15 seconds; results
+  no longer depend on solve time. Results change for cases with such solves.
+- `novomodelo run` on several MPI ranks reported a failed MPI call as
+  "communicator is in an invalid state", not its MPI error code and message.
+- The simulation's `LP infeasible at scenario …, stage …` error of
+  `novomodelo run` named the stage by its position, not by its `id` in
+  `stages.json`; the two differ when the ids are not 0, 1, 2, ….
+- `slurm_job_id` was missing from `training/metadata.json` and
+  `simulation/metadata.json`, and the run summary had no `SLURM:` line, when
+  `novomodelo run` ran on MPI ranks under SLURM.
+- `novomodelo run`'s simulation summary counted every scenario as completed,
+  with 0 failed, when some scenario outputs failed to write.
 
 ## [0.22.0] - 2026-11-24
 

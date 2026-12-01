@@ -99,7 +99,6 @@ fn test_multi_segment_deficit_column_count() {
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -823,7 +822,6 @@ fn two_hydro_withdrawal_slack_entries_per_hydro() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, _| {
             bounds.hydro_bounds_mut(0, 0).water_withdrawal_m3s = 8.0;
             bounds.hydro_bounds_mut(1, 0).water_withdrawal_m3s = 12.0;
@@ -1050,7 +1048,6 @@ fn three_hydro_num_cols_includes_three_withdrawal_slacks() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, _| {
             for h in 0..3 {
                 bounds.hydro_bounds_mut(h, 0).water_withdrawal_m3s = 5.0;
@@ -1244,7 +1241,6 @@ fn prefilling_pair_system(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, _| {
             for stage in 0..N_STAGES {
                 bounds.hydro_bounds_mut(0, stage).water_withdrawal_m3s = target_withdrawal_m3s;

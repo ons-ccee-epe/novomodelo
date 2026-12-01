@@ -8,6 +8,7 @@ use novomodelo_io::{
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::StochasticError;
 
+use crate::SimulationError;
 use crate::fpha_fitting::FphaFittingError;
 
 /// Unified error type for SDDP algorithm operations.
@@ -50,6 +51,17 @@ pub enum SddpError {
     #[error("configuration validation error: {0}")]
     Validation(String),
 
+    /// A stage LP is too large for the solver's `i32` row and offset indices.
+    #[error("stage {stage_id} LP {dimension} {value} exceeds the solver's i32 index limit")]
+    LpIndexOverflow {
+        /// Domain id of the stage whose LP overflowed.
+        stage_id: i32,
+        /// The index that overflowed: `"row index"` or `"nonzero count"`.
+        dimension: &'static str,
+        /// The value that does not fit in an `i32`.
+        value: usize,
+    },
+
     /// An LP subproblem was provably infeasible after all recourse actions —
     /// distinct from [`SddpError::Solver`] (numerical/timeout failure). A hard stop.
     #[error("infeasible subproblem at stage {stage}, iteration {iteration}, scenario {scenario}")]
@@ -62,10 +74,47 @@ pub enum SddpError {
         scenario: usize,
     },
 
-    /// A simulation phase operation failed; the detailed type is
-    /// [`SimulationError`](crate::SimulationError), stringified here.
+    /// A generic constraint's `active_when` condition or present bound side, evaluated for one
+    /// solve, is not finite, as where a divisor reads a load or capacity that is `0`.
+    #[error(
+        "generic constraint {constraint_id}: {location} evaluates to the non-finite value {value} at stage {stage}, block {block}, iteration {iteration}, scenario {scenario}"
+    )]
+    NonFiniteGenericConstraint {
+        /// The constraint's id.
+        constraint_id: i32,
+        /// `the lower bound`, `the upper bound` or `the active_when condition`.
+        location: &'static str,
+        /// The value; for a condition, the first non-finite side it read.
+        value: f64,
+        /// Stage index (0-based).
+        stage: usize,
+        /// Block index (0-based) of the row; `0` for a stage-level row.
+        block: usize,
+        /// Iteration number (1-based); `0` for the lower-bound solve.
+        iteration: u64,
+        /// Scenario index (0-based) of the solve.
+        scenario: usize,
+    },
+
+    /// A plant capacity a generic constraint reads has no setup value: the capacity reads and the
+    /// setup tables were resolved from different inputs.
+    #[error(
+        "generic constraint {constraint_id} reads the capacity of hydro {hydro_id}, which has no setup value at stage {stage}, block {block}"
+    )]
+    UnresolvedGenericCapacity {
+        /// The constraint's id.
+        constraint_id: i32,
+        /// The plant's id.
+        hydro_id: i32,
+        /// Stage index (0-based).
+        stage: usize,
+        /// Block index (0-based) of the row; `0` for a stage-level row.
+        block: usize,
+    },
+
+    /// A simulation phase operation failed.
     #[error("simulation error: {0}")]
-    Simulation(String),
+    Simulation(#[from] SimulationError),
 
     /// A reconstructed warm-start basis has fewer basic variables than the LP
     /// has rows, proving the stored basis was captured against a different LP
@@ -159,15 +208,13 @@ impl SddpError {
     #[must_use]
     pub fn class(&self) -> ErrorClass {
         match self {
-            Self::Stochastic(
-                StochasticError::InvalidParParameters { .. }
-                | StochasticError::InvalidCorrelation { .. }
-                | StochasticError::InsufficientData { .. }
-                | StochasticError::UnsupportedNoiseMethod { .. }
-                | StochasticError::DimensionExceedsCapacity { .. }
-                | StochasticError::MissingScenarioSource { .. },
-            )
-            | Self::Validation(_)
+            Self::Stochastic(err) | Self::Simulation(SimulationError::Stochastic(err)) => {
+                stochastic_class(err)
+            }
+            Self::Validation(_)
+            | Self::LpIndexOverflow { .. }
+            | Self::NonFiniteGenericConstraint { .. }
+            | Self::Simulation(SimulationError::NonFiniteGenericConstraint { .. })
             | Self::Io(
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
@@ -183,11 +230,20 @@ impl SddpError {
                 source: OutputError::IoError { .. },
                 ..
             } => ErrorClass::Io,
-            Self::Infeasible { .. } | Self::Solver(_) => ErrorClass::Solver,
+            Self::Infeasible { .. }
+            | Self::Solver(_)
+            | Self::Simulation(
+                SimulationError::LpInfeasible { .. } | SimulationError::SolverError { .. },
+            ) => ErrorClass::Solver,
             Self::Communication(_)
-            | Self::Simulation(_)
+            | Self::Simulation(
+                SimulationError::IoError { .. }
+                | SimulationError::ChannelClosed
+                | SimulationError::InvalidConfiguration(_),
+            )
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
+            | Self::UnresolvedGenericCapacity { .. }
             | Self::CheckpointWrite {
                 source:
                     OutputError::SerializationError { .. }
@@ -196,6 +252,17 @@ impl SddpError {
                 ..
             } => ErrorClass::Internal,
         }
+    }
+}
+
+fn stochastic_class(err: &StochasticError) -> ErrorClass {
+    match err {
+        StochasticError::InvalidParParameters { .. }
+        | StochasticError::InvalidCorrelation { .. }
+        | StochasticError::InsufficientData { .. }
+        | StochasticError::UnsupportedNoiseMethod { .. }
+        | StochasticError::DimensionExceedsCapacity { .. }
+        | StochasticError::MissingScenarioSource { .. } => ErrorClass::InvalidInput,
     }
 }
 
@@ -226,6 +293,7 @@ mod tests {
     use novomodelo_stochastic::StochasticError;
     use std::path::PathBuf;
 
+    use crate::SimulationError;
     use crate::fpha_fitting::FphaFittingError;
 
     fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
@@ -303,6 +371,39 @@ mod tests {
         assert!(msg.contains('5'), "{msg}");
         assert!(msg.contains("42"), "{msg}");
         assert!(msg.contains('3'), "{msg}");
+    }
+
+    #[test]
+    fn display_non_finite_generic_constraint_names_the_constraint_and_the_solve() {
+        let err = SddpError::NonFiniteGenericConstraint {
+            constraint_id: 7,
+            location: "the upper bound",
+            value: f64::INFINITY,
+            stage: 2,
+            block: 1,
+            iteration: 3,
+            scenario: 4,
+        };
+        assert_eq!(
+            err.to_string(),
+            "generic constraint 7: the upper bound evaluates to the non-finite value inf at \
+             stage 2, block 1, iteration 3, scenario 4"
+        );
+    }
+
+    #[test]
+    fn display_unresolved_generic_capacity_names_the_constraint_the_plant_and_the_cell() {
+        let err = SddpError::UnresolvedGenericCapacity {
+            constraint_id: 7,
+            hydro_id: 14,
+            stage: 2,
+            block: 1,
+        };
+        assert_eq!(
+            err.to_string(),
+            "generic constraint 7 reads the capacity of hydro 14, which has no setup value at \
+             stage 2, block 1"
+        );
     }
 
     #[test]
@@ -449,7 +550,7 @@ mod tests {
                 iteration: 1,
                 scenario: 0,
             },
-            SddpError::Simulation("simulation phase failed".to_string()),
+            SddpError::Simulation(SimulationError::ChannelClosed),
             SddpError::WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -482,7 +583,7 @@ mod tests {
                 iteration: 2,
                 scenario: 3,
             },
-            SddpError::Simulation("test simulation error".to_string()),
+            SddpError::Simulation(SimulationError::ChannelClosed),
             SddpError::WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -547,6 +648,14 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
+                SddpError::LpIndexOverflow {
+                    stage_id: 3,
+                    dimension: "row index",
+                    value: i32::MAX as usize + 1,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
                 SddpError::Io(LoadError::ParseError {
                     path: PathBuf::from("config.json"),
                     message: "unexpected end of input".to_string(),
@@ -590,6 +699,18 @@ mod tests {
                 ErrorClass::Solver,
             ),
             (
+                SddpError::NonFiniteGenericConstraint {
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                    stage: 2,
+                    block: 1,
+                    iteration: 3,
+                    scenario: 4,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
                 SddpError::Solver(SolverError::Infeasible),
                 ErrorClass::Solver,
             ),
@@ -598,7 +719,7 @@ mod tests {
                 ErrorClass::Internal,
             ),
             (
-                SddpError::Simulation("output channel closed".to_string()),
+                SddpError::Simulation(SimulationError::ChannelClosed),
                 ErrorClass::Internal,
             ),
             (
@@ -614,6 +735,15 @@ mod tests {
                     total_basic: 9,
                     col_basic: 4,
                     row_basic: 5,
+                },
+                ErrorClass::Internal,
+            ),
+            (
+                SddpError::UnresolvedGenericCapacity {
+                    constraint_id: 7,
+                    hydro_id: 14,
+                    stage: 2,
+                    block: 1,
                 },
                 ErrorClass::Internal,
             ),
@@ -654,6 +784,60 @@ mod tests {
     }
 
     #[test]
+    fn simulation_errors_take_the_class_of_their_cause() {
+        let table = [
+            (
+                SimulationError::LpInfeasible {
+                    scenario_id: 5,
+                    stage_id: 3,
+                    solver_message: "primal infeasible".to_string(),
+                },
+                ErrorClass::Solver,
+            ),
+            (
+                SimulationError::SolverError {
+                    scenario_id: 10,
+                    stage_id: 7,
+                    solver_message: "numerical difficulties".to_string(),
+                },
+                ErrorClass::Solver,
+            ),
+            (
+                SimulationError::Stochastic(StochasticError::InsufficientData {
+                    context: "no data".to_string(),
+                }),
+                ErrorClass::InvalidInput,
+            ),
+            (
+                SimulationError::NonFiniteGenericConstraint {
+                    scenario_id: 2,
+                    stage_id: 1,
+                    block: 0,
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
+                SimulationError::IoError {
+                    message: "disk full".to_string(),
+                },
+                ErrorClass::Internal,
+            ),
+            (SimulationError::ChannelClosed, ErrorClass::Internal),
+            (
+                SimulationError::InvalidConfiguration("slice length".to_string()),
+                ErrorClass::Internal,
+            ),
+        ];
+        for (err, class) in table {
+            let err = SddpError::from(err);
+            assert_eq!(err.class(), class, "{err}");
+        }
+    }
+
+    #[test]
     fn display_checkpoint_write_names_the_iteration_and_the_write_failure() {
         let err = SddpError::CheckpointWrite {
             iteration: 7,
@@ -666,6 +850,19 @@ mod tests {
             err.to_string(),
             "checkpoint write at iteration 7 failed: I/O error accessing out/policy.staging: \
              no space left on device"
+        );
+    }
+
+    #[test]
+    fn lp_index_overflow_display_names_the_stage_the_dimension_and_the_value() {
+        let err = SddpError::LpIndexOverflow {
+            stage_id: 3,
+            dimension: "nonzero count",
+            value: i32::MAX as usize + 1,
+        };
+        assert_eq!(
+            err.to_string(),
+            "stage 3 LP nonzero count 2147483648 exceeds the solver's i32 index limit"
         );
     }
 }

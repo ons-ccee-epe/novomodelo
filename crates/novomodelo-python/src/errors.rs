@@ -455,6 +455,7 @@ mod tests {
     use novomodelo_comm::CommError;
     use novomodelo_io::{LoadError, OutputError};
     use novomodelo_sddp::SddpError;
+    use novomodelo_sddp::SimulationError;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
     use novomodelo_solver::SolverError;
     use novomodelo_stochastic::StochasticError;
@@ -527,7 +528,7 @@ mod tests {
             let sim_err = convert_error_with(
                 py,
                 ErrorSource::Sddp {
-                    error: &SddpError::Simulation("x".to_string()),
+                    error: &SddpError::Simulation(SimulationError::ChannelClosed),
                     message: sim_msg.clone(),
                 },
             );

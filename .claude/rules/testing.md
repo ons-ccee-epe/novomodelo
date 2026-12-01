@@ -175,8 +175,8 @@ Rules that follow:
   definition, one `make_<entity>` per home that builds the entity, the literal-required
   sites, and the production readers. It does not touch consumer tests.
 - **Resolved tables come from the resolvers.** sddp test code builds `ResolvedBounds` /
-  `ResolvedPenalties` with `build_with_resolved_tables(make, k_max, adjust)` or
-  `resolved_tables(&system, k_max)`
+  `ResolvedPenalties` with `build_with_resolved_tables(make, adjust)` or
+  `resolved_tables(&system)`
   (`crates/novomodelo-sddp/src/test_support/table_resolution.rs`), which run io's
   production resolvers, and never sorts fixture input. A table stays hand-built only when
   the resolver cannot reproduce it: a System-free table that pins LP geometry by counts; a
@@ -188,8 +188,7 @@ Rules that follow:
 - **`make` runs twice**: once to build a probe `System`, once for the final one. Fixture
   arguments taken by value are cloned into each build, so `clippy::needless_pass_by_value`
   is answered with `#[expect(clippy::needless_pass_by_value, reason = "...")]`, never with
-  a signature change. Thermal tables span `thermal_stage_axis_len()` (the study stages
-  plus the anticipated lead stages), so a restoring write covers the whole axis.
+  a signature change.
 - **Explicit oracle.** Every value an assertion depends on is written at the call site: a
   `Spec` field, a post-build write, or a restoring write in `adjust`. A value that differs
   from the home default, or from what the resolver derives, is written explicitly and

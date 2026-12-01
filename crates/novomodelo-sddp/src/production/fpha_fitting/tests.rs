@@ -195,6 +195,60 @@ fn equal_consecutive_heights_accepted() {
     assert!(result.is_ok(), "plateau heights should be accepted");
 }
 
+// ── Height dip within the io envelope tolerance ───────────────────────────
+
+/// A dip of half `envelope_tolerance(396.0)`, the size `novomodelo validate` accepts.
+const DIP_WITHIN_TOLERANCE_M: f64 = 396.0 * (1.0 - 0.5e-9);
+
+/// `sobradinho_rows()` plus a row 1e-3 hm³ after the 10 000 hm³ row, at `height_m`.
+fn sobradinho_rows_with_dip(height_m: f64) -> Vec<HydroGeometryRow> {
+    let mut rows = sobradinho_rows();
+    rows.insert(3, row(10_000.001, height_m));
+    rows
+}
+
+#[test]
+fn forebay_table_admits_a_height_dip_within_the_envelope_tolerance() {
+    let within = sobradinho_rows_with_dip(DIP_WITHIN_TOLERANCE_M);
+    ForebayTable::new(&within, "Sobradinho").expect("a dip within the tolerance is accepted");
+
+    let beyond = sobradinho_rows_with_dip(396.0 - 2.0 * envelope_tolerance(396.0));
+    let err = ForebayTable::new(&beyond, "Sobradinho").unwrap_err();
+    assert!(
+        matches!(err, FphaFittingError::NonMonotonicHeight { index: 3, .. }),
+        "a dip of twice the tolerance is refused, got: {err:?}"
+    );
+}
+
+#[test]
+fn forebay_table_holds_the_running_maximum_across_a_height_dip() {
+    let rows = sobradinho_rows_with_dip(DIP_WITHIN_TOLERANCE_M);
+    let table = ForebayTable::new(&rows, "Sobradinho").unwrap();
+
+    assert_eq!(
+        table.height(10_000.001).to_bits(),
+        table.height(10_000.0).to_bits(),
+        "the dip row holds the previous row's height"
+    );
+
+    let grid = [
+        9_999.999,
+        10_000.0,
+        10_000.000_5,
+        10_000.001,
+        10_000.002,
+        24_500.0,
+    ];
+    for pair in grid.windows(2) {
+        assert!(
+            table.height(pair[1]) >= table.height(pair[0]),
+            "height must not decrease from v={} to v={}",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
 // ── Display messages are informative ──────────────────────────────────────
 
 #[test]
@@ -1154,8 +1208,12 @@ fn net_head_reads_the_tailrace_at_the_scaled_own_outflow_plus_lateral_flow() {
 }
 
 fn fit_sobradinho(hydro: &Hydro) -> FphaFitResult {
+    fit_sobradinho_rows(&sobradinho_rows(), hydro)
+}
+
+fn fit_sobradinho_rows(rows: &[HydroGeometryRow], hydro: &Hydro) -> FphaFitResult {
     fit_fpha_planes(
-        &sobradinho_rows(),
+        rows,
         hydro,
         &default_config(),
         0.0,
@@ -1166,6 +1224,21 @@ fn fit_sobradinho(hydro: &Hydro) -> FphaFitResult {
         false,
     )
     .expect("fit should succeed")
+}
+
+#[test]
+fn fpha_fit_with_a_height_dip_within_tolerance_keeps_gamma_v_non_negative() {
+    let rows = sobradinho_rows_with_dip(DIP_WITHIN_TOLERANCE_M);
+    let result = fit_sobradinho_rows(&rows, &make_sobradinho_hydro());
+
+    assert!(!result.planes.is_empty(), "expected at least one plane");
+    for (idx, plane) in result.planes.iter().enumerate() {
+        assert!(
+            plane.gamma_v >= 0.0,
+            "plane {idx}: gamma_v={} must be >= 0",
+            plane.gamma_v
+        );
+    }
 }
 
 fn with_own_factor(mut hydro: Hydro, own_outflow_factor: f64) -> Hydro {

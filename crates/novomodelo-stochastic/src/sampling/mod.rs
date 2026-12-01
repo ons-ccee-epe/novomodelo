@@ -24,7 +24,7 @@ pub mod insample;
 pub mod tables;
 pub mod window;
 
-pub use class_sampler::{ClassSampleRequest, ClassSampler, select_transition_child};
+pub use class_sampler::{ClassSampleRequest, ClassSampler, LibraryDraw, select_transition_child};
 pub use external::{
     ExternalScenarioLibrary, derive_external_sample_moments, pad_library_to_uniform,
     standardize_external_inflow, standardize_external_load, standardize_external_ncs,
@@ -116,6 +116,16 @@ impl<'a> ForwardSampler<'a> {
             load_correlation,
             ncs_correlation,
         }
+    }
+
+    /// Sets the member-selection mode of the library-backed classes
+    /// (`Historical`, `External`); the other classes are left unchanged.
+    #[must_use]
+    pub fn with_library_draw(mut self, draw: LibraryDraw) -> Self {
+        self.inflow.set_library_draw(draw);
+        self.load.set_library_draw(draw);
+        self.ncs.set_library_draw(draw);
+        self
     }
 }
 
@@ -433,7 +443,10 @@ fn build_class_sampler<'a>(
                 noise_methods: noise_methods.into(),
             })
         }
-        ClassSource::External(library) => Ok(ClassSampler::External { library }),
+        ClassSource::External(library) => Ok(ClassSampler::External {
+            library,
+            draw: LibraryDraw::Hashed,
+        }),
     }
 }
 
@@ -636,7 +649,10 @@ pub fn build_forward_sampler(
     };
     let inflow =
         match resolve_inflow_source(inflow_scheme, historical_library, external_inflow_library)? {
-            InflowSource::Historical(library) => ClassSampler::Historical { library },
+            InflowSource::Historical(library) => ClassSampler::Historical {
+                library,
+                draw: LibraryDraw::Hashed,
+            },
             InflowSource::InSample => build_inflow(ClassSource::InSample)?,
             InflowSource::OutOfSample => build_inflow(ClassSource::OutOfSample)?,
             InflowSource::External(library) => build_inflow(ClassSource::External(library))?,
@@ -758,7 +774,7 @@ mod tests {
     use super::ClassSampleRequest;
     use super::{
         ClassNoiseTables, ClassSampler, ForwardNoise, ForwardNoiseTables, ForwardSampler,
-        ForwardSamplerConfig, NoiseTable, SampleRequest, build_forward_sampler,
+        ForwardSamplerConfig, LibraryDraw, NoiseTable, SampleRequest, build_forward_sampler,
         rebuild_class_tables,
     };
     use crate::{
@@ -1022,6 +1038,93 @@ mod tests {
             "inflow slot must replay the historical library's value, not the \
              zero-filled external one"
         );
+    }
+
+    #[test]
+    fn with_library_draw_changes_only_the_library_classes() {
+        use super::HistoricalScenarioLibrary;
+        let (ctx, stages) = build_three_class_oos_ctx(None);
+        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_stochastic_ncs(), 1);
+        let dims = ctx.class_dimensions();
+        let mut lib = HistoricalScenarioLibrary::new(
+            3,
+            stages.len(),
+            dims.n_hydros,
+            1,
+            vec![1990, 1995, 2000],
+        );
+        for window in 0..3_u32 {
+            for stage in 0..2_u32 {
+                lib.eta_slice_mut(
+                    usize::try_from(window).unwrap(),
+                    usize::try_from(stage).unwrap(),
+                )
+                .fill(f64::from(window * 100 + stage * 10));
+            }
+        }
+        let build = || {
+            build_forward_sampler(ForwardSamplerConfig {
+                class_schemes: ClassSchemes {
+                    inflow: Some(SamplingScheme::Historical),
+                    load: Some(SamplingScheme::InSample),
+                    ncs: Some(SamplingScheme::InSample),
+                },
+                ctx: &ctx,
+                forward_seed: ctx.forward_seed(),
+                stages: &stages,
+                historical_library: Some(&lib),
+                external_inflow_library: None,
+                external_load_library: None,
+                external_ncs_library: None,
+            })
+            .unwrap()
+        };
+        let hashed = build();
+        let by_index = build().with_library_draw(LibraryDraw::ScenarioIndex);
+
+        let draw = |sampler: &ForwardSampler<'_>, scenario: u32| -> Vec<f64> {
+            let mut noise_buf = vec![0.0f64; ctx.dim()];
+            let mut corr_scratch = vec![0.0f64; 2 * ctx.dim()];
+            let tables = tables_for(sampler, 0, 6, &[]);
+            sampler
+                .sample(SampleRequest {
+                    iteration: 0,
+                    scenario,
+                    stage: 0,
+                    stage_idx: 0,
+                    noise_buf: &mut noise_buf,
+                    corr_scratch: &mut corr_scratch,
+                    total_scenarios: 6,
+                    noise_group_id: 0,
+                    node_opening_offset: 0,
+                    node_opening_len: ctx.tree_view().n_openings(0),
+                    pinned_scenario: None,
+                    tables: &tables,
+                })
+                .unwrap()
+                .as_slice()
+                .to_vec()
+        };
+        let bits = |noise: &[f64]| noise.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+
+        for scenario in 0..6_u32 {
+            let swapped = draw(&by_index, scenario);
+            let unswapped = draw(&hashed, scenario);
+            let window = usize::try_from(scenario % 3).unwrap();
+            assert_eq!(
+                &swapped[dims.hydro_range()],
+                lib.eta_slice(window, 0),
+                "inflow of scenario {scenario} must be window {window}"
+            );
+            for (class, range) in [("load", dims.load_bus_range()), ("ncs", dims.ncs_range())] {
+                assert_eq!(
+                    bits(&swapped[range.clone()]),
+                    bits(&unswapped[range]),
+                    "{class} noise of scenario {scenario} must keep the unswapped bits"
+                );
+            }
+        }
     }
 
     #[test]

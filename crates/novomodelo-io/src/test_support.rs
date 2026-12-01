@@ -41,18 +41,23 @@ use novomodelo_core::{
 };
 
 use crate::{
-    CheckpointManifest, FORMAT_VERSION, GraphManifest, InflowArCoefficientRow, InflowHistoryRow,
-    LoadError, OwnedPolicyCutRecord, PolicyCutRecord, ProducerBlock, SOFTWARE_NAME,
-    SOFTWARE_VERSION, STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL, STAGE_CUTS_NODE_ID_SENTINEL,
-    STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest, StageCutsPayload, StateHistory,
+    CaseArtifacts, CheckpointManifest, FORMAT_VERSION, GraphManifest, InflowArCoefficientRow,
+    InflowHistoryRow, LoadError, OwnedPolicyCutRecord, PolicyCutRecord, ProducerBlock,
+    SOFTWARE_NAME, SOFTWARE_VERSION, STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL,
+    STAGE_CUTS_NODE_ID_SENTINEL, STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest,
+    StageCutsPayload, StateHistory, ValidationContext,
     config::Config,
     extensions::{FphaHyperplaneRow, HydroGeometryRow},
-    parse_config,
-    stages::StagesData,
+    parse_config, parse_inflow_ar_coefficients,
+    scenarios::EstimationPath,
+    stages::{PostStudyCalendars, StagesData, parse_stages},
+    validate_structure,
 };
 #[cfg(test)]
 use crate::{
-    InflowSeasonalStatsRow, post_study_stages::PostStudyFormat, validation::schema::ParsedData,
+    InflowSeasonalStatsRow,
+    legacy::post_study_stages::PostStudyFormat,
+    validation::schema::{BoundaryFormat, ParsedData},
 };
 use parquet::arrow::ArrowWriter;
 use std::fmt::Debug;
@@ -483,6 +488,47 @@ pub fn make_minimal_case(dir: &TempDir) {
     write_file(root, "system/thermals.json", VALID_THERMALS_JSON);
 }
 
+/// The `id`s of `stages.json`'s `post_study_thermal_stages` under `case_dir`,
+/// empty when the deck declares none.
+///
+/// # Panics
+///
+/// If `stages.json` does not parse; the message names its path.
+#[must_use]
+#[allow(clippy::panic)]
+// Rationale: an unparsable committed deck is a broken checkout, not a runtime condition.
+pub fn declared_post_study_thermal_ids(case_dir: &Path) -> Vec<i32> {
+    let path = case_dir.join("stages.json");
+    parse_stages(&path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+        .post_study
+        .thermal
+        .map_or_else(Vec::new, |stages| stages.iter().map(|s| s.id).collect())
+}
+
+/// Whether `case_dir/system/thermals.json` holds a thermal with a non-null
+/// `anticipated_config`; `false` when the deck has no `system/thermals.json`.
+///
+/// # Panics
+///
+/// If `system/thermals.json` exists but cannot be read or parsed; the message
+/// names its path.
+#[must_use]
+#[allow(clippy::panic)]
+// Rationale: an unreadable committed deck is a broken checkout, not a runtime condition.
+pub fn declares_anticipated_thermal(case_dir: &Path) -> bool {
+    let path = case_dir.join("system/thermals.json");
+    if !path.is_file() {
+        return false;
+    }
+    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let json: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    json["thermals"]
+        .as_array()
+        .is_some_and(|thermals| thermals.iter().any(|t| !t["anticipated_config"].is_null()))
+}
+
 // ── Penalty helpers ───────────────────────────────────────────────────────────
 
 /// Build `HydroPenalties` with every field set to `v` except
@@ -768,6 +814,7 @@ fn make_horizon_graph(season_map: Option<SeasonMap>) -> HorizonGraph {
 pub fn make_stages(ids: Vec<i32>) -> StagesData {
     StagesData {
         openings_declared: std::collections::HashSet::new(),
+        post_study: PostStudyCalendars::default(),
         stages: ids.into_iter().map(make_stage).collect(),
         policy_graph: make_horizon_graph(None),
     }
@@ -790,7 +837,7 @@ pub(crate) fn base_parsed_data(stages: StagesData, buses: Vec<Bus>) -> ParsedDat
             past_defluences: vec![],
         },
         post_study_stages: None,
-        post_study_format: Some(PostStudyFormat::Absent),
+        boundary_format: BoundaryFormat::Legacy(PostStudyFormat::Absent),
         buses,
         thermals: vec![],
         hydros: vec![],
@@ -823,6 +870,7 @@ pub(crate) fn base_parsed_data(stages: StagesData, buses: Vec<Bus>) -> ParsedDat
         contract_bounds: vec![],
         generic_constraints: vec![],
         generic_constraint_named_sources: std::collections::BTreeMap::new(),
+        generic_scenario: crate::constraints::ScenarioLayer::default(),
         generic_constraint_bounds: vec![],
         penalty_overrides_bus: vec![],
         penalty_overrides_line: vec![],
@@ -1248,6 +1296,7 @@ pub fn make_stages_with_seasons(n_months: usize, with_season_map: bool) -> Stage
     }
     StagesData {
         openings_declared: std::collections::HashSet::new(),
+        post_study: PostStudyCalendars::default(),
         stages,
         policy_graph: make_horizon_graph(with_season_map.then(|| {
             novomodelo_core::test_support::monthly_season_map(
@@ -1285,6 +1334,35 @@ pub fn make_ar_row(hydro_id: i32, stage_id: i32, lag: i32) -> InflowArCoefficien
         stage_id,
         lag,
         coefficient: 0.5,
+    }
+}
+
+/// The artifacts of a fixture case dir, with AR rows parsed only on `UserArHistoryStats`, the
+/// one path that reads them, since fixtures write a `b""` AR placeholder on paths that do not.
+///
+/// # Panics
+///
+/// If `case_dir` is not structurally valid or its AR file does not parse.
+#[must_use]
+#[allow(clippy::expect_used)]
+// Rationale: the case dir is the fixture's own, so a failure here is a fixture
+// defect, not a runtime condition.
+pub fn case_artifacts_for_partial_case(case_dir: &Path) -> CaseArtifacts {
+    let mut ctx = ValidationContext::new();
+    let file_manifest = validate_structure(case_dir, &mut ctx);
+    ctx.into_result()
+        .expect("fixture case dir is structurally valid");
+    let inflow_ar_coefficients =
+        if EstimationPath::resolve(&file_manifest) == EstimationPath::UserArHistoryStats {
+            parse_inflow_ar_coefficients(&case_dir.join("scenarios/inflow_ar_coefficients.parquet"))
+                .expect("fixture AR coefficients parse")
+        } else {
+            Vec::new()
+        };
+    CaseArtifacts {
+        file_manifest,
+        inflow_ar_coefficients,
+        ..Default::default()
     }
 }
 

@@ -148,13 +148,9 @@ fn build_table(
         NoiseMethod::QmcSobol => {
             NoiseTable::Sobol(SobolPrecomputed::new(seed, iteration, group, dim))
         }
-        NoiseMethod::QmcHalton => NoiseTable::Halton(HaltonPrecomputed::new(
-            seed,
-            iteration,
-            group,
-            dim,
-            total_scenarios,
-        )),
+        NoiseMethod::QmcHalton => {
+            NoiseTable::Halton(HaltonPrecomputed::new(seed, iteration, group, dim))
+        }
         NoiseMethod::Lhs => NoiseTable::Lhs(LhsPrecomputed::new(
             seed,
             iteration,
