@@ -2849,6 +2849,7 @@ fn parse_generic_from_str_with_params(
         file.path(),
         name_to_id,
         &novomodelo_io::constraints::LineBusPairIndex::default(),
+        &[],
     )
     .expect("parse generic constraints")
 }

@@ -50,9 +50,9 @@ pub struct StageTemplates {
     /// [`novomodelo_core::EntityId`] for declaration-order invariance. Bus `i`'s
     /// load-balance base row is [`StageGeometry::load_balance_row`].
     pub load_bus_indices: Vec<usize>,
-    /// Per-stage metadata for active generic constraint rows: one
-    /// [`GenericConstraintRowEntry`] per active `(constraint, block)` pair at
-    /// stage `s`. Empty for stages with no active generic constraints.
+    /// Per-stage metadata for the constraint rows at stage `s`: one
+    /// [`GenericConstraintRowEntry`] per active generic `(constraint, block)`
+    /// pair.
     pub generic_constraint_row_entries: Vec<Vec<GenericConstraintRowEntry>>,
     /// Per-stage equipment geometry for simulation extraction.
     ///
@@ -66,6 +66,10 @@ pub struct StageTemplates {
     pub geometry_per_stage: Vec<StageGeometry>,
     /// Per-stage realized-inflow coupling; length equals `templates.len()`.
     pub inflow_coupling_per_stage: Vec<InflowCoupling>,
+    /// Per-stage deterministic bus load (MW, bus-major and block-minor; `0` for a load-noise
+    /// member), unscaled: the load-balance RHS before row scaling, and what a solve reads for a
+    /// bus without load noise. Length equals `templates.len()`.
+    pub deterministic_loads_per_stage: Vec<Vec<f64>>,
     /// Mapping from target hydro ID to source hydro indices that divert to it.
     ///
     /// Used by the simulation extraction pipeline to compute `diverted_inflow_m3s`.
@@ -97,6 +101,7 @@ impl StageTemplates {
             generic_constraint_row_entries: Vec::new(),
             geometry_per_stage: Vec::new(),
             inflow_coupling_per_stage: Vec::new(),
+            deterministic_loads_per_stage: Vec::new(),
             diversion_upstream: HashMap::new(),
             hydro_productivities_per_stage: Vec::new(),
         }
@@ -165,6 +170,7 @@ pub(super) struct StageBuildOutput {
     /// from this stage's [`StageLayout`].
     pub equipment_geometry: StageGeometry,
     pub inflow_coupling: InflowCoupling,
+    pub deterministic_loads: Vec<f64>,
     #[cfg(any(test, feature = "test-support"))]
     pub row_families: Vec<(RowFamily, Range<usize>)>,
 }
@@ -240,6 +246,7 @@ pub(super) fn build_single_stage_template(
         gc_entries: layout.generic_constraint_rows,
         equipment_geometry: layout.geometry,
         inflow_coupling,
+        deterministic_loads: layout.deterministic_loads,
         #[cfg(any(test, feature = "test-support"))]
         row_families,
     })
@@ -505,6 +512,7 @@ fn assemble_stage_templates_output(
     let mut generic_constraint_row_entries = Vec::with_capacity(n_study);
     let mut geometry_per_stage = Vec::with_capacity(n_study);
     let mut inflow_coupling_per_stage = Vec::with_capacity(n_study);
+    let mut deterministic_loads_per_stage = Vec::with_capacity(n_study);
     #[cfg(any(test, feature = "test-support"))]
     let mut row_families = Vec::with_capacity(n_study);
     for out in stage_outputs {
@@ -512,6 +520,7 @@ fn assemble_stage_templates_output(
         generic_constraint_row_entries.push(out.gc_entries);
         geometry_per_stage.push(out.equipment_geometry);
         inflow_coupling_per_stage.push(out.inflow_coupling);
+        deterministic_loads_per_stage.push(out.deterministic_loads);
         #[cfg(any(test, feature = "test-support"))]
         row_families.push(out.row_families);
     }
@@ -531,6 +540,7 @@ fn assemble_stage_templates_output(
         generic_constraint_row_entries,
         geometry_per_stage,
         inflow_coupling_per_stage,
+        deterministic_loads_per_stage,
         diversion_upstream,
         hydro_productivities_per_stage,
     }

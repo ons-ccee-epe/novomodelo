@@ -40,12 +40,17 @@ The third case (`examples/deterministic/d59-parameter-sum-useful-volume-floor`)
 declares a generic constraint with a parameter-sum coefficient on a
 useful-volume term and a `per_unit` slack, and its simulation writes a
 generic-violation partition. It is here to check that both write paths emit
-`generic_constraints/resolved_echo.parquet` and the
+the `generic_constraints/` echo files and the
 `simulation/violations/generic/` partition.
 
 The fourth case (`examples/deterministic/d60-stage-outflow-volume-cap`)
 declares a stage outflow-volume constraint, and its simulation writes a
 generic-violation partition.
+
+The fifth case (`boundary`) is a trimmed copy of `dual_calendar_boundary` whose
+`policy.boundary` loads a policy trained on the same deck. It is here to check
+that both write paths emit `training/boundary_reconciliation.json`, which no
+other case writes.
 """
 
 from __future__ import annotations
@@ -57,6 +62,7 @@ import shutil
 
 import pyarrow.parquet as pq
 import pytest
+from _post_study_decks import build_self_boundary_case
 
 from _novomodelo_cli import resolve_cli_binary, run_cli
 from _output_compare import relative_files
@@ -70,6 +76,12 @@ D59_CASE = (
 D60_CASE = _REPO_ROOT / "examples" / "deterministic" / "d60-stage-outflow-volume-cap"
 
 _SCENARIO_PARTITION_RE = re.compile(r"scenario_id=(\d{4})")
+
+_ECHO_FILES = (
+    "generic_constraints/rows.parquet",
+    "generic_constraints/terms.parquet",
+    "generic_constraints/data_reads.parquet",
+)
 
 # The per-entity simulation subdirectories D28 (training + simulation, 5
 # scenarios) populates. With scenario_summary.parquet, paths.parquet and the
@@ -194,7 +206,37 @@ def d60_python_output(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
     return output_dir
 
 
-@pytest.mark.parametrize("case", ["d28", "d57", "d59", "d60"])
+@pytest.fixture(scope="module")
+def boundary_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    """Build the self-boundary case both write paths run."""
+    return build_self_boundary_case(tmp_path_factory.mktemp("boundary_case"))
+
+
+@pytest.fixture(scope="module")
+def boundary_cli_output(
+    tmp_path_factory: pytest.TempPathFactory,
+    boundary_case: pathlib.Path,
+    cli_binary: pathlib.Path,
+) -> pathlib.Path:
+    """Run the self-boundary case through the compiled CLI binary."""
+    output_dir = tmp_path_factory.mktemp("boundary_cli_out")
+    run_cli(boundary_case, output_dir, cli_binary)
+    return output_dir
+
+
+@pytest.fixture(scope="module")
+def boundary_python_output(
+    tmp_path_factory: pytest.TempPathFactory, boundary_case: pathlib.Path
+) -> pathlib.Path:
+    """Run the self-boundary case through the module-level Python bindings entry point."""
+    import novomodelo.run
+
+    output_dir = tmp_path_factory.mktemp("boundary_python_out")
+    novomodelo.run.run(str(boundary_case), output_dir=str(output_dir))
+    return output_dir
+
+
+@pytest.mark.parametrize("case", ["d28", "d57", "d59", "d60", "boundary"])
 def test_cli_python_output_file_sets_are_equal(
     case: str, request: pytest.FixtureRequest
 ) -> None:
@@ -256,7 +298,7 @@ def test_generic_constraint_case_writes_the_echo_and_the_violations_on_both_path
     reached the generic-constraint outputs.
     """
     expected = (
-        "generic_constraints/resolved_echo.parquet",
+        *_ECHO_FILES,
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d59_cli_output, d59_python_output):
@@ -275,17 +317,33 @@ def test_stage_volume_case_echoes_the_declared_coefficient_on_both_paths(
     declared, not multiplied by the block duration.
     """
     expected = (
-        "generic_constraints/resolved_echo.parquet",
+        *_ECHO_FILES,
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d60_cli_output, d60_python_output):
         files = relative_files(root)
         for rel in expected:
             assert rel in files, f"D60 output {root} is missing {rel}"
-        echo = pq.read_table(root / "generic_constraints/resolved_echo.parquet")
-        columns = echo.to_pydict()
+        terms = pq.read_table(root / "generic_constraints/terms.parquet")
+        columns = terms.to_pydict()
         assert columns["variable_kind"] == ["hydro_outflow_volume"] * 3, root
         assert columns["coefficient"] == [1.0] * 3, root
+
+
+def test_boundary_case_writes_the_reconciliation_file_on_both_paths(
+    boundary_cli_output: pathlib.Path, boundary_python_output: pathlib.Path
+) -> None:
+    """Both write paths emit the self-boundary case's reconciliation file.
+
+    Non-vacuity check for the boundary file-set case: without this path on
+    both sides, the file-set equality test would pass on a case that never
+    applied a boundary.
+    """
+    expected = "training/boundary_reconciliation.json"
+    for root in (boundary_cli_output, boundary_python_output):
+        assert expected in relative_files(root), (
+            f"boundary output {root} is missing {expected}"
+        )
 
 
 def test_case_exercises_the_drift_prone_output_surface(

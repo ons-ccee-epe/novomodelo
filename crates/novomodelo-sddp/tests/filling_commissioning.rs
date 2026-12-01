@@ -69,6 +69,7 @@ mod d38_dead_volume_filling_simulation {
     //! BOTH filling stages (ids 2 and 3); inflows RECOVER in Operating (60 m³/s) so H2
     //! climbs above the dead volume and `σ^{v-} → 0` by id 5. `H1` is starved before
     //! Operating (seed 0, inflow 2/2/0/0 m³/s over ids 0–3).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -106,7 +107,7 @@ mod d38_dead_volume_filling_simulation {
     /// `H4`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H4_MIN_STORAGE_HM3: f64 = 0.0;
     const H4_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H4`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H4`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H4_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -213,8 +214,15 @@ mod d38_dead_volume_filling_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -609,6 +617,7 @@ mod d40_filling_cascade_simulation {
     //! to the full dead volume for BOTH and collapsing the independence) instead of
     //! holding it. Inflows recover to 60 m³/s in Operating so both climb above the dead
     //! volume and `σ^{v-} → 0`.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -652,7 +661,7 @@ mod d40_filling_cascade_simulation {
     /// `H_ctrl`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H_CTRL_MIN_STORAGE_HM3: f64 = 0.0;
     const H_CTRL_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H_CTRL_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -789,8 +798,15 @@ mod d40_filling_cascade_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -1075,6 +1091,7 @@ mod prefilling_spillage_frozen {
     //! 1 are single FLAT blocks of 720 h. H2 is upstream of the active reservoir H3, so
     //! these two stages are exactly the "PreFilling hydro upstream of an active
     //! reservoir" geometry the "spillage frozen [0,0] during PreFilling" contract targets.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1190,8 +1207,15 @@ mod prefilling_spillage_frozen {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -1879,6 +1903,7 @@ mod d35_pumping_commissioning_simulation {
     //! The commissioning gate is `entry <= stage.id && stage.id < exit`. Under the
     //! dense layout a dormant station keeps its column but is pinned to `[0, 0]`,
     //! emitting a ZERO row rather than being absent.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1930,8 +1955,15 @@ mod d35_pumping_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2048,6 +2080,7 @@ mod d36_thermal_line_commissioning_simulation {
     //! line pins both directional caps to 0. The commissioning gate is
     //! `entry <= stage.id && stage.id < exit`. This test exercises those paths
     //! directly through the full train+simulate pipeline.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2100,8 +2133,15 @@ mod d36_thermal_line_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2268,6 +2308,7 @@ mod d42_nonfilling_hydro_commissioning {
     //! A 300 MW thermal backstop keeps every stage feasible while the hydros are
     //! dormant, so an infeasibility here is a real trapped-water regression, not a
     //! tuning artifact.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2297,7 +2338,7 @@ mod d42_nonfilling_hydro_commissioning {
     const H_NEW_INCR_M3S: f64 = 40.0;
     /// `H_down`'s own incremental inflow (m³/s). Mirrors id 1.
     const H_DOWN_INCR_M3S: f64 = 20.0;
-    /// Initial-condition storage seeds (hm³). Mirrors `initial_conditions.json`; the
+    /// Initial-condition storage seeds (hm³). Mirrors `boundary_conditions.json` `storage_hm3`; the
     /// dormant hydros pin to their IC value (NOT `[0, 0]`, NOT `min_storage`).
     const H_NEW_SEED_HM3: f64 = 50.0;
     const H_TAIL_SEED_HM3: f64 = 30.0;
@@ -2412,8 +2453,15 @@ mod d42_nonfilling_hydro_commissioning {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Map;
@@ -49,12 +49,12 @@ use novomodelo_io::LoadError;
 use novomodelo_comm::LocalBackend;
 use novomodelo_core::System;
 use novomodelo_core::TrainingEvent::IterationSummary;
+use novomodelo_io::BOUNDARY_RECONCILIATION_FILE;
 use novomodelo_io::Config;
 use novomodelo_io::DistributionInfo;
 use novomodelo_io::EVAPORATION_MODELS_FILE;
 use novomodelo_io::FPHA_DEVIATION_POINTS_FILE;
 use novomodelo_io::FPHA_HYPERPLANES_FILE;
-use novomodelo_io::GENERIC_CONSTRAINT_ECHO_FILE;
 use novomodelo_io::LoadedCase;
 use novomodelo_io::MetadataCost;
 use novomodelo_io::MetadataSimulationSolveStats;
@@ -79,6 +79,7 @@ use novomodelo_io::parse_config;
 use novomodelo_io::remove_simulation_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_io::validate_case_with_artifacts;
+use novomodelo_io::write_boundary_reconciliation;
 use novomodelo_io::write_fixed_delivery;
 use novomodelo_io::write_generic_constraint_echo;
 use novomodelo_io::write_hydro_model_summary;
@@ -101,7 +102,7 @@ use novomodelo_sddp::aggregate_solver_stats_log;
 use novomodelo_sddp::build_deviation_summary;
 use novomodelo_sddp::build_evaporation_model_rows;
 use novomodelo_sddp::build_fixed_delivery_rows;
-use novomodelo_sddp::build_generic_constraint_echo_rows;
+use novomodelo_sddp::build_generic_constraint_echo;
 use novomodelo_sddp::config::ShutdownSource;
 use novomodelo_sddp::delta_to_stats_row;
 use novomodelo_sddp::hydro_models::prepare_hydro_models_from_artifacts;
@@ -121,7 +122,8 @@ use novomodelo_sddp::solver_stats_log_to_rows;
 use novomodelo_sddp::{
     ArOrderSummary, DEFAULT_SEED, HydroModelSummary, ModelProvenanceReport, SolverStatsDelta,
     StochasticSource, StochasticSummary, StudyParams, StudySetup, build_hydro_model_summary,
-    build_provenance_report, build_stochastic_summary, prepare_stochastic,
+    build_post_study_provenance, build_provenance_report, build_stochastic_summary,
+    prepare_stochastic,
 };
 use novomodelo_solver::ActiveSolver;
 use novomodelo_solver::active_solver_metadata_id;
@@ -652,9 +654,9 @@ pub(crate) fn write_training_outputs(
     }
 
     if !system.generic_constraints().is_empty() {
-        let rows = build_generic_constraint_echo_rows(setup, system);
-        let echo_path = output_dir.join(GENERIC_CONSTRAINT_ECHO_FILE);
-        write_generic_constraint_echo(&echo_path, &rows).map_err(|e| {
+        let echo = build_generic_constraint_echo(setup, system)
+            .map_err(|e| format!("{INTERNAL_ERROR_PREFIX}: generic_constraint_echo: {e}"))?;
+        write_generic_constraint_echo(output_dir, &echo).map_err(|e| {
             format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write generic_constraint_echo: {e}")
         })?;
     }
@@ -1064,10 +1066,13 @@ pub(crate) fn build_study_setup(
     let simulation_source = config
         .simulation_scenario_source(&case_dir.join("config.json"))
         .map_err(|e| format!("{SCENARIO_SOURCE_ERROR_PREFIX}: {e}"))?;
-    let mut construction =
-        StudyParams::from_config(&config, Vec::new()).map_err(|e| setup_phase_error(e, None))?;
+    let mut construction = StudyParams::from_config(
+        &config,
+        artifacts.scalar_parameters,
+        artifacts.generic_scenario,
+    )
+    .map_err(|e| setup_phase_error(e, None))?;
     construction.boundary = boundary_requirements;
-    construction.scalar_parameters = artifacts.scalar_parameters;
     let setup = StudySetup::from_broadcast_params(
         &system,
         result.stochastic,
@@ -1085,6 +1090,7 @@ pub(crate) fn build_study_setup(
         setup.inputs.stochastic.provenance(),
         system.hydros(),
         &setup.hydro_models.provenance,
+        build_post_study_provenance(&system),
     );
     // Fingerprint the derived lag seed (training-side library only) so
     // stale-library detection can compare against a fresh digest on later runs.
@@ -1201,6 +1207,13 @@ pub(crate) fn apply_training_policy_mode(
     if let Some(ref bp) = config.policy.boundary {
         let recon =
             reconcile_boundary_policy(setup, system, bp, case_dir).map_err(boundary_phase_error)?;
+        write_boundary_reconciliation(
+            &output_dir.join(BOUNDARY_RECONCILIATION_FILE),
+            &recon.record(),
+        )
+        .map_err(|e| {
+            format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write boundary reconciliation: {e}")
+        })?;
         inject_boundary_cuts(setup, &recon.cuts).map_err(boundary_phase_error)?;
         let cut_count = recon.cuts.len();
         log_diagnostic(
@@ -1456,6 +1469,13 @@ pub(crate) fn provenance_to_dict<'py>(
         report.hydro_production.n_evaporation_ref_default_midpoint,
     )?;
     dict.set_item("hydro_production", hp_dict)?;
+
+    if let Some(post_study) = &report.post_study {
+        let value = serde_json::to_value(post_study).map_err(|e| {
+            PyRuntimeError::new_err(format!("failed to convert post_study provenance: {e}"))
+        })?;
+        dict.set_item("post_study", crate::results::json_value_to_py(py, &value)?)?;
+    }
 
     Ok(dict)
 }

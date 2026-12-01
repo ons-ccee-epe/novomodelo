@@ -9,6 +9,7 @@ use novomodelo_io::config::{
     InflowResidualDistribution, NumScenariosResolution, PhaseSolverProfileConfig, SimulationRowSet,
     StoppingRuleConfig,
 };
+use novomodelo_io::constraints::ScenarioLayer;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -188,11 +189,14 @@ pub struct StudyParams {
     /// Caller-supplied scalar parameters from `constraints/generic_parameters.json`
     /// to ensure boundary-configured studies cannot build against an empty table by omission.
     pub scalar_parameters: Vec<ScalarParameter>,
+    /// What the generic constraints read per scenario; empty when no constraint reads scenario
+    /// data.
+    pub generic_scenario: ScenarioLayer,
 }
 
 impl StudyParams {
     /// Extract study parameters from a validated [`Config`] plus the
-    /// caller-loaded scalar-parameter table.
+    /// caller-loaded scalar-parameter table and generic-constraint scenario layer.
     ///
     /// # Errors
     ///
@@ -204,6 +208,7 @@ impl StudyParams {
     pub fn from_config(
         config: &Config,
         scalar_parameters: Vec<ScalarParameter>,
+        generic_scenario: ScenarioLayer,
     ) -> Result<Self, SddpError> {
         let seed = config
             .training
@@ -373,6 +378,7 @@ impl StudyParams {
             export_states: config.exports.states,
             checkpoint_schedule: config.checkpoint_schedule(Path::new("config.json"))?,
             scalar_parameters,
+            generic_scenario,
         })
     }
 }
@@ -390,9 +396,10 @@ mod tests {
     };
     use novomodelo_stochastic::test_support::WarnRecorder;
 
-    use super::{BoundaryStateRequirements, StudyParams};
+    use super::{BoundaryStateRequirements, ScenarioLayer, StudyParams};
     use crate::config::CutManagementConfig;
     use crate::cut::CutSet;
+    use novomodelo_io::constraints::scenario::AvailabilityAtom;
 
     /// Minimal valid `Config` the `config_with_*` fixtures below mutate: one
     /// forward pass, an iteration-limit stopping rule, every other section
@@ -521,7 +528,7 @@ mod tests {
         for stopping_rules in [None, Some(Vec::new())] {
             let mut config = base_test_config();
             config.training.stopping_rules = stopping_rules;
-            let params = StudyParams::from_config(&config, Vec::new())
+            let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
                 .expect("an absent or empty rule list maps without error");
             assert!(
                 params.stopping_rule_set.rules.is_empty(),
@@ -535,8 +542,12 @@ mod tests {
     /// [`DEFAULT_COST_SCALE_FACTOR`] — the byte-neutral-at-default contract.
     #[test]
     fn cost_scale_factor_absent_resolves_to_default() {
-        let params = StudyParams::from_config(&config_with_cost_scale_factor(None), Vec::new())
-            .expect("absent cost_scale_factor is valid");
+        let params = StudyParams::from_config(
+            &config_with_cost_scale_factor(None),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("absent cost_scale_factor is valid");
         assert_eq!(params.cost_scale_factor, super::DEFAULT_COST_SCALE_FACTOR);
         assert_eq!(params.cost_scale_factor, 1_000_000.0);
     }
@@ -544,9 +555,12 @@ mod tests {
     /// A valid custom `modeling.cost_scale_factor` resolves verbatim.
     #[test]
     fn cost_scale_factor_custom_value_resolves_verbatim() {
-        let params =
-            StudyParams::from_config(&config_with_cost_scale_factor(Some(500.0)), Vec::new())
-                .expect("500.0 is within [1.0, 1e12] and > 0");
+        let params = StudyParams::from_config(
+            &config_with_cost_scale_factor(Some(500.0)),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("500.0 is within [1.0, 1e12] and > 0");
         assert_eq!(params.cost_scale_factor, 500.0);
     }
 
@@ -557,9 +571,12 @@ mod tests {
         use crate::SddpError;
 
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let err =
-                StudyParams::from_config(&config_with_cost_scale_factor(Some(bad)), Vec::new())
-                    .expect_err("non-finite cost_scale_factor must be rejected");
+            let err = StudyParams::from_config(
+                &config_with_cost_scale_factor(Some(bad)),
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect_err("non-finite cost_scale_factor must be rejected");
             assert!(
                 matches!(err, SddpError::Validation(_)),
                 "expected SddpError::Validation for {bad}, got: {err:?}"
@@ -578,9 +595,12 @@ mod tests {
         use crate::SddpError;
 
         for bad in [0.0, -1.0, -1e6] {
-            let err =
-                StudyParams::from_config(&config_with_cost_scale_factor(Some(bad)), Vec::new())
-                    .expect_err("non-positive cost_scale_factor must be rejected");
+            let err = StudyParams::from_config(
+                &config_with_cost_scale_factor(Some(bad)),
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect_err("non-positive cost_scale_factor must be rejected");
             assert!(
                 matches!(err, SddpError::Validation(_)),
                 "expected SddpError::Validation for {bad}, got: {err:?}"
@@ -600,8 +620,12 @@ mod tests {
         for outside in [0.5, 1e13] {
             let (subscriber, messages) = WarnRecorder::new();
             let params = tracing::subscriber::with_default(subscriber, || {
-                StudyParams::from_config(&config_with_cost_scale_factor(Some(outside)), Vec::new())
-                    .expect("outside-advisory-range value must still construct successfully")
+                StudyParams::from_config(
+                    &config_with_cost_scale_factor(Some(outside)),
+                    Vec::new(),
+                    ScenarioLayer::default(),
+                )
+                .expect("outside-advisory-range value must still construct successfully")
             });
             assert_eq!(params.cost_scale_factor, outside);
             let recorded = messages.lock().unwrap();
@@ -624,8 +648,12 @@ mod tests {
         for boundary in [1.0, 1e12] {
             let (subscriber, messages) = WarnRecorder::new();
             let _params = tracing::subscriber::with_default(subscriber, || {
-                StudyParams::from_config(&config_with_cost_scale_factor(Some(boundary)), Vec::new())
-                    .expect("boundary value must construct successfully")
+                StudyParams::from_config(
+                    &config_with_cost_scale_factor(Some(boundary)),
+                    Vec::new(),
+                    ScenarioLayer::default(),
+                )
+                .expect("boundary value must construct successfully")
             });
             let recorded = messages.lock().unwrap();
             let relevant: Vec<&str> = recorded
@@ -643,8 +671,9 @@ mod tests {
     #[test]
     fn the_activity_tolerance_has_one_default() {
         let default = RowSelectionConfig::default().row_activity_tolerance;
-        let params = StudyParams::from_config(&base_test_config(), Vec::new())
-            .expect("base config is valid");
+        let params =
+            StudyParams::from_config(&base_test_config(), Vec::new(), ScenarioLayer::default())
+                .expect("base config is valid");
         assert_eq!(params.cut_activity_tolerance, default);
         assert_eq!(
             CutManagementConfig::default().cut_activity_tolerance,
@@ -653,7 +682,8 @@ mod tests {
 
         let mut config = base_test_config();
         config.training.cut_selection.row_activity_tolerance = 0.0;
-        let params = StudyParams::from_config(&config, Vec::new()).expect("0 is a valid tolerance");
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+            .expect("0 is a valid tolerance");
         assert_eq!(params.cut_activity_tolerance, 0.0);
     }
 
@@ -668,11 +698,29 @@ mod tests {
             name: "p".to_string(),
             kind: ParameterKind::Constant { value: 1.0 },
         }];
-        let params = StudyParams::from_config(&base_test_config(), table.clone())
-            .expect("base config is valid");
+        let params =
+            StudyParams::from_config(&base_test_config(), table.clone(), ScenarioLayer::default())
+                .expect("base config is valid");
         assert!(!params.boundary.is_present());
         assert_eq!(params.boundary.inflow_lag_depth(), None);
         assert_eq!(params.scalar_parameters, table);
+    }
+
+    #[test]
+    fn from_config_carries_the_generic_scenario() {
+        let layer = ScenarioLayer {
+            availability_atoms: vec![(
+                EntityId(7),
+                AvailabilityAtom {
+                    hydro_id: EntityId(2),
+                    block_id: None,
+                },
+            )],
+            ..ScenarioLayer::default()
+        };
+        let params = StudyParams::from_config(&base_test_config(), Vec::new(), layer.clone())
+            .expect("base config is valid");
+        assert_eq!(params.generic_scenario, layer);
     }
 
     /// `BoundaryStateRequirements` derives both facts together: `present(depth)`
@@ -699,9 +747,12 @@ mod tests {
     fn from_config_rejects_gap_stopping_rule_with_neither_field() {
         use crate::SddpError;
 
-        let err =
-            StudyParams::from_config(&config_with_gap_stopping_rule_neither_field(), Vec::new())
-                .expect_err("Gap stopping rule with neither field must be rejected");
+        let err = StudyParams::from_config(
+            &config_with_gap_stopping_rule_neither_field(),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect_err("Gap stopping rule with neither field must be rejected");
         assert!(
             matches!(err, SddpError::Validation(_)),
             "expected SddpError::Validation, got: {err:?}"
@@ -723,8 +774,12 @@ mod tests {
     fn from_config_maps_absolute_gap_rule() {
         use crate::stopping_rule::StoppingRule;
 
-        let params = StudyParams::from_config(&config_with_gap_stopping_rule(), Vec::new())
-            .expect("a well-formed Gap rule maps successfully");
+        let params = StudyParams::from_config(
+            &config_with_gap_stopping_rule(),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("a well-formed Gap rule maps successfully");
         let rules = &params.stopping_rule_set.rules;
         assert!(
             rules.iter().any(|r| matches!(
@@ -753,8 +808,12 @@ mod tests {
 
         let (subscriber, messages) = WarnRecorder::new();
         let params = tracing::subscriber::with_default(subscriber, || {
-            StudyParams::from_config(&config_with_gap_relative_only(), Vec::new())
-                .expect("a relative-only Gap rule maps successfully")
+            StudyParams::from_config(
+                &config_with_gap_relative_only(),
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("a relative-only Gap rule maps successfully")
         });
         let rules = &params.stopping_rule_set.rules;
         assert!(
@@ -779,7 +838,7 @@ mod tests {
         let mut config = base_test_config();
         config.training.stopping_rules =
             Some(vec![StoppingRuleConfig::IterationLimit { limit: 10 }]);
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("the base config maps successfully");
         let rule_set = &params.stopping_rule_set;
 
@@ -809,6 +868,7 @@ mod tests {
         let params = StudyParams::from_config(
             &config_with_gap_relative_and_user_bound_stalling(),
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("Gap + explicit BoundStalling maps successfully");
         let rules = &params.stopping_rule_set.rules;
@@ -835,8 +895,12 @@ mod tests {
 
     #[test]
     fn from_config_rejects_a_bound_stalling_rule_with_an_empty_window() {
-        let err = StudyParams::from_config(&config_with_bound_stalling(0, 0.01), Vec::new())
-            .expect_err("a zero-iteration window must be rejected");
+        let err = StudyParams::from_config(
+            &config_with_bound_stalling(0, 0.01),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect_err("a zero-iteration window must be rejected");
         assert!(
             matches!(
                 err,
@@ -849,8 +913,12 @@ mod tests {
 
     #[test]
     fn from_config_rejects_a_bound_stalling_rule_with_a_negative_tolerance() {
-        let err = StudyParams::from_config(&config_with_bound_stalling(2, -0.5), Vec::new())
-            .expect_err("a negative tolerance must be rejected");
+        let err = StudyParams::from_config(
+            &config_with_bound_stalling(2, -0.5),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect_err("a negative tolerance must be rejected");
         assert!(
             matches!(
                 err,
@@ -865,8 +933,12 @@ mod tests {
 
     #[test]
     fn from_config_rejects_a_bound_stalling_rule_with_a_non_finite_tolerance() {
-        let err = StudyParams::from_config(&config_with_bound_stalling(2, f64::NAN), Vec::new())
-            .expect_err("a NaN tolerance must be rejected");
+        let err = StudyParams::from_config(
+            &config_with_bound_stalling(2, f64::NAN),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect_err("a NaN tolerance must be rejected");
         assert!(
             matches!(
                 err,
@@ -883,8 +955,12 @@ mod tests {
     fn from_config_accepts_a_bound_stalling_rule_with_a_one_iteration_window() {
         use crate::stopping_rule::StoppingRule;
 
-        let params = StudyParams::from_config(&config_with_bound_stalling(1, 0.0), Vec::new())
-            .expect("a one-iteration window with a zero tolerance is valid");
+        let params = StudyParams::from_config(
+            &config_with_bound_stalling(1, 0.0),
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("a one-iteration window with a zero tolerance is valid");
         let rules = &params.stopping_rule_set.rules;
         assert!(
             rules.iter().any(|r| matches!(
@@ -900,8 +976,9 @@ mod tests {
     fn from_config_resolves_forward_passes_from_selection() {
         let mut via_selection = base_test_config();
         via_selection.training.selection = Some(TrainingSelection::sampled(8));
-        let params_selection = StudyParams::from_config(&via_selection, Vec::new())
-            .expect("sampled selection is a valid forward-pass source");
+        let params_selection =
+            StudyParams::from_config(&via_selection, Vec::new(), ScenarioLayer::default())
+                .expect("sampled selection is a valid forward-pass source");
         assert_eq!(params_selection.forward_passes, 8);
     }
 
@@ -912,7 +989,7 @@ mod tests {
         let mut config = base_test_config();
         config.simulation.enabled = true;
         config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 500 });
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("sampled simulation selection is valid");
         assert_eq!(params.n_scenarios, 500);
         assert_eq!(
@@ -929,7 +1006,7 @@ mod tests {
     fn from_config_accepts_training_enumerated_selection() {
         let mut config = base_test_config();
         config.training.selection = Some(TrainingSelection::Enumerated {});
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("enumerated training selection is valid");
         assert_eq!(params.forward_passes, super::DEFAULT_FORWARD_PASSES);
         assert!(params.training_enumerated);
@@ -944,7 +1021,7 @@ mod tests {
         let mut config = base_test_config();
         config.simulation.enabled = true;
         config.simulation.selection = Some(SimulationSelection::Enumerated {});
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("enumerated simulation selection is valid");
         assert_eq!(params.n_scenarios, 0);
         assert_eq!(
@@ -958,7 +1035,7 @@ mod tests {
         let mut config = base_test_config();
         config.simulation.enabled = true;
         config.simulation.selection = Some(SimulationSelection::Replay {});
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("replay simulation selection is valid");
         assert_eq!(params.n_scenarios, 0);
         assert_eq!(
@@ -975,7 +1052,7 @@ mod tests {
         ] {
             let mut config = base_test_config();
             config.simulation.cut_set = row_set;
-            let params = StudyParams::from_config(&config, Vec::new())
+            let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
                 .expect("either simulation cut set is valid");
             assert_eq!(params.simulation_cut_set, cut_set);
         }
@@ -987,9 +1064,12 @@ mod tests {
     fn study_params_warns_when_budget_below_forward_passes() {
         let (subscriber, messages) = WarnRecorder::new();
         tracing::subscriber::with_default(subscriber, || {
-            let _params =
-                StudyParams::from_config(&config_with_budget_below_forward_passes(), Vec::new())
-                    .expect("config is valid; warning must not prevent construction");
+            let _params = StudyParams::from_config(
+                &config_with_budget_below_forward_passes(),
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("config is valid; warning must not prevent construction");
         });
         let recorded = messages.lock().unwrap();
         let relevant: Vec<&str> = recorded

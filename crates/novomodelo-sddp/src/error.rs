@@ -74,6 +74,44 @@ pub enum SddpError {
         scenario: usize,
     },
 
+    /// A generic constraint's `active_when` condition or present bound side, evaluated for one
+    /// solve, is not finite, as where a divisor reads a load or capacity that is `0`.
+    #[error(
+        "generic constraint {constraint_id}: {location} evaluates to the non-finite value {value} at stage {stage}, block {block}, iteration {iteration}, scenario {scenario}"
+    )]
+    NonFiniteGenericConstraint {
+        /// The constraint's id.
+        constraint_id: i32,
+        /// `the lower bound`, `the upper bound` or `the active_when condition`.
+        location: &'static str,
+        /// The value; for a condition, the first non-finite side it read.
+        value: f64,
+        /// Stage index (0-based).
+        stage: usize,
+        /// Block index (0-based) of the row; `0` for a stage-level row.
+        block: usize,
+        /// Iteration number (1-based); `0` for the lower-bound solve.
+        iteration: u64,
+        /// Scenario index (0-based) of the solve.
+        scenario: usize,
+    },
+
+    /// A plant capacity a generic constraint reads has no setup value: the capacity reads and the
+    /// setup tables were resolved from different inputs.
+    #[error(
+        "generic constraint {constraint_id} reads the capacity of hydro {hydro_id}, which has no setup value at stage {stage}, block {block}"
+    )]
+    UnresolvedGenericCapacity {
+        /// The constraint's id.
+        constraint_id: i32,
+        /// The plant's id.
+        hydro_id: i32,
+        /// Stage index (0-based).
+        stage: usize,
+        /// Block index (0-based) of the row; `0` for a stage-level row.
+        block: usize,
+    },
+
     /// A simulation phase operation failed.
     #[error("simulation error: {0}")]
     Simulation(#[from] SimulationError),
@@ -175,6 +213,8 @@ impl SddpError {
             }
             Self::Validation(_)
             | Self::LpIndexOverflow { .. }
+            | Self::NonFiniteGenericConstraint { .. }
+            | Self::Simulation(SimulationError::NonFiniteGenericConstraint { .. })
             | Self::Io(
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
@@ -203,6 +243,7 @@ impl SddpError {
             )
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
+            | Self::UnresolvedGenericCapacity { .. }
             | Self::CheckpointWrite {
                 source:
                     OutputError::SerializationError { .. }
@@ -330,6 +371,39 @@ mod tests {
         assert!(msg.contains('5'), "{msg}");
         assert!(msg.contains("42"), "{msg}");
         assert!(msg.contains('3'), "{msg}");
+    }
+
+    #[test]
+    fn display_non_finite_generic_constraint_names_the_constraint_and_the_solve() {
+        let err = SddpError::NonFiniteGenericConstraint {
+            constraint_id: 7,
+            location: "the upper bound",
+            value: f64::INFINITY,
+            stage: 2,
+            block: 1,
+            iteration: 3,
+            scenario: 4,
+        };
+        assert_eq!(
+            err.to_string(),
+            "generic constraint 7: the upper bound evaluates to the non-finite value inf at \
+             stage 2, block 1, iteration 3, scenario 4"
+        );
+    }
+
+    #[test]
+    fn display_unresolved_generic_capacity_names_the_constraint_the_plant_and_the_cell() {
+        let err = SddpError::UnresolvedGenericCapacity {
+            constraint_id: 7,
+            hydro_id: 14,
+            stage: 2,
+            block: 1,
+        };
+        assert_eq!(
+            err.to_string(),
+            "generic constraint 7 reads the capacity of hydro 14, which has no setup value at \
+             stage 2, block 1"
+        );
     }
 
     #[test]
@@ -625,6 +699,18 @@ mod tests {
                 ErrorClass::Solver,
             ),
             (
+                SddpError::NonFiniteGenericConstraint {
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                    stage: 2,
+                    block: 1,
+                    iteration: 3,
+                    scenario: 4,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
                 SddpError::Solver(SolverError::Infeasible),
                 ErrorClass::Solver,
             ),
@@ -649,6 +735,15 @@ mod tests {
                     total_basic: 9,
                     col_basic: 4,
                     row_basic: 5,
+                },
+                ErrorClass::Internal,
+            ),
+            (
+                SddpError::UnresolvedGenericCapacity {
+                    constraint_id: 7,
+                    hydro_id: 14,
+                    stage: 2,
+                    block: 1,
                 },
                 ErrorClass::Internal,
             ),
@@ -711,6 +806,17 @@ mod tests {
                 SimulationError::Stochastic(StochasticError::InsufficientData {
                     context: "no data".to_string(),
                 }),
+                ErrorClass::InvalidInput,
+            ),
+            (
+                SimulationError::NonFiniteGenericConstraint {
+                    scenario_id: 2,
+                    stage_id: 1,
+                    block: 0,
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                },
                 ErrorClass::InvalidInput,
             ),
             (

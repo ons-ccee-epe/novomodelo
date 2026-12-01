@@ -9,6 +9,7 @@
     clippy::float_cmp
 )]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -16,7 +17,12 @@ use arrow::array::{Array, BooleanArray, Float64Array, Int32Array, Int64Array, St
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_io::scenarios::parse_inflow_annual_component;
-use novomodelo_io::{EntitySlot, StateFamily, deserialize_stage_cuts};
+use novomodelo_io::{
+    ENTITY_SLOT_DATE_SENTINEL, EntitySlot, OwnedPolicyCutRecord, PolicyCutRecord, StageCutsPayload,
+    StageCutsReadResult, StateFamily, decode_slot_date, deserialize_stage_cuts,
+    serialize_stage_cuts,
+};
+use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
 use tempfile::TempDir;
@@ -26,6 +32,9 @@ use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
     snapshot_files, write_file, write_supplied_correlation_case, write_supplied_opening_tree_case,
 };
+
+#[path = "cli_run/scenario_constraint_case.rs"]
+mod scenario_constraint_case;
 
 #[test]
 fn valid_case_exits_0() {
@@ -1106,7 +1115,7 @@ fn cli_writes_evaporation_models_matching_resolver() {
     assert_eq!(written[1].stage_id, Some(1), "second row tags stage 1");
 }
 
-// ── Generic constraint resolved-echo sidecar ──────────────────────────────────
+// ── Generic constraint echo ───────────────────────────────────────────────────
 
 fn run_case(case: &Path, out: &Path) {
     novomodelo()
@@ -1121,10 +1130,32 @@ fn run_case(case: &Path, out: &Path) {
         .success();
 }
 
-/// `novomodelo run` emits `generic_constraints/resolved_echo.parquet` for a study
-/// with generic constraints; the echo is a training-side sidecar carrying the
-/// 14-column echo schema and the resolved interval a reader can compare
-/// against the deck.
+/// The field count and record batches of the Parquet file at `out/relative`.
+fn read_parquet(out: &Path, relative: &str) -> (usize, Vec<RecordBatch>) {
+    let path = out.join(relative);
+    let file = fs::File::open(&path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("build parquet reader");
+    let fields = builder.schema().fields().len();
+    let batches = builder
+        .build()
+        .expect("build reader")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read record batches");
+    (fields, batches)
+}
+
+fn column<'a, A: Array + 'static>(batch: &'a RecordBatch, name: &str) -> &'a A {
+    batch
+        .column_by_name(name)
+        .unwrap_or_else(|| panic!("column `{name}` is missing"))
+        .as_any()
+        .downcast_ref::<A>()
+        .unwrap_or_else(|| panic!("column `{name}` has an unexpected type"))
+}
+
+/// `novomodelo run` writes the three generic-constraint echo files for d13, whose
+/// `thermal_generation(0) <= 10` resolves to `cap` rows of one unit term on thermal 0
+/// each and reads no data.
 #[test]
 fn cli_writes_generic_constraint_echo_for_d13() {
     let case = case_dir("deterministic/d13-generic-constraint");
@@ -1137,58 +1168,57 @@ fn cli_writes_generic_constraint_echo_for_d13() {
     let out = TempDir::new().expect("create temp output dir");
     run_case(&case, out.path());
 
-    let echo_path = out
-        .path()
-        .join("generic_constraints")
-        .join("resolved_echo.parquet");
-    assert!(
-        echo_path.is_file(),
-        "resolved_echo.parquet must exist at {} (d13 declares a generic constraint)",
-        echo_path.display()
-    );
-
-    let file = fs::File::open(&echo_path).expect("open resolved_echo.parquet");
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("build parquet reader");
+    let (row_fields, rows) = read_parquet(out.path(), "generic_constraints/rows.parquet");
+    let (term_fields, terms) = read_parquet(out.path(), "generic_constraints/terms.parquet");
+    let (read_fields, reads) = read_parquet(out.path(), "generic_constraints/data_reads.parquet");
     assert_eq!(
-        builder.schema().fields().len(),
-        14,
-        "echo must carry the 14-column schema"
+        (row_fields, term_fields, read_fields),
+        (13, 10, 7),
+        "the rows, terms and data reads files must carry 13, 10 and 7 columns"
     );
-    let reader = builder.build().expect("build reader");
+    assert!(
+        !out.path()
+            .join("generic_constraints/resolved_echo.parquet")
+            .exists(),
+        "the replaced echo file must not be written"
+    );
 
     let mut saw_cap_at_ten = false;
-    let mut total_rows = 0usize;
-    for batch_result in reader {
-        let batch = batch_result.expect("read record batch");
-        total_rows += batch.num_rows();
-        let schema = batch.schema();
-
-        let shape_col = batch
-            .column(
-                schema
-                    .index_of("derived_shape")
-                    .expect("derived_shape column"),
-            )
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .expect("derived_shape must be Utf8");
-        let upper_col = batch
-            .column(schema.index_of("bound_upper").expect("bound_upper column"))
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .expect("bound_upper must be Float64");
-
+    let mut n_rows = 0usize;
+    for batch in &rows {
+        n_rows += batch.num_rows();
+        let shape = column::<StringArray>(batch, "derived_shape");
+        let upper = column::<Float64Array>(batch, "bound_upper");
         for i in 0..batch.num_rows() {
-            if shape_col.value(i) == "cap" && !upper_col.is_null(i) && upper_col.value(i) == 10.0 {
-                saw_cap_at_ten = true;
-            }
+            saw_cap_at_ten |=
+                shape.value(i) == "cap" && upper.is_valid(i) && upper.value(i) == 10.0;
         }
     }
-
-    assert!(total_rows > 0, "d13 echo must contain at least one row");
+    assert!(n_rows > 0, "d13 echo must contain at least one row");
     assert!(
         saw_cap_at_ten,
         "d13's `thermal_generation(0) <= 10` must echo a `cap` row with bound_upper = 10.0"
+    );
+
+    let mut n_terms = 0usize;
+    for batch in &terms {
+        n_terms += batch.num_rows();
+        let kind = column::<StringArray>(batch, "variable_kind");
+        let entity = column::<Int32Array>(batch, "variable_entity_id");
+        let coefficient = column::<Float64Array>(batch, "coefficient");
+        for i in 0..batch.num_rows() {
+            assert_eq!(
+                (kind.value(i), entity.value(i), coefficient.value(i)),
+                ("thermal_generation", 0, 1.0),
+                "every d13 term is the unit generation of thermal 0"
+            );
+        }
+    }
+    assert_eq!(n_terms, n_rows, "each d13 row holds exactly one term");
+    assert_eq!(
+        reads.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        0,
+        "d13 reads no data"
     );
 }
 
@@ -2007,11 +2037,15 @@ fn run_replaces_stale_simulation_outputs() {
 // ── Conditional training outputs ──────────────────────────────────────────────
 
 /// The conditional training outputs 1dtoy never writes.
-const STALE_CONDITIONAL_TRAINING_OUTPUTS: [&str; 6] = [
+const STALE_CONDITIONAL_TRAINING_OUTPUTS: [&str; 10] = [
     "training/cut_selection/iterations.parquet",
+    "training/boundary_reconciliation.json",
     "hydro_models/fpha_hyperplanes.parquet",
     "hydro_models/evaporation_models.parquet",
     "hydro_models/fpha_deviation_points.parquet",
+    "generic_constraints/rows.parquet",
+    "generic_constraints/terms.parquet",
+    "generic_constraints/data_reads.parquet",
     "generic_constraints/resolved_echo.parquet",
     "anticipated/fixed_deliveries.parquet",
 ];
@@ -2949,4 +2983,564 @@ mod mpi {
             }
         }
     }
+}
+
+/// Outputs that hold the run's wall-clock time or solver timings, so two runs of
+/// the same inputs never write them identically.
+const RUN_IDENTITY_OUTPUTS: [&str; 8] = [
+    "policy/manifest.bin",
+    "simulation/metadata.json",
+    "simulation/solver/",
+    "training/convergence.parquet",
+    "training/dictionaries/codes.json",
+    "training/metadata.json",
+    "training/solver/",
+    "training/timing/",
+];
+
+fn result_outputs(output: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    snapshot_files(output)
+        .into_iter()
+        .filter(|(path, _)| {
+            let path = path.to_str().unwrap();
+            !RUN_IDENTITY_OUTPUTS
+                .iter()
+                .any(|identity| path.starts_with(identity))
+        })
+        .collect()
+}
+
+const LEGACY_TWIN_DECKS: [(&str, Generation); 13] = [
+    (
+        "crates/novomodelo-sddp/tests/fixtures/exited_plant_transit",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d44-travel-time-substage",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d45-travel-time-mixed-calendar",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d46-travel-time-chronological",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d47-travel-time-confluence",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d48-travel-time-ic-seed",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d49-travel-time-chronological-arrival",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d50-travel-time-plain-tributary-confluence",
+        Generation::PostStudyStagesKey,
+    ),
+    (
+        "examples/deterministic/d12-par-annual",
+        Generation::InitialConditions,
+    ),
+    (
+        "examples/deterministic/d37-anticipated-commissioning",
+        Generation::InitialConditions,
+    ),
+    (
+        "examples/deterministic/d38-dead-volume-filling",
+        Generation::InitialConditions,
+    ),
+    (
+        "examples/deterministic/d48-travel-time-ic-seed",
+        Generation::InitialConditions,
+    ),
+];
+
+/// Decks whose `post_study_stages_key` twin writes the `stages` key, which the
+/// reader refuses, so the twin cannot run.
+const REFUSED_KEY_TWINS: [&str; 2] = [
+    "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary",
+    "examples/deterministic/d55-post-study-anticipated-lanes",
+];
+
+/// A legacy twin pads the water calendar rather than declaring it, so its
+/// transit-bucket slots carry the date sentinel where the migrated deck carries
+/// arrival dates. That difference, in those two fields of those slots only, is
+/// accepted; every other field of every cut pool is compared exactly.
+fn cut_pool_ignoring_transit_dates(pool: &mut StageCutsReadResult, what: &str) -> String {
+    for slot in pool
+        .entity_manifest
+        .iter_mut()
+        .filter(|slot| slot.entity_type == StateFamily::HydroTransitBucket.code())
+    {
+        for date in [&mut slot.interval_start, &mut slot.interval_end] {
+            assert!(
+                *date == ENTITY_SLOT_DATE_SENTINEL || decode_slot_date(*date).is_some(),
+                "{what}: transit-bucket interval {date} is neither a date nor the sentinel"
+            );
+            *date = ENTITY_SLOT_DATE_SENTINEL;
+        }
+    }
+    format!("{pool:?}")
+}
+
+const PROVENANCE_PATH: &str = "training/model_provenance.json";
+
+fn post_study_water(outputs: &BTreeMap<PathBuf, Vec<u8>>) -> serde_json::Value {
+    let provenance: serde_json::Value =
+        serde_json::from_slice(&outputs[Path::new(PROVENANCE_PATH)]).unwrap();
+    provenance["post_study"]["water"].clone()
+}
+
+/// A legacy twin without a declared water calendar takes the thermal one, which
+/// the run pads to the deepest travel-time arc, where its migrated deck declares
+/// the padded calendar. Returns the legacy calendar's own stage count when that
+/// happens, `None` when both decks take their water calendar from one place.
+fn legacy_water_from_thermal(
+    migrated: &serde_json::Value,
+    legacy: &serde_json::Value,
+) -> Option<usize> {
+    (legacy["origin"] == "thermal" && migrated["origin"] == "declared")
+        .then(|| legacy["stages"].as_array().unwrap().len())
+}
+
+fn declares_padded_calendar(migrated: &serde_json::Value, legacy: &serde_json::Value) -> bool {
+    let declared = migrated["stages"].as_array().unwrap();
+    let own = legacy["stages"].as_array().unwrap();
+    let padding = &legacy["padding"];
+    let appended = if padding.is_null() {
+        0
+    } else {
+        usize::try_from(padding["padded_stage_count"].as_u64().unwrap()).unwrap()
+    };
+    declared.len() == own.len() + appended
+        && declared[..own.len()] == own[..]
+        && declared[own.len()..]
+            .iter()
+            .all(|stage| stage["hours"] == padding["trailing_stage_hours"])
+}
+
+/// Where the legacy water calendar is the thermal one, the migrated calendar
+/// must be it plus the stages its padding appends; with that checked, the two
+/// water sections are equated and the rest of the file compared exactly.
+fn provenance_agree(migrated: &[u8], legacy: &[u8]) -> bool {
+    let [mut migrated, legacy]: [serde_json::Value; 2] =
+        [migrated, legacy].map(|bytes| serde_json::from_slice(bytes).unwrap());
+    let legacy_water = &legacy["post_study"]["water"];
+    if legacy_water_from_thermal(&migrated["post_study"]["water"], legacy_water).is_some() {
+        if !declares_padded_calendar(&migrated["post_study"]["water"], legacy_water) {
+            return false;
+        }
+        migrated["post_study"]["water"] = legacy_water.clone();
+    }
+    migrated == legacy
+}
+
+fn in_transit_batch(bytes: &[u8]) -> RecordBatch {
+    let mut file = tempfile::tempfile().unwrap();
+    std::io::Write::write_all(&mut file, bytes).unwrap();
+    let batches: Vec<RecordBatch> = ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("build parquet reader")
+        .build()
+        .expect("build reader")
+        .map(|batch| batch.expect("read record batch"))
+        .collect();
+    arrow::compute::concat_batches(&batches[0].schema(), &batches).unwrap()
+}
+
+/// The legacy run dates only the arrivals inside the study and its own water
+/// calendar, so a null legacy arrival date is accepted only on a row whose
+/// `stage_id + lag` falls past both; every other cell is compared exactly.
+fn in_transit_agree(migrated: &[u8], legacy: &[u8], legacy_water_stages: usize) -> bool {
+    let [migrated, legacy] = [migrated, legacy].map(in_transit_batch);
+    if migrated.schema() != legacy.schema() || migrated.num_rows() != legacy.num_rows() {
+        return false;
+    }
+    let (stage_ids, lags) = (
+        int32_column(&legacy, "stage_id"),
+        int32_column(&legacy, "lag"),
+    );
+    let study_stages = stage_ids.iter().flatten().max().unwrap() + 1;
+    let dated_stages = study_stages + i32::try_from(legacy_water_stages).unwrap();
+    migrated.schema().fields().iter().all(|field| {
+        let name = field.name();
+        if name != "arrival_start_date" && name != "arrival_end_date" {
+            return migrated.column_by_name(name) == legacy.column_by_name(name);
+        }
+        let (migrated_dates, legacy_dates) =
+            (int32_column(&migrated, name), int32_column(&legacy, name));
+        (0..legacy_dates.len()).all(|row| {
+            let same = match (migrated_dates.is_valid(row), legacy_dates.is_valid(row)) {
+                (true, true) => migrated_dates.value(row) == legacy_dates.value(row),
+                (migrated_valid, legacy_valid) => migrated_valid == legacy_valid,
+            };
+            same || (legacy_dates.is_null(row)
+                && stage_ids.value(row) + lags.value(row) >= dated_stages)
+        })
+    })
+}
+
+fn twin_outputs_agree(
+    path: &Path,
+    migrated: &[u8],
+    legacy: &[u8],
+    legacy_water_stages: Option<usize>,
+) -> bool {
+    let path_str = path.to_str().unwrap();
+    if path == Path::new(PROVENANCE_PATH) {
+        return provenance_agree(migrated, legacy);
+    }
+    if let Some(stages) = legacy_water_stages
+        && path.starts_with("simulation/in_transit")
+    {
+        return in_transit_agree(migrated, legacy, stages);
+    }
+    if !path.starts_with("policy/cuts") || path.extension().is_none_or(|ext| ext != "bin") {
+        return migrated == legacy;
+    }
+    let [migrated, legacy] = [migrated, legacy].map(|bytes| {
+        let mut pool = deserialize_stage_cuts(bytes)
+            .unwrap_or_else(|e| panic!("failed to decode {path_str}: {e:?}"));
+        cut_pool_ignoring_transit_dates(&mut pool, path_str)
+    });
+    migrated == legacy
+}
+
+fn deck_copy(deck_key: &str) -> TempDir {
+    let case = TempDir::new().unwrap();
+    let repository_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    copy_dir_recursive(&repository_root.join(deck_key), case.path());
+    case
+}
+
+fn run_twin_side(
+    deck_key: &str,
+    generation: Generation,
+    legacy: bool,
+) -> BTreeMap<PathBuf, Vec<u8>> {
+    let case = deck_copy(deck_key);
+    if legacy {
+        materialize_twin(generation, deck_key, case.path())
+            .unwrap_or_else(|e| panic!("{deck_key} {generation:?}: {e}"));
+    }
+    rewrite_json(&case.path().join("config.json"), |config| {
+        config["simulation"] = serde_json::json!({
+            "enabled": true,
+            "selection": { "method": "sampled", "num_scenarios": 1 }
+        });
+    });
+    let output = TempDir::new().unwrap();
+    let run = novomodelo()
+        .args(["run", case.path().to_str().unwrap()])
+        .args(["--output", output.path().to_str().unwrap(), "--quiet"])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{deck_key} {generation:?} (legacy twin: {legacy}): {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    result_outputs(output.path())
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "runs the CLI twice for each legacy-twin deck; pass --features slow-tests"
+)]
+fn legacy_twin_writes_the_outputs_of_its_migrated_deck() {
+    let mut first_generation: Vec<&str> = LEGACY_TWIN_DECKS
+        .iter()
+        .filter(|(_, generation)| *generation == Generation::PostStudyStagesKey)
+        .map(|(deck_key, _)| *deck_key)
+        .chain(REFUSED_KEY_TWINS)
+        .collect();
+    first_generation.sort_unstable();
+    assert_eq!(
+        first_generation,
+        deck_keys(Generation::PostStudyStagesKey),
+        "every first-generation overlay must have a row or be in REFUSED_KEY_TWINS"
+    );
+    for deck_key in REFUSED_KEY_TWINS {
+        let case = deck_copy(deck_key);
+        materialize_twin(Generation::PostStudyStagesKey, deck_key, case.path())
+            .unwrap_or_else(|e| panic!("{deck_key}: {e}"));
+        let post_study: serde_json::Value =
+            serde_json::from_slice(&fs::read(case.path().join("post_study_stages.json")).unwrap())
+                .unwrap();
+        assert!(
+            post_study.get("stages").is_some(),
+            "{deck_key}: its twin no longer writes the `stages` key, so drop it from REFUSED_KEY_TWINS"
+        );
+    }
+
+    for (deck_key, generation) in LEGACY_TWIN_DECKS {
+        let [migrated, legacy] =
+            [false, true].map(|legacy| run_twin_side(deck_key, generation, legacy));
+
+        for compared in ["policy/cuts/", "simulation/"] {
+            assert!(
+                migrated
+                    .keys()
+                    .any(|path| path.to_str().unwrap().starts_with(compared)),
+                "{deck_key} {generation:?}: the comparison has no power unless it covers {compared}"
+            );
+        }
+        assert!(
+            migrated.keys().eq(legacy.keys()),
+            "{deck_key} {generation:?}: output files: migrated {:?}, legacy {:?}",
+            migrated.keys().collect::<Vec<_>>(),
+            legacy.keys().collect::<Vec<_>>()
+        );
+        let legacy_water_stages =
+            legacy_water_from_thermal(&post_study_water(&migrated), &post_study_water(&legacy));
+        let differing: Vec<_> = migrated
+            .iter()
+            .filter(|(path, bytes)| {
+                !twin_outputs_agree(path, bytes, &legacy[*path], legacy_water_stages)
+            })
+            .map(|(path, _)| path)
+            .collect();
+        assert!(
+            differing.is_empty(),
+            "{deck_key} {generation:?}: outputs differ: {differing:?}"
+        );
+        eprintln!("compared {deck_key} {generation:?}");
+    }
+}
+
+const BOUNDARY_DECK: &str = "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary";
+const BOUNDARY_RECONCILIATION_PATH: &str = "training/boundary_reconciliation.json";
+
+fn boundary_case(boundary_policy: Option<&Path>) -> TempDir {
+    let case = deck_copy(BOUNDARY_DECK);
+    rewrite_json(&case.path().join("config.json"), |config| {
+        config["training"]["stopping_rules"] =
+            serde_json::json!([{ "type": "iteration_limit", "limit": 1 }]);
+        config["simulation"] = serde_json::json!({ "enabled": false });
+        match boundary_policy {
+            Some(policy) => {
+                config["policy"]["boundary"]["path"] = serde_json::json!(policy.to_str().unwrap());
+            }
+            None => {
+                config["policy"].as_object_mut().unwrap().remove("boundary");
+            }
+        }
+    });
+    case
+}
+
+fn boundary_source_policy(case: &Path) -> PathBuf {
+    let output = case.join("output");
+    run_case(case, &output);
+    output.join("policy")
+}
+
+fn reconciliation_file(output: &Path) -> Vec<u8> {
+    fs::read(output.join(BOUNDARY_RECONCILIATION_PATH)).unwrap()
+}
+
+#[test]
+fn boundary_reconciliation_file_matches_validate_json() {
+    let source = boundary_case(None);
+    let target = boundary_case(Some(&boundary_source_policy(source.path())));
+    let output = TempDir::new().unwrap();
+    run_case(target.path(), output.path());
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&reconciliation_file(output.path())).unwrap();
+    assert_eq!(written["boundary_date"], "2024-07-01");
+    assert_eq!(written["report"]["reconciled"], true);
+    assert!(
+        !written["report"]["transit_bucket_mapping"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let validated = novomodelo()
+        .args(["validate", target.path().to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(validated.status.success());
+    let validated: serde_json::Value = serde_json::from_slice(&validated.stdout).unwrap();
+    assert_eq!(
+        written,
+        serde_json::json!({
+            "boundary_date": validated["boundary_date"],
+            "report": validated["report"],
+        })
+    );
+}
+
+#[test]
+fn boundary_reconciliation_file_is_absent_without_a_boundary() {
+    let case = boundary_case(None);
+    let output = TempDir::new().unwrap();
+    run_case(case.path(), output.path());
+
+    assert!(output.path().join("training/_SUCCESS").is_file());
+    assert!(!output.path().join(BOUNDARY_RECONCILIATION_PATH).exists());
+}
+
+#[test]
+fn boundary_reconciliation_file_ignores_hydro_declaration_order() {
+    let source = boundary_case(None);
+    let policy = boundary_source_policy(source.path());
+    let declared = boundary_case(Some(&policy));
+    let reversed = boundary_case(Some(&policy));
+    rewrite_json(&reversed.path().join("system/hydros.json"), |hydros| {
+        hydros["hydros"].as_array_mut().unwrap().reverse();
+    });
+
+    let [declared_file, reversed_file] = [&declared, &reversed].map(|case| {
+        let output = TempDir::new().unwrap();
+        run_case(case.path(), output.path());
+        reconciliation_file(output.path())
+    });
+
+    assert!(!declared_file.is_empty());
+    assert_eq!(declared_file, reversed_file);
+}
+
+fn strip_entity_manifests(policy: &Path) {
+    for entry in fs::read_dir(policy.join("cuts")).unwrap() {
+        let path = entry.unwrap().path();
+        let pool = deserialize_stage_cuts(&fs::read(&path).unwrap()).unwrap();
+        let cuts: Vec<PolicyCutRecord<'_>> = pool
+            .cuts
+            .iter()
+            .map(|cut| PolicyCutRecord {
+                slot_index: cut.slot_index,
+                iteration: cut.iteration,
+                forward_pass_index: cut.forward_pass_index,
+                intercept: cut.intercept,
+                coefficients: &cut.coefficients,
+                is_active: cut.is_active,
+                scored: cut.scored,
+                active_count: cut.active_count,
+                last_active_iteration: cut.last_active_iteration,
+            })
+            .collect();
+        let payload = StageCutsPayload {
+            stage_id: pool.stage_id,
+            state_dimension: pool.state_dimension,
+            capacity: pool.capacity,
+            warm_start_count: pool.warm_start_count,
+            cuts: &cuts,
+            populated_count: pool.populated_count,
+            entity_manifest: &[],
+            cost_scale_factor: pool.cost_scale_factor.unwrap(),
+            node_id: pool.node_id,
+            graph_stage_id: pool.graph_stage_id,
+            priced_state_date: pool.priced_state_date,
+        };
+        fs::write(&path, serialize_stage_cuts(&payload)).unwrap();
+    }
+}
+
+#[test]
+fn boundary_reconciliation_file_reports_a_dimension_only_load_without_an_entity_manifest() {
+    let source = boundary_case(None);
+    let policy = boundary_source_policy(source.path());
+    strip_entity_manifests(&policy);
+    let target = boundary_case(Some(&policy));
+    let output = TempDir::new().unwrap();
+    run_case(target.path(), output.path());
+
+    let written: serde_json::Value =
+        serde_json::from_slice(&reconciliation_file(output.path())).unwrap();
+    assert_eq!(written["boundary_date"], "2024-07-01");
+    assert_eq!(written["report"]["reconciled"], false);
+    assert_eq!(
+        written["report"]["transit_bucket_mapping"],
+        serde_json::json!([])
+    );
+
+    let validated = novomodelo()
+        .args(["validate", target.path().to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(validated.status.success());
+    let validated: serde_json::Value = serde_json::from_slice(&validated.stdout).unwrap();
+    assert_eq!(written["report"], validated["report"]);
+}
+
+fn sample_cut_pool() -> StageCutsReadResult {
+    StageCutsReadResult {
+        stage_id: 1,
+        state_dimension: 3,
+        capacity: 4,
+        warm_start_count: 0,
+        populated_count: 1,
+        cuts: vec![OwnedPolicyCutRecord {
+            slot_index: 0,
+            iteration: 1,
+            forward_pass_index: 0,
+            intercept: 10.0,
+            coefficients: vec![1.0, 2.0, 3.0],
+            is_active: true,
+            scored: false,
+            active_count: None,
+            last_active_iteration: None,
+        }],
+        entity_manifest: vec![
+            EntitySlot::storage(12, true),
+            EntitySlot::transit_bucket(3, 1, true).with_interval(20_240_301, 20_240_331),
+            EntitySlot::anticipated(7, 1, true).with_interval(20_240_501, 20_240_601),
+        ],
+        cost_scale_factor: Some(1.0),
+        node_id: 0,
+        graph_stage_id: 1,
+        priced_state_date: 20_240_331,
+    }
+}
+
+#[test]
+fn twin_cut_comparison_ignores_only_transit_bucket_dates() {
+    type Mutation = fn(&mut StageCutsReadResult);
+    let normalized =
+        |mut pool: StageCutsReadResult| cut_pool_ignoring_transit_dates(&mut pool, "pool");
+    let reference = normalized(sample_cut_pool());
+
+    let mut padded = sample_cut_pool();
+    padded.entity_manifest[1] = EntitySlot::transit_bucket(3, 1, true);
+    assert_eq!(normalized(padded), reference);
+
+    let mutations: [(&str, Mutation); 4] = [
+        ("coefficient", |pool| pool.cuts[0].coefficients[1] += 1e-9),
+        ("intercept", |pool| pool.cuts[0].intercept += 1e-9),
+        ("anticipated interval", |pool| {
+            pool.entity_manifest[2].interval_start = ENTITY_SLOT_DATE_SENTINEL;
+        }),
+        ("transit subindex", |pool| {
+            pool.entity_manifest[1].subindex = 2;
+        }),
+    ];
+    for (name, mutate) in mutations {
+        let mut pool = sample_cut_pool();
+        mutate(&mut pool);
+        assert_ne!(
+            normalized(pool),
+            reference,
+            "the {name} mutation must be detected"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "neither a date nor the sentinel")]
+fn twin_cut_comparison_rejects_a_malformed_transit_date() {
+    let mut pool = sample_cut_pool();
+    pool.entity_manifest[1].interval_end = 13;
+    cut_pool_ignoring_transit_dates(&mut pool, "pool");
 }

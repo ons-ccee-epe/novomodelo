@@ -6,15 +6,18 @@
 
 use std::fmt;
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use novomodelo_core::Hydro;
+use novomodelo_core::{Hydro, System};
 use novomodelo_io::scenarios::estimation::{CorrelationOrigin, EstimationPath, EstimationReport};
 use novomodelo_stochastic::{ComponentProvenance, StochasticProvenance};
 
+use crate::bucket_topology::{WaterCalendarPadding, water_calendar_padding};
 use crate::hydro_models::{
     EvaporationReferenceSource, EvaporationSource, HydroModelProvenance, ProductionModelSource,
 };
+use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 
 // ── ProvenanceSource ──────────────────────────────────────────────────────────
 
@@ -119,6 +122,7 @@ pub struct HydroProductionProvenance {
 ///         historical_library_seed_digest: None,
 ///     },
 ///     hydro_production: HydroProductionProvenance::default(),
+///     post_study: None,
 /// };
 /// let json = serde_json::to_string_pretty(&report).unwrap();
 /// assert!(json.contains("\"full_estimation\""));
@@ -130,6 +134,10 @@ pub struct ModelProvenanceReport {
     /// Provenance of the hydro-production model's data sources.
     #[serde(default)]
     pub hydro_production: HydroProductionProvenance,
+    /// Post-study calendars, absent when the case has no post-study input and
+    /// the run does not pad the water calendar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_study: Option<PostStudyProvenance>,
 }
 
 // ── build_provenance_report ───────────────────────────────────────────────────
@@ -208,6 +216,7 @@ pub fn build_provenance_report(
     provenance: &StochasticProvenance,
     hydros: &[Hydro],
     hydro_provenance: &HydroModelProvenance,
+    post_study: Option<PostStudyProvenance>,
 ) -> ModelProvenanceReport {
     let (seasonal_stats_source, ar_coefficients_source) = match estimation_path {
         EstimationPath::Deterministic => (
@@ -261,7 +270,146 @@ pub fn build_provenance_report(
             historical_library_seed_digest: None,
         },
         hydro_production: aggregate_hydro_production(hydro_provenance),
+        post_study,
     }
+}
+
+// ── PostStudyProvenance ───────────────────────────────────────────────────────
+
+/// The post-study calendars a deck carries and where the water calendar came
+/// from.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostStudyProvenance {
+    /// The thermal calendar; absent when the deck declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<PostStudyCalendarProvenance>,
+    /// The water calendar.
+    pub water: PostStudyCalendarProvenance,
+}
+
+/// One post-study calendar: its origin and its dated stages.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostStudyCalendarProvenance {
+    /// How the calendar was obtained.
+    pub origin: PostStudyCalendarOrigin,
+    /// The calendar's own stages in order, never the stages padding appends.
+    pub stages: Vec<PostStudyStageProvenance>,
+    /// The stages the runtime appends to a water calendar taken from the thermal
+    /// one; absent when it appends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub padding: Option<WaterCalendarPaddingProvenance>,
+}
+
+/// How a post-study calendar was obtained.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostStudyCalendarOrigin {
+    /// Listed in the deck's input files.
+    Declared,
+    /// The thermal calendar, which `padding` extends when it does not cover the
+    /// deepest travel-time arc.
+    Thermal,
+}
+
+/// One dated post-study stage.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostStudyStageProvenance {
+    /// First day of the stage.
+    pub start_date: NaiveDate,
+    /// First day after the stage (exclusive).
+    pub end_date: NaiveDate,
+    /// Stage duration in hours.
+    pub hours: f64,
+}
+
+/// The trailing stages the runtime appends to a water calendar taken from the
+/// thermal one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WaterCalendarPaddingProvenance {
+    /// Duration of each appended stage, copied from the calendar's last stage.
+    pub trailing_stage_hours: f64,
+    /// Number of appended stages.
+    pub padded_stage_count: usize,
+    /// The arc whose travel time sets the number of appended stages.
+    pub deepest_arc: PaddedArcProvenance,
+}
+
+/// The travel-time arc that sets the padded length.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaddedArcProvenance {
+    /// Hydro the water leaves.
+    pub upstream_hydro_id: i32,
+    /// Hydro the water enters.
+    pub downstream_hydro_id: i32,
+    /// Travel time along the arc in hours.
+    pub travel_time_hours: f64,
+}
+
+impl From<WaterCalendarPadding> for WaterCalendarPaddingProvenance {
+    fn from(padding: WaterCalendarPadding) -> Self {
+        Self {
+            trailing_stage_hours: padding.trailing_stage_hours,
+            padded_stage_count: padding.padded_stage_count,
+            deepest_arc: PaddedArcProvenance {
+                upstream_hydro_id: padding.upstream_hydro_id.0,
+                downstream_hydro_id: padding.downstream_hydro_id.0,
+                travel_time_hours: padding.travel_time_hours,
+            },
+        }
+    }
+}
+
+fn stage_rows(calendar: &DeliveryCalendar) -> Vec<PostStudyStageProvenance> {
+    let rows: Vec<PostStudyStageProvenance> = calendar
+        .post_study_stages()
+        .iter()
+        .zip(calendar.post_study_total_hours())
+        .map(|(stage, &hours)| PostStudyStageProvenance {
+            start_date: stage.start_date,
+            end_date: stage.end_date,
+            hours,
+        })
+        .collect();
+    debug_assert!(
+        rows.windows(2).all(|w| w[0].start_date < w[1].start_date),
+        "post-study stage start dates must be strictly ascending"
+    );
+    rows
+}
+
+/// Build the `post_study` provenance section from `system`.
+///
+/// `None` when the deck has neither a post-study input nor a padded water
+/// calendar. Infallible and free of I/O.
+#[must_use]
+pub fn build_post_study_provenance(system: &System) -> Option<PostStudyProvenance> {
+    let padding = water_calendar_padding(system);
+    let has_input = system.post_study_stages().is_some();
+    if !has_input && padding.is_none() {
+        return None;
+    }
+
+    let thermal = system
+        .post_study_stages()
+        .is_some_and(|stages| !stages.thermal_stages.is_empty())
+        .then(|| PostStudyCalendarProvenance {
+            origin: PostStudyCalendarOrigin::Declared,
+            stages: stage_rows(&DeliveryCalendar::thermal(system)),
+            padding: None,
+        });
+
+    let basis = WaterDeliveryBasis::of(system);
+    let origin = match basis {
+        WaterDeliveryBasis::Declared(_) => PostStudyCalendarOrigin::Declared,
+        WaterDeliveryBasis::PaddedThermal => PostStudyCalendarOrigin::Thermal,
+    };
+    let water = PostStudyCalendarProvenance {
+        origin,
+        stages: stage_rows(&DeliveryCalendar::water(system, basis)),
+        padding: padding.map(Into::into),
+    };
+
+    Some(PostStudyProvenance { thermal, water })
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -277,7 +425,12 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use novomodelo_core::EntityId;
+    use chrono::NaiveDate;
+    use novomodelo_core::entities::hydro::HydroPenalties;
+    use novomodelo_core::{
+        Block, DeficitSegment, EntityId, Hydro, PostStudyStage, PostStudyStages, System,
+        SystemBuilder, WaterBucketStages,
+    };
     use novomodelo_io::scenarios::estimation::{
         CorrelationOrigin, EstimationPath, EstimationReport,
     };
@@ -286,11 +439,15 @@ mod tests {
     use crate::hydro_models::{
         EvaporationReferenceSource, EvaporationSource, HydroModelProvenance, ProductionModelSource,
     };
-    use crate::test_support::minimal_hydros;
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use crate::test_support::{minimal_hydros, ymd};
     use novomodelo_stochastic::par::fitting::HydroEstimationEntry;
 
     use super::{
-        HydroProductionProvenance, ModelProvenanceReport, ProvenanceSource, build_provenance_report,
+        HydroProductionProvenance, ModelProvenanceReport, PaddedArcProvenance,
+        PostStudyCalendarOrigin, PostStudyCalendarProvenance, PostStudyProvenance,
+        PostStudyStageProvenance, ProvenanceSource, WaterCalendarPaddingProvenance,
+        build_post_study_provenance, build_provenance_report,
     };
 
     // Helper: build a `HydroModelProvenance` from aligned per-hydro source slices.
@@ -405,6 +562,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert!(
             report.inflow.historical_library_seed_digest.is_none(),
@@ -423,6 +581,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(1),
             &empty_hydro_provenance(1),
+            None,
         );
         let digest: u64 = 0xDEAD_BEEF_CAFE_F00D;
         report.inflow.historical_library_seed_digest = Some(digest);
@@ -446,6 +605,7 @@ mod tests {
             &prov_not_applicable(),
             &minimal_hydros(0),
             &empty_hydro_provenance(0),
+            None,
         );
         let json = serde_json::to_string(&report).unwrap();
         assert!(
@@ -463,6 +623,7 @@ mod tests {
             &prov_not_applicable(),
             &minimal_hydros(0),
             &empty_hydro_provenance(0),
+            None,
         );
         assert!(
             matches!(
@@ -495,6 +656,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert!(
             matches!(
@@ -522,6 +684,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert!(
             matches!(
@@ -550,6 +713,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert!(
             matches!(
@@ -580,6 +744,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(1),
             &empty_hydro_provenance(1),
+            None,
         );
         assert!(
             matches!(
@@ -608,6 +773,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(3),
             &empty_hydro_provenance(3),
+            None,
         );
         assert!(
             matches!(
@@ -636,6 +802,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(4),
             &empty_hydro_provenance(4),
+            None,
         );
         assert!(
             matches!(
@@ -669,6 +836,7 @@ mod tests {
             &prov_user_tree(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert!(
             matches!(
@@ -705,6 +873,7 @@ mod tests {
                     &provenance,
                     &minimal_hydros(2),
                     &empty_hydro_provenance(2),
+                    None,
                 );
                 assert_eq!(
                     report.inflow.correlation_source.to_string(),
@@ -728,6 +897,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(1),
             &empty_hydro_provenance(1),
+            None,
         );
         let json = serde_json::to_string_pretty(&report).unwrap();
         assert!(
@@ -754,6 +924,7 @@ mod tests {
             &prov_not_applicable(),
             &minimal_hydros(0),
             &empty_hydro_provenance(0),
+            None,
         );
         let json = serde_json::to_string_pretty(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -785,6 +956,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         assert_eq!(
             report.inflow.white_noise_fallbacks,
@@ -802,6 +974,7 @@ mod tests {
             &prov_not_applicable(),
             &minimal_hydros(0),
             &empty_hydro_provenance(0),
+            None,
         );
         assert!(
             report.inflow.white_noise_fallbacks.is_empty(),
@@ -820,6 +993,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         let json = serde_json::to_string(&report).unwrap();
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -847,6 +1021,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &empty_hydro_provenance(2),
+            None,
         );
         let json = serde_json::to_string(&original).unwrap();
         let parsed: ModelProvenanceReport = serde_json::from_str(&json).unwrap();
@@ -936,6 +1111,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(5),
             &hp,
+            None,
         );
         assert_eq!(
             report.hydro_production.n_fpha_computed_from_geometry, 2,
@@ -972,6 +1148,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(2),
             &hp,
+            None,
         );
         assert_eq!(
             report.hydro_production.n_evaporation_ref_user_supplied, 1,
@@ -1027,6 +1204,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(3),
             &hp_a,
+            None,
         );
         let report_b = build_provenance_report(
             EstimationPath::FullEstimation,
@@ -1035,6 +1213,7 @@ mod tests {
             &prov_all_generated(),
             &minimal_hydros(3),
             &hp_b,
+            None,
         );
         assert_eq!(
             report_a.hydro_production.n_fpha_computed_from_geometry,
@@ -1056,5 +1235,354 @@ mod tests {
             report_b.hydro_production.n_evaporation_ref_default_midpoint,
             "default-midpoint reference count must be order invariant"
         );
+    }
+
+    // ── PostStudyProvenance ───────────────────────────────────────────────────
+
+    fn arc_hydro(id: i32, downstream_id: Option<i32>, travel_time_hours: Option<f64>) -> Hydro {
+        builders::make_hydro(
+            EntityId(id),
+            HydroSpec {
+                name: format!("H{id}"),
+                bus_id: EntityId(1),
+                downstream_id: downstream_id.map(EntityId),
+                travel_time_hours,
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 100.0,
+                max_generation_mw: 100.0,
+                penalties: HydroPenalties::uniform(0.0),
+                ..HydroSpec::default()
+            },
+        )
+    }
+
+    fn build_system(
+        hydros: Vec<Hydro>,
+        stage_hours: &[f64],
+        post_study: Option<PostStudyStages>,
+    ) -> System {
+        let bus = builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        );
+        let stages = stage_hours
+            .iter()
+            .enumerate()
+            .map(|(i, &duration_hours)| {
+                builders::make_stage(
+                    i,
+                    StageSpec {
+                        blocks: vec![Block {
+                            index: 0,
+                            name: "B0".to_string(),
+                            duration_hours,
+                        }],
+                        ..StageSpec::default()
+                    },
+                )
+            })
+            .collect();
+        SystemBuilder::new()
+            .buses(vec![bus])
+            .hydros(hydros)
+            .stages(stages)
+            .post_study_stages(post_study)
+            .build()
+            .expect("valid system")
+    }
+
+    fn post_study_stage(start_date: NaiveDate, duration_hours: f64) -> PostStudyStage {
+        PostStudyStage {
+            start_date,
+            duration_hours,
+        }
+    }
+
+    fn row(start_date: NaiveDate, end_date: NaiveDate, hours: f64) -> PostStudyStageProvenance {
+        PostStudyStageProvenance {
+            start_date,
+            end_date,
+            hours,
+        }
+    }
+
+    fn declared_deck() -> System {
+        build_system(
+            vec![arc_hydro(1, None, None)],
+            &[744.0],
+            Some(PostStudyStages {
+                thermal_stages: vec![
+                    post_study_stage(ymd(2024, 4, 1), 720.0),
+                    post_study_stage(ymd(2024, 5, 1), 744.0),
+                ],
+                thermal_bounds: Vec::new(),
+                water_bucket_stages: WaterBucketStages::Declared(vec![post_study_stage(
+                    ymd(2024, 4, 1),
+                    730.0,
+                )]),
+            }),
+        )
+    }
+
+    fn arc_hydros() -> Vec<Hydro> {
+        vec![
+            arc_hydro(1, None, None),
+            arc_hydro(2, Some(1), Some(100.0)),
+            arc_hydro(3, Some(1), Some(130.0)),
+        ]
+    }
+
+    fn padded_deck(hydros: Vec<Hydro>) -> System {
+        build_system(hydros, &[24.0, 24.0, 48.0], None)
+    }
+
+    fn padded_water_padding() -> WaterCalendarPaddingProvenance {
+        WaterCalendarPaddingProvenance {
+            trailing_stage_hours: 48.0,
+            padded_stage_count: 3,
+            deepest_arc: PaddedArcProvenance {
+                upstream_hydro_id: 3,
+                downstream_hydro_id: 1,
+                travel_time_hours: 130.0,
+            },
+        }
+    }
+
+    #[test]
+    fn post_study_provenance_none_without_input_or_arc() {
+        let system = build_system(vec![arc_hydro(1, None, None)], &[24.0, 24.0, 24.0], None);
+
+        assert_eq!(build_post_study_provenance(&system), None);
+    }
+
+    #[test]
+    fn post_study_provenance_lists_declared_calendars() {
+        let provenance = build_post_study_provenance(&declared_deck());
+
+        assert_eq!(
+            provenance,
+            Some(PostStudyProvenance {
+                thermal: Some(PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Declared,
+                    stages: vec![
+                        row(ymd(2024, 4, 1), ymd(2024, 5, 1), 720.0),
+                        row(ymd(2024, 5, 1), ymd(2024, 6, 1), 744.0),
+                    ],
+                    padding: None,
+                }),
+                water: PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Declared,
+                    stages: vec![row(ymd(2024, 4, 1), ymd(2024, 5, 1), 730.0)],
+                    padding: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn post_study_provenance_reports_padded_water_calendar_without_thermal() {
+        let mut reversed = arc_hydros();
+        reversed.reverse();
+
+        for hydros in [arc_hydros(), reversed] {
+            let provenance = build_post_study_provenance(&padded_deck(hydros));
+
+            assert_eq!(
+                provenance,
+                Some(PostStudyProvenance {
+                    thermal: None,
+                    water: PostStudyCalendarProvenance {
+                        origin: PostStudyCalendarOrigin::Thermal,
+                        stages: Vec::new(),
+                        padding: Some(padded_water_padding()),
+                    },
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn post_study_provenance_from_thermal_stages_lists_unpadded_thermal_stages() {
+        let system = build_system(
+            vec![arc_hydro(1, None, None), arc_hydro(2, Some(1), Some(130.0))],
+            &[24.0, 24.0, 48.0],
+            Some(PostStudyStages {
+                thermal_stages: vec![post_study_stage(ymd(2024, 4, 1), 720.0)],
+                ..PostStudyStages::default()
+            }),
+        );
+        let thermal_rows = vec![row(ymd(2024, 4, 1), ymd(2024, 5, 1), 720.0)];
+
+        assert_eq!(
+            build_post_study_provenance(&system),
+            Some(PostStudyProvenance {
+                thermal: Some(PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Declared,
+                    stages: thermal_rows.clone(),
+                    padding: None,
+                }),
+                water: PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Thermal,
+                    stages: thermal_rows,
+                    padding: Some(WaterCalendarPaddingProvenance {
+                        trailing_stage_hours: 720.0,
+                        padded_stage_count: 1,
+                        deepest_arc: PaddedArcProvenance {
+                            upstream_hydro_id: 2,
+                            downstream_hydro_id: 1,
+                            travel_time_hours: 130.0,
+                        },
+                    }),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn post_study_provenance_names_unpadded_thermal_water_calendar() {
+        let system = build_system(
+            vec![arc_hydro(1, None, None)],
+            &[744.0],
+            Some(PostStudyStages {
+                thermal_stages: vec![post_study_stage(ymd(2024, 4, 1), 720.0)],
+                ..PostStudyStages::default()
+            }),
+        );
+        let thermal_rows = vec![row(ymd(2024, 4, 1), ymd(2024, 5, 1), 720.0)];
+
+        assert_eq!(
+            build_post_study_provenance(&system),
+            Some(PostStudyProvenance {
+                thermal: Some(PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Declared,
+                    stages: thermal_rows.clone(),
+                    padding: None,
+                }),
+                water: PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Thermal,
+                    stages: thermal_rows,
+                    padding: None,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn post_study_section_serializes_iso_dates_and_omits_absent_keys() {
+        let padded = serde_json::json!({
+            "water": {
+                "origin": "thermal",
+                "stages": [],
+                "padding": {
+                    "trailing_stage_hours": 48.0,
+                    "padded_stage_count": 3,
+                    "deepest_arc": {
+                        "upstream_hydro_id": 3,
+                        "downstream_hydro_id": 1,
+                        "travel_time_hours": 130.0
+                    }
+                }
+            }
+        });
+        let declared = serde_json::json!({
+            "thermal": {
+                "origin": "declared",
+                "stages": [
+                    {"start_date": "2024-04-01", "end_date": "2024-05-01", "hours": 720.0},
+                    {"start_date": "2024-05-01", "end_date": "2024-06-01", "hours": 744.0}
+                ]
+            },
+            "water": {
+                "origin": "declared",
+                "stages": [
+                    {"start_date": "2024-04-01", "end_date": "2024-05-01", "hours": 730.0}
+                ]
+            }
+        });
+
+        for (system, expected) in [
+            (padded_deck(arc_hydros()), padded),
+            (declared_deck(), declared),
+        ] {
+            let provenance = build_post_study_provenance(&system).expect("a post-study section");
+
+            assert_eq!(serde_json::to_value(&provenance).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<PostStudyProvenance>(expected).unwrap(),
+                provenance
+            );
+        }
+    }
+
+    fn deterministic_report(post_study: Option<PostStudyProvenance>) -> ModelProvenanceReport {
+        build_provenance_report(
+            EstimationPath::Deterministic,
+            None,
+            CorrelationOrigin::NotApplicable,
+            &prov_not_applicable(),
+            &minimal_hydros(0),
+            &empty_hydro_provenance(0),
+            post_study,
+        )
+    }
+
+    #[test]
+    fn post_study_key_omitted_when_none() {
+        let json = serde_json::to_string(&deterministic_report(None)).unwrap();
+
+        assert!(!json.contains("\"post_study\""), "{json}");
+    }
+
+    #[test]
+    fn post_study_section_round_trips_through_report_json() {
+        let post_study = PostStudyProvenance {
+            thermal: None,
+            water: PostStudyCalendarProvenance {
+                origin: PostStudyCalendarOrigin::Thermal,
+                stages: Vec::new(),
+                padding: Some(padded_water_padding()),
+            },
+        };
+        let report = deterministic_report(Some(post_study.clone()));
+
+        let json = serde_json::to_string(&report).unwrap();
+        let parsed: ModelProvenanceReport = serde_json::from_str(&json).unwrap();
+
+        assert!(json.contains("\"post_study\""), "{json}");
+        assert_eq!(parsed.post_study, Some(post_study));
+    }
+
+    #[test]
+    fn report_deserializes_when_post_study_omitted() {
+        let json = r#"{
+            "inflow": {
+                "estimation_path": "full_estimation",
+                "seasonal_stats_source": "estimated",
+                "ar_coefficients_source": "estimated",
+                "correlation_source": "estimated",
+                "opening_tree_source": "estimated",
+                "n_hydros": 2,
+                "ar_method": "AIC",
+                "ar_max_order": 3,
+                "white_noise_fallbacks": []
+            },
+            "hydro_production": {
+                "n_fpha_computed_from_geometry": 0,
+                "n_fpha_precomputed_hyperplanes": 0,
+                "n_evaporation_ref_user_supplied": 0,
+                "n_evaporation_ref_default_midpoint": 0
+            }
+        }"#;
+
+        let parsed: ModelProvenanceReport = serde_json::from_str(json).unwrap();
+
+        assert_eq!(parsed.post_study, None);
     }
 }

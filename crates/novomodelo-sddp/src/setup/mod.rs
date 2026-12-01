@@ -15,12 +15,13 @@
 //! use novomodelo_sddp::setup::StudySetup;
 //! use novomodelo_sddp::hydro_models::PrepareHydroModelsResult;
 //! use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
+//! use novomodelo_io::constraints::ScenarioLayer;
 //!
 //! # fn example(system: &novomodelo_core::System, config: &novomodelo_io::Config)
 //! #     -> Result<(), novomodelo_sddp::SddpError> {
 //! let stochastic = build_stochastic_context(system, 42, None, &[], &[], OpeningTreeInputs::default(), ClassSchemes { inflow: None, load: None, ncs: None })?;
 //! let hydro_models = PrepareHydroModelsResult::default_from_system(system);
-//! let setup = StudySetup::new(system, config, stochastic, hydro_models, Vec::new())?;
+//! let setup = StudySetup::new(system, config, stochastic, hydro_models, Vec::new(), ScenarioLayer::default())?;
 //! assert!(!setup.inputs.stage_data.stage_templates.templates.is_empty());
 //! # Ok(())
 //! # }
@@ -40,6 +41,7 @@ use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
 };
+use novomodelo_io::output::policy::encode_slot_date;
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
 use novomodelo_stochastic::DerivedSeed;
@@ -54,7 +56,9 @@ use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
 use crate::lp::builder::template_digest;
-use crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficients;
+use crate::policy::resolved_generic_coefficients::{
+    LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
+};
 use crate::resolved_parameters::{ResolvedParameters, build_resolved_parameters};
 use crate::scaling_report::ScalingReport;
 use crate::simulation::{SimulationConfig, SimulationTailrace};
@@ -102,6 +106,7 @@ use novomodelo_core::{
 };
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::build_hydro_reference_volumes_resolved;
+use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::{
     ClassSchemes, ExternalScenarioLibrary, HistoricalScenarioLibrary, StochasticContext,
@@ -165,15 +170,8 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Extended delivery-stage anchors ([`build_extended_delivery_anchors`]):
-    /// the `YYYYMM01` anchor of each delivery target stage, indexed by delivery
-    /// target `m` (study stages then the synthetic post-study continuation).
-    /// Threaded into the simulation
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec)'s
-    /// `extended_delivery_anchors` so the `anticipated_lanes` extractor
-    /// dates a post-study-targeted decision without re-deriving the calendar
-    /// walk. Study-only when the study declares no post-study stage.
-    pub(crate) extended_delivery_anchors: Vec<i32>,
+    /// Threaded into [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
     /// from the bucket topology's arc list ([`build_transit_seed_arcs`]).
@@ -193,10 +191,6 @@ pub struct StudySetup {
     /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec) so the
     /// rolling-seed emitter's per-stage windows never re-derive the calendar.
     pub(crate) study_stage_dates: Vec<(NaiveDate, NaiveDate)>,
-
-    /// Every generic-constraint term value and bound remainder per study stage
-    /// and block.
-    pub(crate) resolved_generic_coefficients: ResolvedGenericCoefficients,
 
     /// Iteration-loop parameters projected from [`crate::config::LoopConfig`].
     ///
@@ -285,6 +279,52 @@ pub(crate) fn unresolved_boundary_requirements(config: &Config) -> BoundaryState
     }
 }
 
+/// The dates of one delivery target stage: `anchor` is its `YYYYMM01` month key,
+/// `start`/`end` its exact `YYYYMMDD` interval, `end` exclusive
+/// ([`stage_interval`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeliveryStageDates {
+    pub(crate) anchor: i32,
+    pub(crate) start: i32,
+    pub(crate) end: i32,
+}
+
+/// Study-level dates of the extended calendar (study stages then the synthetic
+/// post-study continuation), read by the simulation output post-steps.
+///
+/// `delivery[m]` holds the dates of delivery target stage `m`, matching the
+/// policy manifest's `delivery_anchor_at` walk over the same extended calendar.
+/// `arrival[m]` is the `YYYYMMDD` interval of water-calendar stage `m`, the dating
+/// the manifest gives its `HydroTransitBucket` slots. Tables with dates are built
+/// inside the crate.
+#[derive(Debug, Clone)]
+pub struct ExtendedStageDates {
+    delivery: Vec<DeliveryStageDates>,
+    arrival: Vec<(i32, i32)>,
+}
+
+impl ExtendedStageDates {
+    pub(crate) fn new(delivery: Vec<DeliveryStageDates>, arrival: Vec<(i32, i32)>) -> Self {
+        Self { delivery, arrival }
+    }
+
+    /// The empty tables, valid only for a study with no post-study anticipated
+    /// decision and no transit bucket.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::new(Vec::new(), Vec::new())
+    }
+
+    pub(crate) fn delivery(&self) -> &[DeliveryStageDates] {
+        &self.delivery
+    }
+
+    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<(i32, i32)> {
+        bucket_arrival(&self.arrival, t, lag)
+    }
+}
+
 impl StudySetup {
     /// Build all precomputed study state from a validated system and config.
     ///
@@ -302,6 +342,7 @@ impl StudySetup {
         stochastic: StochasticContext,
         hydro_models: PrepareHydroModelsResult,
         scalar_parameters: Vec<ScalarParameter>,
+        generic_scenario: ScenarioLayer,
     ) -> Result<Self, SddpError> {
         Self::new_with_boundary_requirements(
             system,
@@ -310,6 +351,7 @@ impl StudySetup {
             hydro_models,
             unresolved_boundary_requirements(config),
             scalar_parameters,
+            generic_scenario,
         )
     }
 
@@ -332,8 +374,9 @@ impl StudySetup {
         hydro_models: PrepareHydroModelsResult,
         boundary: BoundaryStateRequirements,
         scalar_parameters: Vec<ScalarParameter>,
+        generic_scenario: ScenarioLayer,
     ) -> Result<Self, SddpError> {
-        let params = StudyParams::from_config(config, scalar_parameters)?;
+        let params = StudyParams::from_config(config, scalar_parameters, generic_scenario)?;
         Self::new_from_params(system, config, stochastic, hydro_models, boundary, params)
     }
 
@@ -417,7 +460,6 @@ impl StudySetup {
             stage_data,
             initial,
             energy_conversion,
-            resolved_generic_coefficients,
             transit_seed_arcs,
         } = resolve_stage_data(system, &config, &stochastic, &hydro_models)?;
         let n_stages = stage_data.stage_templates.templates.len();
@@ -489,8 +531,10 @@ impl StudySetup {
             config.budget,
         )?;
 
-        let extended_delivery_anchors =
-            build_extended_delivery_anchors(system, stage_data.time_value.calendar());
+        let extended_stage_dates = ExtendedStageDates::new(
+            build_extended_delivery_dates(system, stage_data.time_value.calendar()),
+            build_extended_arrival_dates(system),
+        );
 
         let simulation_tailrace =
             SimulationTailrace::build(&hydro_models.production, system.hydros());
@@ -516,11 +560,10 @@ impl StudySetup {
             },
             fcf,
             hydro_models,
-            extended_delivery_anchors,
+            extended_stage_dates,
             transit_seed_arcs,
             past_defluences: system.initial_conditions().past_defluences.clone(),
             study_stage_dates,
-            resolved_generic_coefficients,
             loop_params,
             simulation_config,
             simulation_count: config.simulation_count,
@@ -953,21 +996,27 @@ fn build_postprocessed_templates(
 }
 
 /// Build the energy-conversion set, the resolved-parameter table and the
-/// resolved generic-constraint coefficients — the shared prefix of
+/// resolved generic-constraint coefficients over `generic_scenario`, the load of
+/// a bus read from `noise_members` or the stage template — the shared prefix of
 /// [`resolve_stage_data`] and the validate-time
 /// [`validate_generic_constraint_parameters`].
 ///
 /// # Errors
 ///
 /// [`SddpError::Validation`] on energy-conversion or resolved-parameter
-/// construction failure, or a generic-constraint coefficient or bound that
-/// references an unresolved scalar parameter or resolves to a non-finite value
-/// at some study stage and block.
+/// construction failure, or on any error of
+/// [`ResolvedGenericCoefficients::build_with_scenario`]: a plant capacity that
+/// cannot be resolved, a coefficient or bound that references an unresolved id
+/// or resolves to a non-finite value at some study stage and block, a coefficient reading
+/// scenario data, or a load read of a bus without a load or at a block some
+/// study stage does not have.
 fn build_energy_conversion_and_resolved_parameters(
     system: &System,
     hydro_models: &PrepareHydroModelsResult,
     scalar_parameters: &[ScalarParameter],
     cost_scale_factor: f64,
+    generic_scenario: &ScenarioLayer,
+    noise_members: &[EntityId],
 ) -> Result<
     (
         EnergyConversionSet,
@@ -1024,8 +1073,19 @@ fn build_energy_conversion_and_resolved_parameters(
     )
     .map_err(|e| SddpError::Validation(e.to_string()))?;
 
-    let resolved_generic_coefficients = ResolvedGenericCoefficients::build(
+    let bus_ids: Vec<EntityId> = system.buses().iter().map(|bus| bus.id).collect();
+    let resolved_generic_coefficients = ResolvedGenericCoefficients::build_with_scenario(
         system.generic_constraints(),
+        &ScenarioSources {
+            layer: generic_scenario,
+            hydros: system.hydros(),
+            group_bounds: system.bounds().group_overlay(),
+            loads: LoadBuses {
+                buses_with_load: &buses_with_load(system, noise_members),
+                noise_members,
+                bus_ids: &bus_ids,
+            },
+        },
         &resolved_parameters,
         &study_stage_ids,
         &stage_block_counts,
@@ -1042,24 +1102,32 @@ fn build_energy_conversion_and_resolved_parameters(
 /// Reject an unresolved or non-finite generic-constraint coefficient or bound
 /// at validate time, without building stage templates or a full
 /// [`StudySetup`], so a deck with no boundary policy runs the same checks
-/// [`StudySetup::new`] runs.
+/// [`StudySetup::new`] runs, over the scenario layer `generic_scenario` and the
+/// load noise members `noise_members`, ascending.
 ///
 /// # Errors
 ///
-/// [`SddpError::Validation`] on a scalar parameter that fails to resolve, or a
-/// generic-constraint coefficient or bound that references an unresolved scalar
-/// parameter or resolves to a non-finite value.
+/// [`SddpError::Validation`] on a scalar parameter that fails to resolve, a
+/// plant capacity that cannot be resolved, a generic-constraint term with no
+/// column in a generic-constraint row, a generic-constraint coefficient or bound
+/// that references an unresolved id or resolves to a non-finite value, a
+/// coefficient reading scenario data, or a load read of a bus without a load or
+/// at a block some study stage does not have.
 pub fn validate_generic_constraint_parameters(
     system: &System,
     hydro_models: &PrepareHydroModelsResult,
     scalar_parameters: &[ScalarParameter],
     cost_scale_factor: f64,
+    generic_scenario: &ScenarioLayer,
+    noise_members: &[EntityId],
 ) -> Result<(), SddpError> {
     build_energy_conversion_and_resolved_parameters(
         system,
         hydro_models,
         scalar_parameters,
         cost_scale_factor,
+        generic_scenario,
+        noise_members,
     )?;
     Ok(())
 }
@@ -1287,7 +1355,7 @@ pub(crate) fn resolve_state_layout(
 
 /// [`bucket_topology::build_transit_bucket_topology`] then [`resolve_state_layout`]
 /// — the shared prefix [`resolve_stage_data`] and
-/// [`lp_build_inputs::build_stage_templates_resolving_layout`] both need before
+/// `lp_build_inputs::build_stage_templates_resolving_layout` both need before
 /// diverging.
 ///
 /// # Errors
@@ -1349,7 +1417,7 @@ pub fn study_horizon_end(system: &System) -> Option<NaiveDate> {
 /// The extended dating calendar: the `study_stages` view chained with the
 /// borrowed `post_study_calendar`, so a slot maturing past the horizon dates
 /// onto its real post-study stage (study-only when the calendar is empty).
-/// Shared by [`build_extended_delivery_anchors`] and the policy manifest
+/// Shared by [`build_extended_delivery_dates`] and the policy manifest
 /// builders, so all derive one calendar.
 pub(crate) fn extended_delivery_stages<'a>(
     study_stages: &[&'a Stage],
@@ -1362,27 +1430,70 @@ pub(crate) fn extended_delivery_stages<'a>(
         .collect()
 }
 
-/// Extended delivery-stage anchors: the `YYYYMM01` anchor of each delivery
+/// The `YYYYMMDD` `(start, end)` interval of `stage` ([`encode_slot_date`]);
+/// the end is the exclusive `end_date`, never the last inclusive day. Pinned by
+/// `stage_interval_end_is_exclusive`.
+pub(crate) fn stage_interval(stage: &Stage) -> (i32, i32) {
+    (
+        encode_slot_date(stage.start_date),
+        encode_slot_date(stage.end_date),
+    )
+}
+
+/// The entry of `extended` (from [`extended_delivery_stages`]) that bucket
+/// `lag` of the stage at study position `t` arrives in: `t` is 0-based and
+/// `lag` is the 1-based maturity bucket, so `b_d^out(t)` arrives at index
+/// `t + d`, never `t + 1 + d`. `None` past the end of `extended`. Pinned by
+/// `bucket_arrival_dates_stage_t_plus_lag`.
+pub(crate) fn bucket_arrival<T: Copy>(extended: &[T], t: usize, lag: usize) -> Option<T> {
+    extended.get(t + lag).copied()
+}
+
+/// Extended delivery-stage dates: the [`DeliveryStageDates`] of each delivery
 /// target stage — the study stages (`id >= 0`) followed by the synthetic
 /// post-study continuation ([`DeliveryCalendar::post_study_stages`]) — indexed
 /// by delivery target `m`. The dating input the `anticipated_lanes` output
-/// extractor reads for a post-study-targeted decision (`delivery_dates[m]`),
+/// extractor reads for a post-study-targeted decision (`delivery[m]`),
 /// matching the policy manifest's `delivery_anchor_at` walk over the same
 /// extended calendar. Study-only, byte-identical to a study-stages walk, when
 /// no post-study stage is declared.
-fn build_extended_delivery_anchors(system: &System, calendar: &DeliveryCalendar) -> Vec<i32> {
+fn build_extended_delivery_dates(
+    system: &System,
+    calendar: &DeliveryCalendar,
+) -> Vec<DeliveryStageDates> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
-    let anchors: Vec<i32> = extended_delivery_stages(&study_stages, calendar.post_study_stages())
-        .iter()
-        .map(|s| year_month_day_anchor(s.start_date))
-        .collect();
+    let delivery: Vec<DeliveryStageDates> =
+        extended_delivery_stages(&study_stages, calendar.post_study_stages())
+            .iter()
+            .map(|s| {
+                let (start, end) = stage_interval(s);
+                DeliveryStageDates {
+                    anchor: year_month_day_anchor(s.start_date),
+                    start,
+                    end,
+                }
+            })
+            .collect();
     debug_assert!(
-        anchors.len() >= calendar.n_delivery(),
-        "extended delivery anchors ({}) must cover the delivery axis ({})",
-        anchors.len(),
+        delivery.len() >= calendar.n_delivery(),
+        "extended delivery dates ({}) must cover the delivery axis ({})",
+        delivery.len(),
         calendar.n_delivery(),
     );
-    anchors
+    delivery
+}
+
+/// The `YYYYMMDD` interval of each water-calendar stage — the study stages
+/// followed by [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's
+/// own construction — so a deck with no declared water calendar dates over the
+/// unpadded thermal calendar and the runtime padding stays undated.
+fn build_extended_arrival_dates(system: &System) -> Vec<(i32, i32)> {
+    let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
+    let water = DeliveryCalendar::water_for(system);
+    extended_delivery_stages(&study_stages, water.post_study_stages())
+        .into_iter()
+        .map(stage_interval)
+        .collect()
 }
 
 /// Declared travel-time arcs (upstream hydro id + travel time), projected
@@ -1967,7 +2078,6 @@ struct ResolvedStageInputs {
     stage_data: StageData,
     initial: InitialConditions,
     energy_conversion: EnergyConversionSet,
-    resolved_generic_coefficients: ResolvedGenericCoefficients,
     transit_seed_arcs: Vec<TransitSeedArc>,
 }
 
@@ -1975,10 +2085,9 @@ struct ResolvedStageInputs {
 /// and initial conditions built once before scenario libraries and the node
 /// graph.
 ///
-/// `energy_conversion`, `resolved_generic_coefficients` and `transit_seed_arcs`
-/// return alongside [`StageData`] rather than fold into it — all three are
-/// `StudySetup`'s own fields, not part of the stage/training/simulation
-/// contexts' shared inputs.
+/// `energy_conversion` and `transit_seed_arcs` return alongside [`StageData`]
+/// rather than fold into it — both are `StudySetup`'s own fields, not part of
+/// the stage/training/simulation contexts' shared inputs.
 ///
 /// # Errors
 ///
@@ -2011,12 +2120,15 @@ fn resolve_stage_data(
         config.boundary.is_present(),
     );
 
+    let noise_members = &stochastic.entity_order()[stochastic.class_dimensions().load_bus_range()];
     let (energy_conversion, resolved_parameters, resolved_generic_coefficients) =
         build_energy_conversion_and_resolved_parameters(
             system,
             hydro_models,
             &config.scalar_parameters,
             config.cost_scale_factor,
+            &config.generic_scenario,
+            noise_members,
         )?;
 
     let stages: Vec<Stage> = system
@@ -2045,10 +2157,9 @@ fn resolve_stage_data(
         system.bounds(),
         &hydro_cell_index,
     );
-    let load_bus_ids = &stochastic.entity_order()[stochastic.class_dimensions().load_bus_range()];
     let inputs = resolve_lp_build_inputs(
         system,
-        load_bus_ids,
+        noise_members,
         &hydro_models.production,
         &study_dims,
         &time_value,
@@ -2094,15 +2205,29 @@ fn resolve_stage_data(
         stage_lag_transitions,
         noise_group_ids,
         scaling_report,
+        resolved_generic_coefficients,
     };
 
     Ok(ResolvedStageInputs {
         stage_data,
         initial,
         energy_conversion,
-        resolved_generic_coefficients,
         transit_seed_arcs,
     })
+}
+
+/// The buses with a load, ascending: those with a load model and the load `noise_members`, so a
+/// bus only an external scenario gives a load counts too.
+fn buses_with_load(system: &System, noise_members: &[EntityId]) -> Vec<EntityId> {
+    let mut buses: Vec<EntityId> = system
+        .load_models()
+        .iter()
+        .map(|model| model.bus_id)
+        .chain(noise_members.iter().copied())
+        .collect();
+    buses.sort_unstable();
+    buses.dedup();
+    buses
 }
 
 /// Build one phase's per-class [`PhaseLibraries`].
@@ -3452,6 +3577,7 @@ mod transit_seed_round_trip_tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         }
     }
@@ -3588,6 +3714,8 @@ mod scalar_parameter_construction_tests {
         ScalarExpr, ScalarParameter, System, SystemBuilder,
     };
     use novomodelo_io::Config;
+    use novomodelo_io::constraints::ScenarioLayer;
+    use novomodelo_io::constraints::scenario::DataAtom;
     use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
 
     use super::{BoundaryStateRequirements, StudySetup};
@@ -3622,6 +3750,7 @@ mod scalar_parameter_construction_tests {
             hydro_models,
             BoundaryStateRequirements::present(0),
             scalar_parameters,
+            ScenarioLayer::default(),
         )
     }
 
@@ -3758,6 +3887,8 @@ mod scalar_parameter_construction_tests {
             &hydro_models,
             &[],
             crate::DEFAULT_COST_SCALE_FACTOR,
+            &ScenarioLayer::default(),
+            &[],
         )
         .expect_err("the validate-time guard must reject the unresolved reference");
         assert!(
@@ -3775,8 +3906,47 @@ mod scalar_parameter_construction_tests {
             &hydro_models,
             &[],
             crate::DEFAULT_COST_SCALE_FACTOR,
+            &ScenarioLayer::default(),
+            &[],
         )
         .expect("a deck with no generic-constraint parameter gap must pass the guard");
+    }
+
+    /// A lower bound reading the load of bus 1 is evaluated per solve; one reading the load of
+    /// bus 99, which the system does not have, is rejected before any template builds.
+    #[test]
+    fn validate_generic_constraint_parameters_reads_a_bound_per_solve_and_rejects_a_bus_without_load()
+     {
+        let validate = |atom| {
+            let system = system_with_probe_lower_bound(ScalarExpr::param(EntityId(5)));
+            let layer = ScenarioLayer {
+                data_atoms: vec![(EntityId(5), atom)],
+                ..ScenarioLayer::default()
+            };
+            let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
+            super::validate_generic_constraint_parameters(
+                &system,
+                &hydro_models,
+                &[],
+                crate::DEFAULT_COST_SCALE_FACTOR,
+                &layer,
+                &[],
+            )
+        };
+        validate(DataAtom::BusLoadValue {
+            bus_id: EntityId(1),
+            block_id: None,
+        })
+        .expect("a lower bound reading the load of bus 1 is evaluated per solve");
+        let err = validate(DataAtom::BusLoadValue {
+            bus_id: EntityId(99),
+            block_id: None,
+        })
+        .expect_err("the load of a bus without load must reject before any template builds");
+        assert!(
+            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("reads the load of bus 99, which has no load")),
+            "expected the rejection naming the constraint and the bus, got: {err:?}"
+        );
     }
 
     #[test]
@@ -3790,6 +3960,8 @@ mod scalar_parameter_construction_tests {
             &hydro_models,
             &[parameter],
             crate::DEFAULT_COST_SCALE_FACTOR,
+            &ScenarioLayer::default(),
+            &[],
         )
         .expect_err("a NaN bound at a stage the constraint is inactive at must still reject");
         assert!(
@@ -3820,6 +3992,8 @@ mod scalar_parameter_construction_tests {
             &inline_models,
             &[numerator.clone(), denominator.clone()],
             crate::DEFAULT_COST_SCALE_FACTOR,
+            &ScenarioLayer::default(),
+            &[],
         )
         .expect_err("the inline quotient by zero must reject");
 
@@ -3835,6 +4009,8 @@ mod scalar_parameter_construction_tests {
             &expression_models,
             &[numerator, denominator, ratio_parameter],
             crate::DEFAULT_COST_SCALE_FACTOR,
+            &ScenarioLayer::default(),
+            &[],
         )
         .expect_err("the expression parameter holding the quotient by zero must reject");
 

@@ -297,10 +297,13 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("fpha_deviation_points", "deviation", "MW"),
     ("bounds", "bound_value", VARIES),
     ("generic_violations", "slack_value", VARIES),
-    ("generic_constraint_echo", "coefficient", VARIES),
-    ("generic_constraint_echo", "bound_lower", VARIES),
-    ("generic_constraint_echo", "bound_upper", VARIES),
-    ("generic_constraint_echo", "slack_penalty", VARIES),
+    ("generic_activation", "bound_lower", VARIES),
+    ("generic_activation", "bound_upper", VARIES),
+    ("generic_constraint_rows", "bound_lower", VARIES),
+    ("generic_constraint_rows", "bound_upper", VARIES),
+    ("generic_constraint_rows", "slack_penalty", VARIES),
+    ("generic_constraint_terms", "coefficient", VARIES),
+    ("generic_constraint_data_reads", "value", "MW"),
 ];
 
 fn suffix_unit(name: &str) -> &'static str {
@@ -672,7 +675,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "buses",
         "spot_price",
-        "Bus spot price (dual of balance constraint)",
+        "Bus spot price: the energy-balance dual, excluding load-dependent generic-constraint terms",
     ),
     ("pumping_stations", "stage_id", "Stage index"),
     (
@@ -787,6 +790,16 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Water delivered this stage (non-zero only at lag 1)",
     ),
     (
+        "in_transit",
+        "arrival_start_date",
+        "Start date of the stage where in_transit_volume_hm3 arrives (YYYYMMDD); may fall after the study end; null past the post-study water calendar",
+    ),
+    (
+        "in_transit",
+        "arrival_end_date",
+        "End date of that stage (YYYYMMDD, exclusive; null past the post-study water calendar)",
+    ),
+    (
         "transit_seed",
         "hydro_id",
         "Upstream entity identifier whose release the window covers",
@@ -826,6 +839,35 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "generic_violations",
         "slack_cost",
         "Constraint slack penalty cost",
+    ),
+    ("generic_activation", "stage_id", "Stage index"),
+    (
+        "generic_activation",
+        "block_id",
+        "Block index within stage; NULL on a row that holds for every block of the stage",
+    ),
+    (
+        "generic_activation",
+        "constraint_id",
+        "Generic constraint identifier",
+    ),
+    (
+        "generic_activation",
+        "active",
+        "Whether the constraint is active in this stage and block; false where its \
+         active_when condition does not hold, and then both bounds are NULL",
+    ),
+    (
+        "generic_activation",
+        "bound_lower",
+        "Lower bound of the constraint row, NULL on an inactive row or where the row has \
+         no lower side; its unit is that of the constraint identified by constraint_id",
+    ),
+    (
+        "generic_activation",
+        "bound_upper",
+        "Upper bound of the constraint row, NULL on an inactive row or where the row has \
+         no upper side; its unit is that of the constraint identified by constraint_id",
     ),
     (
         "scenario_summary",
@@ -1225,7 +1267,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "anticipated_lanes",
         "delivery_date",
-        "YYYYMM01 anchor of the lane's resolved post-study delivery stage",
+        "First day of the delivery month (YYYYMM01)",
     ),
     (
         "anticipated_lanes",
@@ -1237,84 +1279,177 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "carried_committed_mw",
         "Committed value carried by the lane",
     ),
-    ("generic_constraint_echo", "stage_id", "Study stage id"),
     (
-        "generic_constraint_echo",
+        "anticipated_lanes",
+        "delivery_start_date",
+        "Start date of the delivery stage (YYYYMMDD)",
+    ),
+    (
+        "anticipated_lanes",
+        "delivery_end_date",
+        "End date of the delivery stage (YYYYMMDD, exclusive)",
+    ),
+    ("generic_constraint_rows", "stage_id", "Study stage id"),
+    (
+        "generic_constraint_rows",
         "block_id",
         "Block id; NULL on a collapsed stage-level row",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "constraint_id",
         "Generic constraint id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "constraint_name",
         "Generic constraint name",
     ),
     (
-        "generic_constraint_echo",
-        "term_index",
-        "Position of the term in the constraint's merged left-hand side, ordered by \
-         variable independently of authoring order. Repeated references to one variable \
-         merge into one term; two variable names that address the same LP column, such as \
-         hydro_storage and hydro_storage_final, stay separate terms. NULL on a term-less \
-         constraint's placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "variable_kind",
-        "Kind of the term's variable, such as thermal_generation; NULL on a placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "variable",
-        "Rendered label of the term's variable; NULL on a placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "coefficient",
-        "Resolved term coefficient, NULL on a placeholder row. A coefficient that reads a \
-         parameter keeps its row when it resolves to 0.0; a constant coefficient that folds \
-         to exactly zero drops its term at load. It is the coefficient before any factor the \
-         LP applies to the variable's columns; its unit converts the unit of the variable \
-         named by variable_kind into the unit of the constraint identified by constraint_id",
-    ),
-    (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "bound_lower",
-        "Lower interval endpoint, NULL when unbounded below; its unit is that of the \
-         constraint identified by constraint_id",
+        "Lower interval endpoint, NULL when the row has no lower side or it is evaluated per \
+         solve (see lower_per_solve); its unit is that of the constraint identified by \
+         constraint_id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "bound_upper",
-        "Upper interval endpoint, NULL when unbounded above; its unit is that of the \
-         constraint identified by constraint_id",
+        "Upper interval endpoint, NULL when the row has no upper side or it is evaluated per \
+         solve (see upper_per_solve); its unit is that of the constraint identified by \
+         constraint_id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "derived_shape",
-        "Shape label derived from which interval endpoints are finite",
+        "Shape label derived from which sides the row carries, fixed or evaluated per solve",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_enabled",
         "Whether the constraint carries a slack term",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_penalty",
         "Penalty per unit of slack, NULL when slack is disabled; its unit is $ per unit \
          of the constraint identified by constraint_id, per hour when slack_penalty_basis \
          is per_hour",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_penalty_basis",
         "How slack_penalty is charged: per_hour (times the hours the row spans) or \
          per_unit; NULL when slack is disabled",
+    ),
+    (
+        "generic_constraint_rows",
+        "lower_per_solve",
+        "Whether the lower bound is evaluated per solve, so bound_lower holds no static value; \
+         false where the row has no lower bound",
+    ),
+    (
+        "generic_constraint_rows",
+        "upper_per_solve",
+        "Whether the upper bound is evaluated per solve, so bound_upper holds no static value; \
+         false where the row has no upper bound",
+    ),
+    (
+        "generic_constraint_rows",
+        "has_active_when",
+        "Whether the constraint has an active_when condition, so it is inactive in a stage and \
+         block where the condition does not hold",
+    ),
+    ("generic_constraint_terms", "stage_id", "Study stage id"),
+    (
+        "generic_constraint_terms",
+        "block_id",
+        "Block id of the term's row; NULL on a collapsed stage-level row",
+    ),
+    (
+        "generic_constraint_terms",
+        "constraint_id",
+        "Generic constraint id",
+    ),
+    (
+        "generic_constraint_terms",
+        "term_index",
+        "Position of the term in the constraint's merged left-hand side, ordered by \
+         variable independently of authoring order. Repeated references to one variable \
+         merge into one term; two variable names that address the same LP column, such as \
+         hydro_storage and hydro_storage_final, stay separate terms",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_kind",
+        "Kind of the term's variable, such as thermal_generation",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable",
+        "Rendered label of the term's variable",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_entity_id",
+        "Id of the entity the term's variable belongs to, of the kind variable_kind names",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_block_id",
+        "Block id the term's variable selects; NULL when it selects none, whose meaning \
+         variable_kind sets",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_bus_id",
+        "Bus id the term's variable selects on a plant split across buses; NULL when it \
+         selects none or its kind takes no bus",
+    ),
+    (
+        "generic_constraint_terms",
+        "coefficient",
+        "Resolved term coefficient. A coefficient that reads a parameter keeps its row when \
+         it resolves to 0.0; a constant coefficient that folds to exactly zero drops its term \
+         at load. It is the coefficient before any factor the LP applies to the variable's \
+         columns; its unit converts the unit of the variable named by variable_kind into the \
+         unit of the constraint identified by constraint_id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "stage_id",
+        "Study stage id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "block_id",
+        "Block id of the reading row; NULL on a collapsed stage-level row",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "constraint_id",
+        "Generic constraint id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_kind",
+        "Kind of the value read: hydro_availability, the effective capacity of a hydro plant",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_entity_id",
+        "Id of the entity read: the hydro plant of a hydro_availability read",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_block_id",
+        "Block id the read selects; NULL when it selects none",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "value",
+        "Value read at the row's stage and block, fixed at setup; MW for \
+         hydro_availability",
     ),
     (
         "bounds",
@@ -2904,8 +3039,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 258,
-            "variables.csv must have exactly 258 data rows (one per column across all schemas)"
+            row_count, 268,
+            "variables.csv must have exactly 268 data rows (one per column across all schemas)"
         );
     }
 
@@ -2959,6 +3094,7 @@ mod tests {
                 "in_transit",
                 "transit_seed",
                 "generic_violations",
+                "generic_activation",
                 "paths",
                 "scenario_summary",
                 "convergence",
@@ -3871,10 +4007,13 @@ mod tests {
         ("fpha_deviation_points", "deviation", "MW"),
         ("bounds", "bound_value", "varies"),
         ("generic_violations", "slack_value", "varies"),
-        ("generic_constraint_echo", "coefficient", "varies"),
-        ("generic_constraint_echo", "bound_lower", "varies"),
-        ("generic_constraint_echo", "bound_upper", "varies"),
-        ("generic_constraint_echo", "slack_penalty", "varies"),
+        ("generic_activation", "bound_lower", "varies"),
+        ("generic_activation", "bound_upper", "varies"),
+        ("generic_constraint_rows", "bound_lower", "varies"),
+        ("generic_constraint_rows", "bound_upper", "varies"),
+        ("generic_constraint_rows", "slack_penalty", "varies"),
+        ("generic_constraint_terms", "coefficient", "varies"),
+        ("generic_constraint_data_reads", "value", "MW"),
         ("hydros", "equivalent_productivity_mw_per_m3s", "MW/(m3/s)"),
         ("hydros", "accumulated_productivity_mw_per_m3s", "MW/(m3/s)"),
         (
@@ -3999,7 +4138,15 @@ mod tests {
         ),
         (
             "in_transit",
-            &["scenario_id", "stage_id", "node_id", "hydro_id", "lag"],
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "hydro_id",
+                "lag",
+                "arrival_start_date",
+                "arrival_end_date",
+            ],
         ),
         (
             "transit_seed",
@@ -4013,6 +4160,17 @@ mod tests {
                 "node_id",
                 "block_id",
                 "constraint_id",
+            ],
+        ),
+        (
+            "generic_activation",
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "block_id",
+                "constraint_id",
+                "active",
             ],
         ),
         ("paths", &["scenario_id", "stage_id", "node_id"]),
@@ -4083,21 +4241,48 @@ mod tests {
                 "node_id",
                 "thermal_id",
                 "delivery_date",
+                "delivery_start_date",
+                "delivery_end_date",
             ],
         ),
         (
-            "generic_constraint_echo",
+            "generic_constraint_rows",
             &[
                 "stage_id",
                 "block_id",
                 "constraint_id",
                 "constraint_name",
-                "term_index",
-                "variable_kind",
-                "variable",
                 "derived_shape",
                 "slack_enabled",
                 "slack_penalty_basis",
+                "lower_per_solve",
+                "upper_per_solve",
+                "has_active_when",
+            ],
+        ),
+        (
+            "generic_constraint_terms",
+            &[
+                "stage_id",
+                "block_id",
+                "constraint_id",
+                "term_index",
+                "variable_kind",
+                "variable",
+                "variable_entity_id",
+                "variable_block_id",
+                "variable_bus_id",
+            ],
+        ),
+        (
+            "generic_constraint_data_reads",
+            &[
+                "stage_id",
+                "block_id",
+                "constraint_id",
+                "data_kind",
+                "data_entity_id",
+                "data_block_id",
             ],
         ),
         (
@@ -4363,15 +4548,17 @@ mod tests {
         const VARIES_COLUMNS: &[(&str, &str, &[&str])] = &[
             ("bounds", "bound_value", &["bound_type_code"]),
             ("generic_violations", "slack_value", &["constraint_id"]),
+            ("generic_activation", "bound_lower", &["constraint_id"]),
+            ("generic_activation", "bound_upper", &["constraint_id"]),
             (
-                "generic_constraint_echo",
+                "generic_constraint_terms",
                 "coefficient",
                 &["variable_kind", "constraint_id"],
             ),
-            ("generic_constraint_echo", "bound_lower", &["constraint_id"]),
-            ("generic_constraint_echo", "bound_upper", &["constraint_id"]),
+            ("generic_constraint_rows", "bound_lower", &["constraint_id"]),
+            ("generic_constraint_rows", "bound_upper", &["constraint_id"]),
             (
-                "generic_constraint_echo",
+                "generic_constraint_rows",
                 "slack_penalty",
                 &["constraint_id"],
             ),
@@ -4494,22 +4681,33 @@ mod tests {
     }
 
     #[test]
-    fn generic_constraint_echo_term_index_description_states_the_row_contract() {
-        let term_index = description_for("generic_constraint_echo", "term_index");
+    fn generic_constraint_term_and_bound_descriptions_state_the_row_contract() {
+        let term_index = description_for("generic_constraint_terms", "term_index");
         assert!(
             term_index.contains("merged")
                 && term_index.contains("independently of authoring order")
                 && term_index.contains("stay separate terms"),
-            "generic_constraint_echo.term_index must state the merged, variable-ordered \
+            "generic_constraint_terms.term_index must state the merged, variable-ordered \
              left-hand side, got: {term_index:?}"
         );
-        let coefficient = description_for("generic_constraint_echo", "coefficient");
+        let coefficient = description_for("generic_constraint_terms", "coefficient");
         assert!(
             coefficient.contains("keeps its row when it resolves to 0.0")
                 && coefficient.contains("before any factor the LP applies"),
-            "generic_constraint_echo.coefficient must state the zero-row and pre-factor \
+            "generic_constraint_terms.coefficient must state the zero-row and pre-factor \
              contract, got: {coefficient:?}"
         );
+        for (bound, flag) in [
+            ("bound_lower", "lower_per_solve"),
+            ("bound_upper", "upper_per_solve"),
+        ] {
+            let description = description_for("generic_constraint_rows", bound);
+            assert!(
+                description.contains("NULL when") && description.contains(flag),
+                "generic_constraint_rows.{bound} must state that it is NULL on a side \
+                 evaluated per solve, got: {description:?}"
+            );
+        }
     }
 
     #[test]

@@ -2028,6 +2028,7 @@ mod d37_anticipated_commissioning_simulation {
     //! generation, the decision, or the ring — so a gating bug (T1 running out of
     //! window, an undelivered pre-entry commitment, an un-drained ring) could still
     //! hash-match. This test exercises those paths through train + simulate.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2083,8 +2084,15 @@ mod d37_anticipated_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new")
+        StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new")
     }
 
     const T1_ID: i32 = 1;

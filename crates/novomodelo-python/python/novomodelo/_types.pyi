@@ -68,8 +68,9 @@ class ProvenanceReport(TypedDict, total=False):
     """Nested `provenance` sub-dict (mirrors `provenance_to_dict`).
 
     `total=False` because the report carries conditional/variable nested keys;
-    `hydro_production` is itself a nested dict whose precise shape is not
-    load-bearing for discoverability, so it is typed `Any`.
+    `hydro_production` and `post_study` are nested dicts whose precise shape is
+    not load-bearing for discoverability, so they are typed `Any`. `post_study`
+    is present only when the run has a post-study calendar.
     """
 
     estimation_path: str
@@ -82,6 +83,7 @@ class ProvenanceReport(TypedDict, total=False):
     ar_max_order: int | None
     white_noise_fallbacks: list[int]
     hydro_production: Any
+    post_study: Any
 
 class RunResult(TypedDict):
     """Top-level result of `novomodelo.run.run(...)`.

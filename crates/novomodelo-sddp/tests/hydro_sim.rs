@@ -22,6 +22,7 @@ mod common;
 mod simulation_only {
     //! Integration test for simulation-only round-trip: the FCF reconstructed from
     //! a written-then-reloaded policy checkpoint must evaluate identically.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -83,8 +84,15 @@ mod simulation_only {
         let hydro_models =
             prepare_hydro_models(&system, &case_dir, false).expect("prepare_hydro_models");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver");
@@ -253,6 +261,7 @@ mod d17_signed_evaporation {
     //! month it is 0. Under-evaporation in a negative month is capped at the same
     //! highest target. The row identity `e = tau(v) - f_plus + f_minus` ties the
     //! reported flow and slacks back to the target.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -312,8 +321,9 @@ mod d17_signed_evaporation {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let construction = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let construction =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let mut setup = StudySetup::from_broadcast_params(
             &system,
@@ -471,6 +481,7 @@ mod d17_signed_evaporation {
 
 mod d41_energy_contracts_simulation {
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_io::constraints::ScenarioLayer;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -539,8 +550,15 @@ mod d41_energy_contracts_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -722,6 +740,7 @@ mod d41_energy_contracts_simulation {
 mod multi_resolution_integration {
     //! End-to-end integration test for the multi-resolution stage-transition pipeline
     //! on the D30 case (6 monthly stages followed by 4 quarterly stages).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -766,6 +785,7 @@ mod multi_resolution_integration {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new")
     }
@@ -1195,6 +1215,7 @@ mod sparse_dense {
 mod decomp_integration {
     //! End-to-end integration test for the mixed-resolution pipeline on the D28
     //! case (5 weekly stages + 1 monthly terminal stage).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -1316,6 +1337,7 @@ mod decomp_integration {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new");
         (setup, prep.system)
@@ -3595,6 +3617,7 @@ mod generic_slack_penalty_basis {
     //! same holds for the stored-energy form of the row, written in `MWh` with
     //! the `integrated_accumulated_productivity_mwh_per_hm3` coefficient and a
     //! `@share * @max_stored_energy_mwh` floor.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use chrono::NaiveDate;
     use novomodelo_core::scenario::InflowModel;
@@ -3934,6 +3957,7 @@ mod generic_slack_penalty_basis {
             stochastic_in_code(&system),
             hydro_models,
             stored_energy_parameters(),
+            ScenarioLayer::default(),
         )
         .expect("generic_slack_penalty_basis: stored-energy study builds")
     }

@@ -644,8 +644,8 @@ impl Study {
     /// `hydro_models/evaporation_models.parquet` (evaporation models),
     /// `hydro_models/fpha_deviation_points.parquet` (FPHA deviation tracking,
     /// with `exports.fpha_deviation_points`),
-    /// `generic_constraints/resolved_echo.parquet` (resolved generic constraints)
-    /// and `anticipated/fixed_deliveries.parquet` (fixed post-horizon deliveries).
+    /// `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`
+    /// (resolved generic constraints) and `anticipated/fixed_deliveries.parquet` (fixed post-horizon deliveries).
     /// Training first removes an earlier run's copies of these files and of the
     /// two `training/solver/` files from the output directory.
     ///

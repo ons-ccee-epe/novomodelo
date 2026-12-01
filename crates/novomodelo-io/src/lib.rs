@@ -39,18 +39,18 @@
 #[cfg(feature = "schema")]
 pub mod schema;
 
+pub(crate) mod boundary;
 pub mod broadcast;
 pub mod config;
 pub mod constraints;
 pub mod error;
 pub(crate) mod expression;
 pub mod extensions;
-pub mod initial_conditions;
+pub(crate) mod legacy;
 pub mod output;
 pub(crate) mod parquet_helpers;
 pub mod penalties;
 pub(crate) mod pipeline;
-pub(crate) mod post_study_stages;
 pub mod report;
 pub mod resolution;
 pub mod scenarios;
@@ -67,16 +67,17 @@ pub use config::{
     BoundaryPolicy, Config, EstimationConfig, OrderSelectionMethod, PolicyMode, parse_config,
 };
 pub use constraints::{
-    BusPenaltyOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow, HydroBoundsRow,
-    HydroPenaltyOverrideRow, LineBoundsRow, LineBusPairIndex, LinePenaltyOverrideRow,
-    NcsPenaltyOverrideRow, PumpingBoundsRow, ThermalBoundsRow, build_line_bus_pair_index,
-    load_contract_bounds, load_generic_constraint_bounds, load_generic_constraints,
-    load_hydro_bounds, load_line_bounds, load_penalty_overrides_bus, load_penalty_overrides_hydro,
-    load_penalty_overrides_line, load_penalty_overrides_ncs, load_pumping_bounds,
-    load_thermal_bounds, parse_contract_bounds, parse_generic_constraint_bounds,
-    parse_generic_constraints, parse_hydro_bounds, parse_line_bounds, parse_penalty_overrides_bus,
-    parse_penalty_overrides_hydro, parse_penalty_overrides_line, parse_penalty_overrides_ncs,
-    parse_pumping_bounds, parse_thermal_bounds,
+    AvailabilityError, BusPenaltyOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow,
+    HydroBoundsRow, HydroPenaltyOverrideRow, LineBoundsRow, LineBusPairIndex,
+    LinePenaltyOverrideRow, NcsPenaltyOverrideRow, PumpingBoundsRow, ThermalBoundsRow,
+    build_line_bus_pair_index, load_contract_bounds, load_generic_constraint_bounds,
+    load_generic_constraints, load_hydro_bounds, load_line_bounds, load_penalty_overrides_bus,
+    load_penalty_overrides_hydro, load_penalty_overrides_line, load_penalty_overrides_ncs,
+    load_pumping_bounds, load_thermal_bounds, parse_contract_bounds,
+    parse_generic_constraint_bounds, parse_generic_constraints, parse_hydro_bounds,
+    parse_line_bounds, parse_penalty_overrides_bus, parse_penalty_overrides_hydro,
+    parse_penalty_overrides_line, parse_penalty_overrides_ncs, parse_pumping_bounds,
+    parse_thermal_bounds, resolve_hydro_availability,
 };
 pub use error::LoadError;
 pub use extensions::{
@@ -89,7 +90,6 @@ pub use extensions::{
     parse_hydro_energy_productivity, parse_hydro_geometry, parse_production_models,
     parse_scalar_parameters_json,
 };
-pub use initial_conditions::parse_initial_conditions;
 pub use output::policy::codec::{deserialize_checkpoint_manifest, serialize_checkpoint_manifest};
 pub use output::policy::records::CheckpointManifest;
 pub use output::policy::{
@@ -107,24 +107,28 @@ pub use output::policy::{
     serialize_stage_basis, serialize_stage_cuts, serialize_stage_states, write_policy_checkpoint,
 };
 pub use output::{
-    DeviationSummary, DeviationWorstEntry, DistributionInfo, EVAPORATION_MODELS_FILE,
-    FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE, FixedDeliveryRow,
-    GENERIC_CONSTRAINT_ECHO_FILE, GenericConstraintEchoRow, HostLayout, IterationRecord,
-    MetadataBounds, MetadataConfiguration, MetadataConvergence, MetadataCost, MetadataIterations,
-    MetadataProblemDimensions, MetadataRowPool, MetadataScenarios, MetadataSimulationSolveStats,
-    MetadataTrainingSolveStats, OutputContext, OutputError, RowPoolStatistics, RowSelectionRecord,
-    RunStatus, SOFTWARE_NAME, SOFTWARE_VERSION, SetupTimings, SimulationMetadata, SimulationOutput,
-    SoftwareIdentity, SolverStatsRow, TrainingMetadata, TrainingOutput, TrainingParquetWriter,
-    WorkerTimingRecord, get_hostname, now_iso8601, policy_checkpoint_remedy,
-    read_simulation_metadata, read_training_metadata, remove_conditional_training_outputs,
-    remove_simulation_outputs, remove_success_marker, simulation_family_subpaths,
-    write_dictionaries, write_evaporation_models, write_fixed_delivery,
-    write_fpha_deviation_points, write_fpha_hyperplanes, write_generic_constraint_echo,
-    write_hydro_model_summary, write_provenance_report, write_results, write_row_selection_records,
-    write_scaling_report, write_simulation_metadata, write_simulation_results,
-    write_simulation_solver_stats, write_skipped_simulation_results, write_solver_stats,
-    write_success_marker, write_training_metadata, write_training_results,
+    BOUNDARY_RECONCILIATION_FILE, DeviationSummary, DeviationWorstEntry, DistributionInfo,
+    EVAPORATION_MODELS_FILE, FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE, FixedDeliveryRow,
+    GENERIC_CONSTRAINT_DATA_READS_FILE, GENERIC_CONSTRAINT_ROWS_FILE,
+    GENERIC_CONSTRAINT_TERMS_FILE, GenericConstraintDataReadEcho, GenericConstraintEcho,
+    GenericConstraintEchoKey, GenericConstraintRowEcho, GenericConstraintTermEcho, HostLayout,
+    IterationRecord, MetadataBounds, MetadataConfiguration, MetadataConvergence, MetadataCost,
+    MetadataIterations, MetadataProblemDimensions, MetadataRowPool, MetadataScenarios,
+    MetadataSimulationSolveStats, MetadataTrainingSolveStats, OutputContext, OutputError,
+    RowPoolStatistics, RowSelectionRecord, RunStatus, SOFTWARE_NAME, SOFTWARE_VERSION,
+    SetupTimings, SimulationMetadata, SimulationOutput, SoftwareIdentity, SolverStatsRow,
+    TrainingMetadata, TrainingOutput, TrainingParquetWriter, WorkerTimingRecord, get_hostname,
+    now_iso8601, policy_checkpoint_remedy, read_simulation_metadata, read_training_metadata,
+    remove_conditional_training_outputs, remove_simulation_outputs, remove_success_marker,
+    simulation_family_subpaths, write_boundary_reconciliation, write_dictionaries,
+    write_evaporation_models, write_fixed_delivery, write_fpha_deviation_points,
+    write_fpha_hyperplanes, write_generic_constraint_echo, write_hydro_model_summary,
+    write_provenance_report, write_results, write_row_selection_records, write_scaling_report,
+    write_simulation_metadata, write_simulation_results, write_simulation_solver_stats,
+    write_skipped_simulation_results, write_solver_stats, write_success_marker,
+    write_training_metadata, write_training_results,
 };
+pub use parquet_helpers::INPUT_PARQUET_CODECS;
 pub use penalties::parse_penalties;
 pub use report::{ReportEntry, ValidationReport, generate_report};
 pub use resolution::{resolve_bounds, resolve_penalties};
@@ -140,7 +144,7 @@ pub use scenarios::{
     parse_load_factors, parse_load_seasonal_stats,
 };
 pub use stage_resolve::StageIdResolver;
-pub use stages::{StagesData, parse_stages};
+pub use stages::{PostStudyCalendarStage, PostStudyCalendars, StagesData, parse_stages};
 pub use system::{
     load_energy_contracts, load_lines, load_non_controllable_sources, load_pumping_stations,
     load_thermals, parse_buses, parse_energy_contracts, parse_hydros, parse_lines,
@@ -189,6 +193,11 @@ pub struct CaseArtifacts {
 
     /// Assembled scalar parameters from `constraints/generic_parameters.json`.
     pub scalar_parameters: Vec<ScalarParameter>,
+
+    /// The data, `if()` selectors, conditions and endpoint shifts the generic constraints of
+    /// `constraints/generic_constraints.json` read per scenario; empty when no constraint reads
+    /// scenario data.
+    pub generic_scenario: constraints::ScenarioLayer,
 
     /// Rows from `system/tailrace_curves.parquet`.
     pub tailrace_curves: Vec<extensions::TailraceCurveRow>,
@@ -289,11 +298,22 @@ pub fn validate_case_with_artifacts(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
-    use crate::{CaseArtifacts, load_case_with_artifacts, parse_inflow_ar_coefficients};
+    use crate::constraints::scenario::{ConstraintScenario, DataAtom};
+    use crate::test_support::{make_minimal_case, write_file, write_parquet};
+    use crate::{
+        CaseArtifacts, InputFile, LoadError, LoadedCase, load_case_with_artifacts,
+        parse_inflow_ar_coefficients,
+    };
+    use arrow::array::{ArrayRef, Float64Array, Int32Array};
+    use arrow::record_batch::RecordBatch;
+    use novomodelo_core::resolved::GenericConstraintBoundEntry;
+    use novomodelo_core::{EntityId, LinearTerm, ScalarExpr, VariableRef};
+    use tempfile::TempDir;
 
     fn deterministic_deck(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -320,5 +340,221 @@ mod tests {
         let without_ar =
             load_case_with_artifacts(&deterministic_deck("d01-thermal-dispatch")).unwrap();
         assert!(without_ar.artifacts.inflow_ar_coefficients.is_empty());
+    }
+
+    #[test]
+    fn a_generic_case_carries_an_empty_scenario_layer() {
+        let case = deterministic_deck("d13-generic-constraint");
+        let file: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(case.join("constraints/generic_constraints.json"))
+                .expect("the constraints file reads"),
+        )
+        .expect("the constraints file is JSON");
+        let LoadedCase { system, artifacts } =
+            load_case_with_artifacts(&case).expect("the case loads");
+        assert!(artifacts.generic_scenario.is_empty());
+        assert_eq!(
+            system.generic_constraints().len(),
+            file["constraints"]
+                .as_array()
+                .expect("a constraints array")
+                .len()
+        );
+    }
+
+    const THERMALS_JSON: &str = r#"{ "thermals": [
+        { "id": 2, "name": "T2", "operational_start_date": "2024-01-01", "bus_id": 1,
+          "cost_per_mwh": 10.0, "generation": { "min_mw": 0.0, "max_mw": 100.0 } },
+        { "id": 3, "name": "T3", "operational_start_date": "2024-01-01", "bus_id": 1,
+          "cost_per_mwh": 20.0, "generation": { "min_mw": 0.0, "max_mw": 100.0 } }
+    ] }"#;
+
+    fn constraint_error(dir: &TempDir) -> String {
+        match load_case_with_artifacts(dir.path()) {
+            Err(LoadError::ConstraintError { description }) => description,
+            other => panic!("expected a constraint error, got {other:?}"),
+        }
+    }
+
+    const GENERIC_FILE: &str = "constraints/generic_constraints.json";
+
+    /// A case with thermals 2 and 3, `generic` as its generic constraints file and a bounds table
+    /// with one stage-0 row per `(constraint_id, bound_upper)` of `rows`.
+    fn generic_case(generic: &str, rows: &[(i32, Option<f64>)]) -> TempDir {
+        let dir = TempDir::new().expect("temp dir");
+        make_minimal_case(&dir);
+        write_file(dir.path(), "system/thermals.json", THERMALS_JSON);
+        write_file(dir.path(), GENERIC_FILE, generic);
+        let (ids, uppers): (Vec<i32>, Vec<Option<f64>>) = rows.iter().copied().unzip();
+        let batch = RecordBatch::try_from_iter([
+            ("constraint_id", Arc::new(Int32Array::from(ids)) as ArrayRef),
+            (
+                "stage_id",
+                Arc::new(Int32Array::from(vec![0; rows.len()])) as ArrayRef,
+            ),
+            (
+                "bound_upper",
+                Arc::new(Float64Array::from(uppers)) as ArrayRef,
+            ),
+        ])
+        .expect("bounds batch");
+        std::fs::copy(
+            write_parquet(&batch).path(),
+            dir.path()
+                .join("constraints/generic_constraint_bounds.parquet"),
+        )
+        .expect("write the bounds table");
+        dir
+    }
+
+    /// derived: no parameter is declared, so the load of bus 1 both conditions read is id 0 and
+    /// the `if()` selector is id 1.
+    #[test]
+    fn a_case_carries_its_generic_constraints_and_their_scenario_layer() {
+        let dir = generic_case(
+            r#"{ "constraints": [
+                { "id": 405, "name": "constraint_405",
+                  "expression": "@FNESE <= if(bus_load_value(1) <= 85000, 100, 200)",
+                  "active_when": "82000 < bus_load_value(1) & bus_load_value(1) <= 95000",
+                  "slack": { "enabled": false } },
+                { "id": 401, "name": "constraint_401", "expression": "thermal_generation(2)",
+                  "slack": { "enabled": false } }
+            ],
+            "expressions": [{ "name": "FNESE",
+                              "expression": "thermal_generation(2) - thermal_generation(3)" }] }"#,
+            &[(401, Some(6300.0)), (405, None)],
+        );
+        let LoadedCase { system, artifacts } =
+            load_case_with_artifacts(dir.path()).expect("the case loads");
+        for file in [
+            InputFile::ConstraintsGenericConstraintsJson,
+            InputFile::ConstraintsGenericConstraintBoundsParquet,
+        ] {
+            assert!(artifacts.file_manifest.present(file), "{file:?}");
+        }
+
+        let thermal = |id: i32| VariableRef::ThermalGeneration {
+            thermal_id: EntityId(id),
+            block_id: None,
+        };
+        let constraints = system.generic_constraints();
+        let ids: Vec<EntityId> = constraints.iter().map(|constraint| constraint.id).collect();
+        assert_eq!(ids, [EntityId(401), EntityId(405)]);
+        assert_eq!(
+            constraints[0].expression.terms,
+            [LinearTerm::literal(1.0, thermal(2))]
+        );
+        assert_eq!(
+            constraints[1].expression.terms,
+            [
+                LinearTerm::literal(1.0, thermal(2)),
+                LinearTerm::literal(-1.0, thermal(3)),
+            ]
+        );
+        assert_eq!(
+            constraints[1].bound_upper,
+            Some(ScalarExpr::literal(0.0) + ScalarExpr::param(EntityId(1)))
+        );
+        assert_eq!(
+            system.resolved_generic_bounds().bounds_for_stage(0, 0),
+            [GenericConstraintBoundEntry {
+                block_id: None,
+                bound_lower: None,
+                bound_upper: Some(6300.0),
+            }]
+        );
+
+        let layer = &artifacts.generic_scenario;
+        assert_eq!(
+            layer.data_atoms,
+            [(
+                EntityId(0),
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                }
+            )]
+        );
+        assert_eq!(
+            layer
+                .selectors
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            [EntityId(1)]
+        );
+        let [
+            ConstraintScenario {
+                constraint_id: EntityId(405),
+                active_when: Some(_),
+                endpoint_shift: None,
+            },
+        ] = layer.constraints.as_slice()
+        else {
+            panic!(
+                "expected the condition of 405, got: {:?}",
+                layer.constraints
+            );
+        };
+    }
+
+    #[test]
+    fn a_generic_constraint_on_an_undeclared_plant_fails_the_load() {
+        let json = r#"{ "constraints": [
+            { "id": 701, "name": "constraint_701", "expression": "hydro_generation(14) >= 10",
+              "slack": { "enabled": false } },
+            { "id": 402, "name": "constraint_402", "expression": "hydro_generation(14)",
+              "slack": { "enabled": false } }
+        ] }"#;
+        let expected: Vec<String> = [402, 701]
+            .map(|id| {
+                let label = format!("GenericConstraint {id} term[0]");
+                format!(
+                    "[InvalidReference] {GENERIC_FILE} ({label}): {label} references \
+                     non-existent Hydro 14"
+                )
+            })
+            .into();
+        assert_eq!(
+            constraint_error(&generic_case(json, &[(402, Some(6300.0)), (701, None)])),
+            expected.join("\n")
+        );
+    }
+
+    #[test]
+    fn an_active_when_that_does_not_parse_fails_the_load() {
+        let condition = "if unparseable (";
+        let json = format!(
+            r#"{{ "constraints": [
+                {{ "id": 401, "name": "constraint_401", "expression": "thermal_generation(2)",
+                   "slack": {{ "enabled": false }} }},
+                {{ "id": 400, "name": "constraint_400", "expression": "thermal_generation(3) <= 100",
+                   "active_when": "{condition}", "slack": {{ "enabled": false }} }}
+            ] }}"#
+        );
+        let diagnostic = crate::expression::parser::parse_condition(condition)
+            .expect_err("the condition does not parse");
+        assert_eq!(
+            constraint_error(&generic_case(&json, &[(401, Some(6300.0)), (400, None)])),
+            format!(
+                "[SchemaViolation] {GENERIC_FILE}: field constraints[1].active_when: {}",
+                diagnostic.render(condition)
+            )
+        );
+    }
+
+    #[test]
+    fn an_active_when_reading_a_decision_fails_the_load() {
+        let json = r#"{ "constraints": [
+            { "id": 401, "name": "constraint_401", "expression": "thermal_generation(2)",
+              "active_when": "hydro_generation(7) > 100", "slack": { "enabled": false } }
+        ] }"#;
+        assert_eq!(
+            constraint_error(&generic_case(json, &[(401, Some(6300.0))])),
+            format!(
+                "[SchemaViolation] {GENERIC_FILE}: field constraints[0].active_when: \
+                 `hydro_generation(7)`: a condition may read only data, not an LP variable"
+            )
+        );
     }
 }

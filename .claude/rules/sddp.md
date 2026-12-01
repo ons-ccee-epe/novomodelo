@@ -11,12 +11,14 @@ paths:
   - "crates/novomodelo-core/src/constraints/generic_constraint.rs"
   - "crates/novomodelo-core/src/constraints/initial_conditions.rs"
   - "crates/novomodelo-core/src/entities/hydro.rs"
+  - "crates/novomodelo-core/src/model/post_study.rs"
   - "crates/novomodelo-io/src/config/mod.rs"
   - "crates/novomodelo-io/src/config/modeling.rs"
   - "crates/novomodelo-io/src/config/policy.rs"
   - "crates/novomodelo-io/src/config/training.rs"
   - "crates/novomodelo-io/src/constraints/generic.rs"
   - "crates/novomodelo-io/src/extensions/production_models.rs"
+  - "crates/novomodelo-io/src/stages.rs"
   - "crates/novomodelo-io/src/validation/semantic/block_bounds.rs"
   - "crates/novomodelo-io/src/validation/semantic/constraints.rs"
   - "crates/novomodelo-io/src/validation/semantic/hydro.rs"
@@ -5394,7 +5396,9 @@ maturity lag) plays no part in the join, for a reason distinct from anticipated'
 non-monotone-residue one: two buckets of one downstream plant at different lags
 have disjoint arrival intervals (each stamped from its own arrival stage on the
 study stages extended by the water calendar — the declared
-`water_bucket_stages`, or the thermal post-study stages on the padded-thermal path;
+`post_study_water_stages` in `stages.json` (or the `water_bucket_stages` key of
+the deprecated `post_study_stages.json`), or the thermal post-study stages on
+the padded-thermal path;
 Water calendar paths below) and are told apart by that alone; re-introducing
 `subindex` into the join would reject a legitimate source whose lag indexing
 differs from the current study's. Under an identical source/current arrival
@@ -5750,8 +5754,10 @@ that must not be flattened into one shared keep-live helper:
   the ring's own slots, held open `(-inf, inf)` by `fill_anticipated_slot_columns`
   whenever reachable — the `freeze_masked_columns` reachability geometry over the
   whole `anticipated_slot_row_pos`, never a boundary-conditional appended block. Its
-  EXISTENCE is gated on the study declaring a `post_study_stages.json` calendar (the
-  only thing that extends the delivery axis past the horizon:
+  EXISTENCE is gated on the study declaring a post-study thermal calendar —
+  `post_study_thermal_stages` in `stages.json`, or the
+  deprecated `post_study_stages.json` (the only thing that extends the delivery
+  axis past the horizon:
   `StateSpace::n_delivery` is the attached resolution's decider length, the
   study stages plus the post-study continuation, so
   `build_anticipated_slot_row_pos` gates reachability on `m < n_delivery`, not
@@ -5760,7 +5766,9 @@ that must not be flattened into one shared keep-live helper:
   `m >= n_stages` slot is masked `[0, 0]`, none created (End-of-horizon masking
   above). This is the re-derived form of the asymmetry, NOT its collapse: water
   gates terminal live-STATE on `config.policy.boundary` presence; anticipated gates
-  post-study slot EXISTENCE on a declared `post_study_stages.json` plus lead reach.
+  post-study slot EXISTENCE on a declared post-study thermal calendar
+  (`post_study_thermal_stages`, or the deprecated `post_study_stages.json`) plus
+  lead reach.
   Applying water's `config.policy.boundary` gate to the anticipated ring — masking a
   reachable post-study slot `[0, 0]` unless a boundary is loaded — is the
   wrong-but-compiling alternative: a legitimate `min_mw == max_mw` replay deck with
@@ -5871,9 +5879,11 @@ The bucket state stays a pure function of stage lengths, never of
   Deriving any part of the depth inside a block-aware code path re-couples the
   state dimension to how a stage happens to be resolved. The water calendar
   reaches the depth arithmetic through one of two paths (Water calendar paths
-  below): a deck declaring `water_bucket_stages` is resolved on the study
+  below): a deck declaring a water calendar (`post_study_water_stages` in
+  `stages.json`, or the `water_bucket_stages` key of the
+  deprecated `post_study_stages.json`) is resolved on the study
   stages plus that calendar UNPADDED, and must cover the deepest travel time
-  or setup refuses it; a deck without `post_study_stages.json` is resolved on
+  or setup refuses it; a deck declaring no water calendar is resolved on
   the study stages plus the thermal post-study stages, padded by
   `extend_for_resolution`, which is reachable only through `resolution_base`'s
   `WaterDeliveryBasis::PaddedThermal` arm.
@@ -5926,12 +5936,16 @@ The transit-bucket water calendar has exactly two paths, selected once per study
 by `WaterDeliveryBasis::of` from the core `WaterBucketStages` carried on
 `PostStudyStages`:
 
-- **Declared (`WaterBucketStages::Declared`, the `water_bucket_stages` key of
-  `post_study_stages.json`).** `DeliveryCalendar::water` is the study stages plus
+- **Declared (`WaterBucketStages::Declared`: `post_study_water_stages` in
+  `stages.json`, or the `water_bucket_stages` key of the
+  deprecated `post_study_stages.json`).** `DeliveryCalendar::water` is the study stages plus
   the declared water stages, and `resolution_base`'s `Declared` arm borrows it
   UNPADDED — no padding, no fallback to the thermal calendar.
 - **Padded thermal (`WaterBucketStages::FromThermalStages`, the core default: no
-  post-study file).** `DeliveryCalendar::water` is `DeliveryCalendar::thermal`,
+  post-study calendar in `stages.json` and no deprecated `post_study_stages.json`;
+  on a deck with a travel-time arc only the legacy file set reaches it, since the
+  current format refuses an arc deck without `post_study_water_stages`).**
+  `DeliveryCalendar::water` is `DeliveryCalendar::thermal`,
   and `resolution_base`'s `PaddedThermal` arm pads it with `extend_for_resolution`. That
   arm is `extend_for_resolution`'s only production caller; the pad never exists
   on the declared path. This path is recorded debt: it exists for decks without
@@ -5969,7 +5983,8 @@ the frozen digest. Four invariants hold across the two paths:
 - **Bucket slots are dated from the water calendar, never from the pad.**
   `build_stage_entity_manifest` dates a `HydroTransitBucket` slot's arrival
   interval over the study stages extended by `DeliveryCalendar::water`: the
-  declared `water_bucket_stages` on the declared path, with or without a loaded
+  declared `post_study_water_stages` (or the deprecated `water_bucket_stages`)
+  on the declared path, with or without a loaded
   boundary; the thermal post-study stages on the padded-thermal path. A slot
   whose arrival lands past that calendar carries the sentinel. Anticipated ring
   slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
@@ -6147,6 +6162,95 @@ converted class-4 record carries no reject/infeasibility language),
 `test_v2_v3_v4_and_v5_violations_are_all_reported` (multi-violation), and
 `test_reference_shaped_fixed_post_horizon_deck_loads` (a reference-shaped
 deck loads clean).
+
+### Post-study thermal ids continue the delivery axis
+
+Stage `j` of `post_study_thermal_stages`, taken in `start_date` order, has id
+`max_study_id + 1 + j`: the post-study thermal calendar continues the study's
+delivery axis without a gap. The parse-time check `validate_thermal_continuation`
+refuses any other declared id. The continuation has one owner,
+`novomodelo_core::post_study_thermal_stage_id`, called by that check, by io's
+`build_extended_delivery_axis` (the current-format diagnostics) and by sddp's
+`TimeValue::delivery_stage_ids` (a strictly increasing sequence
+`commissioning_active` relies on). A legacy deck, which declares no ids, gets
+the identical synthesized sequence on both sides through the same function.
+
+Numbering post-study stages by declaration order or from the water calendar, or
+letting one side read the declared ids while the other synthesizes them, is the
+wrong-but-compiling alternative: either drift makes a `post_study_bounds`
+`stage_id`, a diagnostic and the solver's commissioning gate name different
+delivery stages. Pinned by the owner's unit tests
+(`crates/novomodelo-core/src/model/post_study.rs`),
+`extended_delivery_axis_continues_into_the_declared_post_study_ids`
+(`crates/novomodelo-io/src/validation/semantic/thermal.rs`) and
+`delivery_stage_ids_continue_into_the_declared_post_study_ids`
+(`crates/novomodelo-sddp/src/time_value.rs`); each deck scan compares its side to
+the ids the deck declares.
+
+Read: `crates/novomodelo-core/src/model/post_study.rs`
+(`post_study_thermal_stage_id`),
+`crates/novomodelo-io/src/validation/semantic/thermal.rs`
+(`build_extended_delivery_axis`),
+`crates/novomodelo-io/src/stages.rs` (`validate_thermal_continuation`),
+`crates/novomodelo-sddp/src/time_value.rs` (`TimeValue::from_system`,
+`delivery_stage_ids`).
+
+### Output dates share the manifest's dating functions
+
+An output date is dated by the functions that date the policy manifest's slots,
+over the same extended calendars; no output recomputes one. `ExtendedStageDates`
+holds the tables: `StudySetup` builds them once from `extended_delivery_stages` and
+`stage_interval` (`build_extended_delivery_dates`, `build_extended_arrival_dates`)
+and reads an arrival through `bucket_arrival`, the helpers
+`build_stage_entity_manifest` dates its slots with. `extract_stage_result` leaves
+the transit-bucket arrival dates `None` and the anticipated lanes empty; the
+simulation pipeline's post-step `extract_sim_stage_result` fills both from those
+tables.
+
+- **Arrival anchor.** An `in_transit` row `(t, lag)`, `t` the 0-based study
+  position of its stage and `lag` the 1-based maturity bucket, is dated by stage
+  `t + lag` of the study stages followed by the water post-study calendar, through
+  `bucket_arrival`: `b_d^out(t)` arrives at `t + d`, never `t + 1 + d`. The dates
+  describe `in_transit_volume_hm3`, the outgoing bucket, not `delayed_arrival_hm3`,
+  the lag-1 volume maturing onto the balance row.
+- **Exclusive end.** Every end date is the stage's exclusive `end_date` through
+  `stage_interval`, never the last inclusive day.
+- **Null is the sentinel.** An arrival past the end of the calendar carries
+  `ENTITY_SLOT_DATE_SENTINEL` in the manifest and is null in the output, start and
+  end together. The sentinel is never written as a date, and no date is invented in
+  its place.
+- **Padded thermal path.** The arrival dates run over the unpadded water calendar,
+  as the manifest's bucket slots do (`### Water calendar paths`): an arrival in the
+  runtime padding of `extend_for_resolution` is null.
+- **Anticipated lanes.** `delivery_start_date` and `delivery_end_date` are
+  `stage_interval` of delivery target `m`, on the axis described in
+  `### Post-study thermal ids continue the delivery axis`; `delivery_date` keeps
+  its month anchor.
+
+Re-deriving a date in an extractor or writer, with `t + 1 + lag`, an inclusive end,
+a padded calendar or the sentinel passed through as a date, is the
+wrong-but-compiling alternative: it moves an output row off the manifest slot that
+dates the same volume or commitment, so a join by date between the two drops or
+mismatches rows. Pinned by `bucket_arrival_dates_stage_t_plus_lag`,
+`stage_interval_end_is_exclusive` and
+`padded_basis_arrival_dates_use_unpadded_calendar`
+(`crates/novomodelo-sddp/src/setup/tests.rs`),
+`arrival_dates_equal_manifest_bucket_slots_on_every_row`,
+`arrival_dates_null_past_padded_water_calendar`,
+`arrival_dates_pin_hand_computed_intervals` and
+`arrival_dates_invariant_to_declaration_order`
+(`crates/novomodelo-sddp/tests/in_transit_arrival_dating.rs`),
+`delivery_dates_match_manifest_ring_slots`, `delivery_dates_pin_mid_month_stage`
+and `delivery_date_keeps_month_anchor`
+(`crates/novomodelo-sddp/tests/anticipated_lane_delivery_dating.rs`).
+
+Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
+`stage_interval`, `bucket_arrival`, `extended_delivery_stages`),
+`crates/novomodelo-sddp/src/policy/policy_export.rs`
+(`build_stage_entity_manifest`),
+`crates/novomodelo-sddp/src/simulation/pipeline.rs` (`extract_sim_stage_result`),
+`crates/novomodelo-sddp/src/simulation/extraction.rs`
+(`fill_transit_arrival_dates`, `extract_anticipated_lanes`).
 
 ### The ring axis: the delivery axis with the fixed post-horizon window excised
 
