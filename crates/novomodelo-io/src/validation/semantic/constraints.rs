@@ -5,14 +5,15 @@
 //! stage: interior storage boundaries (`HydroStorageInitial` / `HydroStorageFinal`)
 //! on parallel stages, and out-of-range block selectors on any per-block decision term.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use novomodelo_core::{
-    ComputedParameter, EntityId, GenericConstraint, ParameterKind, ScalarParameter, VariableRef,
-    expand_expression_parameters, temporal::BlockMode,
+    ComputedParameter, EntityId, GenericConstraint, ParameterKind, ScalarExpr, ScalarParameter,
+    VariableRef, expand_expression_parameters, temporal::BlockMode,
 };
 
 use super::super::{ValidationContext, rules, rules::ValidationRule, schema::ParsedData};
+use crate::constraints::scenario::{AvailabilityAtom, DataAtom, ScenarioLayer};
 use crate::expression::catalog::variable_call;
 
 /// Rule 20. Layer 5a — rejects per-block variable references that address a column a stage
@@ -484,10 +485,11 @@ fn is_stage_amount(variable: &VariableRef) -> bool {
     }
 }
 
-/// Rules 56, 57 and 58. Layer 5a — refuses, beside a stage-volume term, every term that is not a
-/// block-free stage amount, every `per_stage_block` parameter a coefficient or bound reads,
-/// directly or through expression parameters, and every bounds row that names a `block_id`.
-/// The first two refusals do not depend on the constraint's bounds rows.
+/// Rules 56, 57, 58 and 72. Layer 5a — refuses, beside a stage-volume term, every term that is
+/// not a block-free stage amount, every `per_stage_block` parameter a coefficient or bound reads,
+/// directly or through expression parameters, every bounds row that names a `block_id`, and
+/// every read of [`block_varying_data_reads`]. Only the bounds-row refusal depends on the
+/// constraint's bounds rows.
 pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut ValidationContext) {
     let parameters: HashMap<EntityId, &ScalarParameter> =
         data.scalar_parameters.iter().map(|p| (p.id, p)).collect();
@@ -545,6 +547,21 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
                 ),
             );
         }
+        for read in
+            block_varying_data_reads(constraint, &data.generic_scenario, &data.scalar_parameters)
+        {
+            add_constraint_error(
+                ctx,
+                &rules::SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ,
+                constraint,
+                format!(
+                    "Constraint \"{}\": `{read}` cannot appear beside a stage-volume term; \
+                     such a constraint reads no hydro_availability and no bus_load_value \
+                     without a block argument",
+                    constraint.name,
+                ),
+            );
+        }
     }
     for row in &data.generic_constraint_bounds {
         let (Some(name), Some(block)) = (volume_constraints.get(&row.constraint_id), row.block_id)
@@ -565,6 +582,67 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
             ),
         );
     }
+}
+
+/// The data reads of `constraint` that the LP takes per block, so a stage-level row would split:
+/// `bus_load_value(n)` without a block and every `hydro_availability`. Reached through the
+/// coefficients, the bounds, the endpoint shift and the `active_when` condition, and from there
+/// through expression parameters and `if()` selectors; rendered as calls, ascending by id.
+fn block_varying_data_reads(
+    constraint: &GenericConstraint,
+    layer: &ScenarioLayer,
+    parameters: &[ScalarParameter],
+) -> Vec<String> {
+    let mut programs: Vec<&ScalarExpr> = Vec::new();
+    if let Ok(pos) = layer
+        .constraints
+        .binary_search_by_key(&constraint.id, |entry| entry.constraint_id)
+    {
+        let entry = &layer.constraints[pos];
+        programs.extend(&entry.endpoint_shift);
+        if let Some(condition) = &entry.active_when {
+            condition.operands(&mut programs);
+        }
+    }
+    let mut pending: Vec<EntityId> = constraint
+        .parameter_ids()
+        .chain(programs.iter().flat_map(|program| program.params()))
+        .collect();
+    let mut reached = BTreeSet::new();
+    while !pending.is_empty() {
+        for id in expand_expression_parameters(std::mem::take(&mut pending), parameters) {
+            if reached.insert(id)
+                && let Ok(pos) = layer.selectors.binary_search_by_key(&id, |&(id, _)| id)
+            {
+                let selector = &layer.selectors[pos].1;
+                let mut operands = vec![&selector.then, &selector.else_];
+                selector.cond.operands(&mut operands);
+                pending.extend(operands.iter().flat_map(|operand| operand.params()));
+            }
+        }
+    }
+    reached
+        .into_iter()
+        .filter_map(|id| block_varying_data_read(layer, id))
+        .collect()
+}
+
+fn block_varying_data_read(layer: &ScenarioLayer, id: EntityId) -> Option<String> {
+    if let Ok(pos) = layer.data_atoms.binary_search_by_key(&id, |&(id, _)| id) {
+        let DataAtom::BusLoadValue { bus_id, block_id } = &layer.data_atoms[pos].1;
+        return block_id
+            .is_none()
+            .then(|| format!("bus_load_value({bus_id})"));
+    }
+    let pos = layer
+        .availability_atoms
+        .binary_search_by_key(&id, |&(id, _)| id)
+        .ok()?;
+    let AvailabilityAtom { hydro_id, block_id } = layer.availability_atoms[pos].1;
+    Some(block_id.map_or_else(
+        || format!("hydro_availability({hydro_id})"),
+        |k| format!("hydro_availability({hydro_id}, {k})"),
+    ))
 }
 
 #[cfg(test)]
@@ -2078,6 +2156,109 @@ mod tests {
         data.generic_constraint_bounds = vec![bounds_row(0, Some(0), None, Some(5.0))];
         let entries = volume_refusal_entries(&data);
         assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    /// The stage-volume refusals of constraint 0 of `json`, loaded with its scenario layer.
+    fn loaded_volume_refusals(json: &str) -> Vec<String> {
+        let LoadedGenericConstraints {
+            constraints,
+            scenario,
+            ..
+        } = load_generic(json).unwrap_or_else(|e| panic!("the file loads: {e:?}"));
+        let mut data = make_data_with_constraint(vec![], constraints[0].clone());
+        data.generic_scenario = scenario;
+        volume_refusal_entries(&data)
+            .into_iter()
+            .map(|entry| entry.message)
+            .collect()
+    }
+
+    fn data_read_refusal(read: &str) -> String {
+        format!(
+            "Constraint \"c0\": `{read}` cannot appear beside a stage-volume term; such a \
+             constraint reads no hydro_availability and no bus_load_value without a block argument"
+        )
+    }
+
+    #[test]
+    fn stage_volume_constraint_refuses_a_data_read_the_lp_takes_per_block() {
+        for (expression, active_when, read) in [
+            (
+                "hydro_outflow_volume(1) - bus_load_value(3)",
+                None,
+                "bus_load_value(3)",
+            ),
+            (
+                "hydro_outflow_volume(1) <= bus_load_value(3)",
+                None,
+                "bus_load_value(3)",
+            ),
+            (
+                "bus_load_value(3) * hydro_outflow_volume(1) <= 5",
+                None,
+                "bus_load_value(3)",
+            ),
+            (
+                "hydro_outflow_volume(1) <= if(bus_load_value(3) > 10, 1, 2)",
+                None,
+                "bus_load_value(3)",
+            ),
+            (
+                "hydro_outflow_volume(1) <= 5",
+                Some("bus_load_value(3) > 10"),
+                "bus_load_value(3)",
+            ),
+            (
+                "hydro_outflow_volume(1) <= hydro_availability(1)",
+                None,
+                "hydro_availability(1)",
+            ),
+            (
+                "pumping_volume(2) - hydro_availability(1, 0)",
+                None,
+                "hydro_availability(1, 0)",
+            ),
+        ] {
+            assert_eq!(
+                loaded_volume_refusals(&constraint_file(expression, active_when)),
+                [data_read_refusal(read)],
+                "{expression} where {active_when:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage_volume_constraint_refuses_a_data_read_once_however_reached() {
+        let json = constraint_file(
+            "hydro_outflow_volume(1) <= bus_load_value(3) + if(bus_load_value(3) > 10, 1, 2)",
+            Some("bus_load_value(3) > 5"),
+        );
+        assert_eq!(
+            loaded_volume_refusals(&json),
+            [data_read_refusal("bus_load_value(3)")]
+        );
+    }
+
+    #[test]
+    fn stage_volume_constraint_accepts_the_load_of_a_named_block() {
+        for (expression, active_when) in [
+            ("hydro_outflow_volume(1) - bus_load_value(3, 0)", None),
+            (
+                "hydro_outflow_volume(1) <= if(bus_load_value(3, 1) > 10, 1, 2)",
+                None,
+            ),
+            (
+                "hydro_outflow_volume(1) <= 5",
+                Some("bus_load_value(3, 0) > 10"),
+            ),
+            (
+                "hydro_generation(1) <= bus_load_value(3) + hydro_availability(1)",
+                None,
+            ),
+        ] {
+            let refusals = loaded_volume_refusals(&constraint_file(expression, active_when));
+            assert!(refusals.is_empty(), "{expression}: {refusals:?}");
+        }
     }
 
     /// Constraint 0 of a generic constraints file, `expression` holding where `active_when` holds.

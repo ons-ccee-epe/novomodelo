@@ -1572,8 +1572,10 @@ materialises as one stage-level row per stage, addressed by a bounds row with a
 null `block_id`. `novomodelo-io` refuses each input that would split that row:
 the expression parser (`build_variable_ref`) refuses a block argument on a
 volume term, and `check_stage_volume_constraints` refuses a per-(stage, block)
-parameter, a bounds row with a block id, and any other term that is not a stage
-amount, which is how a block-dependent flow term would split it.
+parameter, a bounds row with a block id, a data read the LP takes per block
+(`bus_load_value(n)` without a block, any `hydro_availability`), and any other
+term that is not a stage amount, which is how a block-dependent flow term would
+split it.
 `fill_generic_constraint_entries` backs the refusal with a `debug_assert!`. A
 `SystemBuilder` caller that bypasses `novomodelo-io` in a release build gets
 per-block rows, each carrying the whole-stage volume, with no error. That path

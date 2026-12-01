@@ -339,6 +339,9 @@ declare_rules! {
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW = "semantic.5a.58",
         Semantic, BusinessRuleViolation, Error,
         "A generic_constraint_bounds.parquet row gives a block_id to a constraint with a stage-volume term";
+    SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ = "semantic.5a.72",
+        Semantic, BusinessRuleViolation, Error,
+        "A generic constraint with a stage-volume term reads hydro_availability or a bus_load_value without a block";
     POST_STUDY_FILE_MISSING = "semantic.5a.59",
         Semantic, ModelQuality, Warning,
         "A deck declaring a travel-time arc has no post_study_stages.json";

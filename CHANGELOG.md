@@ -23,8 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joined by `&` and `|`; a condition reading an LP variable is refused.
 - `constraints/generic_constraints.json` expressions read scenario data:
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
-  for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
-  a data-only condition; its branches may differ only in constants and data.
+  for a bus with no load or a block its stage lacks. A constraint with a
+  stage-volume term must name the block `k`.
+- `if(cond, a, b)` in `constraints/generic_constraints.json` expressions picks
+  by a data-only condition; its branches may differ only in constants and data.
 - A bound or `active_when` side of `constraints/generic_constraints.json` that
   evaluates to infinity or NaN at a solve, as a division by a zero load does,
   stops the run.
@@ -34,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint the file leaves unbounded.
 - `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
   the maximum generation of plant `h`'s unit groups at each stage and block,
-  read as data. A condition may not read it, nor may it scale an LP variable.
+  read as data. A condition may not read it, nor may it scale an LP variable
+  or appear in a constraint with a stage-volume term.
 - `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
   the generation of unit group `g` of plant `h`. A group sharing its bus with
   another group of the plant is refused.
