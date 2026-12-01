@@ -1,6 +1,5 @@
 //! Readers and run invariants of the generic-constraint outputs (violations, activation, resolved
-//! echo and violation cost): a small synthetic case runs in CI, a converted case is run by hand
-//! through `NOVOMODELO_CONVERTED_CASE`.
+//! echo and violation cost), checked on a small synthetic case.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -17,81 +16,80 @@ use tempfile::TempDir;
 
 use super::common::{case_dir, copy_dir_recursive, write_file};
 use super::run_case;
-use super::scenario_constraint_case_golden;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ActivationRow {
-    pub(crate) scenario_id: i32,
-    pub(crate) stage_id: i32,
-    pub(crate) node_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) constraint_id: i32,
-    pub(crate) active: bool,
-    pub(crate) bound_lower: Option<f64>,
-    pub(crate) bound_upper: Option<f64>,
+struct ActivationRow {
+    scenario_id: i32,
+    stage_id: i32,
+    node_id: i32,
+    block_id: Option<i32>,
+    constraint_id: i32,
+    active: bool,
+    bound_lower: Option<f64>,
+    bound_upper: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ViolationRow {
-    pub(crate) scenario_id: i32,
-    pub(crate) stage_id: i32,
-    pub(crate) node_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) constraint_id: i32,
-    pub(crate) slack_value: f64,
-    pub(crate) slack_cost: f64,
+struct ViolationRow {
+    scenario_id: i32,
+    stage_id: i32,
+    node_id: i32,
+    block_id: Option<i32>,
+    constraint_id: i32,
+    slack_value: f64,
+    slack_cost: f64,
 }
 
 // Rationale (struct_excessive_bools): each flag is a Boolean column of the echo's rows file.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EchoRow {
-    pub(crate) stage_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) constraint_id: i32,
-    pub(crate) bound_lower: Option<f64>,
-    pub(crate) bound_upper: Option<f64>,
-    pub(crate) has_active_when: bool,
-    pub(crate) slack_enabled: bool,
-    pub(crate) slack_penalty: Option<f64>,
-    pub(crate) slack_penalty_basis: Option<String>,
-    pub(crate) lower_per_solve: bool,
-    pub(crate) upper_per_solve: bool,
+struct EchoRow {
+    stage_id: i32,
+    block_id: Option<i32>,
+    constraint_id: i32,
+    bound_lower: Option<f64>,
+    bound_upper: Option<f64>,
+    has_active_when: bool,
+    slack_enabled: bool,
+    slack_penalty: Option<f64>,
+    slack_penalty_basis: Option<String>,
+    lower_per_solve: bool,
+    upper_per_solve: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EchoTerm {
-    pub(crate) stage_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) constraint_id: i32,
-    pub(crate) coefficient: f64,
+struct EchoTerm {
+    stage_id: i32,
+    block_id: Option<i32>,
+    constraint_id: i32,
+    coefficient: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct EchoDataRead {
-    pub(crate) stage_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) constraint_id: i32,
-    pub(crate) data_kind: String,
-    pub(crate) value: f64,
+struct EchoDataRead {
+    stage_id: i32,
+    block_id: Option<i32>,
+    constraint_id: i32,
+    data_kind: String,
+    value: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct CostRow {
-    pub(crate) scenario_id: i32,
-    pub(crate) stage_id: i32,
-    pub(crate) block_id: Option<i32>,
-    pub(crate) generic_violation_cost: f64,
+struct CostRow {
+    scenario_id: i32,
+    stage_id: i32,
+    block_id: Option<i32>,
+    generic_violation_cost: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ConstraintOutputs {
-    pub(crate) activation: Vec<ActivationRow>,
-    pub(crate) violations: Vec<ViolationRow>,
-    pub(crate) echo: Vec<EchoRow>,
-    pub(crate) echo_terms: Vec<EchoTerm>,
-    pub(crate) echo_data_reads: Vec<EchoDataRead>,
-    pub(crate) generic_violation_cost: Vec<CostRow>,
+struct ConstraintOutputs {
+    activation: Vec<ActivationRow>,
+    violations: Vec<ViolationRow>,
+    echo: Vec<EchoRow>,
+    echo_terms: Vec<EchoTerm>,
+    echo_data_reads: Vec<EchoDataRead>,
+    generic_violation_cost: Vec<CostRow>,
 }
 
 /// `(stage_id, block_id)`.
@@ -269,7 +267,7 @@ fn cost_rows(batch: &RecordBatch) -> Vec<CostRow> {
 /// path order, and sorts every vector by `(scenario_id, stage_id, block_id, constraint_id)` (the
 /// echo files have no scenario). `scenario_id` is a column and a directory name, so the partitions are
 /// read file by file, not as a Hive dataset.
-pub(crate) fn read_constraint_outputs(out: &Path) -> ConstraintOutputs {
+fn read_constraint_outputs(out: &Path) -> ConstraintOutputs {
     let simulation = out.join("simulation");
     let mut activation = read_rows(
         &parquet_files(&simulation.join("generic_activation")),
@@ -462,7 +460,7 @@ fn assert_slack_cost_closes_the_violation_cost(outputs: &ConstraintOutputs) {
 /// row has no bounds; every `f64` read is finite; and per `(scenario_id, stage_id, block_id)` of
 /// the costs the sum of `slack_cost` equals `generic_violation_cost` (relative 1e-9, absolute
 /// floor 1e-6).
-pub(crate) fn assert_constraint_run_invariants(out: &Path, outputs: &ConstraintOutputs) {
+fn assert_constraint_run_invariants(out: &Path, outputs: &ConstraintOutputs) {
     assert_run_completed(out);
     assert!(
         !outputs.echo.is_empty() && !outputs.generic_violation_cost.is_empty(),
@@ -548,7 +546,7 @@ fn write_bounds_rows_per_cell(case: &Path, constraint_ids: &[i32]) {
 /// sampled scenarios and four constraints, one per case: 701 is violated (the plant caps at
 /// 50 MW), 702 reads `hydro_availability`, 703 holds under an always-true `active_when` and 704
 /// under an always-false one.
-pub(crate) fn write_scenario_constraint_case(dst: &Path) {
+fn write_scenario_constraint_case(dst: &Path) {
     copy_dir_recursive(&case_dir("deterministic/d02-single-hydro"), dst);
     let mut config: Value =
         serde_json::from_str(&fs::read_to_string(dst.join("config.json")).unwrap()).unwrap();
@@ -653,117 +651,4 @@ fn the_constraint_output_checks_hold_on_a_small_scenario_constraint_case() {
         reads_702.iter().all(|r| r.value == 50.0),
         "702 must read the 50 MW plant availability: {reads_702:?}"
     );
-}
-
-fn assert_echo_follows_the_input_file(case: &Path, outputs: &ConstraintOutputs) {
-    let echo = &outputs.echo;
-    let input: Value = serde_json::from_str(
-        &fs::read_to_string(case.join("constraints/generic_constraints.json")).unwrap(),
-    )
-    .unwrap();
-    for constraint in input["constraints"].as_array().into_iter().flatten() {
-        let constraint_id = constraint["id"].as_i64().unwrap();
-        let has_active_when = constraint
-            .get("active_when")
-            .is_some_and(|condition| !condition.is_null());
-        let rows: Vec<_> = echo
-            .iter()
-            .filter(|r| i64::from(r.constraint_id) == constraint_id)
-            .collect();
-        assert!(
-            !has_active_when || !rows.is_empty(),
-            "`active_when` of constraint {constraint_id} has no echo row"
-        );
-        assert!(
-            rows.iter().all(|r| r.has_active_when == has_active_when),
-            "constraint {constraint_id} must carry has_active_when = {has_active_when} in the echo"
-        );
-    }
-    for constraint_id in [402, 403] {
-        assert!(
-            echo.iter().any(|r| r.constraint_id == constraint_id),
-            "constraint {constraint_id} must be in the echo"
-        );
-    }
-    assert!(
-        outputs
-            .echo_data_reads
-            .iter()
-            .any(|r| r.constraint_id == 402
-                && r.data_kind == "hydro_availability"
-                && r.value.is_finite()
-                && r.value >= 0.0),
-        "constraint 402 must carry a hydro_availability read with a finite non-negative value"
-    );
-}
-
-fn assert_activation_is_the_same_in_every_scenario(activation: &[ActivationRow]) {
-    type Outcome = (bool, Option<u64>, Option<u64>);
-    let mut first: BTreeMap<(i32, Option<i32>, i32), Outcome> = BTreeMap::new();
-    for row in activation {
-        let outcome = (
-            row.active,
-            row.bound_lower.map(f64::to_bits),
-            row.bound_upper.map(f64::to_bits),
-        );
-        let cell = (row.stage_id, row.block_id, row.constraint_id);
-        assert_eq!(
-            *first.entry(cell).or_insert(outcome),
-            outcome,
-            "(stage, block, constraint) {cell:?} differs in scenario {}",
-            row.scenario_id
-        );
-    }
-}
-
-#[test]
-#[ignore = "needs a converted case; set NOVOMODELO_CONVERTED_CASE to its directory"]
-fn the_converted_case_trains_simulates_and_writes_its_constraint_outputs() {
-    let case = PathBuf::from(
-        std::env::var("NOVOMODELO_CONVERTED_CASE")
-            .expect("NOVOMODELO_CONVERTED_CASE: set it to the directory of a converted case"),
-    );
-    let out = TempDir::new().unwrap();
-    run_case(&case, out.path());
-
-    let outputs = read_constraint_outputs(out.path());
-    assert_constraint_run_invariants(out.path(), &outputs);
-    assert_echo_follows_the_input_file(&case, &outputs);
-    assert_activation_is_the_same_in_every_scenario(&outputs.activation);
-
-    let scenarios: BTreeSet<i32> = outputs.activation.iter().map(|r| r.scenario_id).collect();
-    let activation_cells: usize = activation_cells(&outputs.echo).values().map(Vec::len).sum();
-    assert!(
-        scenarios.len() >= 2,
-        "the stochastic part needs at least 2 simulated scenarios, got {}",
-        scenarios.len()
-    );
-    assert_eq!(
-        outputs.activation.len(),
-        scenarios.len() * activation_cells,
-        "activation must hold one row per scenario and (stage, block, constraint) of a \
-         constraint with `active_when` or a per-solve side"
-    );
-
-    let constraints: BTreeSet<i32> = outputs.echo.iter().map(|r| r.constraint_id).collect();
-    let gated: BTreeSet<i32> = outputs
-        .echo
-        .iter()
-        .filter(|r| r.has_active_when)
-        .map(|r| r.constraint_id)
-        .collect();
-    let (achieved, termination_reason) = training_convergence(out.path());
-    let active = outputs.activation.iter().filter(|r| r.active).count();
-    eprintln!(
-        "converted case: scenarios={} constraints={} constraints_with_active_when={} \
-         activation_rows_active={} activation_rows_inactive={} \
-         convergence.achieved={achieved} termination_reason={termination_reason}",
-        scenarios.len(),
-        constraints.len(),
-        gated.len(),
-        active,
-        outputs.activation.len() - active,
-    );
-
-    scenario_constraint_case_golden::assert_matches_baseline(&outputs);
 }

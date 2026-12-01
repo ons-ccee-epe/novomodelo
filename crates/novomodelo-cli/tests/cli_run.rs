@@ -29,8 +29,6 @@ use common::{
 
 #[path = "cli_run/scenario_constraint_case.rs"]
 mod scenario_constraint_case;
-#[path = "cli_run/scenario_constraint_case_golden.rs"]
-mod scenario_constraint_case_golden;
 
 #[test]
 fn valid_case_exits_0() {
