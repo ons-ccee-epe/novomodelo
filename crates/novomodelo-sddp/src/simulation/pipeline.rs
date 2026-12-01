@@ -33,6 +33,7 @@ use crate::{
     FutureCostFunction, SddpError,
     context::{StageContext, TrainingContext},
     lp::indexer::HydroCellIndex,
+    policy::resolved_generic_coefficients::NonFiniteRowBound,
     setup::ExtendedStageDates,
     setup::node_graph::{NodeId, NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
@@ -42,7 +43,8 @@ use crate::{
         extraction::{
             HydroReverseLookup, SolutionView, StageExtractionSpec, TransitSeedArc,
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
-            extract_stage_result_with_lookups, fill_transit_arrival_dates,
+            extract_generic_activation, extract_stage_result_with_lookups,
+            fill_transit_arrival_dates,
         },
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
@@ -382,7 +384,7 @@ fn prepare_simulation_stage<S: SolverInterface>(
     resident: &CutStateProjection,
     cut_set: CutSet,
     opening_solver: &StageOpeningSolver,
-) {
+) -> Result<(), NonFiniteRowBound> {
     debug_assert_live_weight_is_replayed(&ws.scratch, resident.lag_point(), t);
     StageSolvePrep::prepare_single(
         &mut ws.solver,
@@ -399,7 +401,7 @@ fn prepare_simulation_stage<S: SolverInterface>(
             opening_solver,
         },
         pool.cuts_in(cut_set).map(|(slot, _, _)| slot),
-    );
+    )
 }
 
 /// Solve one stage for one simulation scenario, updating workspace in-place.
@@ -449,7 +451,15 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
         &training_ctx.cut_state_layouts[pool_id],
         load_spec.cut_set,
         &opening_solver,
-    );
+    )
+    .map_err(|fault| SimulationError::NonFiniteGenericConstraint {
+        scenario_id: ids.scenario_id,
+        stage_id: ids.stage_id_u32,
+        block: fault.block,
+        constraint_id: fault.constraint_id,
+        location: fault.location,
+        value: fault.value,
+    })?;
     // stage_id (the commissioning key the dormancy predicate compares NCS windows
     // against), NOT the stage index `t`: they differ when negative-id placeholder
     // stages are filtered out.
@@ -582,6 +592,7 @@ pub(crate) fn extract_sim_stage_result(
         unscaled_dual,
         realized_inflow_buf,
         incoming_lags_buf,
+        generic,
         ..
     } = scratch;
     let t = ids.t;
@@ -708,6 +719,12 @@ pub(crate) fn extract_sim_stage_result(
         &view,
         &spec,
         output.extended_stage_dates.delivery(),
+        ids.stage_id_u32,
+    );
+    result.generic_activation = extract_generic_activation(
+        &geometry.per_solve_rows,
+        spec.generic_constraint_entries,
+        generic,
         ids.stage_id_u32,
     );
     (immediate_cost, result)

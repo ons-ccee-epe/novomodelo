@@ -19,7 +19,7 @@ use crate::legacy::post_study_stages::PostStudyFormat;
 /// set, which ignores it.
 pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationContext) {
     match data.boundary_format {
-        Some(BoundaryFormat::Legacy(PostStudyFormat::Absent))
+        BoundaryFormat::Legacy(PostStudyFormat::Absent)
             if data.hydros.iter().any(Hydro::declares_travel_time_arc) =>
         {
             ctx.emit(
@@ -32,11 +32,11 @@ pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationCon
                  `python3 scripts/migrate/post_study_stages.py <case>`",
             );
         }
-        Some(BoundaryFormat::Legacy(PostStudyFormat::Present {
+        BoundaryFormat::Legacy(PostStudyFormat::Present {
             thermal_stages,
             thermal_bounds,
             ..
-        })) if thermal_stages != thermal_bounds => {
+        }) if thermal_stages != thermal_bounds => {
             let (present, missing) = if thermal_stages {
                 ("thermal_stages", "thermal_bounds")
             } else {
@@ -56,7 +56,7 @@ pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationCon
         _ => {}
     }
 
-    if matches!(data.boundary_format, Some(BoundaryFormat::Legacy(_)))
+    if matches!(data.boundary_format, BoundaryFormat::Legacy(_))
         && (data.stages.post_study.thermal.is_some() || data.stages.post_study.water.is_some())
     {
         ctx.emit(
@@ -70,14 +70,12 @@ pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationCon
     }
 
     let (format, declared_thermal, declared_water) = match data.boundary_format {
-        Some(
-            format @ BoundaryFormat::Legacy(PostStudyFormat::Present {
-                thermal_stages,
-                water_bucket_stages,
-                ..
-            }),
-        ) => (format, thermal_stages, water_bucket_stages),
-        Some(format @ BoundaryFormat::Current) => (
+        format @ BoundaryFormat::Legacy(PostStudyFormat::Present {
+            thermal_stages,
+            water_bucket_stages,
+            ..
+        }) => (format, thermal_stages, water_bucket_stages),
+        format @ BoundaryFormat::Current => (
             format,
             data.stages.post_study.thermal.is_some(),
             data.stages.post_study.water.is_some(),
@@ -161,7 +159,7 @@ fn check_water_calendar(
         .iter()
         .rfind(|stage| stage.id >= 0)
         .map(|stage| stage.end_date);
-    build_post_study_calendar(water_stages, file, water_key, study_end, ctx);
+    build_post_study_calendar(water_stages, format, water_key, study_end, ctx);
 
     if let Some(arc) = deepest_uncovered_travel_time_arc(&data.hydros, water_stages) {
         ctx.emit(

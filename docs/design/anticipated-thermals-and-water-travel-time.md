@@ -148,10 +148,13 @@ thermal-only deck needs no water key, and a deck with a travel-time arc declares
 the water key whatever its thermals do.
 
 **Stage ids.** Both calendars are id-bearing stage lists with whole-day
-durations, and every post-study reference resolves an id, never a list position.
-A thermal post-study id equals `max(study id) + 1 + j`, `j` being the stage's
-position in `start_date` order; water post-study ids are unique and above every
-study id.
+durations. A thermal post-study id is derived, not chosen: it must equal
+`max(study id) + 1 + j`, `j` being the stage's position in `start_date` order,
+because it is the stage's id on the anticipated thermals' delivery axis. A study
+that gains a stage therefore renumbers its thermal post-study ids, the
+`post_study_bounds[].stage_id` values that name them, and any water id they then
+collide with. Water post-study ids are unique and above every study id; nothing
+reads them yet. Relaxing either rule later keeps every deck it accepts now.
 
 **Alternatives not taken.** One shared post-horizon calendar for both kinds was
 rejected: the thermal calendar's length follows the plant leads and the water
@@ -169,7 +172,7 @@ study. The rule codes for the format checks are owned by
 `crates/novomodelo-io/src/validation/rules.rs` (the `POST_STUDY_*` rules); the
 table is not copied here.
 
-**Deprecated format.** The legacy file set is `initial_conditions.json` and `post_study_stages.json`, with its `thermal_stages` / `water_bucket_stages` / `thermal_bounds` keys; the older `stages` key of `post_study_stages.json` is refused when the file is parsed. The legacy set still loads, and `novomodelo validate` warns and names the converter `scripts/migrate/boundary_conditions.py`. Only a legacy deck can fall back to the padded thermal calendar for the water calendar, and only when it has a travel-time arc and no `post_study_stages.json`; the validator warns on that fallback. In the new format a deck with a travel-time arc and no `post_study_water_stages` is refused. Removing the legacy reader is a later decision; the padded-thermal fallback is removed with it.
+**Deprecated format.** The legacy file set is `initial_conditions.json` and `post_study_stages.json`, with its `thermal_stages` / `water_bucket_stages` / `thermal_bounds` keys; the older `stages` key of `post_study_stages.json` is refused when the file is parsed. The legacy set still loads, and `novomodelo validate` warns and names the converter `scripts/migrate/boundary_conditions.py`. Only a legacy deck can fall back to the padded thermal calendar for the water calendar, and only when it has a travel-time arc and no `post_study_stages.json`; the validator warns on that fallback. In the new format a deck with a travel-time arc and no `post_study_water_stages` is refused. The legacy reader is removed in the first release after `novomodelo-bridge` writes only the new files. Until then a legacy calendar whose `duration_hours` is not a whole number of days still loads, but the converter refuses it, so such a deck is converted by hand. The removal also deletes the padded-thermal fallback and `WaterBucketStages::FromThermalStages`, collapses `InitialConditions` to one storage list, drops the `Legacy` arms of the validator's boundary format, and deletes that generation's unmigrated-input overlays.
 
 `.claude/rules/sddp.md` (§ "Water calendar paths") owns the contracts of the two
 paths and the quantity-class rebind weights used when a boundary policy is loaded.
@@ -396,12 +399,12 @@ study + post-study calendar that `build_extended_delivery_axis` assembles and
 `extended_deciders` walks. Each `(plant, post-study stage)` cell falls in one
 class, so `commitments` and `post_study_bounds` never cover the same cell:
 
-| Class                    | Delivery decided      | Required input                                       |
-| ------------------------ | --------------------- | ---------------------------------------------------- |
-| `fixed_post_study`       | before the study      | a `commitments` window covering it exactly; no bound |
-| `carried`                | by an in-study decision | a `post_study_bounds` row; no window               |
-| `beyond_reach`           | after the horizon     | neither                                              |
-| `commissioning_inactive` | plant out of service  | neither; a window there must be 0 MW                 |
+| Class                    | Delivery decided        | Required input                                       |
+| ------------------------ | ----------------------- | ---------------------------------------------------- |
+| `fixed_post_study`       | before the study        | a `commitments` window covering it exactly; no bound |
+| `carried`                | by an in-study decision | a `post_study_bounds` row; no window                 |
+| `beyond_reach`           | after the horizon       | neither                                              |
+| `commissioning_inactive` | plant out of service    | neither; a window there must be 0 MW                 |
 
 A pre-study-decided, post-study-delivered commitment — a **fixed post-horizon
 commitment** — is declared on the same per-thermal `commitments`
@@ -649,15 +652,15 @@ column resolution, the two-sided masking discipline, and the dual sign
 convention; each occupies its own state region (`Buckets`, `CommitmentHold`).
 They differ in the call-site-local ways the table lists:
 
-| Aspect                   | Water travel time                                                                 | Anticipated thermal                                                             |
-| ------------------------ | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| Ring instances           | one per downstream plant (`n_lanes = 1`)                                          | one dense ring (`n_lanes = n_anticipated`)                                      |
-| Transition               | **shift** (`emit_shift_rows`, `slot → slot+1`)                                    | **hold** (`emit_carry_rows`, same slot)                                         |
-| Slot key                 | lag (distance in flight), one plant per ring                                      | delivery-target residue on the **ring axis** (`ring_index(m) mod k_max`)        |
-| Deposit                  | `k_d`-weighted release share at the call site                                     | single decision latch (`emit_deposit`)                                          |
-| Depth sizing             | overlap measure (`stage_reach`, IC overlap)                                       | `max(occupancy_max, n_none_in_study)` per plant                                 |
-| Reachable column bound   | `[0, inf)` (a volume)                                                             | `(-inf, inf)` (a signed MW value)                                               |
-| Masked terminal slot     | drops a **genuine** deposited share — only on the horizon-capped no-boundary path | provably **zero** (no commitment targets a masked slot)                         |
+| Aspect                   | Water travel time                                                                 | Anticipated thermal                                                                |
+| ------------------------ | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Ring instances           | one per downstream plant (`n_lanes = 1`)                                          | one dense ring (`n_lanes = n_anticipated`)                                         |
+| Transition               | **shift** (`emit_shift_rows`, `slot → slot+1`)                                    | **hold** (`emit_carry_rows`, same slot)                                            |
+| Slot key                 | lag (distance in flight), one plant per ring                                      | delivery-target residue on the **ring axis** (`ring_index(m) mod k_max`)           |
+| Deposit                  | `k_d`-weighted release share at the call site                                     | single decision latch (`emit_deposit`)                                             |
+| Depth sizing             | overlap measure (`stage_reach`, IC overlap)                                       | `max(occupancy_max, n_none_in_study)` per plant                                    |
+| Reachable column bound   | `[0, inf)` (a volume)                                                             | `(-inf, inf)` (a signed MW value)                                                  |
+| Masked terminal slot     | drops a **genuine** deposited share — only on the horizon-capped no-boundary path | provably **zero** (no commitment targets a masked slot)                            |
 | Terminal live-state gate | needs `config.policy.boundary` (not inert)                                        | post-study slot **existence** on declared `post_study_thermal_stages` + lead reach |
 
 These last two rows carry the deepest asymmetry, and it does not collapse into one

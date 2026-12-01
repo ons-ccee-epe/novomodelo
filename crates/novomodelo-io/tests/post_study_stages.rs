@@ -1749,29 +1749,44 @@ fn test_missing_post_study_bound_cell_rejected_twin() {
     );
 }
 
+/// Each deck both readers accept loads to the same `System` through either.
 #[test]
-fn test_pre_study_decided_post_study_delivery_loads_when_tiled_twin() {
-    let (legacy, current) = twin_decks(
-        |root| write_anticipated_thermal_86(root, 1440.0),
-        &[
-            ("2024-01-01", "2024-02-01", 0.0),
-            ("2024-02-01", "2024-03-01", 0.0),
-        ],
-        &[("2024-02-01", 29), ("2024-03-01", 31)],
-        &[(1, 220.0, 0.0, 350.0)],
-    );
-    assert_twins_agree(legacy.path(), current.path());
-}
-
-#[test]
-fn test_valid_covered_delivery_loads_twin() {
-    let (legacy, current) = twin_decks(
-        |root| write_anticipated_thermal_86(root, 744.0),
-        &[("2024-01-01", "2024-02-01", 0.0)],
-        &[("2024-02-01", 29)],
-        &[(0, 210.0, 0.0, 350.0)],
-    );
-    assert_twins_agree(legacy.path(), current.path());
+fn test_accepted_decks_load_alike_twin() {
+    for (case, (legacy, current)) in [
+        (
+            "a delivery its commitment covers",
+            twin_decks(
+                |root| write_anticipated_thermal_86(root, 744.0),
+                &[("2024-01-01", "2024-02-01", 0.0)],
+                &[("2024-02-01", 29)],
+                &[(0, 210.0, 0.0, 350.0)],
+            ),
+        ),
+        (
+            "two commitment windows tiling a post-study delivery",
+            twin_decks(
+                |root| write_anticipated_thermal_86(root, 1440.0),
+                &[
+                    ("2024-01-01", "2024-02-01", 0.0),
+                    ("2024-02-01", "2024-03-01", 0.0),
+                ],
+                &[("2024-02-01", 29), ("2024-03-01", 31)],
+                &[(1, 220.0, 0.0, 350.0)],
+            ),
+        ),
+        (
+            "fixed post-horizon windows tiling the class-four stages",
+            twin_decks(
+                four_stage_lead_5040,
+                &TILED_WINDOWS,
+                &SEVEN_STAGES,
+                &CARRIED_BOUNDS,
+            ),
+        ),
+    ] {
+        println!("case: {case}");
+        assert_twins_agree(legacy.path(), current.path());
+    }
 }
 
 #[test]
@@ -1803,31 +1818,6 @@ fn test_straddling_commitment_window_rejected_twin() {
 }
 
 #[test]
-fn test_horizon_split_commitment_window_pair_loads_cleanly_twin() {
-    let (legacy, current) = twin_decks(
-        |root| write_anticipated_thermal_86(root, 1440.0),
-        &[
-            ("2024-01-01", "2024-02-01", 0.0),
-            ("2024-02-01", "2024-03-01", 0.0),
-        ],
-        &[("2024-02-01", 29), ("2024-03-01", 31)],
-        &[(1, 220.0, 0.0, 350.0)],
-    );
-    assert_twins_agree(legacy.path(), current.path());
-}
-
-#[test]
-fn test_fixed_post_horizon_windows_tiling_class_four_stages_loads_twin() {
-    let (legacy, current) = twin_decks(
-        four_stage_lead_5040,
-        &TILED_WINDOWS,
-        &SEVEN_STAGES,
-        &CARRIED_BOUNDS,
-    );
-    assert_twins_agree(legacy.path(), current.path());
-}
-
-#[test]
 fn test_untiled_fixed_post_horizon_stage_rejected_twin() {
     let (legacy, current) = twin_decks(
         four_stage_lead_5040,
@@ -1836,17 +1826,6 @@ fn test_untiled_fixed_post_horizon_stage_rejected_twin() {
         &CARRIED_BOUNDS,
     );
     assert_twins_rejected_alike(legacy.path(), current.path());
-}
-
-#[test]
-fn test_empty_class_four_set_requires_no_post_horizon_window_twin() {
-    let (legacy, current) = twin_decks(
-        |root| write_anticipated_thermal_86(root, 744.0),
-        &[("2024-01-01", "2024-02-01", 0.0)],
-        &[("2024-02-01", 29)],
-        &[(0, 210.0, 0.0, 350.0)],
-    );
-    assert_twins_agree(legacy.path(), current.path());
 }
 
 #[test]
@@ -1899,17 +1878,6 @@ fn test_window_beyond_the_decision_reach_rejected_twin() {
         &[(0, 100.0, 0.0, 300.0), (1, 100.0, 0.0, 300.0)],
     );
     assert_twins_rejected_alike(legacy.path(), current.path());
-}
-
-#[test]
-fn test_window_confined_to_the_fixed_set_accepted_twin() {
-    let (legacy, current) = twin_decks(
-        four_stage_lead_5040,
-        &TILED_WINDOWS,
-        &SEVEN_STAGES,
-        &CARRIED_BOUNDS,
-    );
-    assert_twins_agree(legacy.path(), current.path());
 }
 
 #[test]
@@ -2026,17 +1994,6 @@ fn test_fixed_commitment_window_message_makes_no_infeasibility_claim_twin() {
         &[],
     );
     assert_twins_rejected_alike(legacy.path(), current.path());
-}
-
-#[test]
-fn test_reference_shaped_fixed_post_horizon_deck_loads_twin() {
-    let (legacy, current) = twin_decks(
-        four_stage_lead_5040,
-        &TILED_WINDOWS,
-        &SEVEN_STAGES,
-        &CARRIED_BOUNDS,
-    );
-    assert_twins_agree(legacy.path(), current.path());
 }
 
 #[test]

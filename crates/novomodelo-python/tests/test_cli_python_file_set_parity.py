@@ -40,7 +40,7 @@ The third case (`examples/deterministic/d59-parameter-sum-useful-volume-floor`)
 declares a generic constraint with a parameter-sum coefficient on a
 useful-volume term and a `per_unit` slack, and its simulation writes a
 generic-violation partition. It is here to check that both write paths emit
-`generic_constraints/resolved_echo.parquet` and the
+the `generic_constraints/` echo files and the
 `simulation/violations/generic/` partition.
 
 The fourth case (`examples/deterministic/d60-stage-outflow-volume-cap`)
@@ -75,6 +75,12 @@ D59_CASE = (
 D60_CASE = _REPO_ROOT / "examples" / "deterministic" / "d60-stage-outflow-volume-cap"
 
 _SCENARIO_PARTITION_RE = re.compile(r"scenario_id=(\d{4})")
+
+_ECHO_FILES = (
+    "generic_constraints/rows.parquet",
+    "generic_constraints/terms.parquet",
+    "generic_constraints/data_reads.parquet",
+)
 
 # The per-entity simulation subdirectories D28 (training + simulation, 5
 # scenarios) populates. With scenario_summary.parquet, paths.parquet and the
@@ -301,7 +307,7 @@ def test_generic_constraint_case_writes_the_echo_and_the_violations_on_both_path
     reached the generic-constraint outputs.
     """
     expected = (
-        "generic_constraints/resolved_echo.parquet",
+        *_ECHO_FILES,
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d59_cli_output, d59_python_output):
@@ -320,15 +326,15 @@ def test_stage_volume_case_echoes_the_declared_coefficient_on_both_paths(
     declared, not multiplied by the block duration.
     """
     expected = (
-        "generic_constraints/resolved_echo.parquet",
+        *_ECHO_FILES,
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d60_cli_output, d60_python_output):
         files = _relative_files(root)
         for rel in expected:
             assert rel in files, f"D60 output {root} is missing {rel}"
-        echo = pq.read_table(root / "generic_constraints/resolved_echo.parquet")
-        columns = echo.to_pydict()
+        terms = pq.read_table(root / "generic_constraints/terms.parquet")
+        columns = terms.to_pydict()
         assert columns["variable_kind"] == ["hydro_outflow_volume"] * 3, root
         assert columns["coefficient"] == [1.0] * 3, root
 

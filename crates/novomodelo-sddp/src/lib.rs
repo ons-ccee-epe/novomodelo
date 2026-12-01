@@ -89,7 +89,7 @@ pub use cut::wire::{CutWireHeader, cut_wire_size, deserialize_cut, serialize_cut
 pub use cut::{CutPool, FutureCostFunction};
 pub use error::{ErrorClass, SddpError};
 pub use fixed_delivery_echo::build_fixed_delivery_rows;
-pub use generic_constraint_echo::build_generic_constraint_echo_rows;
+pub use generic_constraint_echo::build_generic_constraint_echo;
 pub use lp::builder::StageTemplates;
 pub use novomodelo_io::scenarios::estimation::{
     CorrelationOrigin, EstimationPath, EstimationReport, HistoryEstimate, estimate_from_history,

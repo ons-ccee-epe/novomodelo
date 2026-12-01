@@ -207,10 +207,10 @@ amount on each row. The constraint reads as a useful-volume
 the absolute storage value; a negative coefficient lowers the bound by the
 same rule.
 
-The folded bound is publicly observable: `build_generic_constraint_echo_rows`
+The folded bound is publicly observable: `build_generic_constraint_echo`
 (`crates/novomodelo-sddp/src/generic_constraint_echo.rs`) reports the
-post-fold value on `GenericConstraintEchoRow.bound_lower`, written to
-`generic_constraints/resolved_echo.parquet` by both the CLI and the Python
+post-fold value on `GenericConstraintRowEcho.bound_lower`, written to
+`generic_constraints/rows.parquet` by both the CLI and the Python
 bindings. This echo output is the intended way to observe the folded bound —
 reading the declared bound directly from the input constraint would show the
 pre-fold value.

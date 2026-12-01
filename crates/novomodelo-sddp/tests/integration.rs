@@ -18,6 +18,7 @@
 #![allow(clippy::needless_update)]
 
 use novomodelo_io::config::InflowResidualDistribution;
+use novomodelo_io::constraints::ScenarioLayer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1265,8 +1266,15 @@ fn test_forward_basis_reconstruct_bit_identical_d01() {
     let hydro_models =
         prepare_hydro_models(&system, case_dir, false).expect("prepare_hydro_models must succeed");
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup must build");
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup must build");
 
     let comm = StubComm;
     let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -1400,6 +1408,7 @@ fn par_model_shape_mismatch_is_rejected_at_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err =

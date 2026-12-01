@@ -5,7 +5,9 @@
 //! Overlays are grouped by [`Generation`], one per migration, under
 //! `unmigrated_inputs/<generation>/<flat deck key>/`. An overlay patches the deck as
 //! the next-newer generation left it, so materializing generation `g` applies
-//! every newer generation first, newest to oldest.
+//! every newer generation first, newest to oldest. `unmigrated_inputs/generations.json`
+//! owns that order for `scripts/migrate/legacy_overlays.py` too, and a generation's
+//! overlays are deleted with its legacy reader.
 
 use std::fs;
 use std::io;
@@ -435,6 +437,19 @@ mod tests {
         assert_eq!(err.kind(), ErrorKind::InvalidData);
         assert!(err.to_string().contains("initial_conditions.json"), "{err}");
         assert!(check_legacy_twin(copy.path()).is_err());
+    }
+
+    #[test]
+    fn newest_first_is_the_order_generations_json_lists() {
+        let listed: Vec<String> = serde_json::from_slice(
+            &fs::read(super::default_root().join("generations.json")).unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            Generation::NEWEST_FIRST.map(Generation::dir_name).to_vec(),
+            listed
+        );
     }
 
     #[test]

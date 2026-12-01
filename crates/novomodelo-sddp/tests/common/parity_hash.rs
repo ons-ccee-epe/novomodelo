@@ -30,6 +30,7 @@
 )]
 
 use novomodelo_io::config::SimulationSelection;
+use novomodelo_io::constraints::ScenarioLayer;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -284,8 +285,9 @@ where
         .simulation_scenario_source(sentinel)
         .expect("simulation_scenario_source must parse");
 
-    let mut params = StudyParams::from_config(&config_with_sim, Vec::new())
-        .expect("StudyParams::from_config must succeed");
+    let mut params =
+        StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+            .expect("StudyParams::from_config must succeed");
     params.scalar_parameters = novomodelo_io::load_case_with_artifacts(dir)
         .expect("load_case_with_artifacts must succeed")
         .artifacts

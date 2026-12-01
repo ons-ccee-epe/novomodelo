@@ -1,12 +1,12 @@
 """Unmigrated-input overlays: patch a copy of a migrated committed deck back to its legacy twin.
 
 Python counterpart of `crates/novomodelo-sddp/src/test_support/unmigrated_inputs.rs`; both apply
-generations in the same order. An overlay is a directory holding the files the legacy deck had
+generations in the order `<OVERLAY_ROOT>/generations.json` lists, newest first. An overlay is a directory holding the files the legacy deck had
 plus `absent.json`, a JSON array of the relative paths it did not have. Overlays live under
 `<OVERLAY_ROOT>/<generation>/<flat deck key>/`, where the flat key replaces `/` with `__`, and
 patch the deck as the next-newer generation left it. Materializing generation `g` therefore
 applies every newer generation first, newest to oldest. A missing generation directory or deck
-overlay means "no overlay".
+overlay means "no overlay". A generation's overlays are deleted with its legacy reader.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ import json
 import shutil
 from pathlib import Path
 
-GENERATIONS: tuple[str, ...] = ("initial_conditions", "post_study_stages_key")
 OVERLAY_ROOT = (
     Path(__file__).resolve().parents[2]
     / "crates"
@@ -29,21 +28,24 @@ LEGACY_MARKER = "initial_conditions.json"
 MIGRATED_MARKER = "boundary_conditions.json"
 
 
+def _read_string_list(path: Path) -> list[str]:
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError(f"{path} is not a JSON array of strings")
+    return value
+
+
+GENERATIONS: tuple[str, ...] = tuple(
+    _read_string_list(OVERLAY_ROOT / "generations.json")
+)
+
+
 def _overlay(root: Path, generation: str, deck_key: str) -> Path:
     return root / generation / deck_key.replace("/", "__")
 
 
-def _read_absent(overlay: Path) -> list[str]:
-    absent = json.loads((overlay / ABSENT_FILE).read_text(encoding="utf-8"))
-    if not isinstance(absent, list) or not all(
-        isinstance(path, str) for path in absent
-    ):
-        raise ValueError(f"{overlay / ABSENT_FILE} is not a JSON array of strings")
-    return absent
-
-
 def _materialize(overlay: Path, deck: Path) -> None:
-    absent = _read_absent(overlay)
+    absent = _read_string_list(overlay / ABSENT_FILE)
     for file in sorted(overlay.rglob("*")):
         relative = file.relative_to(overlay)
         if file.is_file() and relative != Path(ABSENT_FILE):

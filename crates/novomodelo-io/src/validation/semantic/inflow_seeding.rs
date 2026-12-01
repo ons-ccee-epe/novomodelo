@@ -34,7 +34,7 @@ pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationCon
 /// separates them.
 fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationContext) {
     let treatment = negative_inflow_treatment(data.config.modeling.inflow_non_negativity.method);
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     let mut report = |negatives: Vec<(i32, f64)>, file: &str, field: &str| {
         let Some((worst_hydro, worst_value)) =
             negatives.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1))
@@ -70,7 +70,7 @@ fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationConte
             .filter(|entry| entry.value_m3s < 0.0)
             .map(|entry| (entry.hydro_id.0, entry.value_m3s))
             .collect(),
-        format.hydro_seed_file(),
+        format.plant_values_file(),
         format.recent_inflows_key(),
     );
 }
@@ -302,7 +302,7 @@ fn check_slot_coverage(
         })
         .collect();
 
-    let recent_inflows = data.boundary_format_or_legacy().recent_inflows_key();
+    let recent_inflows = data.boundary_format.recent_inflows_key();
     for k in 1..=l_state {
         let Some(occurrence) = nth_previous_occurrence(season_map, season_def, &anchor, k) else {
             continue;
@@ -353,14 +353,14 @@ fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContex
     let Some(study_start) = first_study_stage(data).map(|s| s.start_date) else {
         return;
     };
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     for obs in &data.initial_conditions.recent_observations {
         if obs.end_date <= study_start {
             continue;
         }
         ctx.emit(
             &rules::SEMANTIC_INFLOW_SEED_CONDITIONING_PAST_STUDY_START,
-            format.hydro_seed_file(),
+            format.plant_values_file(),
             Some(format!("Hydro {}", obs.hydro_id.0)),
             format!(
                 "Hydro {}: {} window [{}, {}) extends past the study start \
@@ -398,7 +398,7 @@ fn check_inprogress_partial_coverage(
     };
 
     let in_progress = season_period_window(season_map, season_def, first_stage);
-    let recent_inflows = data.boundary_format_or_legacy().recent_inflows_key();
+    let recent_inflows = data.boundary_format.recent_inflows_key();
 
     for hydro in &data.hydros {
         let windows: &[RealizedWindow] = merged_by_hydro.get(&hydro.id).map_or(&[], Vec::as_slice);
@@ -448,10 +448,10 @@ fn warn_unresolvable_first_stage_season(data: &ParsedData, ctx: &mut ValidationC
         .map(|h| format!("hydro {}", h.id.0))
         .collect::<Vec<_>>()
         .join(", ");
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     ctx.emit(
         &rules::SEMANTIC_INFLOW_SEED_FIRST_SEASON_UNRESOLVED,
-        format.hydro_seed_file(),
+        format.plant_values_file(),
         None::<String>,
         format!(
             "{names}: initial inflow lags seed to 0 — no resolvable season; provide \
@@ -796,7 +796,7 @@ mod tests {
             legacy.errors()
         );
 
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);
 
@@ -851,7 +851,7 @@ mod tests {
             "supply inflow_history/recent_observations windows spanning slot 3's season occurrence"
         ),);
 
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);
         assert!(slot_gap(&ctx).ends_with(
@@ -870,7 +870,7 @@ mod tests {
             vec![],
         );
         data.inflow_ar_coefficients = vec![make_ar_row(1, 0, 1)];
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
 
         let mut ctx = ValidationContext::new();
         validate_inflow_seeding(&data, &mut ctx);

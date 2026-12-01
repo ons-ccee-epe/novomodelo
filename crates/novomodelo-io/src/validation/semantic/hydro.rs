@@ -403,7 +403,7 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
 ///    exists, so a nonzero seed asserts impounded water in a reservoir not yet
 ///    built. A nonzero seed is valid only mid-filling (`start_stage_id == 0`).
 pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContext) {
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     let horizon =
         i32::try_from(data.stages.stages.iter().filter(|s| s.id >= 0).count()).unwrap_or(i32::MAX);
 
@@ -517,7 +517,7 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
 /// clamped: clamping would change the declared water without a diagnostic. A
 /// hydro with inverted bounds is left to rule 2.
 pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut ValidationContext) {
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     let seed_by_hydro = storage_seed_by_hydro(data);
     for hydro in &data.hydros {
         let Some(&seed) = seed_by_hydro.get(&hydro.id) else {
@@ -532,7 +532,7 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
             let entity_str = format!("Hydro {}", hydro.id.0);
             ctx.emit(
                 &rules::SEMANTIC_INITIAL_STORAGE_OUT_OF_RANGE,
-                format.hydro_seed_file(),
+                format.plant_values_file(),
                 Some(&entity_str),
                 format!(
                     "{entity_str}: {} must lie in \
@@ -550,7 +550,7 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
 /// in the other array would escape both checks. The current-format reader routes
 /// each seed by `filling`, so only the legacy format can disagree.
 pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut ValidationContext) {
-    if data.boundary_format_or_legacy() == BoundaryFormat::Current {
+    if data.boundary_format == BoundaryFormat::Current {
         return;
     }
     let has_filling: HashMap<EntityId, bool> = data
@@ -598,7 +598,7 @@ pub(super) fn check_initial_storage_first_stage_bounds(
     data: &ParsedData,
     ctx: &mut ValidationContext,
 ) {
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     let seed_by_hydro = storage_seed_by_hydro(data);
     let (study_stage_ids, bounds) = resolve_study_hydro_bounds(data);
 
@@ -635,7 +635,7 @@ pub(super) fn check_initial_storage_first_stage_bounds(
         let entity_str = format!("Hydro {}", hydro.id.0);
         ctx.emit(
             &rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS,
-            format.hydro_seed_file(),
+            format.plant_values_file(),
             Some(&entity_str),
             format!(
                 "{entity_str}: {} lies {gap}",
@@ -1163,6 +1163,7 @@ mod tests {
     use super::{check_filling_guards, check_hydro_bounds, check_initial_storage_array};
     use crate::FphaHyperplaneRow;
     use crate::constraints::HydroBoundsRow;
+    use crate::legacy::post_study_stages::PostStudyFormat;
     use crate::test_support::*;
     use crate::validation::schema::{BoundaryFormat, ParsedData};
     use crate::validation::{ErrorKind, ValidationContext, ValidationEntry};
@@ -3463,7 +3464,7 @@ mod tests {
     #[test]
     fn current_format_storage_out_of_range_names_boundary_file() {
         let mut data = initial_storage_data(make_ranged_hydro(1), &[50.0], &[], vec![]);
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
 
@@ -3491,7 +3492,7 @@ mod tests {
             ..Default::default()
         };
         let mut data = initial_storage_data(make_ranged_hydro(1), &[500.0], &[], vec![below]);
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
 
@@ -3522,19 +3523,19 @@ mod tests {
         check_initial_storage_array(&data, &mut legacy_ctx);
         assert_eq!(legacy_ctx.errors().len(), 1, "control: legacy must emit");
 
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         let mut ctx = ValidationContext::new();
         check_initial_storage_array(&data, &mut ctx);
         assert!(ctx.errors().is_empty(), "got: {:?}", ctx.errors());
     }
 
     /// `check_filling_guards` messages for a filling hydro (dead volume 200)
-    /// seeded with `seed`, under `format` (`None` ⇒ no boundary source).
+    /// seeded with `seed`, under `format`.
     fn filling_seed_guard_messages(
         start_stage_id: i32,
         entry_stage_id: i32,
         seed: f64,
-        format: Option<BoundaryFormat>,
+        format: BoundaryFormat,
     ) -> Vec<String> {
         let mut hydro = make_filling_hydro(1, start_stage_id, entry_stage_id, 50.0);
         hydro.min_storage_hm3 = 200.0;
@@ -3548,7 +3549,12 @@ mod tests {
     #[test]
     fn legacy_filling_seed_range_guard_names_filling_storage() {
         assert_eq!(
-            filling_seed_guard_messages(0, 2, 200.0, None),
+            filling_seed_guard_messages(
+                0,
+                2,
+                200.0,
+                BoundaryFormat::Legacy(PostStudyFormat::Absent)
+            ),
             vec![
                 "Hydro 1: filling_storage seed (200) must lie in [0, min_storage_hm3) = \
                  [0, 200); the seed must be strictly below the dead volume"
@@ -3560,7 +3566,7 @@ mod tests {
     #[test]
     fn current_filling_seed_range_guard_names_boundary_file() {
         assert_eq!(
-            filling_seed_guard_messages(0, 2, 200.0, Some(BoundaryFormat::Current)),
+            filling_seed_guard_messages(0, 2, 200.0, BoundaryFormat::Current),
             vec![
                 "Hydro 1: boundary_conditions.json storage_hm3 seed (200) must lie in \
                  [0, min_storage_hm3) = [0, 200); the seed must be strictly below the \
@@ -3573,7 +3579,12 @@ mod tests {
     #[test]
     fn legacy_filling_empty_pit_guard_names_filling_storage() {
         assert_eq!(
-            filling_seed_guard_messages(1, 3, 50.0, None),
+            filling_seed_guard_messages(
+                1,
+                3,
+                50.0,
+                BoundaryFormat::Legacy(PostStudyFormat::Absent)
+            ),
             vec![
                 "Hydro 1: filling_storage seed (50) must be 0 (empty pit) when \
                  start_stage_id (1) > 0; a PreFilling phase freezes storage at the seed \
@@ -3586,7 +3597,7 @@ mod tests {
     #[test]
     fn current_filling_empty_pit_guard_names_boundary_file() {
         assert_eq!(
-            filling_seed_guard_messages(1, 3, 50.0, Some(BoundaryFormat::Current)),
+            filling_seed_guard_messages(1, 3, 50.0, BoundaryFormat::Current),
             vec![
                 "Hydro 1: boundary_conditions.json storage_hm3 seed (50) must be 0 \
                  (empty pit) when start_stage_id (1) > 0; a PreFilling phase freezes \

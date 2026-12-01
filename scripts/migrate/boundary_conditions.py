@@ -30,9 +30,9 @@ declares a post-study list beside the legacy files (semantic.5a.71), when the le
 file or storage arrays break semantic.5a.54, 5a.61 or 5a.63, when
 `post_study_stages.json` declares `stages` together with `thermal_stages` or
 `water_bucket_stages`, when a bound's `post_study_stage_index` is out of range, when a
-storage value cannot be held by one `storage_hm3`, or when a stage lasts a duration
-that is not a whole number of days (never rounded; checked on the final calendar,
-after padding).
+storage value cannot be held by one `storage_hm3`, when a hydro or thermal id is not
+declared in `system/` (referential.1), or when a stage lasts a duration that is not a
+whole number of days (never rounded; checked on the final calendar, after padding).
 
 Exit code 0 when every deck is migrated or already current, 1 when any deck is
 refused, 2 for a usage error.
@@ -43,7 +43,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -99,6 +99,12 @@ _BOUND_ROW: dict[str, Check] = {
     "min_mw": _is_number,
     "max_mw": _is_number,
 }
+_HYDRO_ROWS: tuple[tuple[str, dict[str, Check]], ...] = (
+    ("storage", _STORAGE_ROW),
+    ("filling_storage", _STORAGE_ROW),
+    ("recent_observations", _FLOW_ROW),
+    ("past_defluences", _FLOW_ROW),
+)
 _INITIAL_KEYS = frozenset(
     {
         "$schema",
@@ -165,6 +171,27 @@ def _filling_hydros(deck: Path) -> dict[int, bool]:
     return {h["id"]: _declared(h, "filling") for h in hydros if _is_int(h.get("id"))}
 
 
+def _declared_thermals(deck: Path) -> frozenset[int]:
+    path = deck / "system" / "thermals.json"
+    if not path.is_file():
+        return frozenset()
+    thermals = _read_object(path, deck).get("thermals")
+    if not isinstance(thermals, list) or not all(isinstance(t, dict) for t in thermals):
+        raise Refusal("system/thermals.json: `thermals` must be a list of objects")
+    return frozenset(t["id"] for t in thermals if _is_int(t.get("id")))
+
+
+def _refuse_undeclared(
+    file: str, kind: str, ids: Iterable[int], declared: Collection[int]
+) -> None:
+    if undeclared := sorted(set(ids).difference(declared)):
+        raise Refusal(
+            f"{file}: system/{kind}s.json declares no {kind} "
+            f"{', '.join(map(str, undeclared))}, which {BOUNDARY_FILE} refuses "
+            "(referential.1)"
+        )
+
+
 def _first_post_study_id(stages_doc: Mapping[str, Any]) -> int:
     stages = stages_doc.get("stages")
     if not isinstance(stages, list) or not all(isinstance(s, dict) for s in stages):
@@ -174,14 +201,15 @@ def _first_post_study_id(stages_doc: Mapping[str, Any]) -> int:
     )
 
 
-def _storage_seeds(deck: Path, initial: Mapping[str, Any]) -> dict[int, int | float]:
-    """`storage_hm3` per hydro; refuses a seed in the wrong array (semantic.5a.54)."""
-    filling = _filling_hydros(deck)
+def _storage_seeds(
+    filling: Mapping[int, bool], initial: Mapping[str, Any]
+) -> dict[int, int | float]:
+    """`storage_hm3` per declared hydro; refuses a seed in the wrong array (semantic.5a.54)."""
     seeds: dict[int, int | float] = {}
     for array, for_filling in (("storage", False), ("filling_storage", True)):
         for row in _rows(initial, array, INITIAL_FILE, _STORAGE_ROW):
             hydro_id = row["hydro_id"]
-            if filling.get(hydro_id, for_filling) != for_filling:
+            if filling[hydro_id] != for_filling:
                 reason, expected = (
                     ("has a filling configuration", "filling_storage")
                     if filling[hydro_id]
@@ -292,7 +320,18 @@ def plan_deck(deck: Path) -> DeckPlan:
     initial = _read_object(deck / INITIAL_FILE, deck)
     if unknown := sorted(initial.keys() - _INITIAL_KEYS):
         raise Refusal(f"{INITIAL_FILE}: unknown key(s) {', '.join(unknown)}")
-    seeds = _storage_seeds(deck, initial)
+    filling = _filling_hydros(deck)
+    _refuse_undeclared(
+        INITIAL_FILE,
+        "hydro",
+        (
+            row["hydro_id"]
+            for key, fields in _HYDRO_ROWS
+            for row in _rows(initial, key, INITIAL_FILE, fields)
+        ),
+        filling.keys(),
+    )
+    seeds = _storage_seeds(filling, initial)
 
     has_post_study = (deck / pss.FILE_NAME).exists()
     post_doc = _read_object(deck / pss.FILE_NAME, deck) if has_post_study else {}
@@ -333,6 +372,13 @@ def plan_deck(deck: Path) -> DeckPlan:
                 f"{pss.FILE_NAME}: `post_study_stage_index` {index} is out of range "
                 f"for {len(thermal_rows)} thermal stage(s), as the legacy reader rejects"
             )
+
+    _refuse_undeclared(
+        pss.FILE_NAME,
+        "thermal",
+        (row["thermal_id"] for row in bound_rows),
+        _declared_thermals(deck),
+    )
 
     water_declared = _declared(post_doc, "water_bucket_stages")
     if file_format is FileFormat.CURRENT:

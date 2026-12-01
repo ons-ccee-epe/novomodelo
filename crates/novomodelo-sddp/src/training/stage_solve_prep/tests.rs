@@ -352,7 +352,8 @@ fn prepare_without_cut_rows(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         std::iter::empty(),
-    );
+    )
+    .unwrap();
 }
 
 /// One bus, one NCS entity, availability factor `mean=0.5, std=0.1` — the D15
@@ -1051,7 +1052,8 @@ impl CompactCase {
                 &cut_rows,
                 noise,
                 &StageOpeningSolver::Frozen,
-            );
+            )
+            .unwrap();
             rhs_after_each.push(scratch.cut_rhs_buf.clone());
         }
         (solver, patch_buf, scratch, rhs_after_each)
@@ -1762,7 +1764,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
                     opening_solver: &StageOpeningSolver::Frozen,
                 },
                 STAGE_NOISE_SLOTS.iter().copied(),
-            );
+            )
+            .unwrap();
         });
     let (two_step, _) = case.record(method, |solver, patch_buf, scratch, ctx, training_ctx| {
         let rows = LoadedCutRows {
@@ -1793,7 +1796,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
             &rows,
             NoiseTermSource::OnTheFly,
             &StageOpeningSolver::Frozen,
-        );
+        )
+        .unwrap();
     });
 
     assert_eq!(single.calls, ['c', 'r', 'c', 'R']);
@@ -1847,7 +1851,8 @@ fn the_lazy_opening_solver_leaves_the_cut_range_to_the_lazy_solve() {
                     &rows,
                     NoiseTermSource::OnTheFly,
                     opening_solver,
-                );
+                )
+                .unwrap();
             },
         )
     };

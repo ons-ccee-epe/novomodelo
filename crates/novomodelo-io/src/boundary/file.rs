@@ -36,21 +36,6 @@
 //!   ]
 //! }
 //! ```
-//!
-//! ## Validation
-//!
-//! 1. No `hydro_id` repeats within `hydros` and no `thermal_id` within
-//!    `thermals`.
-//! 2. Every `storage_hm3` is non-negative.
-//! 3. Every window parses as an ISO 8601 `[start_date, end_date)` range with
-//!    `end_date > start_date` and a finite value, and a plant's windows of one
-//!    list do not overlap (adjacent ranges where `start == prev_end` are
-//!    accepted).
-//! 4. Every `past_defluences` value is non-negative; a negative
-//!    `recent_inflows` value is accepted (the quantity is incremental inflow).
-//! 5. No two `commitments` of a plant share a `start_date`.
-//! 6. Every `post_study_bounds` row has finite values with `min_mw <= max_mw`,
-//!    and no `stage_id` repeats within a plant.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -97,15 +82,15 @@ struct RawHydroBoundary {
     /// Reservoir volume at the study start (hm³). Must be >= 0.0. Optional.
     storage_hm3: Option<f64>,
 
-    /// Observed inflow for partial periods before the study start. Windows
-    /// must not overlap; adjacent windows (start == previous end) are
-    /// accepted. Optional; defaults to empty.
+    /// Observed incremental inflow for partial periods before the study start,
+    /// so a value may be negative. Windows must not overlap; adjacent windows
+    /// (start == previous end) are accepted. Optional; defaults to empty.
     #[serde(default)]
     recent_inflows: Vec<RawWindowM3s>,
 
-    /// Past release windows of the plant, on the pre-study calendar. Windows
-    /// must not overlap; adjacent windows (start == previous end) are
-    /// accepted. Optional; defaults to empty.
+    /// Past release windows of the plant, on the pre-study calendar. Values
+    /// must be >= 0.0. Windows must not overlap; adjacent windows (start ==
+    /// previous end) are accepted. Optional; defaults to empty.
     #[serde(default)]
     past_defluences: Vec<RawWindowM3s>,
 }
@@ -164,7 +149,8 @@ struct RawWindowMw {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawPostStudyBound {
-    /// Id of an entry of `post_study_thermal_stages` in `stages.json`.
+    /// Id of an entry of `post_study_thermal_stages` in `stages.json`. That id
+    /// follows the stage's position, so it changes when the study gains a stage.
     stage_id: i32,
     /// Fuel cost (`$/MWh`) at this stage. Must be finite.
     cost_per_mwh: f64,
