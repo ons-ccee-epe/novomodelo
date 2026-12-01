@@ -60,4 +60,38 @@ owner:     novomodelo-sddp maintainers
 blast:     crates/novomodelo-core (SystemBuilder::build), crates/novomodelo-sddp/src/lp/builder/{entries.rs,layout.rs}; the novomodelo-io stage-volume validation tests and the template_integration generic-constraint tests must pass
 origin:    recorded on branch feat/generic-constraint-stage-volume from the review of its stage-volume builder guard
 
+### DEBT-004
+what:      crates/novomodelo-sddp/src/policy/policy_export.rs:lag_period_reference_dates stamps ENTITY_SLOT_DATE_SENTINEL on every inflow-lag slot of every pool whenever the system's stage sequence crosses a season-resolution step (crosses_resolution_step), so a multi-resolution boundary load copies lags by identity without the reference-date check
+why-now:   deliberate — the calendar walk names different periods from the ones the lag kernel holds past a month-to-quarter step (d30 terminal pool, sparse ring map), so a dated stamp there would reject or copy wrongly; a replay-based walker is a new walker
+quadrant:  deliberate x prudent
+interest:  a multi-resolution study loading a boundary policy cannot detect a different past; pools whose lag walk stays inside one resolution (d30 monthly pools) are undated too; it compounds with every multi-resolution study put into production
+payoff:    per-slot windows carried through the kernel's own lag transitions, after the suspected rebuild-stage lag-kernel shift is investigated; assess the scoped variant (sentinel only on slots whose backward walk reaches the step) first
+trigger:   a multi-resolution study loading a boundary policy in production, or a fix to the kernel's rebuild stage
+owner:     sddp-specialist with hpc-rust-developer
+blast:     crates/novomodelo-sddp/src/policy/policy_export.rs and the boundary-load reconcile path that reads the stamps; the d30 deterministic cases and inflow_lag_stamps_are_undated_across_a_season_resolution_step must pass
+origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, carve-out of multi-resolution dating
+
+### DEBT-005
+what:      the pre-study seed walk (derive_inflow_seeds, StitchedSeasonMap in crates/novomodelo-stochastic) does not fold ISO week 53 into week 52, while PAR fitting (par/aggregate.rs) and the in-study lag kernel (par/lag_transition.rs:compute_period_transition) do; crates/novomodelo-sddp/src/policy/policy_export.rs:first_window_of_period carries the breadcrumb because its fold covers study stages only
+why-now:   inadvertent — found by the stamp-to-kernel cross-link on the weekly_53 fixture
+quadrant:  inadvertent x prudent
+interest:  a weekly study whose first stage follows a 53-week ISO year seeds season 0's lag 1 with week 53 alone, although the model was fitted on the 14-day mean of weeks 52 and 53; the stamps stay correct because they follow slot content, so only the seeded lag value is off, and it does not compound
+payoff:    fold week 53 into week 52 in the seed walk, with a test that the seed walk and the kernel agree on the period each lag slot holds
+trigger:   a weekly study starting after a 53-week ISO year, or the next change to the seed walk
+owner:     sddp-specialist with hpc-rust-developer
+blast:     crates/novomodelo-stochastic seed walk (derive_inflow_seeds, StitchedSeasonMap), crates/novomodelo-sddp/src/policy/policy_export.rs:first_window_of_period, the weekly_53_week_iso_year and weekly_53_seed_regime pins, the weekly_53 row of inflow_lag_stamp_is_the_window_the_kernel_finalized_for_that_slot
+origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, found by the stamp-to-kernel cross-link
+
+### DEBT-006
+what:      on the d28 calendar the lag kernel inserts a phantom period (crates/novomodelo-stochastic/src/par/lag_transition.rs:compute_period_transition, crates/novomodelo-stochastic/src/season_cast/mod.rs:find_season_year_monthly, crates/novomodelo-stochastic/src/par/lag_kernel.rs:advance_lag_chain): a stage whose declared season has no day in its span resolves to an empty window through the `candidate_year + 1` fallback and finalizes at weight 0, which closes stage 3's 1/31 May spillover as its own lag, so pool 5's chain is [May, sliver, April] against the fitted [May, April, March]
+why-now:   inadvertent — found by the stamp-to-kernel cross-link on the d28 calendar; the stamps follow the calendar walk the PAR model was fitted on, not the sliver
+quadrant:  inadvertent x prudent
+interest:  a study with `inflow_lags` true on an overlapping weekly and monthly calendar holds a one-day period in a lag slot and shifts every older lag one period late, so the PAR lags the model was fitted on are misread; no shipped study reaches it (the d28 deck sets `inflow_lags` false on every stage), and it does not compound
+payoff:    a kernel plan with formulation sign-off, choosing among (i) a setup validator that rejects a stage with zero overlap with its declared season, (ii) treating a weight-0 stage with no window of its own as non-finalizing, so the spillover carries into the next same-season accumulation, (iii) revisiting support of overlapping calendars by construction; then enable the slot-content check on the d28 row
+trigger:   any study with `inflow_lags` true on an overlapping calendar, or a value test on d28
+owner:     sddp-specialist with hpc-rust-developer
+blast:     crates/novomodelo-stochastic (par/lag_transition.rs, season_cast, par/lag_kernel.rs), the d28 stamps pin in crates/novomodelo-sddp/src/policy/policy_export.rs, the d28 row of inflow_lag_stamp_is_the_window_the_kernel_finalized_for_that_slot; the d28 deterministic case and the lag-kernel unit tests must pass
+origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, found by the stamp-to-kernel cross-link on d28; reproduction: the d28 row of the test with the slot-content check (exact shares and contributing periods) enabled
+note:      the same `candidate_year + 1` fallback in `find_season_year_monthly` also resolves a label that disagrees with its stage dates to the next year, which blocks shifted-label decks: a stage declaring another month than its dates give is refused at load, and a stage shortened to pass that check puts the declared month, which has no day in the stage, a year late and out of reach of the lag-seed observations (the load refusal is pinned by `destination_with_season_id_disagreeing_with_start_date_is_refused_at_load` in crates/novomodelo-sddp/tests/cut_basis/boundary_period_dated_load.rs)
+
 ## Paid

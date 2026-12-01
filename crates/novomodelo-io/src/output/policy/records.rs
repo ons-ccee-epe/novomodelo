@@ -46,9 +46,11 @@ pub struct EntitySlot {
     pub subindex: u32,
     /// Whether the owning entity was operationally active at this slot's stage.
     pub was_active: bool,
-    /// `HydroInflowLag`'s reference past stage's `start_date`, `YYYYMMDD`
-    /// encoded (`year * 10000 + month * 100 + day`);
-    /// [`ENTITY_SLOT_DATE_SENTINEL`] for every other family.
+    /// `HydroInflowLag`'s seasonal period window start, `YYYYMMDD` encoded
+    /// (`year * 10000 + month * 100 + day`); [`ENTITY_SLOT_DATE_SENTINEL`] for
+    /// every other family and for an undated lag: no season map, no `season_id`
+    /// on the stage, a period walk that stops short, or a stage sequence that
+    /// crosses a season-resolution step.
     pub reference_date: i32,
     /// Half-open delivery/arrival interval's inclusive start, `YYYYMMDD`
     /// encoded: `HydroTransitBucket`'s `arrival_start` or

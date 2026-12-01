@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
-use novomodelo_core::{Hydro, Stage, System, Thermal};
+use novomodelo_core::temporal::SUB_PERIOD_TOLERANCE_DAYS;
+use novomodelo_core::{Hydro, SeasonMap, Stage, System, Thermal};
 use novomodelo_io::output::OutputError;
 use novomodelo_io::output::policy::{
     BasisEntry, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, GraphManifest, ManifestEdge, ManifestNode,
@@ -20,12 +21,15 @@ use novomodelo_io::output::policy::{
     STAGE_STATES_NODE_ID_SENTINEL, StageCutsPayload, StageStatesPayload, StateFamily,
     encode_slot_date,
 };
+use novomodelo_stochastic::season_cast::{
+    SeasonPeriodWindow, nth_previous_occurrence, observation_occurrence_year, season_period_window,
+};
 
 use crate::SddpError;
 use crate::cut::{FutureCostFunction, SlotOrigin};
 use crate::lp::builder::delivery_ring::DeliveryRing;
 use crate::lp::indexer::{
-    AnticipatedPlants, CutSlot, CutStateProjection, StateRegion, StateSpace,
+    AnticipatedPlants, CutSlot, CutStateProjection, LagPointMode, StateRegion, StateSpace,
     for_each_live_commitment_slot,
 };
 use crate::setup::{NodeGraph, extended_delivery_stages};
@@ -48,21 +52,109 @@ fn slot_interval(stage: Option<&Stage>) -> (i32, i32) {
     )
 }
 
-/// The inflow-lag slot's reference stage: pool `p` prices the state leaving
-/// stage `p` (`training::backward`'s stage convention, the same outgoing state
-/// `cut::row` prices into each cut row), so 1-based lag `1` (`lag == 0` here) is
-/// `p`'s own stage and each deeper lag steps one further stage back, walked over
-/// the FULL `system.stages()` ordering (pre-study stages included); the sentinel
-/// when `pool_pos_in_all` is `None` or the walk reaches before the earliest
-/// declared stage. The returned anchor is [`encode_slot_date`] of the referenced
-/// stage's own `start_date` — its full date, not the enclosing calendar month.
-fn lag_reference_anchor(all_stages: &[Stage], pool_pos_in_all: Option<usize>, lag: usize) -> i32 {
-    pool_pos_in_all
-        .and_then(|t| t.checked_sub(lag))
-        .and_then(|idx| all_stages.get(idx))
-        .map_or(ENTITY_SLOT_DATE_SENTINEL, |s| {
-            encode_slot_date(s.start_date)
+/// The calendar walk does not track the kernel's slots across a resolution step,
+/// so a stage sequence that crosses one is left undated.
+fn crosses_resolution_step(map: &SeasonMap, stages: &[Stage]) -> bool {
+    let span_days = |stage: &Stage| {
+        let days = map.resolution_level_of(stage.season_id?)?;
+        i64::try_from(days).ok()
+    };
+    stages.windows(2).any(|pair| {
+        span_days(&pair[0])
+            .zip(span_days(&pair[1]))
+            .is_some_and(|(a, b)| (a - b).abs() > SUB_PERIOD_TOLERANCE_DAYS)
+    })
+}
+
+fn study_stage_windows(map: &SeasonMap, stages: &[Stage]) -> Vec<SeasonPeriodWindow> {
+    stages
+        .iter()
+        .filter(|stage| stage.id >= 0)
+        .filter_map(|stage| {
+            let def = map.seasons.iter().find(|d| Some(d.id) == stage.season_id)?;
+            Some(season_period_window(map, def, stage))
         })
+        .collect()
+}
+
+/// The earliest window of the period `window` belongs to. Study-stage windows of
+/// one (season, occurrence year) are one period, as the lag kernel folds an ISO
+/// week 53 onto week 52; a window outside the study is a period of its own.
+fn first_window_of_period(
+    map: &SeasonMap,
+    study_windows: &[SeasonPeriodWindow],
+    window: SeasonPeriodWindow,
+) -> SeasonPeriodWindow {
+    let key = |w: &SeasonPeriodWindow| {
+        let season = map.season_for_date(w.start)?;
+        Some((season, observation_occurrence_year(map, season, w.start)))
+    };
+    let own_key = key(&window);
+    // DEBT(DEBT-005)
+    let in_study = study_windows
+        .iter()
+        .any(|w| (w.start, w.end) == (window.start, window.end));
+    if !in_study || own_key.is_none() {
+        return window;
+    }
+    study_windows
+        .iter()
+        .filter(|w| key(w) == own_key)
+        .fold(window, |first, w| {
+            if w.start < first.start {
+                w.clone()
+            } else {
+                first
+            }
+        })
+}
+
+/// Per-lag `reference_date` of a pool's inflow-lag slots: the start of the closed
+/// seasonal period each lag holds, walked back over the season map from the
+/// pool stage's own period (one period further under a `Carry` lag point, which
+/// leaves that period open), a period being what [`first_window_of_period`]
+/// dates. The sentinel where the calendar cannot place a lag, and for every lag
+/// of every pool when the system's stages cross a resolution step.
+fn lag_period_reference_dates(
+    system: &System,
+    projection: &CutStateProjection,
+    stage_id: i32,
+    depth: usize,
+) -> Vec<i32> {
+    // DEBT(DEBT-004)
+    let carry = usize::from(projection.lag_point().mode() == LagPointMode::Carry);
+    let periods = system
+        .policy_graph()
+        .season_map
+        .as_ref()
+        .filter(|map| !crosses_resolution_step(map, system.stages()))
+        .and_then(|map| {
+            let stage = system.stages().iter().find(|s| s.id == stage_id)?;
+            let def = map.seasons.iter().find(|d| Some(d.id) == stage.season_id)?;
+            Some((map, def, season_period_window(map, def, stage)))
+        })
+        .into_iter()
+        .flat_map(|(map, anchor_def, anchor)| {
+            let study_windows = study_stage_windows(map, system.stages());
+            let anchor_start = anchor.start;
+            let first = first_window_of_period(map, &study_windows, anchor);
+            std::iter::successors(Some(first), move |current| {
+                let def = if current.start == anchor_start {
+                    anchor_def
+                } else {
+                    let season = map.season_for_date(current.start)?;
+                    map.seasons.iter().find(|d| d.id == season)?
+                };
+                let previous = nth_previous_occurrence(map, def, current, 1)?;
+                Some(first_window_of_period(map, &study_windows, previous))
+            })
+        })
+        .skip(carry);
+    periods
+        .map(|window| encode_slot_date(window.start))
+        .chain(std::iter::repeat(ENTITY_SLOT_DATE_SENTINEL))
+        .take(depth)
+        .collect()
 }
 
 /// Build the per-slot entity-identity manifest for one stage's cut pool: one
@@ -91,12 +183,15 @@ fn lag_reference_anchor(all_stages: &[Stage], pool_pos_in_all: Option<usize>, la
 /// sentinel for both fields. With no post-study stages the walk is
 /// byte-identical to a study-only one.
 ///
-/// An inflow-lag slot's `reference_date` is the referenced past stage's own
-/// full `start_date`, [`encode_slot_date`]-encoded, via
-/// [`lag_reference_anchor`]: 1-based lag `1` is the pool's own stage and each
-/// deeper lag steps one further stage back over the full `system.stages()`
-/// ordering (pre-study stages included), or the sentinel when the pool's own
-/// stage or the referenced stage is unresolvable.
+/// An inflow-lag slot's `reference_date` is the [`encode_slot_date`]-encoded
+/// start of the closed seasonal period the lag holds, via
+/// [`lag_period_reference_dates`]: 1-based lag `1` is the pool stage's own period
+/// (the one before it under a `Carry` lag point) and each deeper lag steps one
+/// period further back over the season calendar, pre-study periods included.
+/// Consecutive study stages of one season occurrence (an ISO week 53 folded onto
+/// week 52) are one period, dated by its first window. The sentinel when the
+/// system has no season map, the pool stage no season, or the stage sequence
+/// crosses a season-resolution step.
 ///
 /// # Panics (debug builds only)
 ///
@@ -146,10 +241,6 @@ pub(crate) fn build_stage_entity_manifest_dated(
     // decider/depth and the bucket topology both index.
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let current_stage_idx = study_stages.iter().position(|s| s.id == stage_id);
-    // Full stage ordering (pre-study stages included) — the basis
-    // `lag_reference_anchor` walks, since a deep lag can reach into the
-    // pre-study window `study_stages` excludes.
-    let pool_pos_in_all = system.stages().iter().position(|s| s.id == stage_id);
     let ring_stages = extended_delivery_stages(&study_stages, thermal_post_study);
     let arrival_stages = extended_delivery_stages(&study_stages, water_post_study);
     // `b_d^out(t)` arrives at stage `t + d`, never `t + 1 + d`.
@@ -187,6 +278,9 @@ pub(crate) fn build_stage_entity_manifest_dated(
         )
     };
 
+    let lag_dates =
+        lag_period_reference_dates(system, projection, stage_id, global_layout.max_par_order);
+
     let mut manifest = Vec::with_capacity(projection.n_slots());
     for j in 0..projection.n_slots() {
         let (region, offset) =
@@ -201,11 +295,7 @@ pub(crate) fn build_stage_entity_manifest_dated(
                 let h = offset % n;
                 let hydro = &hydros[h];
                 EntitySlot::inflow_lag(hydro.id.0, (lag + 1) as u32, operating_active(hydro))
-                    .with_reference_date(lag_reference_anchor(
-                        system.stages(),
-                        pool_pos_in_all,
-                        lag,
-                    ))
+                    .with_reference_date(lag_dates[lag])
             }
             StateRegion::Buckets => {
                 let (plant_idx, lag) = global_layout.transit_bucket_column_order[offset];
@@ -788,7 +878,9 @@ mod tests {
         reserve_boundary_inflow_lag_slots,
     };
     use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
-    use crate::lp::indexer::{AnticipatedPlants, CutStateProjection, HydroSys, StateSpace};
+    use crate::lp::indexer::{
+        AnticipatedPlants, CutStateProjection, HydroSys, LagPointRule, StateSpace,
+    };
     use crate::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
         StageIdx, extended_delivery_stages, year_month_day_anchor,
@@ -798,10 +890,14 @@ mod tests {
     use crate::time_value::DeliveryCalendar;
     use novomodelo_core::commissioning::hydro_operating_active;
     use novomodelo_core::temporal::StageStateConfig;
+    use novomodelo_core::test_support::{
+        MonthlyLabels, monthly_quarterly_season_map, monthly_season_map, quarterly_season_map,
+        sparse_ring_season_map,
+    };
     use novomodelo_core::{
-        AnticipatedConfig, Block, Bus, DeficitSegment, EntityId, Hydro, HydroPenalties,
-        PostStudyStage, PostStudyStages, ResolvedPenalties, Stage, System, SystemBuilder, Thermal,
-        WaterBucketStages,
+        AnticipatedConfig, Block, Bus, DeficitSegment, EntityId, HorizonGraph, Hydro,
+        HydroPenalties, PostStudyStage, PostStudyStages, ResolvedPenalties, SeasonMap, Stage,
+        System, SystemBuilder, Thermal, WaterBucketStages,
         resolved::{
             BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, HydroBlockBounds,
             HydroStageBounds, LineBlockBounds, PumpingBlockBounds, ResolvedBounds,
@@ -1334,15 +1430,21 @@ mod tests {
 
     // -- inflow-lag `reference_date` dating --
 
-    /// A stage covering `[start, end)` at domain id `id`; `index`/`season_id`
-    /// are overwritten by `SystemBuilder::build`'s canonical-order sort, so a
-    /// placeholder value is fine. `id` may be negative (a pre-study stage).
-    fn make_stage_dated(id: i32, start: chrono::NaiveDate, end: chrono::NaiveDate) -> Stage {
+    /// A stage covering `[start, end)` at domain id `id`; `index` is overwritten
+    /// by `SystemBuilder::build`'s canonical-order sort, so a placeholder value
+    /// is fine. `id` may be negative (a pre-study stage).
+    fn make_stage_dated(
+        id: i32,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+        season_id: Option<usize>,
+    ) -> Stage {
         let mut stage = builders::make_stage(
             0,
             StageSpec {
                 start_date: start,
                 end_date: end,
+                season_id,
                 blocks: vec![Block {
                     index: 0,
                     name: "SINGLE".to_string(),
@@ -1356,14 +1458,23 @@ mod tests {
         stage
     }
 
-    /// A storage+lag-only `System` (no anticipated thermals): `n_hydro` hydros
-    /// (ids `1..=n_hydro`) over `stages`, already carrying their own ids/dates
-    /// (negative ids for pre-study stages included).
-    fn system_lag_only(n_hydro: usize, stages: Vec<Stage>) -> System {
+    /// The twelve-season monthly calendar whose season id is the month minus one.
+    fn monthly_seasons() -> SeasonMap {
+        monthly_season_map(MonthlyLabels::ZeroBased)
+    }
+
+    /// A storage+lag-only `System` (no anticipated thermals): one hydro per id of
+    /// `hydro_ids`, in that declaration order, over `stages` (negative ids for
+    /// pre-study stages included), carrying `season_map`.
+    fn system_lag_only(
+        hydro_ids: &[i32],
+        stages: Vec<Stage>,
+        season_map: Option<SeasonMap>,
+    ) -> System {
         let n_stages = stages.len();
         let bounds = ResolvedBounds::new(
             &BoundsCountsSpec {
-                n_hydros: n_hydro,
+                n_hydros: hydro_ids.len(),
                 n_thermals: 0,
                 n_lines: 0,
                 n_pumping: 0,
@@ -1376,12 +1487,17 @@ mod tests {
         SystemBuilder::new()
             .buses(vec![make_bus()])
             .hydros(
-                (1..=n_hydro as i32)
-                    .map(|id| make_hydro(id, None, None))
+                hydro_ids
+                    .iter()
+                    .map(|&id| make_hydro(id, None, None))
                     .collect(),
             )
             .stages(stages)
             .bounds(bounds)
+            .policy_graph(HorizonGraph {
+                season_map,
+                ..HorizonGraph::default()
+            })
             .build()
             .expect("valid lag-only system")
     }
@@ -1389,199 +1505,399 @@ mod tests {
     /// Three consecutive monthly study stages (ids 0, 1, 2) ending on the pool's
     /// own stage, 2031-11-01.
     fn three_monthly_stages_ending_nov_2031() -> Vec<Stage> {
-        let d = |y, m| chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap();
-        vec![
-            make_stage_dated(0, d(2031, 9), d(2031, 10)),
-            make_stage_dated(1, d(2031, 10), d(2031, 11)),
-            make_stage_dated(2, d(2031, 11), d(2031, 12)),
-        ]
+        monthly_stages_ending(3, 2031, 11)
     }
 
+    /// `(entity_id, subindex, reference_date)` of every inflow-lag slot of
+    /// `stage_id`'s pool, in manifest order.
+    fn inflow_lag_stamps(
+        system: &System,
+        global: &StateSpace,
+        projection: &CutStateProjection,
+        stage_id: i32,
+    ) -> Vec<(i32, u32, i32)> {
+        build_stage_entity_manifest(
+            system,
+            global,
+            &AnticipatedPlants::build(system.thermals()),
+            projection,
+            stage_id,
+        )
+        .iter()
+        .filter(|s| s.entity_type == StateFamily::HydroInflowLag.code())
+        .map(|s| (s.entity_id, s.subindex, s.reference_date))
+        .collect()
+    }
+
+    /// derived: the November 2031 period start, the pool stage's own period.
     #[test]
-    fn inflow_lag_slot_lag_one_references_the_pools_own_stage() {
-        let system = system_lag_only(1, three_monthly_stages_ending_nov_2031());
+    fn inflow_lag_slot_lag_one_of_a_period_closing_pool_is_its_own_period() {
+        let system = system_lag_only(
+            &[1],
+            three_monthly_stages_ending_nov_2031(),
+            Some(monthly_seasons()),
+        );
         let global = test_support::state_layout(1, 3);
         let projection = CutStateProjection::new(&global, ALL_ENABLED);
 
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            2,
-        );
+        let stamps = inflow_lag_stamps(&system, &global, &projection, 2);
 
-        let lag1 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 1)
-            .expect("a subindex-1 inflow-lag slot must exist");
-        assert_eq!(lag1.reference_date, 20_311_101);
+        assert_eq!(stamps[0], (1, 1, 20_311_101));
     }
 
+    /// derived: November, October and September 2031 period starts, one
+    /// monthly step back per lag.
     #[test]
-    fn inflow_lag_slot_deeper_lags_step_back_one_stage_each() {
-        let system = system_lag_only(1, three_monthly_stages_ending_nov_2031());
+    fn inflow_lag_slot_deeper_lags_step_back_one_seasonal_period_each() {
+        let system = system_lag_only(
+            &[1],
+            three_monthly_stages_ending_nov_2031(),
+            Some(monthly_seasons()),
+        );
         let global = test_support::state_layout(1, 3);
         let projection = CutStateProjection::new(&global, ALL_ENABLED);
 
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            2,
-        );
+        let stamps = inflow_lag_stamps(&system, &global, &projection, 2);
 
-        let lag1 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 1)
-            .expect("a subindex-1 inflow-lag slot must exist");
-        let lag3 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 3)
-            .expect("a subindex-3 inflow-lag slot must exist");
-        assert_eq!(lag1.reference_date, 20_311_101);
         assert_eq!(
-            lag3.reference_date, 20_310_901,
-            "subindex 3 is two stages earlier than the subindex-1 slot's stage"
+            stamps,
+            [(1, 1, 20_311_101), (1, 2, 20_311_001), (1, 3, 20_310_901)]
         );
     }
 
+    /// derived: August 2031 period start, one monthly step back from the
+    /// September 2031 pool stage, with no stage declared for August.
     #[test]
-    fn inflow_lag_slot_reaching_pre_study_window_dates_onto_a_negative_id_stage() {
-        let d = |y, m| chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap();
-        let stages = vec![
-            make_stage_dated(-3, d(2031, 8), d(2031, 9)),
-            make_stage_dated(-2, d(2031, 9), d(2031, 10)),
-            make_stage_dated(-1, d(2031, 10), d(2031, 11)),
-            make_stage_dated(0, d(2031, 11), d(2031, 12)),
-        ];
-        let system = system_lag_only(1, stages);
-        let global = test_support::state_layout(1, 2);
-        let projection = CutStateProjection::new(&global, ALL_ENABLED);
-
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            0,
+    fn inflow_lag_slot_reaching_a_pre_study_period_dates_from_the_season_calendar() {
+        let system = system_lag_only(
+            &[1],
+            vec![make_stage_ym(0, 0, 2031, 9)],
+            Some(monthly_seasons()),
         );
-
-        let lag2 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 2)
-            .expect("a subindex-2 inflow-lag slot must exist");
-        assert_eq!(
-            lag2.reference_date, 20_311_001,
-            "must date onto the pre-study stage id -1, not the sentinel"
-        );
-    }
-
-    #[test]
-    fn inflow_lag_slot_beyond_the_earliest_stage_stays_sentinel() {
-        let d = |y, m| chrono::NaiveDate::from_ymd_opt(y, m, 1).unwrap();
-        let stages = vec![make_stage_dated(0, d(2031, 11), d(2031, 12))];
-        let system = system_lag_only(1, stages);
         let global = test_support::state_layout(1, 3);
         let projection = CutStateProjection::new(&global, ALL_ENABLED);
 
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            0,
-        );
+        let stamps = inflow_lag_stamps(&system, &global, &projection, 0);
 
-        let lag1 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 1)
-            .expect("a subindex-1 inflow-lag slot must exist");
-        assert_eq!(
-            lag1.reference_date, 20_311_101,
-            "the pool's own stage stays dated"
-        );
+        assert_eq!(stamps[1], (1, 2, 20_310_801));
+    }
 
-        for subindex in [2, 3] {
-            let slot = manifest
-                .iter()
-                .find(|s| {
-                    s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == subindex
-                })
-                .unwrap_or_else(|| panic!("a subindex-{subindex} inflow-lag slot must exist"));
+    #[test]
+    fn inflow_lag_slot_without_a_season_map_or_season_id_stays_sentinel() {
+        let no_map = system_lag_only(&[1], vec![make_stage_ym(0, 0, 2031, 11)], None);
+        let no_season_id = system_lag_only(
+            &[1],
+            vec![make_stage_dated(
+                0,
+                chrono::NaiveDate::from_ymd_opt(2031, 11, 1).unwrap(),
+                chrono::NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
+                None,
+            )],
+            Some(monthly_seasons()),
+        );
+        let global = test_support::state_layout(1, 3);
+        let projection = CutStateProjection::new(&global, ALL_ENABLED);
+
+        for system in [no_map, no_season_id] {
+            let stamps = inflow_lag_stamps(&system, &global, &projection, 0);
+
             assert_eq!(
-                slot.reference_date, ENTITY_SLOT_DATE_SENTINEL,
-                "subindex {subindex} reaches before the earliest declared stage"
+                stamps,
+                [
+                    (1, 1, ENTITY_SLOT_DATE_SENTINEL),
+                    (1, 2, ENTITY_SLOT_DATE_SENTINEL),
+                    (1, 3, ENTITY_SLOT_DATE_SENTINEL),
+                ]
             );
         }
+    }
+
+    /// A mid-month stage (2031-11-08..2031-11-15) stamps the November 2031
+    /// period start, not its own start day.
+    ///
+    /// derived: November 2031 period start `2031-11-01`.
+    #[test]
+    fn inflow_lag_reference_date_is_the_period_start_not_the_stage_start() {
+        let d = |day| chrono::NaiveDate::from_ymd_opt(2031, 11, day).unwrap();
+        let stages = vec![make_stage_dated(0, d(8), d(15), Some(10))];
+        let system = system_lag_only(&[1], stages, Some(monthly_seasons()));
+        let global = test_support::state_layout(1, 1);
+        let projection = CutStateProjection::new(&global, ALL_ENABLED);
+
+        let stamps = inflow_lag_stamps(&system, &global, &projection, 0);
+
+        assert_eq!(stamps, [(1, 1, 20_311_101)]);
+        assert_ne!(stamps[0].2, 20_311_108);
+    }
+
+    /// derived: a `Carry` pool leaves November 2031 open, so lag 1 is the
+    /// October 2031 period start.
+    #[test]
+    fn inflow_lag_slot_lag_one_of_a_carry_pool_is_the_period_before_the_open_one() {
+        let d = |day| chrono::NaiveDate::from_ymd_opt(2031, 11, day).unwrap();
+        let stages = vec![make_stage_dated(0, d(8), d(15), Some(10))];
+        let system = system_lag_only(&[1], stages, Some(monthly_seasons()));
+        let global = test_support::state_layout(1, 1);
+        let mut projection = CutStateProjection::new(&global, ALL_ENABLED);
+        projection.lag_point_mut().install_rule(LagPointRule::Carry);
+
+        let stamps = inflow_lag_stamps(&system, &global, &projection, 0);
+
+        assert_eq!(stamps, [(1, 1, 20_311_001)]);
     }
 
     #[test]
     fn inflow_lag_reference_date_is_independent_of_hydro_declaration_order() {
-        let system = system_lag_only(2, three_monthly_stages_ending_nov_2031());
         let global = test_support::state_layout(2, 2);
         let projection = CutStateProjection::new(&global, ALL_ENABLED);
-
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            2,
-        );
-
-        for subindex in [1, 2] {
-            let dates: Vec<i32> = manifest
-                .iter()
-                .filter(|s| {
-                    s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == subindex
-                })
-                .map(|s| s.reference_date)
-                .collect();
-            assert_eq!(
-                dates.len(),
-                2,
-                "both hydros must own a slot at subindex {subindex}"
+        let stamps = |hydro_ids: &[i32]| {
+            let system = system_lag_only(
+                hydro_ids,
+                three_monthly_stages_ending_nov_2031(),
+                Some(monthly_seasons()),
             );
-            assert_eq!(
-                dates[0], dates[1],
-                "subindex {subindex}'s reference_date must not depend on which hydro owns the slot"
+            inflow_lag_stamps(&system, &global, &projection, 2)
+        };
+
+        let forward = stamps(&[1, 2]);
+
+        assert_eq!(forward, stamps(&[2, 1]));
+        assert!(
+            forward
+                .iter()
+                .any(|&(_, _, date)| date != ENTITY_SLOT_DATE_SENTINEL)
+        );
+    }
+
+    mod inflow_lag_stamps_are_the_period_window_start_of_each_cycle {
+        use super::{
+            ALL_ENABLED, CutStateProjection, SeasonMap, System, inflow_lag_stamps,
+            make_stage_dated, monthly_seasons, system_lag_only, test_support,
+        };
+        use chrono::NaiveDate;
+        use novomodelo_core::test_support::{quarterly_season_map, weekly_season_map};
+
+        type StageRow = (NaiveDate, NaiveDate, usize);
+
+        fn d(year: i32, month: u32, day: u32) -> NaiveDate {
+            NaiveDate::from_ymd_opt(year, month, day).unwrap()
+        }
+
+        /// One hydro over `stages`, whose ids are their row indices.
+        fn season_mapped_system(map: SeasonMap, stages: &[StageRow]) -> System {
+            let stages = (0_i32..)
+                .zip(stages)
+                .map(|(id, &(start, end, season_id))| {
+                    make_stage_dated(id, start, end, Some(season_id))
+                })
+                .collect();
+            system_lag_only(&[1], stages, Some(map))
+        }
+
+        /// The pool of `stages[pool_stage_idx]` stamps lags `1..=expected.len()`
+        /// of hydro 1 with `expected`, in that order.
+        fn assert_stamps(
+            map: SeasonMap,
+            stages: &[StageRow],
+            pool_stage_idx: usize,
+            expected: &[i32],
+        ) {
+            let system = season_mapped_system(map, stages);
+            let global = test_support::state_layout(1, expected.len());
+            let projection = CutStateProjection::new(&global, ALL_ENABLED);
+            let pool_stage_id = i32::try_from(pool_stage_idx).unwrap();
+
+            let stamps = inflow_lag_stamps(&system, &global, &projection, pool_stage_id);
+
+            let want: Vec<_> = (1_u32..)
+                .zip(expected)
+                .map(|(lag, &date)| (1, lag, date))
+                .collect();
+            assert_eq!(stamps, want);
+        }
+
+        /// derived: weeks 52+53 of ISO 2020 are one season-51 period starting
+        /// 2020-12-21 (fitting fold, par/aggregate.rs); 2021-01-04 opens ISO
+        /// week 1 of 2021, season 0; the week before the period is 2020-12-14.
+        #[test]
+        fn weekly_53_week_iso_year() {
+            let stages = [
+                (d(2020, 12, 21), d(2020, 12, 28), 51),
+                (d(2020, 12, 28), d(2021, 1, 4), 51),
+                (d(2021, 1, 4), d(2021, 1, 11), 0),
+            ];
+
+            assert_stamps(
+                weekly_season_map(),
+                &stages,
+                2,
+                &[20_210_104, 20_201_221, 20_201_214],
+            );
+        }
+
+        /// derived: the seed regime. Week 52 of ISO 2020 (2020-12-21) is a
+        /// pre-study seed, a period of its own, and 2020-12-28 (week 53) is a
+        /// study window alone.
+        #[test]
+        fn weekly_53_seed_regime() {
+            let stages = [
+                (d(2020, 12, 28), d(2021, 1, 4), 51),
+                (d(2021, 1, 4), d(2021, 1, 11), 0),
+            ];
+
+            assert_stamps(
+                weekly_season_map(),
+                &stages,
+                1,
+                &[20_210_104, 20_201_228, 20_201_221],
+            );
+        }
+
+        /// derived: ISO Mondays 7 days apart across the 2021/2022 year end;
+        /// 2021-12-20 opens ISO week 51 (season 50), 2021-12-27 ISO week 52
+        /// (season 51) and 2022-01-03 ISO week 1 of 2022 (season 0).
+        #[test]
+        fn weekly_52_week_iso_year() {
+            let stages = [
+                (d(2021, 12, 20), d(2021, 12, 27), 50),
+                (d(2021, 12, 27), d(2022, 1, 3), 51),
+                (d(2022, 1, 3), d(2022, 1, 10), 0),
+            ];
+
+            assert_stamps(
+                weekly_season_map(),
+                &stages,
+                2,
+                &[20_220_103, 20_211_227, 20_211_220],
+            );
+        }
+
+        /// derived: quarter starts on the Custom bounds, Q4 2031 down to Q1
+        /// 2031; the fourth stamp lies before the earliest declared stage.
+        #[test]
+        fn custom_quarterly() {
+            let stages = [
+                (d(2031, 4, 1), d(2031, 7, 1), 1),
+                (d(2031, 7, 1), d(2031, 10, 1), 2),
+                (d(2031, 10, 1), d(2032, 1, 1), 3),
+            ];
+
+            assert_stamps(
+                quarterly_season_map(),
+                &stages,
+                2,
+                &[20_311_001, 20_310_701, 20_310_401, 20_310_101],
+            );
+        }
+
+        /// derived: mirrors `examples/deterministic/d28-decomp-weekly-monthly/stages.json`,
+        /// four April weeks, a May week still declaring April, and a May month
+        /// that overlaps it.
+        fn d28_overlap_stages() -> [StageRow; 6] {
+            [
+                (d(2026, 4, 4), d(2026, 4, 11), 3),
+                (d(2026, 4, 11), d(2026, 4, 18), 3),
+                (d(2026, 4, 18), d(2026, 4, 25), 3),
+                (d(2026, 4, 25), d(2026, 5, 2), 3),
+                (d(2026, 5, 2), d(2026, 5, 9), 3),
+                (d(2026, 5, 1), d(2026, 6, 1), 4),
+            ]
+        }
+
+        /// derived: the May 2026 period start for the month stage, then the
+        /// April 2026 one.
+        #[test]
+        fn d28_overlap_terminal_pool() {
+            assert_stamps(
+                monthly_seasons(),
+                &d28_overlap_stages(),
+                5,
+                &[20_260_501, 20_260_401],
+            );
+        }
+
+        /// derived: the April 2026 period start for the week closing April
+        /// (it starts 04-25), then the March 2026 one.
+        #[test]
+        fn d28_overlap_april_closing_week() {
+            assert_stamps(
+                monthly_seasons(),
+                &d28_overlap_stages(),
+                3,
+                &[20_260_401, 20_260_301],
             );
         }
     }
 
-    /// A stage starting mid-week (2031-11-03, not day-01) must stamp
-    /// `reference_date` at its own day — `year_month_day_anchor` would
-    /// truncate it to `20311101`, colliding it with any sibling stage
-    /// starting earlier in the same month.
+    /// derived: the Q4 2031 quarter start for the single-resolution quarterly row;
+    /// every row whose stages cross a resolution step is the sentinel.
     #[test]
-    fn inflow_lag_reference_date_keeps_the_stage_start_day() {
-        let stages = vec![make_stage_dated(
-            0,
-            chrono::NaiveDate::from_ymd_opt(2031, 11, 3).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2031, 11, 10).unwrap(),
-        )];
-        let system = system_lag_only(1, stages);
-        let global = test_support::state_layout(1, 1);
-        let projection = CutStateProjection::new(&global, ALL_ENABLED);
+    fn inflow_lag_stamps_are_undated_across_a_season_resolution_step() {
+        type Row = (i32, usize, i32, u32, u32);
+        let stages = |rows: &[Row]| -> Vec<Stage> {
+            rows.iter()
+                .map(|&(id, season_id, year, month, months)| {
+                    let start = chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap();
+                    let end = start
+                        .checked_add_months(chrono::Months::new(months))
+                        .unwrap();
+                    make_stage_dated(id, start, end, Some(season_id))
+                })
+                .collect()
+        };
+        let sentinel = ENTITY_SLOT_DATE_SENTINEL;
+        let cases = [
+            (
+                monthly_quarterly_season_map(),
+                stages(&[
+                    (-1, 11, 2023, 12, 1),
+                    (0, 0, 2024, 1, 1),
+                    (1, 1, 2024, 2, 1),
+                    (2, 2, 2024, 3, 1),
+                    (3, 3, 2024, 4, 1),
+                    (4, 4, 2024, 5, 1),
+                    (5, 5, 2024, 6, 1),
+                    (6, 12, 2024, 7, 3),
+                    (7, 13, 2024, 10, 3),
+                    (8, 14, 2025, 1, 3),
+                    (9, 15, 2025, 4, 3),
+                ]),
+                vec![6, 9],
+                vec![sentinel; 5],
+            ),
+            (
+                sparse_ring_season_map(),
+                stages(&[
+                    (0, 0, 2026, 1, 1),
+                    (1, 1, 2026, 2, 1),
+                    (2, 2, 2026, 3, 1),
+                    (3, 12, 2026, 4, 3),
+                ]),
+                vec![3],
+                vec![sentinel; 2],
+            ),
+            (
+                quarterly_season_map(),
+                stages(&[(0, 1, 2031, 4, 3), (1, 2, 2031, 7, 3), (2, 3, 2031, 10, 3)]),
+                vec![2],
+                vec![20_311_001],
+            ),
+        ];
 
-        let manifest = build_stage_entity_manifest(
-            &system,
-            &global,
-            &AnticipatedPlants::build(system.thermals()),
-            &projection,
-            0,
-        );
+        for (map, stages, pools, expected) in cases {
+            let system = system_lag_only(&[1], stages, Some(map));
+            let global = test_support::state_layout(1, expected.len());
+            let projection = CutStateProjection::new(&global, ALL_ENABLED);
 
-        let lag1 = manifest
-            .iter()
-            .find(|s| s.entity_type == StateFamily::HydroInflowLag.code() && s.subindex == 1)
-            .expect("a subindex-1 inflow-lag slot must exist");
-        assert_eq!(
-            lag1.reference_date, 20_311_103,
-            "the reference date must keep the stage's own start day, not truncate to day 01"
-        );
+            for pool in pools {
+                let dates: Vec<i32> = inflow_lag_stamps(&system, &global, &projection, pool)
+                    .iter()
+                    .map(|&(_, _, date)| date)
+                    .collect();
+
+                assert_eq!(dates, expected, "pool {pool}");
+            }
+        }
     }
 
     /// A monthly stage (`index`/`id` shared) starting on the first of `year`/`month`.
