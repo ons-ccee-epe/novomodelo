@@ -338,10 +338,12 @@ pub(crate) fn extract_anticipated_lanes(
 /// absent for a non-travel-time study. The in-transit volume is the outgoing
 /// bucket state `transit_buckets_out`; the delayed-arrival delivery is the incoming
 /// lag-1 bucket `b_1^in` (`transit_buckets_in` at the plant's first bucket), reported
-/// only at `lag == 1` where the water matures onto the balance row.
-fn extract_transit_buckets(
+/// only at `lag == 1` where the water matures onto the balance row. Each row is
+/// dated by the water-calendar stage `stage_index + lag` of `dates`.
+pub(crate) fn extract_transit_buckets(
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
+    dates: &ExtendedStageDates,
     stage_id: u32,
 ) -> Vec<SimulationTransitBucketResult> {
     let state = spec.state;
@@ -370,6 +372,7 @@ fn extract_transit_buckets(
         } else {
             0.0
         };
+        let arrival = dates.arrival(spec.stage_index, lag);
         #[allow(clippy::cast_possible_truncation)]
         results.push(SimulationTransitBucketResult {
             stage_id,
@@ -377,23 +380,11 @@ fn extract_transit_buckets(
             lag: lag as u32,
             in_transit_volume_hm3,
             delayed_arrival_hm3,
-            arrival_start_date: None,
-            arrival_end_date: None,
+            arrival_start_date: arrival.map(|(start, _)| start),
+            arrival_end_date: arrival.map(|(_, end)| end),
         });
     }
     results
-}
-
-pub(crate) fn fill_transit_arrival_dates(
-    buckets: &mut [SimulationTransitBucketResult],
-    stage_index: usize,
-    dates: &ExtendedStageDates,
-) {
-    for row in buckets {
-        let arrival = dates.arrival(stage_index, row.lag as usize);
-        row.arrival_start_date = arrival.map(|(start, _)| start);
-        row.arrival_end_date = arrival.map(|(_, end)| end);
-    }
 }
 
 /// One declared travel-time arc's upstream hydro identity, resolved once at
@@ -1400,13 +1391,13 @@ pub(crate) fn extract_stage_result_with_lookups(
         contracts,
         non_controllables,
         inflow_lags,
-        transit_buckets: extract_transit_buckets(view, spec, stage_id),
         generic_violations,
         // Filled by `extract_sim_stage_result` from the solve's scratch, which
         // `StageExtractionSpec` does not carry.
         generic_activation: Vec::new(),
-        // Filled by the `extract_sim_stage_result` post-step: the dates it needs live
+        // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
         // in `SimulationOutputSpec::extended_stage_dates`, outside `StageExtractionSpec`.
+        transit_buckets: Vec::new(),
         anticipated_lanes: Vec::new(),
     }
 }

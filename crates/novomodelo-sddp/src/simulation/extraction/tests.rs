@@ -11,7 +11,7 @@ use super::{
     EntityCounts, HydroReverseLookup, SimulationHydroResult, SolutionView, StageExtractionSpec,
     accumulate_category_costs, assign_scenarios, extract_anticipated_lanes, extract_contracts,
     extract_generic_activation, extract_generic_violations, extract_pumping_stations,
-    extract_stage_result, extract_stub_collections, fill_transit_arrival_dates,
+    extract_stage_result, extract_stub_collections, extract_transit_buckets,
 };
 use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
 
@@ -29,7 +29,7 @@ use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::setup::{DeliveryStageDates, ExtendedStageDates};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
-    SimulationInflowLagResult, SimulationTransitBucketResult,
+    SimulationInflowLagResult,
 };
 use crate::test_support;
 use crate::test_support::anticipated_plants_at;
@@ -6782,7 +6782,7 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6817,10 +6817,11 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         5,
     );
 
-    let tb = &result.transit_buckets;
+    let tb = &transit_buckets;
     assert_eq!(tb.len(), 2, "one row per declared bucket");
     assert_eq!(tb[0].stage_id, 5);
     assert_eq!(tb[0].hydro_id, 10);
@@ -6833,11 +6834,6 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
     assert_eq!(
         tb[1].delayed_arrival_hm3, 0.0,
         "delayed arrival is non-zero only at the maturing lag 1"
-    );
-    assert!(
-        tb.iter()
-            .all(|r| r.arrival_start_date.is_none() && r.arrival_end_date.is_none()),
-        "the shared builder leaves the arrival dates to the simulation pipeline"
     );
 }
 
@@ -6860,7 +6856,7 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
     let ec = zero_energy_conversion(2, 1);
 
     let inflow_m3s_per_hydro = [0.0; 2];
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6895,10 +6891,11 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    assert!(result.transit_buckets.is_empty());
+    assert!(transit_buckets.is_empty());
 }
 
 /// Row order follows the canonical `transit_bucket_column_order` (grouped by plant,
@@ -6933,7 +6930,7 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6968,65 +6965,20 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    let seq: Vec<(i32, u32)> = result
-        .transit_buckets
+    let seq: Vec<(i32, u32)> = transit_buckets
         .iter()
         .map(|r| (r.hydro_id, r.lag))
         .collect();
     assert_eq!(seq, vec![(10, 1), (10, 2), (20, 1)]);
     // Each plant's delayed arrival lands only on its lag-1 row.
-    assert_eq!(result.transit_buckets[0].delayed_arrival_hm3, 7.0);
-    assert_eq!(result.transit_buckets[1].delayed_arrival_hm3, 0.0);
-    assert_eq!(result.transit_buckets[2].delayed_arrival_hm3, 9.0);
-    assert_eq!(result.transit_buckets[2].in_transit_volume_hm3, 33.0);
-    assert!(
-        result
-            .transit_buckets
-            .iter()
-            .all(|r| r.arrival_start_date.is_none() && r.arrival_end_date.is_none()),
-        "the shared builder leaves the arrival dates to the simulation pipeline"
-    );
-}
-
-#[test]
-fn fill_transit_arrival_dates_dates_stage_t_plus_lag() {
-    let mut rows: Vec<SimulationTransitBucketResult> = (1..=3)
-        .map(|lag| SimulationTransitBucketResult {
-            stage_id: 0,
-            hydro_id: 10,
-            lag,
-            in_transit_volume_hm3: 1.0,
-            delayed_arrival_hm3: 0.0,
-            arrival_start_date: None,
-            arrival_end_date: None,
-        })
-        .collect();
-    let dates = ExtendedStageDates::new(
-        Vec::new(),
-        vec![
-            (2024_0101, 2024_0201),
-            (2024_0201, 2024_0301),
-            (2024_0301, 2024_0401),
-        ],
-    );
-
-    fill_transit_arrival_dates(&mut rows, 0, &dates);
-
-    let filled: Vec<_> = rows
-        .iter()
-        .map(|r| (r.arrival_start_date, r.arrival_end_date))
-        .collect();
-    assert_eq!(
-        filled,
-        [
-            (Some(2024_0201), Some(2024_0301)),
-            (Some(2024_0301), Some(2024_0401)),
-            (None, None),
-        ]
-    );
+    assert_eq!(transit_buckets[0].delayed_arrival_hm3, 7.0);
+    assert_eq!(transit_buckets[1].delayed_arrival_hm3, 0.0);
+    assert_eq!(transit_buckets[2].delayed_arrival_hm3, 9.0);
+    assert_eq!(transit_buckets[2].in_transit_volume_hm3, 33.0);
 }
 
 // -------------------------------------------------------------------------

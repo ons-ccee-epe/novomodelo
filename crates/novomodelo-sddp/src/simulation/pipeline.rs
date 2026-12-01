@@ -43,8 +43,7 @@ use crate::{
         extraction::{
             HydroReverseLookup, SolutionView, StageExtractionSpec, TransitSeedArc,
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
-            extract_generic_activation, extract_stage_result_with_lookups,
-            fill_transit_arrival_dates,
+            extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
         },
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
@@ -710,11 +709,8 @@ pub(crate) fn extract_sim_stage_result(
         output.tailrace.lateral(),
         *training_ctx.inflow_method,
     );
-    fill_transit_arrival_dates(
-        &mut result.transit_buckets,
-        t.0,
-        output.extended_stage_dates,
-    );
+    result.transit_buckets =
+        extract_transit_buckets(&view, &spec, output.extended_stage_dates, ids.stage_id_u32);
     result.anticipated_lanes = extract_anticipated_lanes(
         &view,
         &spec,
