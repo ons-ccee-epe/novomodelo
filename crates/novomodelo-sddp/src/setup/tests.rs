@@ -1,7 +1,7 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, DeliveryStageDates, ExtendedStageDates, NodeId, NodePos,
-    PhaseLibraries, ScenarioLibraries, StudySetup, assert_external_library_widths, bucket_arrival,
+    BoundaryStateRequirements, DeliveryStageDates, NodeId, NodePos, PhaseLibraries,
+    ScenarioLibraries, StudySetup, assert_external_library_widths, bucket_arrival,
     build_contract_prices_per_stage, build_extended_arrival_dates, build_extended_delivery_dates,
     stage_interval, study_horizon_end, validate_par_shape,
 };
@@ -10878,7 +10878,7 @@ fn monthly_arrival_system(post_study: Option<PostStudyStages>) -> System {
 }
 
 #[test]
-fn arrival_dates_stage_t_plus_lag_over_water_calendar() {
+fn arrival_dates_follow_the_declared_water_calendar() {
     let system = monthly_arrival_system(Some(PostStudyStages {
         thermal_stages: vec![PostStudyStage {
             start_date: test_support::ymd(2024, 3, 5),
@@ -10890,28 +10890,15 @@ fn arrival_dates_stage_t_plus_lag_over_water_calendar() {
             duration_hours: 744.0,
         }]),
     }));
-    let dates = ExtendedStageDates::new(Vec::new(), build_extended_arrival_dates(&system));
 
-    assert_eq!(dates.arrival(0, 2), Some((20_240_301, 20_240_401)));
-    assert_eq!(dates.arrival(1, 1), Some((20_240_301, 20_240_401)));
-    assert_eq!(dates.arrival(1, 2), None);
-}
-
-#[test]
-fn extended_stage_dates_delivery_returns_the_dates_it_was_built_with() {
-    let study = DeliveryStageDates {
-        anchor: 20_240_101,
-        start: 20_240_101,
-        end: 20_240_102,
-    };
-    let post_study = DeliveryStageDates {
-        anchor: 20_240_701,
-        start: 20_240_715,
-        end: 20_240_815,
-    };
-    let dates = ExtendedStageDates::new(vec![study, post_study], Vec::new());
-
-    assert_eq!(dates.delivery(), [study, post_study]);
+    assert_eq!(
+        build_extended_arrival_dates(&system),
+        [
+            (20_240_101, 20_240_201),
+            (20_240_201, 20_240_301),
+            (20_240_301, 20_240_401)
+        ]
+    );
 }
 
 #[test]
