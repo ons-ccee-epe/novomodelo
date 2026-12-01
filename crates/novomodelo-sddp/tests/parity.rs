@@ -2460,7 +2460,7 @@ mod arc_deck_legacy_twin_topology {
 
     const OVERLAY_DIR: &str = "tests/unswept_fixtures/unmigrated_inputs/post_study_stages_key";
 
-    // Main's reader refuses the `stages` key this deck's twin overlay writes.
+    // The reader refuses the `stages` key this deck's twin overlay writes.
     const REFUSED_KEY_TWIN: &str =
         "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary";
 

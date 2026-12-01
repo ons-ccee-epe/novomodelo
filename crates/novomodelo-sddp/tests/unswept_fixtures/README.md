@@ -25,8 +25,8 @@ before that generation's migration, plus `absent.json`, a JSON array of the path
 it did not have. The flat key is the deck's repository-relative path with each
 `/` written `__`.
 
-Each generation patches the deck as the next-newer generation left it; they are
-listed newest first:
+Each generation patches the deck as the next-newer generation left it.
+`generations.json` owns their order, newest first:
 
 1. `initial_conditions/`: the files before `boundary_conditions.json` replaced
    `initial_conditions.json`, `stages.json` and `post_study_stages.json`.
@@ -34,7 +34,8 @@ listed newest first:
    `stages` key, or from no file, to `thermal_stages` and `water_bucket_stages`.
 
 A deck has an overlay in a generation only when that migration changed it; a
-missing generation directory means no overlays.
+missing generation directory means no overlays. A generation's overlays are
+deleted with its legacy reader.
 
 Every consumer goes through
 `novomodelo_sddp::test_support::unmigrated_inputs::materialize_twin`. It applies

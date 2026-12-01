@@ -1634,7 +1634,7 @@ mod tests {
         // (case, extra keys, expected field, expected message fragment)
         let cases: [(&str, Vec<&str>, &str, &str); 12] = [
             (
-                "2a unparsable thermal start_date",
+                "unparsable thermal start_date",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-13-01", "end_date": "2025-01-08" }
@@ -1644,7 +1644,7 @@ mod tests {
                 "invalid date",
             ),
             (
-                "2a unparsable water end_date",
+                "unparsable water end_date",
                 vec![
                     r#""post_study_water_stages": [
                          { "id": 20, "start_date": "2025-01-01", "end_date": "soon" }
@@ -1654,7 +1654,7 @@ mod tests {
                 "invalid date",
             ),
             (
-                "2b end_date equals start_date",
+                "end_date equals start_date",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-01", "end_date": "2025-01-01" }
@@ -1664,7 +1664,7 @@ mod tests {
                 "must be after start_date",
             ),
             (
-                "2c repeated start_date",
+                "repeated start_date",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-01", "end_date": "2025-01-08" },
@@ -1675,7 +1675,7 @@ mod tests {
                 "duplicate start_date 2025-01-01 in post_study_thermal_stages",
             ),
             (
-                "2d thermal id equals a study id",
+                "thermal id equals a study id",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 11, "start_date": "2025-01-01", "end_date": "2025-01-08" }
@@ -1685,7 +1685,7 @@ mod tests {
                 "post_study_thermal_stages id 11 collides with another stage id",
             ),
             (
-                "2d thermal id equals a pre-study id",
+                "thermal id equals a pre-study id",
                 vec![
                     PRE_STUDY,
                     r#""post_study_thermal_stages": [
@@ -1696,7 +1696,7 @@ mod tests {
                 "collides with another stage id",
             ),
             (
-                "2d id repeated within one list",
+                "id repeated within one list",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-01", "end_date": "2025-01-08" },
@@ -1707,7 +1707,7 @@ mod tests {
                 "collides with another stage id",
             ),
             (
-                "2d water id equals a thermal id",
+                "water id equals a thermal id",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-01", "end_date": "2025-01-08" }
@@ -1720,7 +1720,7 @@ mod tests {
                 "post_study_water_stages id 12 collides with another stage id",
             ),
             (
-                "2e water id not above the study ids",
+                "water id not above the study ids",
                 vec![
                     r#""post_study_water_stages": [
                          { "id": -5, "start_date": "2025-01-01", "end_date": "2025-02-01" }
@@ -1730,7 +1730,7 @@ mod tests {
                 "must exceed the largest study stage id 11",
             ),
             (
-                "2g thermal id gap",
+                "thermal id gap",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-01", "end_date": "2025-01-08" },
@@ -1741,7 +1741,7 @@ mod tests {
                 "stage starting 2025-01-08 has id 14, expected 13",
             ),
             (
-                "2g thermal ids reversed against start_date order, declared index reported",
+                "thermal ids reversed against start_date order, declared index reported",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 12, "start_date": "2025-01-08", "end_date": "2025-01-15" },
@@ -1752,7 +1752,7 @@ mod tests {
                 "stage starting 2025-01-01 has id 13, expected 12",
             ),
             (
-                "2g first thermal id not the continuation",
+                "first thermal id not the continuation",
                 vec![
                     r#""post_study_thermal_stages": [
                          { "id": 13, "start_date": "2025-01-01", "end_date": "2025-01-08" }
