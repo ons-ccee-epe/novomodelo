@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Map;
@@ -1377,6 +1377,13 @@ pub(crate) fn provenance_to_dict<'py>(
         report.hydro_production.n_evaporation_ref_default_midpoint,
     )?;
     dict.set_item("hydro_production", hp_dict)?;
+
+    if let Some(post_study) = &report.post_study {
+        let value = serde_json::to_value(post_study).map_err(|e| {
+            PyRuntimeError::new_err(format!("failed to convert post_study provenance: {e}"))
+        })?;
+        dict.set_item("post_study", crate::results::json_value_to_py(py, &value)?)?;
+    }
 
     Ok(dict)
 }

@@ -37,7 +37,7 @@ fn canonicalize_dir(path: &Path) -> PyResult<PathBuf> {
     })
 }
 
-fn json_value_to_py(py: Python<'_>, val: &serde_json::Value) -> PyResult<Py<PyAny>> {
+pub(crate) fn json_value_to_py(py: Python<'_>, val: &serde_json::Value) -> PyResult<Py<PyAny>> {
     match val {
         serde_json::Value::Null => Ok(py.None()),
 
