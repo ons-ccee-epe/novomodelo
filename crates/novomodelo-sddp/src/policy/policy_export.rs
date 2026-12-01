@@ -29,7 +29,7 @@ use crate::lp::indexer::{
     for_each_live_commitment_slot,
 };
 use crate::setup::{NodeGraph, bucket_arrival, extended_delivery_stages, stage_interval};
-use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
+use crate::time_value::DeliveryCalendar;
 use crate::training::training::CheckpointBasisStore;
 use crate::workspace::CapturedBasis;
 
@@ -104,7 +104,7 @@ pub fn build_stage_entity_manifest(
     stage_id: i32,
 ) -> Vec<EntitySlot> {
     let thermal = DeliveryCalendar::thermal(system);
-    let water = DeliveryCalendar::water(system, WaterDeliveryBasis::of(system));
+    let water = DeliveryCalendar::water_for(system);
     build_stage_entity_manifest_dated(
         system,
         global_layout,

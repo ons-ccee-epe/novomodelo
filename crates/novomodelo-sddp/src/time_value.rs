@@ -319,14 +319,18 @@ impl DeliveryCalendar {
         )
     }
 
-    /// The water calendar, read only by
-    /// `crate::bucket_topology::build_transit_bucket_topology`; never stored in
-    /// [`TimeValue`].
+    /// The water calendar under `basis`; never stored in [`TimeValue`].
     pub(crate) fn water(system: &System, basis: WaterDeliveryBasis<'_>) -> Self {
         match basis {
             WaterDeliveryBasis::Declared(water) => Self::from_post_study(system, Some(water)),
             WaterDeliveryBasis::PaddedThermal => Self::thermal(system),
         }
+    }
+
+    /// The water calendar under `system`'s own basis: the one the policy manifest
+    /// dates its transit-bucket slots by and the simulation dates arrivals by.
+    pub(crate) fn water_for(system: &System) -> Self {
+        Self::water(system, WaterDeliveryBasis::of(system))
     }
 
     /// The study stages' (`id >= 0`) total hours, each `post_study` stage's own

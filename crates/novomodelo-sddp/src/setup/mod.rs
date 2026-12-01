@@ -1468,12 +1468,12 @@ fn build_extended_delivery_dates(
 }
 
 /// The `YYYYMMDD` interval of each water-calendar stage — the study stages
-/// followed by [`DeliveryCalendar::water`]'s post-study stages, the manifest's own
-/// construction — so a deck with no declared water calendar dates over the
+/// followed by [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's
+/// own construction — so a deck with no declared water calendar dates over the
 /// unpadded thermal calendar and the runtime padding stays undated.
 fn build_extended_arrival_dates(system: &System) -> Vec<(i32, i32)> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
-    let water = DeliveryCalendar::water(system, WaterDeliveryBasis::of(system));
+    let water = DeliveryCalendar::water_for(system);
     extended_delivery_stages(&study_stages, water.post_study_stages())
         .into_iter()
         .map(stage_interval)
