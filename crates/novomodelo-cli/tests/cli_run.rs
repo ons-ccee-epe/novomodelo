@@ -1200,7 +1200,7 @@ fn cli_writes_generic_constraint_echo_for_d13() {
     for batch in &terms {
         n_terms += batch.num_rows();
         let kind = column::<StringArray>(batch, "variable_kind");
-        let entity = column::<Int32Array>(batch, "entity_id");
+        let entity = column::<Int32Array>(batch, "variable_entity_id");
         let coefficient = column::<Float64Array>(batch, "coefficient");
         for i in 0..batch.num_rows() {
             assert_eq!(

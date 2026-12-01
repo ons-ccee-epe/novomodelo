@@ -84,7 +84,7 @@ pub struct GenericConstraintTermEcho {
     /// Rendered variable label.
     pub variable: String,
     /// Id of the entity whose variable it is, of the kind `variable_kind` names.
-    pub entity_id: i32,
+    pub variable_entity_id: i32,
     /// Block index the variable names; `None` when it names none.
     pub variable_block_id: Option<i32>,
     /// Bus id the variable names; `None` when it names none.
@@ -101,7 +101,7 @@ pub struct GenericConstraintDataReadEcho {
     /// What is read: `"hydro_availability"`.
     pub data_kind: String,
     /// Id of the entity read: the plant of a `hydro_availability` read.
-    pub entity_id: i32,
+    pub data_entity_id: i32,
     /// Block index the read names; `None` when it names none.
     pub data_block_id: Option<i32>,
     /// The value at the row's stage and block, in MW for `hydro_availability`.
@@ -152,7 +152,7 @@ pub struct GenericConstraintEcho {
 ///         term_index: 0,
 ///         variable_kind: "thermal_generation".to_string(),
 ///         variable: "thermal_generation(id=3, block=all)".to_string(),
-///         entity_id: 3,
+///         variable_entity_id: 3,
 ///         variable_block_id: None,
 ///         variable_bus_id: None,
 ///         coefficient: 1.5,
@@ -273,7 +273,7 @@ fn terms_batch(terms: &[GenericConstraintTermEcho]) -> Result<RecordBatch, Outpu
     let mut term_index = Int32Builder::with_capacity(n);
     let mut variable_kind = StringBuilder::with_capacity(n, n * 16);
     let mut variable = StringBuilder::with_capacity(n, n * 32);
-    let mut entity_id = Int32Builder::with_capacity(n);
+    let mut variable_entity_id = Int32Builder::with_capacity(n);
     let mut variable_block_id = Int32Builder::with_capacity(n);
     let mut variable_bus_id = Int32Builder::with_capacity(n);
     let mut coefficient = Float64Builder::with_capacity(n);
@@ -283,7 +283,7 @@ fn terms_batch(terms: &[GenericConstraintTermEcho]) -> Result<RecordBatch, Outpu
         term_index.append_value(term.term_index);
         variable_kind.append_value(&term.variable_kind);
         variable.append_value(&term.variable);
-        entity_id.append_value(term.entity_id);
+        variable_entity_id.append_value(term.variable_entity_id);
         variable_block_id.append_option(term.variable_block_id);
         variable_bus_id.append_option(term.variable_bus_id);
         coefficient.append_value(term.coefficient);
@@ -294,7 +294,7 @@ fn terms_batch(terms: &[GenericConstraintTermEcho]) -> Result<RecordBatch, Outpu
         Arc::new(term_index.finish()) as ArrayRef,
         Arc::new(variable_kind.finish()),
         Arc::new(variable.finish()),
-        Arc::new(entity_id.finish()),
+        Arc::new(variable_entity_id.finish()),
         Arc::new(variable_block_id.finish()),
         Arc::new(variable_bus_id.finish()),
         Arc::new(coefficient.finish()),
@@ -307,14 +307,14 @@ fn data_reads_batch(reads: &[GenericConstraintDataReadEcho]) -> Result<RecordBat
     let n = reads.len();
     let mut keys = KeyColumns::with_capacity(n);
     let mut data_kind = StringBuilder::with_capacity(n, n * 24);
-    let mut entity_id = Int32Builder::with_capacity(n);
+    let mut data_entity_id = Int32Builder::with_capacity(n);
     let mut data_block_id = Int32Builder::with_capacity(n);
     let mut value = Float64Builder::with_capacity(n);
 
     for read in reads {
         keys.append(&read.key);
         data_kind.append_value(&read.data_kind);
-        entity_id.append_value(read.entity_id);
+        data_entity_id.append_value(read.data_entity_id);
         data_block_id.append_option(read.data_block_id);
         value.append_value(read.value);
     }
@@ -322,7 +322,7 @@ fn data_reads_batch(reads: &[GenericConstraintDataReadEcho]) -> Result<RecordBat
     let mut columns = keys.finish();
     columns.extend([
         Arc::new(data_kind.finish()) as ArrayRef,
-        Arc::new(entity_id.finish()),
+        Arc::new(data_entity_id.finish()),
         Arc::new(data_block_id.finish()),
         Arc::new(value.finish()),
     ]);
@@ -407,7 +407,7 @@ mod tests {
                     term_index: 0,
                     variable_kind: "hydro_turbined".to_string(),
                     variable: "hydro_turbined(id=3, bus=4, block=0)".to_string(),
-                    entity_id: 3,
+                    variable_entity_id: 3,
                     variable_block_id: Some(0),
                     variable_bus_id: Some(4),
                     coefficient: 1.5,
@@ -417,7 +417,7 @@ mod tests {
                     term_index: 1,
                     variable_kind: "hydro_storage".to_string(),
                     variable: "hydro_storage(id=5)".to_string(),
-                    entity_id: 5,
+                    variable_entity_id: 5,
                     variable_block_id: None,
                     variable_bus_id: None,
                     coefficient: -1.0,
@@ -427,14 +427,14 @@ mod tests {
                 GenericConstraintDataReadEcho {
                     key: K0,
                     data_kind: "hydro_availability".to_string(),
-                    entity_id: 14,
+                    data_entity_id: 14,
                     data_block_id: Some(0),
                     value: 300.0,
                 },
                 GenericConstraintDataReadEcho {
                     key: K1,
                     data_kind: "hydro_availability".to_string(),
-                    entity_id: 15,
+                    data_entity_id: 15,
                     data_block_id: None,
                     value: 120.0,
                 },
@@ -539,7 +539,7 @@ mod tests {
                 Some("hydro_storage(id=5)")
             ]
         );
-        assert_eq!(ints(&terms, "entity_id"), [Some(3), Some(5)]);
+        assert_eq!(ints(&terms, "variable_entity_id"), [Some(3), Some(5)]);
         assert_eq!(ints(&terms, "variable_block_id"), [Some(0), None]);
         assert_eq!(ints(&terms, "variable_bus_id"), [Some(4), None]);
         assert_eq!(floats(&terms, "coefficient"), [Some(1.5), Some(-1.0)]);
@@ -550,7 +550,7 @@ mod tests {
             strings(&reads, "data_kind"),
             [Some("hydro_availability"); 2]
         );
-        assert_eq!(ints(&reads, "entity_id"), [Some(14), Some(15)]);
+        assert_eq!(ints(&reads, "data_entity_id"), [Some(14), Some(15)]);
         assert_eq!(ints(&reads, "data_block_id"), [Some(0), None]);
         assert_eq!(floats(&reads, "value"), [Some(300.0), Some(120.0)]);
     }
@@ -592,14 +592,14 @@ mod tests {
             ("term_index", DataType::Int32, false),
             ("variable_kind", DataType::Utf8, false),
             ("variable", DataType::Utf8, false),
-            ("entity_id", DataType::Int32, false),
+            ("variable_entity_id", DataType::Int32, false),
             ("variable_block_id", DataType::Int32, true),
             ("variable_bus_id", DataType::Int32, true),
             ("coefficient", DataType::Float64, false),
         ];
         let reads = [
             ("data_kind", DataType::Utf8, false),
-            ("entity_id", DataType::Int32, false),
+            ("data_entity_id", DataType::Int32, false),
             ("data_block_id", DataType::Int32, true),
             ("value", DataType::Float64, false),
         ];

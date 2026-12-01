@@ -14819,7 +14819,11 @@ mod stage_outflow_volume_cap {
                 "D60 echo stage {stage}: variable label"
             );
             assert_eq!(
-                (term.entity_id, term.variable_block_id, term.variable_bus_id),
+                (
+                    term.variable_entity_id,
+                    term.variable_block_id,
+                    term.variable_bus_id
+                ),
                 (0, None, None),
                 "D60 echo stage {stage}: variable entity and selectors"
             );

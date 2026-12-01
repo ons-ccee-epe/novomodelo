@@ -1370,7 +1370,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "generic_constraint_terms",
-        "entity_id",
+        "variable_entity_id",
         "Id of the entity the term's variable belongs to, of the kind variable_kind names",
     ),
     (
@@ -1416,7 +1416,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "generic_constraint_data_reads",
-        "entity_id",
+        "data_entity_id",
         "Id of the entity read: the hydro plant of a hydro_availability read",
     ),
     (
@@ -4245,7 +4245,7 @@ mod tests {
                 "term_index",
                 "variable_kind",
                 "variable",
-                "entity_id",
+                "variable_entity_id",
                 "variable_block_id",
                 "variable_bus_id",
             ],
@@ -4257,7 +4257,7 @@ mod tests {
                 "block_id",
                 "constraint_id",
                 "data_kind",
-                "entity_id",
+                "data_entity_id",
                 "data_block_id",
             ],
         ),

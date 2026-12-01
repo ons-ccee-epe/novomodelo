@@ -697,7 +697,7 @@ pub(crate) fn generic_constraint_terms_schema() -> Schema {
         Field::new("term_index", DataType::Int32, false),
         Field::new("variable_kind", DataType::Utf8, false),
         Field::new("variable", DataType::Utf8, false),
-        Field::new("entity_id", DataType::Int32, false),
+        Field::new("variable_entity_id", DataType::Int32, false),
         Field::new("variable_block_id", DataType::Int32, true),
         Field::new("variable_bus_id", DataType::Int32, true),
         Field::new("coefficient", DataType::Float64, false),
@@ -712,7 +712,7 @@ pub(crate) fn generic_constraint_data_reads_schema() -> Schema {
     let mut fields = generic_constraint_key_fields();
     fields.extend([
         Field::new("data_kind", DataType::Utf8, false),
-        Field::new("entity_id", DataType::Int32, false),
+        Field::new("data_entity_id", DataType::Int32, false),
         Field::new("data_block_id", DataType::Int32, true),
         Field::new("value", DataType::Float64, false),
     ]);

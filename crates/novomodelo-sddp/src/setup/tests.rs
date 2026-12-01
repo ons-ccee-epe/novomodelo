@@ -1398,7 +1398,7 @@ fn the_generic_echo_reflects_terms_bounds_conditions_and_plant_capacities() {
         );
         assert_eq!(
             (
-                generation.entity_id,
+                generation.variable_entity_id,
                 generation.variable_block_id,
                 generation.variable_bus_id
             ),
@@ -1415,7 +1415,7 @@ fn the_generic_echo_reflects_terms_bounds_conditions_and_plant_capacities() {
         assert_eq!(
             (
                 capacity.data_kind.as_str(),
-                capacity.entity_id,
+                capacity.data_entity_id,
                 capacity.data_block_id
             ),
             ("hydro_availability", 3, None)

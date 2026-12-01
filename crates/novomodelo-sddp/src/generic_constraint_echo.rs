@@ -90,7 +90,7 @@ fn build_echo_from_parts(
                     term_index: term_idx as i32,
                     variable_kind: parts.kind.to_string(),
                     variable: parts.label(),
-                    entity_id: parts.entity_id.0,
+                    variable_entity_id: parts.entity_id.0,
                     variable_block_id: parts.block.one().map(|block| block as i32),
                     variable_bus_id: parts.bus.one().map(|bus| bus.0),
                     coefficient: coefficients.term_value(
@@ -113,7 +113,7 @@ fn build_echo_from_parts(
                 echo.data_reads.push(GenericConstraintDataReadEcho {
                     key,
                     data_kind: "hydro_availability".to_string(),
-                    entity_id: atom.hydro_id.0,
+                    data_entity_id: atom.hydro_id.0,
                     data_block_id: atom.block_id.map(|block| block as i32),
                     value,
                 });
@@ -638,7 +638,7 @@ mod tests {
         let read = &echo.data_reads[0];
         assert_eq!(read.key, echo.rows[0].key);
         assert_eq!(read.data_kind, "hydro_availability");
-        assert_eq!(read.entity_id, 14);
+        assert_eq!(read.data_entity_id, 14);
         assert_eq!(read.data_block_id, None);
         let setup = rgc.setup_value(capacity, 0, 0);
         assert_eq!(setup, Some(PLANT_14_MW));
@@ -717,7 +717,7 @@ mod tests {
             term_index,
             variable_kind: "thermal_generation".to_string(),
             variable: format!("thermal_generation(id={thermal_id}, block=all)"),
-            entity_id: thermal_id,
+            variable_entity_id: thermal_id,
             variable_block_id: None,
             variable_bus_id: None,
             coefficient,
@@ -782,7 +782,7 @@ mod tests {
                 term_index: 0,
                 variable_kind: "thermal_generation".to_string(),
                 variable: "thermal_generation(id=0, block=all)".to_string(),
-                entity_id: 0,
+                variable_entity_id: 0,
                 variable_block_id: None,
                 variable_bus_id: None,
                 coefficient: 1.0,
@@ -1208,7 +1208,7 @@ mod tests {
         assert_eq!(
             echo.terms
                 .iter()
-                .map(|t| (t.entity_id, t.variable_block_id, t.variable_bus_id))
+                .map(|t| (t.variable_entity_id, t.variable_block_id, t.variable_bus_id))
                 .collect::<Vec<_>>(),
             [
                 (66, Some(1), Some(4)),
