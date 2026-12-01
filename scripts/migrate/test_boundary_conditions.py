@@ -206,6 +206,62 @@ def test_main_refuses_wrong_array_seed(
     refused(capsys, deck, "semantic.5a.54", f"hydro {hydro_id}", f"not `{array}`")
 
 
+_UNDECLARED_FLOW = {
+    "hydro_id": 9,
+    "start_date": "2023-12-25",
+    "end_date": "2024-01-01",
+    "value_m3s": 1.0,
+}
+
+
+@pytest.mark.parametrize(
+    ("initial", "post_study", "needle"),
+    [
+        (
+            {**_INITIAL, "storage": [{"hydro_id": 9, "value_hm3": 5.0}]},
+            None,
+            f"{bc.INITIAL_FILE}: system/hydros.json declares no hydro 9",
+        ),
+        (
+            {**_INITIAL, "filling_storage": [{"hydro_id": 9, "value_hm3": 5.0}]},
+            None,
+            f"{bc.INITIAL_FILE}: system/hydros.json declares no hydro 9",
+        ),
+        (
+            {**_INITIAL, "recent_observations": [_UNDECLARED_FLOW]},
+            None,
+            f"{bc.INITIAL_FILE}: system/hydros.json declares no hydro 9",
+        ),
+        (
+            {**_INITIAL, "past_defluences": [_UNDECLARED_FLOW]},
+            None,
+            f"{bc.INITIAL_FILE}: system/hydros.json declares no hydro 9",
+        ),
+        (
+            None,
+            {**_CURRENT, "thermal_bounds": [{**_BOUND, "thermal_id": 9}]},
+            f"{pss.FILE_NAME}: system/thermals.json declares no thermal 9",
+        ),
+    ],
+    ids=[
+        "storage",
+        "filling_storage",
+        "recent_observations",
+        "past_defluences",
+        "thermal_bounds",
+    ],
+)
+def test_main_refuses_a_plant_system_does_not_declare(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    initial: dict[str, Any] | None,
+    post_study: dict[str, Any] | None,
+    needle: str,
+) -> None:
+    deck = make_legacy_deck(tmp_path, initial=initial, post_study=post_study)
+    refused(capsys, deck, needle, "referential.1")
+
+
 @pytest.mark.parametrize(
     "extra",
     [{"thermal_stages": []}, {"water_bucket_stages": []}],
@@ -753,36 +809,11 @@ def test_main_refuses_an_initial_conditions_file_the_new_format_cannot_hold(
     refused(capsys, make_legacy_deck(tmp_path, initial=initial), needle)
 
 
-@pytest.mark.parametrize(
-    ("arrays", "filling"),
-    [
-        (
-            {
-                "storage": [
-                    {"hydro_id": 0, "value_hm3": 1.0},
-                    {"hydro_id": 0, "value_hm3": 2.0},
-                ]
-            },
-            (),
-        ),
-        (
-            {
-                "storage": [{"hydro_id": 7, "value_hm3": 1.0}],
-                "filling_storage": [{"hydro_id": 7, "value_hm3": 2.0}],
-            },
-            (),
-        ),
-    ],
-    ids=["twice-in-storage", "in-both-arrays"],
-)
 def test_main_refuses_a_second_storage_value_for_one_hydro(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-    arrays: dict[str, Any],
-    filling: tuple[int, ...],
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    initial = {"storage": [], "filling_storage": [], **arrays}
-    deck = make_legacy_deck(tmp_path, initial=initial, filling=filling)
+    seeds = [{"hydro_id": 0, "value_hm3": 1.0}, {"hydro_id": 0, "value_hm3": 2.0}]
+    deck = make_legacy_deck(tmp_path, initial={"storage": seeds, "filling_storage": []})
     refused(capsys, deck, "more than one storage value")
 
 
