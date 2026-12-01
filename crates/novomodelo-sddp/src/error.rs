@@ -809,6 +809,17 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
+                SimulationError::NonFiniteGenericConstraint {
+                    scenario_id: 2,
+                    stage_id: 1,
+                    block: 0,
+                    constraint_id: 7,
+                    location: "the upper bound",
+                    value: f64::INFINITY,
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
                 SimulationError::IoError {
                     message: "disk full".to_string(),
                 },

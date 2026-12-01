@@ -341,7 +341,7 @@ def test_boundary_case_writes_the_reconciliation_file_on_both_paths(
     """
     expected = "training/boundary_reconciliation.json"
     for root in (boundary_cli_output, boundary_python_output):
-        assert expected in _relative_files(root), (
+        assert expected in relative_files(root), (
             f"boundary output {root} is missing {expected}"
         )
 

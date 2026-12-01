@@ -3620,10 +3620,10 @@ fn d26_estimated_par2() {
 #[test]
 fn d26_lag_seeds_in_reverse_order_train_to_another_bound() {
     let case = copy_case_dir(Path::new("../../examples/deterministic/d26-estimated-par2"));
-    edit_json(&case.path().join("initial_conditions.json"), |ic| {
-        let observations = ic["recent_observations"]
+    edit_json(&case.path().join("boundary_conditions.json"), |bc| {
+        let observations = bc["hydros"][0]["recent_inflows"]
             .as_array_mut()
-            .expect("D26 lists its recent observations");
+            .expect("D26 lists its recent inflows");
         let (latest, earlier) = (
             observations[0]["value_m3s"].clone(),
             observations[1]["value_m3s"].clone(),
