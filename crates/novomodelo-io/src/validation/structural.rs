@@ -1214,7 +1214,7 @@ mod tests {
         );
     }
 
-    /// AC: `constraints/penalty_overrides_bus_deficit.parquet` present -> manifest
+    /// `constraints/penalty_overrides_bus_deficit.parquet` present -> manifest
     /// flag `true`; absent (a separate case directory) -> `false`, no error either way.
     #[test]
     fn test_manifest_penalty_overrides_bus_deficit() {

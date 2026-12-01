@@ -48,8 +48,8 @@ impl CurveDefect {
 
 /// Returns the first defect of a `(depth_mw, cost)` curve in segment order.
 ///
-/// The cost, last-segment and monotonicity checks run before the depth checks:
-/// a curve failing both keeps the message the cost rules have always reported.
+/// The cost, last-segment and monotonicity checks run before the depth checks,
+/// so a curve with both defects reports the cost defect.
 pub(crate) fn check_deficit_curve<I>(segments: I) -> Result<(), CurveDefect>
 where
     I: IntoIterator<Item = (Option<f64>, f64)>,
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_checks_keep_their_precedence() {
+    fn cost_defects_take_precedence_over_depth_defects() {
         assert_eq!(
             check_deficit_curve([(Some(-5.0), 0.0), (None, 5000.0)]),
             refused(
