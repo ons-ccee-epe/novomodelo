@@ -12,7 +12,6 @@ use novomodelo_io::Config;
 use novomodelo_io::EVAPORATION_MODELS_FILE;
 use novomodelo_io::FPHA_DEVIATION_POINTS_FILE;
 use novomodelo_io::FPHA_HYPERPLANES_FILE;
-use novomodelo_io::GENERIC_CONSTRAINT_ECHO_FILE;
 use novomodelo_io::OutputContext;
 use novomodelo_io::SimulationOutput;
 use novomodelo_io::SolverStatsRow;
@@ -34,7 +33,7 @@ use novomodelo_sddp::StudySetup;
 use novomodelo_sddp::TrainingResult;
 use novomodelo_sddp::build_evaporation_model_rows;
 use novomodelo_sddp::build_fixed_delivery_rows;
-use novomodelo_sddp::build_generic_constraint_echo_rows;
+use novomodelo_sddp::build_generic_constraint_echo;
 use novomodelo_sddp::delta_to_stats_row;
 use novomodelo_sddp::policy::orchestration::CheckpointParams;
 use novomodelo_sddp::policy::orchestration::write_checkpoint;
@@ -113,9 +112,10 @@ pub(super) fn write_training_outputs(args: &WriteTrainingArgs<'_>) -> Result<Pat
     // The writer is called fully qualified, not imported, so the Python-parity
     // checker's `novomodelo_io::write_*` match sees it.
     if !args.system.generic_constraints().is_empty() {
-        let rows = build_generic_constraint_echo_rows(args.setup, args.system);
-        let echo_path = args.output_dir.join(GENERIC_CONSTRAINT_ECHO_FILE);
-        novomodelo_io::write_generic_constraint_echo(&echo_path, &rows).map_err(CliError::from)?;
+        let echo =
+            build_generic_constraint_echo(args.setup, args.system).map_err(CliError::from)?;
+        novomodelo_io::write_generic_constraint_echo(args.output_dir, &echo)
+            .map_err(CliError::from)?;
     }
 
     let fixed_rows = build_fixed_delivery_rows(args.setup, args.system);

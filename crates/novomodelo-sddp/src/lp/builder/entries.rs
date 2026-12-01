@@ -1174,13 +1174,13 @@ pub(super) struct LpMatrixBuffers<'a> {
     pub(super) row_upper: &'a mut [f64],
 }
 
-/// Fill matrix entries, row bounds, and slack columns for every active generic constraint
-/// row at this stage, resolving each term via `resolve_variable_ref` and pricing enabled
-/// slack by `SlackConfig::unit_cost` over the row's hours. Unknown entity IDs resolve to
-/// zero contributions (the defense-in-depth fallback for referential-validation gaps).
-/// Each generic row gets one entry per column, the sum of its terms' entries on that
-/// column, and no entry when that sum is an exact zero. The realized-inflow terms go to
-/// `sink` under the same merge, one entry per hydro.
+/// Fill matrix entries, row bounds, and slack columns for every row of the generic-constraint
+/// row family at this stage, resolving each term via `resolve_variable_ref` and pricing enabled
+/// slack by `SlackConfig::unit_cost` over the row's hours. Unknown entity IDs resolve to zero
+/// contributions (the defense-in-depth fallback for
+/// referential-validation gaps). Each row gets one entry per column, the sum of its terms'
+/// entries on that column, and no entry when that sum is an exact zero. The realized-inflow
+/// terms go to `sink` under the same merge, one entry per hydro.
 pub(super) fn fill_generic_constraint_entries(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,

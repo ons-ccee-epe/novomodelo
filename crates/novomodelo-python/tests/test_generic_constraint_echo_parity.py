@@ -2,12 +2,13 @@
 
 The Python-parity hard rule (`CLAUDE.md`): every output file the CLI writes
 must also be written by the Python bindings. This closes the loop for
-`generic_constraints/resolved_echo.parquet`: it runs both write
-paths end-to-end on a case that declares a generic constraint and asserts the
-echo exists on BOTH sides with identical content. Both paths serialize the
-identical `novomodelo_sddp::build_generic_constraint_echo_rows` output through the
-identical `novomodelo_io::write_generic_constraint_echo` writer, so the two files
-must match column-for-column.
+the three echo files under `generic_constraints/` (`rows.parquet`,
+`terms.parquet` and `data_reads.parquet`): it runs both write paths
+end-to-end on a case that declares a generic constraint and asserts each file
+exists on BOTH sides with identical content. Both paths serialize the
+identical `novomodelo_sddp::build_generic_constraint_echo` output through the
+identical `novomodelo_io::write_generic_constraint_echo` writer, so each pair of
+files must match column-for-column.
 
 `novomodelo-python` is excluded from the cargo workspace (it needs a Python
 interpreter to build), so `cargo test --workspace` never runs this gate; it
@@ -44,7 +45,12 @@ D59_CASE = (
 )
 D60_CASE = _REPO_ROOT / "examples" / "deterministic" / "d60-stage-outflow-volume-cap"
 
-_ECHO_REL = "generic_constraints/resolved_echo.parquet"
+# (relative path, column count, holds rows in every case)
+_ECHO_FILES = [
+    ("generic_constraints/rows.parquet", 13, True),
+    ("generic_constraints/terms.parquet", 10, True),
+    ("generic_constraints/data_reads.parquet", 7, False),
+]
 
 
 @pytest.fixture(
@@ -81,29 +87,43 @@ def python_output(
     return output_dir
 
 
+@pytest.mark.parametrize(
+    ("relative", "num_columns", "has_rows"),
+    _ECHO_FILES,
+    ids=["rows", "terms", "data_reads"],
+)
 def test_cli_and_python_echo_are_identical(
-    case_dir: pathlib.Path, cli_output: pathlib.Path, python_output: pathlib.Path
+    case_dir: pathlib.Path,
+    cli_output: pathlib.Path,
+    python_output: pathlib.Path,
+    relative: str,
+    num_columns: int,
+    has_rows: bool,
 ) -> None:
-    """Both write paths emit the echo, and its content is identical.
+    """Both write paths emit each echo file, and its content is identical.
 
-    Reads both `resolved_echo.parquet` files with pyarrow and compares the
-    full table (14-column schema + every value). Both paths produce the rows
-    through the same builder in canonical order, so the tables must be equal
-    column-for-column.
+    Reads both copies with pyarrow and compares the full table (schema + every
+    value). Both paths produce the rows through the same builder in canonical
+    order, so the tables must be equal column-for-column. None of the cases
+    reads data, so only the rows and terms files must hold rows.
     """
-    cli_echo = cli_output / _ECHO_REL
-    py_echo = python_output / _ECHO_REL
+    cli_echo = cli_output / relative
+    py_echo = python_output / relative
     assert cli_echo.is_file(), f"CLI must write the echo at {cli_echo}"
     assert py_echo.is_file(), f"Python must write the echo at {py_echo}"
 
     cli_table = pq.read_table(cli_echo)
     py_table = pq.read_table(py_echo)
 
-    assert cli_table.num_columns == 14, "echo must carry the 14-column schema"
-    assert cli_table.schema.names == py_table.schema.names, (
-        f"CLI and Python echo column names diverge for {case_dir.name}"
+    assert cli_table.num_columns == num_columns, (
+        f"{relative} must carry {num_columns} columns"
     )
-    assert cli_table.num_rows > 0, f"{case_dir.name} echo must contain at least one row"
+    assert cli_table.schema.names == py_table.schema.names, (
+        f"CLI and Python {relative} column names diverge for {case_dir.name}"
+    )
+    assert (cli_table.num_rows > 0) == has_rows, (
+        f"{case_dir.name} {relative} holds {cli_table.num_rows} rows"
+    )
     assert cli_table.to_pydict() == py_table.to_pydict(), (
-        f"CLI and Python echo contents diverge for {case_dir.name}"
+        f"CLI and Python {relative} contents diverge for {case_dir.name}"
     )
