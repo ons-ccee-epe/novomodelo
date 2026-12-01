@@ -23,10 +23,12 @@ use novomodelo_sddp::SddpError::CheckpointWrite;
 use novomodelo_sddp::SddpError::Communication;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
+use novomodelo_sddp::SddpError::NonFiniteGenericConstraint;
 use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
 use novomodelo_sddp::SddpError::Solver;
 use novomodelo_sddp::SddpError::Stochastic;
+use novomodelo_sddp::SddpError::UnresolvedGenericCapacity;
 use novomodelo_sddp::SddpError::Validation;
 use novomodelo_sddp::SddpError::WireVersionMismatch;
 use novomodelo_sddp::SimulationError;
@@ -292,9 +294,11 @@ impl From<novomodelo_sddp::SddpError> for CliError {
                 "wire format version mismatch: encoded={encoded}, expected={expected}; \
                  restart all ranks with the same binary"
             ),
-            other @ (Stochastic(_) | BasisShapeMismatch { .. } | PolicySoftwareMismatch { .. }) => {
-                other.to_string()
-            }
+            other @ (Stochastic(_)
+            | BasisShapeMismatch { .. }
+            | PolicySoftwareMismatch { .. }
+            | NonFiniteGenericConstraint { .. }
+            | UnresolvedGenericCapacity { .. }) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -350,6 +354,10 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
                 message: format!(
                     "solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}"
                 ),
+            },
+            refused @ SimulationError::NonFiniteGenericConstraint { .. } => Self::Validation {
+                report: refused.to_string(),
+                already_rendered: false,
             },
             other => Self::Internal {
                 message: other.to_string(),
@@ -689,6 +697,15 @@ mod tests {
                 iteration: 1,
                 scenario: 0,
             },
+            NonFiniteGenericConstraint {
+                constraint_id: 7,
+                location: "the upper bound",
+                value: f64::INFINITY,
+                stage: 0,
+                block: 0,
+                iteration: 1,
+                scenario: 0,
+            },
             Solver(novomodelo_solver::SolverError::Infeasible),
             Communication(CommError::InvalidCommunicator),
             Simulation("output channel closed".to_string()),
@@ -701,6 +718,12 @@ mod tests {
                 total_basic: 9,
                 col_basic: 4,
                 row_basic: 5,
+            },
+            UnresolvedGenericCapacity {
+                constraint_id: 7,
+                hydro_id: 14,
+                stage: 0,
+                block: 0,
             },
             CheckpointWrite {
                 iteration: 2,
@@ -910,6 +933,25 @@ mod tests {
             "SimulationError::SolverError must map to CliError::Solver, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 3);
+    }
+
+    #[test]
+    fn from_simulation_error_non_finite_generic_constraint_maps_to_validation() {
+        let sim_err = SimulationError::NonFiniteGenericConstraint {
+            scenario_id: 2,
+            stage_id: 1,
+            block: 0,
+            constraint_id: 7,
+            location: "the upper bound",
+            value: f64::INFINITY,
+        };
+        let cli_err = CliError::from(sim_err);
+        assert!(
+            matches!(cli_err, CliError::Validation { .. }),
+            "SimulationError::NonFiniteGenericConstraint must map to CliError::Validation, got: \
+             {cli_err:?}"
+        );
+        assert_eq!(cli_err.exit_code(), 1);
     }
 
     #[test]

@@ -11,8 +11,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+#### Case files
+
+- `active_when` in `constraints/generic_constraints.json`: a condition tested
+  per stage, block and scenario; where it is false the constraint does not
+  hold. It reads only data, compared with `<`, `<=`, `>`, `>=` or `==` and
+  joined by `&` and `|`; a condition reading an LP variable is refused.
+- `constraints/generic_constraints.json` expressions read scenario data:
+  `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
+  for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
+  a data-only condition; its branches may differ only in constants and data.
+- A bound or `active_when` side of `constraints/generic_constraints.json` that
+  evaluates to infinity or NaN at a solve, as a division by a zero load does,
+  stops the run.
+- A `constraints/generic_constraints.json` expression without a relational
+  operator may have a constant and data part, which shifts each endpoint
+  `constraints/generic_constraint_bounds.parquet` gives. It does not add an
+  endpoint the file leaves unbounded.
+- `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
+  the maximum generation of plant `h`'s unit groups at each stage and block,
+  read as data. A condition may not read it, nor may it scale an LP variable.
+- `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
+  the generation of unit group `g` of plant `h`. A group sharing its bus with
+  another group of the plant is refused.
+- `line_flow(source_bus=, target_bus=)` in
+  `constraints/generic_constraints.json`: the flow on the line from
+  `source_bus` to `target_bus`.
 - Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
   `novomodelo version` lists the accepted codecs in a new `codecs` line.
+
+#### Results and outputs
+
+- `simulation/generic_activation/`: for each generic constraint with
+  `active_when` or a bound that reads scenario data, whether it holds at each
+  stage, block and scenario, and the bounds it took.
+- A stage LP found infeasible logs the ids of its generic constraints without
+  slack.
+
+### Changed
+
+- **BREAKING:** `generic_constraints/resolved_echo.parquet` is replaced by
+  `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`:
+  one row per resolved constraint row, LP term and data value it reads. Move
+  readers of the old file to the new ones.
+- A scalar-parameter expression that names an unknown variable is refused
+  with the unknown-name message an expression gives, not as an LP variable.
+
+### Fixed
+
+- **BREAKING:** a term of `constraints/generic_constraints.json` naming a block
+  its stage does not have is refused at load. It used to constrain another
+  variable.
+- `non_controllable_generation(...)` in `constraints/generic_constraints.json`
+  had no effect on the dispatch; it now constrains the plant's generation.
+  Results change for cases that use it.
 
 ## [0.22.0] - 2026-11-24
 

@@ -21,6 +21,8 @@
 
 #[cfg(feature = "highs")]
 use novomodelo_io::config::TrainingSelection;
+#[cfg(feature = "highs")]
+use novomodelo_io::constraints::ScenarioLayer;
 #[cfg(feature = "dhat-heap")]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -124,8 +126,15 @@ fn main() {
     let hydro_models =
         prepare_hydro_models(&system, case_dir, false).expect("prepare_hydro_models must succeed");
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup must build");
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup must build");
 
     let comm = StubComm;
     let mut solver = HighsSolver::new().expect("HighsSolver::new must succeed");

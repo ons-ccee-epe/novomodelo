@@ -8,6 +8,7 @@
     clippy::float_cmp
 )]
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -77,6 +78,7 @@ fn build_setup_with(forward_passes: u32, iteration_limit: u32) -> (StudySetup, S
         prep.stochastic,
         hydro_models,
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("StudySetup::new");
     (setup, prep.system)
