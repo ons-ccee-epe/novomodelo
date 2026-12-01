@@ -834,7 +834,7 @@ pub(crate) fn base_parsed_data(stages: StagesData, buses: Vec<Bus>) -> ParsedDat
             past_defluences: vec![],
         },
         post_study_stages: None,
-        boundary_format: Some(BoundaryFormat::Legacy(PostStudyFormat::Absent)),
+        boundary_format: BoundaryFormat::Legacy(PostStudyFormat::Absent),
         buses,
         thermals: vec![],
         hydros: vec![],

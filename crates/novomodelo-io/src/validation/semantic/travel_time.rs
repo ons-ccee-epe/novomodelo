@@ -320,7 +320,7 @@ fn check_defluence_coverage(
         return;
     }
     let hydro_id = hydro.id.0;
-    let seed_file = data.boundary_format_or_legacy().hydro_seed_file();
+    let seed_file = data.boundary_format.plant_values_file();
 
     let mut windows: Vec<(f64, f64)> = Vec::new();
     for w in data
@@ -779,7 +779,7 @@ mod tests {
             legacy.errors()[0].file.to_string_lossy(),
             "initial_conditions.json"
         );
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
 
         let mut uncovered = ValidationContext::new();
         validate_travel_time(&data, &mut uncovered);

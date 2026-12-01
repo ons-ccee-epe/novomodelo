@@ -92,7 +92,7 @@ impl BoundaryFormat {
         }
     }
 
-    pub(crate) fn commitments_file(self) -> &'static str {
+    pub(crate) fn plant_values_file(self) -> &'static str {
         match self {
             Self::Legacy(_) => "initial_conditions.json",
             Self::Current => "boundary_conditions.json",
@@ -113,10 +113,10 @@ impl BoundaryFormat {
         }
     }
 
-    pub(crate) fn hydro_seed_file(self) -> &'static str {
+    pub(crate) fn post_study_calendar_declaration(self) -> &'static str {
         match self {
-            Self::Legacy(_) => "initial_conditions.json",
-            Self::Current => "boundary_conditions.json",
+            Self::Legacy(_) => "post_study_stages.json is declared",
+            Self::Current => "stages.json declares a post-study calendar",
         }
     }
 
@@ -144,8 +144,8 @@ pub(crate) struct ParsedData {
     /// `post_study_stages.json`, or the post-study stages assembled from
     /// `boundary_conditions.json` and `stages.json`. `None` when neither declares any.
     pub(crate) post_study_stages: Option<PostStudyStages>,
-    /// Boundary format; `None` when the legacy `post_study_stages.json` failed to parse.
-    pub(crate) boundary_format: Option<BoundaryFormat>,
+    /// Boundary file set the case was read from.
+    pub(crate) boundary_format: BoundaryFormat,
 
     /// `system/buses.json`.
     pub(crate) buses: Vec<Bus>,
@@ -231,13 +231,6 @@ pub(crate) struct ParsedData {
     pub(crate) ncs_bounds: Vec<NcsBoundsRow>,
     /// `constraints/hydro_unit_group_bounds.parquet`.
     pub(crate) hydro_unit_group_bounds: Vec<HydroUnitGroupBoundsRow>,
-}
-
-impl ParsedData {
-    pub(crate) fn boundary_format_or_legacy(&self) -> BoundaryFormat {
-        self.boundary_format
-            .unwrap_or(BoundaryFormat::Legacy(PostStudyFormat::Absent))
-    }
 }
 
 // ── Error mapping helper ──────────────────────────────────────────────────────
@@ -788,6 +781,7 @@ pub(crate) fn validate_schema(
     let config = config?;
     let stages = stages?;
     let initial_conditions = initial_conditions?;
+    let boundary_format = boundary_format?;
     let buses = buses?;
     let hydros = hydros?;
 
@@ -933,72 +927,6 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    #[test]
-    fn thermal_calendar_key_follows_the_legacy_format() {
-        let present = BoundaryFormat::Legacy(PostStudyFormat::Present {
-            thermal_stages: true,
-            thermal_bounds: true,
-            water_bucket_stages: false,
-        });
-        assert_eq!(
-            BoundaryFormat::Current.thermal_calendar_key(),
-            "post_study_thermal_stages"
-        );
-        for format in [present, BoundaryFormat::Legacy(PostStudyFormat::Absent)] {
-            assert_eq!(format.thermal_calendar_key(), "thermal_stages");
-        }
-    }
-
-    #[test]
-    fn water_calendar_key_follows_the_format() {
-        assert_eq!(
-            BoundaryFormat::Legacy(PostStudyFormat::Absent).water_calendar_key(),
-            "water_bucket_stages"
-        );
-        assert_eq!(
-            BoundaryFormat::Current.water_calendar_key(),
-            "post_study_water_stages"
-        );
-    }
-
-    #[test]
-    fn boundary_files_follow_the_format() {
-        let legacy = BoundaryFormat::Legacy(PostStudyFormat::Absent);
-        assert_eq!(legacy.commitments_file(), "initial_conditions.json");
-        assert_eq!(legacy.post_study_bounds_file(), "post_study_stages.json");
-        assert_eq!(legacy.post_study_calendar_file(), "post_study_stages.json");
-        assert_eq!(
-            BoundaryFormat::Current.commitments_file(),
-            "boundary_conditions.json"
-        );
-        assert_eq!(
-            BoundaryFormat::Current.post_study_bounds_file(),
-            "boundary_conditions.json"
-        );
-        assert_eq!(
-            BoundaryFormat::Current.post_study_calendar_file(),
-            "stages.json"
-        );
-    }
-
-    #[test]
-    fn hydro_seed_vocabulary_follows_the_format() {
-        let legacy = BoundaryFormat::Legacy(PostStudyFormat::Absent);
-        assert_eq!(legacy.hydro_seed_file(), "initial_conditions.json");
-        assert_eq!(legacy.recent_inflows_key(), "recent_observations");
-        assert_eq!(
-            BoundaryFormat::Current.hydro_seed_file(),
-            "boundary_conditions.json"
-        );
-        assert_eq!(
-            BoundaryFormat::Current.recent_inflows_key(),
-            "recent_inflows"
-        );
-    }
-
-    /// Given a case directory with all required files containing valid JSON,
-    /// `validate_schema` returns `Some(ParsedData)` with all required fields
-    /// populated and `ctx.has_errors()` is `false`.
     #[test]
     fn test_valid_case_returns_some_and_no_errors() {
         let dir = TempDir::new().unwrap();

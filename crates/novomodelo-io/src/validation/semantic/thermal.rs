@@ -94,7 +94,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
     let horizon_end = study_stages.last().map(|s| s.end_date);
 
     let extended_axis = build_extended_delivery_axis(data);
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
 
     for thermal in &data.thermals {
         let Some(cfg) = thermal.anticipated_config else {
@@ -192,7 +192,7 @@ pub(super) fn check_anticipated_thermals(data: &ParsedData, ctx: &mut Validation
                 let (entity, message) = missing_commitments_wording(format, thermal_id);
                 ctx.emit(
                     &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                    format.commitments_file(),
+                    format.plant_values_file(),
                     Some(entity),
                     message,
                 );
@@ -270,7 +270,7 @@ fn check_commitments_reference_anticipated_thermals(
             let (entity, message) = unanticipated_commitments_wording(format, history.thermal_id);
             ctx.emit(
                 &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                format.commitments_file(),
+                format.plant_values_file(),
                 Some(entity),
                 message,
             );
@@ -437,7 +437,7 @@ fn missing_commitments_wording(format: BoundaryFormat, thermal_id: EntityId) -> 
             format!(
                 "thermal {id}: no commitments in {}; every anticipated thermal must have at \
                  least one commitment window",
-                format.commitments_file()
+                format.plant_values_file()
             ),
         ),
     }
@@ -774,7 +774,7 @@ fn check_no_straddling_commitment_window(
         if record.start_date < horizon_end && record.end_date > horizon_end {
             ctx.emit(
                 &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                format.commitments_file(),
+                format.plant_values_file(),
                 Some(&entity_str),
                 format!(
                     "{subject} window [{}, {}) straddles the \
@@ -840,7 +840,7 @@ fn check_commitment_coverage(
             .collect();
         ctx.emit(
             &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-            format.commitments_file(),
+            format.plant_values_file(),
             Some(&entity_str),
             format!(
                 "{subject} do not tile the leading {k_i} \
@@ -859,7 +859,7 @@ fn check_commitment_coverage(
     if !over_covered.is_empty() {
         ctx.emit(
             &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-            format.commitments_file(),
+            format.plant_values_file(),
             Some(&entity_str),
             format!(
                 "{subject} cover study stage id(s) {over_covered:?} \
@@ -940,7 +940,7 @@ fn check_committed_value_bounds(
             if v < min_mw - min_tolerance || v > max_mw + max_tolerance {
                 ctx.emit(
                     &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                    format.commitments_file(),
+                    format.plant_values_file(),
                     Some(&entity_str),
                     format!(
                         "{subject} window [{}, {}) value_mw = {v} \
@@ -970,7 +970,7 @@ fn check_committed_value_bounds(
             if lb > ub {
                 ctx.emit(
                     &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                    format.commitments_file(),
+                    format.plant_values_file(),
                     Some(&entity_str),
                     format!(
                         "{subject} window [{}, {}) — \
@@ -986,7 +986,7 @@ fn check_committed_value_bounds(
             if v < lb - lb_tolerance || v > ub + ub_tolerance {
                 ctx.emit(
                     &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                    format.commitments_file(),
+                    format.plant_values_file(),
                     Some(&entity_str),
                     format!(
                         "{subject} window [{}, {}) \
@@ -1046,7 +1046,7 @@ fn check_seed_within_window(
             if !commissioning_active(entry, exit, stage_id) {
                 ctx.emit(
                     &rules::SEMANTIC_ANTICIPATED_COMMITMENTS_INCONSISTENT,
-                    format.commitments_file(),
+                    format.plant_values_file(),
                     Some(&entity_str),
                     format!(
                         "{subject} window [{}, {}) value_mw = {v} \
@@ -1267,10 +1267,10 @@ pub(super) fn check_post_study_stages(data: &ParsedData, ctx: &mut ValidationCon
         .rfind(|s| s.id >= 0)
         .map(|s| s.end_date);
 
-    let format = data.boundary_format_or_legacy();
+    let format = data.boundary_format;
     let (calendar_stages, well_formed) = build_post_study_calendar(
         &post_study.thermal_stages,
-        format.post_study_calendar_file(),
+        format,
         format.thermal_calendar_key(),
         study_end,
         ctx,
@@ -4081,7 +4081,7 @@ mod tests {
     // ── New-format wording: post-study stage ids and boundary_conditions.json ──
 
     fn current(mut data: ParsedData) -> ParsedData {
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         data
     }
 

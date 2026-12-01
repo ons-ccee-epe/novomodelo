@@ -815,7 +815,7 @@ fn check_boundary_plant_references(
     ctx: &mut ValidationContext,
     ids: &LookupSets,
 ) {
-    if data.boundary_format_or_legacy() != BoundaryFormat::Current {
+    if data.boundary_format != BoundaryFormat::Current {
         return;
     }
     let conditions = &data.initial_conditions;
@@ -3692,7 +3692,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         undeclared_hydro_seed(&mut data, 999);
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
@@ -3711,7 +3711,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         undeclared_hydro_seed(&mut data, 999);
         let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2024, 1, 8).unwrap();
@@ -3739,7 +3739,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        data.boundary_format = Some(BoundaryFormat::Current);
+        data.boundary_format = BoundaryFormat::Current;
         data.post_study_stages = Some(PostStudyStages {
             thermal_stages: vec![],
             thermal_bounds: vec![PostStudyThermalBound {
@@ -3780,7 +3780,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        data.boundary_format = Some(BoundaryFormat::Legacy(PostStudyFormat::Absent));
+        data.boundary_format = BoundaryFormat::Legacy(PostStudyFormat::Absent);
         undeclared_hydro_seed(&mut data, 999);
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);

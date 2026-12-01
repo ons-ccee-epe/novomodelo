@@ -7,25 +7,24 @@ use novomodelo_core::temporal::{
 };
 
 use super::super::{ValidationContext, rules};
-
-const LEGACY_FILE: &str = "post_study_stages.json";
+use crate::validation::schema::BoundaryFormat;
 
 /// Build a post-study calendar as `Stage`s (each `end_date` = `start_date`
 /// advanced by `duration_hours` rounded to whole days — the whole-day alignment
 /// [`StageCalendar`](novomodelo_stochastic::season_cast::StageCalendar) coverage
 /// needs, mirroring the pre-study duration→days round in `travel_time`),
-/// enforcing invariant (a). `file` is the file declaring the calendar and `key`
-/// the calendar key the user wrote; they name the file and field path of every
-/// diagnostic. Returns the stages and whether they are
-/// well-formed; a non-well-formed calendar suppresses the coverage pass so its
+/// enforcing invariant (a). `format` names the file of every diagnostic and `key`,
+/// the calendar key the user wrote, its field path. Returns the stages and whether
+/// they are well-formed; a non-well-formed calendar suppresses the coverage pass so its
 /// errors are not noise on a broken calendar.
 pub(super) fn build_post_study_calendar(
     stages: &[PostStudyStage],
-    file: &str,
+    format: BoundaryFormat,
     key: &str,
     study_end: Option<NaiveDate>,
     ctx: &mut ValidationContext,
 ) -> (Vec<Stage>, bool) {
+    let file = format.post_study_calendar_file();
     let mut calendar_stages: Vec<Stage> = Vec::with_capacity(stages.len());
     let mut well_formed = true;
 
@@ -70,11 +69,7 @@ pub(super) fn build_post_study_calendar(
             well_formed = false;
         }
         (Some(_), None) => {
-            let declaration = if file == LEGACY_FILE {
-                format!("{file} is declared")
-            } else {
-                format!("{file} declares a post-study calendar")
-            };
+            let declaration = format.post_study_calendar_declaration();
             ctx.emit(
                 &rules::POST_STUDY_BOUNDARY_INCONSISTENT,
                 file,
@@ -157,7 +152,9 @@ mod tests {
     use novomodelo_core::PostStudyStage;
 
     use super::build_post_study_calendar;
+    use crate::legacy::post_study_stages::PostStudyFormat;
     use crate::validation::ValidationContext;
+    use crate::validation::schema::BoundaryFormat;
 
     #[test]
     fn field_paths_name_the_given_key() {
@@ -180,14 +177,14 @@ mod tests {
 
         let (_, well_formed) = build_post_study_calendar(
             &stages,
-            "stages.json",
+            BoundaryFormat::Current,
             "post_study_water_stages",
             Some(start - TimeDelta::days(1)),
             &mut ctx,
         );
         build_post_study_calendar(
             &stages[..1],
-            "stages.json",
+            BoundaryFormat::Current,
             "post_study_water_stages",
             None,
             &mut ctx,
@@ -207,25 +204,25 @@ mod tests {
     }
 
     #[test]
-    fn anchorless_calendar_message_follows_the_file() {
+    fn anchorless_calendar_message_follows_the_format() {
         let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
         let stages = [PostStudyStage {
             start_date: start,
             duration_hours: 168.0,
         }];
-        let message = |file: &str| {
+        let message = |format: BoundaryFormat| {
             let mut ctx = ValidationContext::new();
-            build_post_study_calendar(&stages, file, "key", None, &mut ctx);
+            build_post_study_calendar(&stages, format, "key", None, &mut ctx);
             ctx.errors()[0].message.clone()
         };
 
         assert_eq!(
-            message("post_study_stages.json"),
+            message(BoundaryFormat::Legacy(PostStudyFormat::Absent)),
             "post_study_stages.json is declared but the study has no study stages to anchor \
              the post-study calendar against."
         );
         assert_eq!(
-            message("stages.json"),
+            message(BoundaryFormat::Current),
             "stages.json declares a post-study calendar but the study has no study stages to \
              anchor the post-study calendar against."
         );
