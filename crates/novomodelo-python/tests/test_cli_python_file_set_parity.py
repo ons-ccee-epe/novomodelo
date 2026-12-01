@@ -62,7 +62,7 @@ import shutil
 
 import pyarrow.parquet as pq
 import pytest
-from test_boundary_reconciliation_output_parity import build_self_boundary_case
+from _post_study_decks import build_self_boundary_case
 
 from _novomodelo_cli import resolve_cli_binary, run_cli
 

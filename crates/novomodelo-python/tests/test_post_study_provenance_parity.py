@@ -26,36 +26,17 @@ from __future__ import annotations
 
 import json
 import pathlib
-import shutil
 from typing import Any
 
-from _novomodelo_cli import run_cli
+from _post_study_decks import (
+    STAGES_JSON_CASE,
+    TRAVEL_TIME_ARC_CASE,
+    copy_trimmed,
+    run_both,
+)
 
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
-_SDDP_TESTS = _REPO_ROOT / "crates" / "novomodelo-sddp" / "tests"
-
-STAGES_JSON_CASE = _SDDP_TESTS / "unswept_fixtures" / "dual_calendar_boundary"
-TRAVEL_TIME_ARC_CASE = _SDDP_TESTS / "fixtures" / "travel_time_arc"
 NO_POST_STUDY_CASE = _REPO_ROOT / "examples" / "deterministic" / "d01-thermal-dispatch"
-
-
-def _copy_trimmed(
-    src: pathlib.Path, dest: pathlib.Path, *, drop_boundary: bool = False
-) -> None:
-    """Copy a deck to ``dest``, trimmed to one training iteration with no simulation.
-
-    Provenance is written at setup, so the trim only shortens the run. With
-    ``drop_boundary`` the copy loses ``policy.boundary``, whose source policy
-    ``dual_calendar_boundary`` does not commit.
-    """
-    shutil.copytree(src, dest, dirs_exist_ok=True)
-
-    config = json.loads((src / "config.json").read_text(encoding="utf-8"))
-    config["training"]["stopping_rules"] = [{"type": "iteration_limit", "limit": 1}]
-    config.setdefault("simulation", {})["enabled"] = False
-    if drop_boundary:
-        del config["policy"]["boundary"]
-    (dest / "config.json").write_text(json.dumps(config), encoding="utf-8")
 
 
 def _provenance(output_dir: pathlib.Path) -> dict[str, Any]:
@@ -66,16 +47,19 @@ def _provenance(output_dir: pathlib.Path) -> dict[str, Any]:
 def _run_both(
     case_dir: pathlib.Path, tmp_path: pathlib.Path, cli_binary: pathlib.Path
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run ``case_dir`` through the CLI and Python; return both provenance files parsed."""
-    import novomodelo.run
+    """Run ``case_dir`` on both surfaces; return both provenance files, parsed.
 
-    out_cli = tmp_path / "cli_out"
-    run_cli(case_dir, out_cli, cli_binary)
-
-    out_py = tmp_path / "py_out"
-    novomodelo.run.run(str(case_dir), output_dir=str(out_py))
-
-    return _provenance(out_cli), _provenance(out_py)
+    Also asserts the Python run result's provenance dict carries the same
+    `post_study` section as the file Python wrote.
+    """
+    out_cli, out_py, result = run_both(case_dir, tmp_path, cli_binary)
+    cli, py = _provenance(out_cli), _provenance(out_py)
+    returned = result["provenance"].get("post_study")
+    assert returned == py.get("post_study"), (
+        f"{case_dir.name}: the run result's post_study differs from the file's:\n"
+        f"result: {returned}\nfile:   {py.get('post_study')}"
+    )
+    return cli, py
 
 
 def _shared_section(
@@ -96,7 +80,7 @@ def test_post_study_section_matches_on_declared_stages_json(
 ) -> None:
     """Calendars declared in `stages.json` reach both surfaces unchanged."""
     case_dir = tmp_path / "case"
-    _copy_trimmed(STAGES_JSON_CASE, case_dir, drop_boundary=True)
+    copy_trimmed(STAGES_JSON_CASE, case_dir, drop_boundary=True)
 
     cli, py = _run_both(case_dir, tmp_path, cli_binary)
 
@@ -111,7 +95,7 @@ def test_post_study_section_matches_on_deprecated_post_study_file(
 ) -> None:
     """Calendars declared in the deprecated `post_study_stages.json` reach both surfaces."""
     case_dir = tmp_path / "case"
-    _copy_trimmed(TRAVEL_TIME_ARC_CASE, case_dir)
+    copy_trimmed(TRAVEL_TIME_ARC_CASE, case_dir)
 
     cli, py = _run_both(case_dir, tmp_path, cli_binary)
 
@@ -126,7 +110,7 @@ def test_post_study_section_matches_on_padded_water_calendar(
 ) -> None:
     """A travel-time arc with no post-study input reports the padding on both surfaces."""
     case_dir = tmp_path / "case"
-    _copy_trimmed(TRAVEL_TIME_ARC_CASE, case_dir)
+    copy_trimmed(TRAVEL_TIME_ARC_CASE, case_dir)
     (case_dir / "post_study_stages.json").unlink()
 
     cli, py = _run_both(case_dir, tmp_path, cli_binary)
@@ -142,7 +126,7 @@ def test_post_study_section_absent_without_post_study_input_or_arc(
 ) -> None:
     """A deck with no post-study input and no arc writes no `post_study` key."""
     case_dir = tmp_path / "case"
-    _copy_trimmed(NO_POST_STUDY_CASE, case_dir)
+    copy_trimmed(NO_POST_STUDY_CASE, case_dir)
 
     cli, py = _run_both(case_dir, tmp_path, cli_binary)
 
