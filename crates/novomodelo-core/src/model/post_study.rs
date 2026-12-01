@@ -48,7 +48,6 @@ use crate::Hydro;
 /// One post-horizon calendar stage: a `[start_date, start_date + duration_hours)`
 /// segment on which post-study deliveries are costed and bounded.
 ///
-/// `end_date` is not declared; it is `start_date` advanced by `duration_hours`.
 /// The containing [`PostStudyStages::thermal_stages`] is date-contiguous (each stage's
 /// end equals the next stage's `start_date`) and its first `start_date` equals
 /// the study horizon end (enforced by the `novomodelo-io` semantic validator, which

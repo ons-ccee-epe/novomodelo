@@ -94,14 +94,14 @@ pub(crate) struct RawStagesFile {
 
     /// Thermal-delivery stages after the study horizon, in any order; they are
     /// sorted by `start_date`. Ids continue the study sequence: the earliest stage
-    /// has id `max(stages[].id) + 1`, the next one `+ 1`, and so on. Absent means
-    /// the key is not declared.
+    /// has id `max(stages[].id) + 1`, the next one `+ 1`, and so on, so a study
+    /// that gains a stage renumbers them. Absent means the key is not declared.
     #[serde(default)]
     post_study_thermal_stages: Option<Vec<RawPostStudyCalendarStage>>,
 
     /// Water-bucket stages after the study horizon, in any order; they are sorted
-    /// by `start_date`. Ids must exceed every study stage id. Absent means the key
-    /// is not declared.
+    /// by `start_date`. Ids must exceed every study stage id; no other file
+    /// references them. Absent means the key is not declared.
     #[serde(default)]
     post_study_water_stages: Option<Vec<RawPostStudyCalendarStage>>,
 }

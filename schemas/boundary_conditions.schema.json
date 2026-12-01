@@ -10,14 +10,14 @@
           "type": "integer"
         },
         "past_defluences": {
-          "description": "Past release windows of the plant, on the pre-study calendar. Windows\nmust not overlap; adjacent windows (start == previous end) are\naccepted. Optional; defaults to empty.",
+          "description": "Past release windows of the plant, on the pre-study calendar. Values\nmust be >= 0.0. Windows must not overlap; adjacent windows (start ==\nprevious end) are accepted. Optional; defaults to empty.",
           "items": {
             "$ref": "#/$defs/RawWindowM3s"
           },
           "type": "array"
         },
         "recent_inflows": {
-          "description": "Observed inflow for partial periods before the study start. Windows\nmust not overlap; adjacent windows (start == previous end) are\naccepted. Optional; defaults to empty.",
+          "description": "Observed incremental inflow for partial periods before the study start,\nso a value may be negative. Windows must not overlap; adjacent windows\n(start == previous end) are accepted. Optional; defaults to empty.",
           "items": {
             "$ref": "#/$defs/RawWindowM3s"
           },
@@ -57,7 +57,7 @@
           "type": "number"
         },
         "stage_id": {
-          "description": "Id of an entry of `post_study_thermal_stages` in `stages.json`.",
+          "description": "Id of an entry of `post_study_thermal_stages` in `stages.json`. That id\nfollows the stage's position, so it changes when the study gains a stage.",
           "format": "int32",
           "type": "integer"
         }
