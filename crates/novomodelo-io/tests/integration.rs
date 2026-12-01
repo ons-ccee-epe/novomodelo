@@ -1896,15 +1896,13 @@ fn write_generic_contract_case(dir: &TempDir) {
         "system/hydro_production_models.json",
         json!({ "production_models": [productivity(0), productivity(1)] }),
     );
+    std::fs::remove_file(root.join("initial_conditions.json")).unwrap();
     write(
-        "initial_conditions.json",
-        json!({
-            "storage": [
-                { "hydro_id": 0, "value_hm3": 100.0 },
-                { "hydro_id": 1, "value_hm3": 100.0 }
-            ],
-            "filling_storage": []
-        }),
+        "boundary_conditions.json",
+        json!({ "hydros": [
+            { "hydro_id": 0, "storage_hm3": 100.0 },
+            { "hydro_id": 1, "storage_hm3": 100.0 }
+        ] }),
     );
     write(
         "system/thermals.json",
