@@ -280,7 +280,7 @@ pub fn build_provenance_report(
 /// from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PostStudyProvenance {
-    /// The thermal calendar; absent when the deck has no post-study input.
+    /// The thermal calendar; absent when the deck declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<PostStudyCalendarProvenance>,
     /// The water calendar.
@@ -294,8 +294,8 @@ pub struct PostStudyCalendarProvenance {
     pub origin: PostStudyCalendarOrigin,
     /// The calendar's own stages in order, never the stages padding appends.
     pub stages: Vec<PostStudyStageProvenance>,
-    /// The padding applied to a padded-thermal water calendar; absent when none
-    /// is applied.
+    /// The stages the runtime appends to a water calendar taken from the thermal
+    /// one; absent when it appends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub padding: Option<WaterCalendarPaddingProvenance>,
 }
@@ -306,9 +306,9 @@ pub struct PostStudyCalendarProvenance {
 pub enum PostStudyCalendarOrigin {
     /// Listed in the deck's input files.
     Declared,
-    /// The thermal calendar, padded by the runtime to cover the deepest
-    /// travel-time arc.
-    PaddedThermal,
+    /// The thermal calendar, which `padding` extends when it does not cover the
+    /// deepest travel-time arc.
+    Thermal,
 }
 
 /// One dated post-study stage.
@@ -322,7 +322,8 @@ pub struct PostStudyStageProvenance {
     pub hours: f64,
 }
 
-/// The trailing stages the runtime appends to a padded-thermal water calendar.
+/// The trailing stages the runtime appends to a water calendar taken from the
+/// thermal one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaterCalendarPaddingProvenance {
     /// Duration of each appended stage, copied from the calendar's last stage.
@@ -388,21 +389,20 @@ pub fn build_post_study_provenance(system: &System) -> Option<PostStudyProvenanc
         return None;
     }
 
-    let thermal = has_input.then(|| PostStudyCalendarProvenance {
-        origin: PostStudyCalendarOrigin::Declared,
-        stages: stage_rows(&DeliveryCalendar::thermal(system)),
-        padding: None,
-    });
+    let thermal = system
+        .post_study_stages()
+        .is_some_and(|stages| !stages.thermal_stages.is_empty())
+        .then(|| PostStudyCalendarProvenance {
+            origin: PostStudyCalendarOrigin::Declared,
+            stages: stage_rows(&DeliveryCalendar::thermal(system)),
+            padding: None,
+        });
 
     let basis = WaterDeliveryBasis::of(system);
     let origin = match basis {
         WaterDeliveryBasis::Declared(_) => PostStudyCalendarOrigin::Declared,
-        WaterDeliveryBasis::PaddedThermal => PostStudyCalendarOrigin::PaddedThermal,
+        WaterDeliveryBasis::PaddedThermal => PostStudyCalendarOrigin::Thermal,
     };
-    debug_assert!(
-        padding.is_none() || origin == PostStudyCalendarOrigin::PaddedThermal,
-        "padding applies only to a padded-thermal water calendar"
-    );
     let water = PostStudyCalendarProvenance {
         origin,
         stages: stage_rows(&DeliveryCalendar::water(system, basis)),
@@ -1399,7 +1399,7 @@ mod tests {
                 Some(PostStudyProvenance {
                     thermal: None,
                     water: PostStudyCalendarProvenance {
-                        origin: PostStudyCalendarOrigin::PaddedThermal,
+                        origin: PostStudyCalendarOrigin::Thermal,
                         stages: Vec::new(),
                         padding: Some(padded_water_padding()),
                     },
@@ -1429,7 +1429,7 @@ mod tests {
                     padding: None,
                 }),
                 water: PostStudyCalendarProvenance {
-                    origin: PostStudyCalendarOrigin::PaddedThermal,
+                    origin: PostStudyCalendarOrigin::Thermal,
                     stages: thermal_rows,
                     padding: Some(WaterCalendarPaddingProvenance {
                         trailing_stage_hours: 720.0,
@@ -1446,10 +1446,39 @@ mod tests {
     }
 
     #[test]
+    fn post_study_provenance_names_unpadded_thermal_water_calendar() {
+        let system = build_system(
+            vec![arc_hydro(1, None, None)],
+            &[744.0],
+            Some(PostStudyStages {
+                thermal_stages: vec![post_study_stage(ymd(2024, 4, 1), 720.0)],
+                ..PostStudyStages::default()
+            }),
+        );
+        let thermal_rows = vec![row(ymd(2024, 4, 1), ymd(2024, 5, 1), 720.0)];
+
+        assert_eq!(
+            build_post_study_provenance(&system),
+            Some(PostStudyProvenance {
+                thermal: Some(PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Declared,
+                    stages: thermal_rows.clone(),
+                    padding: None,
+                }),
+                water: PostStudyCalendarProvenance {
+                    origin: PostStudyCalendarOrigin::Thermal,
+                    stages: thermal_rows,
+                    padding: None,
+                },
+            })
+        );
+    }
+
+    #[test]
     fn post_study_section_serializes_iso_dates_and_omits_absent_keys() {
         let padded = serde_json::json!({
             "water": {
-                "origin": "padded_thermal",
+                "origin": "thermal",
                 "stages": [],
                 "padding": {
                     "trailing_stage_hours": 48.0,
@@ -1516,7 +1545,7 @@ mod tests {
         let post_study = PostStudyProvenance {
             thermal: None,
             water: PostStudyCalendarProvenance {
-                origin: PostStudyCalendarOrigin::PaddedThermal,
+                origin: PostStudyCalendarOrigin::Thermal,
                 stages: Vec::new(),
                 padding: Some(padded_water_padding()),
             },

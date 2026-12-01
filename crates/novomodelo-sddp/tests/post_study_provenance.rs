@@ -1,7 +1,7 @@
 //! The `post_study` provenance section lists the calendars a deck declares in
-//! `stages.json` or in the deprecated `post_study_stages.json`, reports the
-//! padded water calendar of a deck with a travel-time arc and no post-study
-//! input, and is absent otherwise. Hand-pinned dates, hours and the padding
+//! `stages.json` or in the deprecated `post_study_stages.json`, names the
+//! thermal calendar, with any padding, as the water calendar of a deck that
+//! declares none, and is absent otherwise. Hand-pinned dates, hours and the padding
 //! descriptor catch a shifted date the builder's own arithmetic cannot.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -59,7 +59,7 @@ fn declared(stages: Vec<PostStudyStageProvenance>) -> PostStudyCalendarProvenanc
 
 fn padded_water_calendar() -> PostStudyCalendarProvenance {
     PostStudyCalendarProvenance {
-        origin: PostStudyCalendarOrigin::PaddedThermal,
+        origin: PostStudyCalendarOrigin::Thermal,
         stages: vec![],
         padding: Some(WaterCalendarPaddingProvenance {
             trailing_stage_hours: 730.0,
@@ -102,7 +102,7 @@ fn post_study_lists_declared_calendars_from_deprecated_file() {
     assert_eq!(
         section,
         PostStudyProvenance {
-            thermal: Some(declared(vec![])),
+            thermal: None,
             water: declared(vec![
                 row((2024, 4, 1), (2024, 5, 1), 730.0),
                 row((2024, 5, 1), (2024, 5, 31), 730.0),
@@ -127,7 +127,7 @@ fn post_study_reports_padded_water_calendar_on_legacy_twin() {
         serde_json::to_value(&section).expect("serialize post_study section"),
         serde_json::json!({
             "water": {
-                "origin": "padded_thermal",
+                "origin": "thermal",
                 "stages": [],
                 "padding": {
                     "trailing_stage_hours": 730.0,
@@ -140,6 +140,27 @@ fn post_study_reports_padded_water_calendar_on_legacy_twin() {
                 },
             },
         })
+    );
+}
+
+#[test]
+fn post_study_names_unpadded_thermal_calendar_as_water_calendar() {
+    let section = section(&deck(
+        "../../examples/deterministic/d55-post-study-anticipated-lanes",
+    ))
+    .expect("d55 declares a post-study thermal calendar");
+
+    let stages = vec![row((2024, 7, 1), (2024, 8, 1), 744.0)];
+    assert_eq!(
+        section,
+        PostStudyProvenance {
+            thermal: Some(declared(stages.clone())),
+            water: PostStudyCalendarProvenance {
+                origin: PostStudyCalendarOrigin::Thermal,
+                stages,
+                padding: None,
+            },
+        }
     );
 }
 
