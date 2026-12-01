@@ -1,6 +1,7 @@
 //! `deficit_and_withdrawal` section tests.
 
 use super::*;
+use novomodelo_core::DeficitDepthOverride;
 use novomodelo_sddp::indexer::{BlockIdx, Boundary, BusSys, HydroCell, HydroSys};
 
 #[test]
@@ -285,25 +286,19 @@ fn override_buses() -> Vec<Bus> {
 /// (stage 0, bus 1, segment 0).
 fn baseline_and_overridden_deficit_systems() -> (novomodelo_core::System, novomodelo_core::System) {
     let buses = override_buses();
-    let mut table = ResolvedDeficitSegments::seeded(&buses, 2, 2);
-    *table.block_segment_mut(0, 1, 0, 0).expect("cell") = Some(DeficitSegment {
-        depth_mw: Some(3.0),
-        cost_per_mwh: 500.0,
-    });
-    *table.stage_segment_mut(1, 0, 0).expect("cell") = DeficitSegment {
-        depth_mw: Some(7.0),
-        cost_per_mwh: 900.0,
-    };
-    let system = |deficit_table| {
+    let mut depths = ResolvedDeficitDepths::new(&[2, 2], 2, 2);
+    *depths.block_override_mut(0, 1, 0, 0).expect("cell") = DeficitDepthOverride::Capped(3.0);
+    *depths.stage_override_mut(1, 0, 0).expect("cell") = DeficitDepthOverride::Capped(7.0);
+    let system = |deficit_depths| {
         deficit_test_system(
             buses.clone(),
             &OVERRIDE_STAGE_BLOCK_HOURS,
             vec![],
             novomodelo_core::ResolvedGenericConstraintBounds::empty(),
-            deficit_table,
+            deficit_depths,
         )
     };
-    (system(None), system(Some(table)))
+    (system(None), system(Some(depths)))
 }
 
 fn differing_columns(base: &[f64], overridden: &[f64]) -> Vec<usize> {
@@ -325,26 +320,50 @@ fn deficit_block_override_reaches_only_its_stage_and_block() {
         [3]
     );
     assert_eq!(
-        differing_columns(&base[0].objective, &over[0].objective),
-        [3]
-    );
-    assert_eq!(
         differing_columns(&base[1].col_upper, &over[1].col_upper),
         [1]
     );
-    assert_eq!(
-        differing_columns(&base[1].objective, &over[1].objective),
-        Vec::<usize>::new(),
-        "the block cell keeps the base cost"
-    );
+    for stage in 0..2 {
+        assert_eq!(
+            differing_columns(&base[stage].objective, &over[stage].objective),
+            Vec::<usize>::new(),
+            "stage {stage}: an override carries depth only, so cost stays the base curve's"
+        );
+    }
 
     assert_eq!(over[0].col_upper[3], 7.0);
-    assert!((over[0].objective[3] - 900.0 * 730.0 / COST_SCALE_FACTOR).abs() < 1e-12);
     assert_eq!(over[1].col_upper[1], 3.0);
     assert_eq!(
         over[1].col_upper[2], 10.0,
         "block 1 reads the stage cell: only block 0 is overridden"
     );
+}
+
+#[test]
+fn deficit_unbounded_override_lifts_the_base_cap_at_the_base_cost() {
+    let buses = override_buses();
+    let mut depths = ResolvedDeficitDepths::new(&[2, 2], 2, 2);
+    *depths.stage_override_mut(0, 1, 0).expect("cell") = DeficitDepthOverride::Unbounded;
+    let build = |deficit_depths| {
+        build_templates_for(&deficit_test_system(
+            buses.clone(),
+            &OVERRIDE_STAGE_BLOCK_HOURS,
+            vec![],
+            novomodelo_core::ResolvedGenericConstraintBounds::empty(),
+            deficit_depths,
+        ))
+    };
+    let base = build(None);
+    let over = build(Some(depths));
+
+    assert_eq!(base[1].col_upper[1], 10.0);
+    assert_eq!(over[1].col_upper[1], f64::INFINITY);
+    assert_eq!(over[1].col_upper[2], f64::INFINITY);
+    assert_eq!(
+        differing_columns(&base[1].col_upper, &over[1].col_upper),
+        [1, 2]
+    );
+    assert_eq!(base[1].objective, over[1].objective);
 }
 
 #[test]

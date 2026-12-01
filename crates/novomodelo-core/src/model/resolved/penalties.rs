@@ -2,14 +2,16 @@
 //!
 //! Tables store their per-stage structs in a flat `Vec<T>` indexed
 //! `data[entity_idx * n_stages + stage_idx]`. Populated by `novomodelo-io` after the
-//! three-tier penalty cascade is applied; never modified after construction.
+//! three-tier penalty cascade is applied. A bus's deficit segment depths cascade
+//! block > stage > the bus's own curve instead, as a [`ResolvedDeficitDepths`] overlay
+//! installed afterwards by [`ResolvedPenalties::set_bus_deficit_depths`].
 
-use super::ResolvedDeficitSegments;
-use crate::{DeficitSegment, HydroPenalties};
+use super::{DeficitDepthOverride, ResolvedDeficitDepths};
+use crate::HydroPenalties;
 
 /// Bus penalty values for a given (bus, stage) pair.
 ///
-/// The per-stage deficit curve lives in [`ResolvedDeficitSegments`], not here.
+/// The per-stage deficit segment depths live in [`ResolvedDeficitDepths`], not here.
 ///
 /// # Examples
 ///
@@ -117,7 +119,7 @@ pub struct ResolvedPenalties {
     bus: Vec<BusStagePenalties>,
     line: Vec<LineStagePenalties>,
     ncs: Vec<NcsStagePenalties>,
-    bus_deficit: ResolvedDeficitSegments,
+    bus_deficit_depths: ResolvedDeficitDepths,
 }
 
 /// Entity counts for constructing a [`ResolvedPenalties`] table.
@@ -169,7 +171,7 @@ impl ResolvedPenalties {
             bus: Vec::new(),
             line: Vec::new(),
             ncs: Vec::new(),
-            bus_deficit: ResolvedDeficitSegments::empty(),
+            bus_deficit_depths: ResolvedDeficitDepths::empty(),
         }
     }
 
@@ -184,7 +186,7 @@ impl ResolvedPenalties {
             bus: vec![defaults.bus; counts.n_buses * counts.n_stages],
             line: vec![defaults.line; counts.n_lines * counts.n_stages],
             ncs: vec![defaults.ncs; counts.n_ncs * counts.n_stages],
-            bus_deficit: ResolvedDeficitSegments::empty(),
+            bus_deficit_depths: ResolvedDeficitDepths::empty(),
         }
     }
 
@@ -263,29 +265,30 @@ impl ResolvedPenalties {
         self.n_stages
     }
 
-    /// Return the installed bus deficit segment table.
+    /// Return the installed bus deficit depth overlay.
     #[must_use]
-    pub fn bus_deficit(&self) -> &ResolvedDeficitSegments {
-        &self.bus_deficit
+    pub fn bus_deficit_depths(&self) -> &ResolvedDeficitDepths {
+        &self.bus_deficit_depths
     }
 
-    /// Install the bus deficit segment table, replacing the unseeded default.
-    pub fn set_bus_deficit(&mut self, table: ResolvedDeficitSegments) {
-        self.bus_deficit = table;
+    /// Install the bus deficit depth overlay, replacing the empty default.
+    pub fn set_bus_deficit_depths(&mut self, table: ResolvedDeficitDepths) {
+        self.bus_deficit_depths = table;
     }
 
-    /// Return the deficit segment of `bus` at `(stage, block)`: the block cell
-    /// when one is set, else the stage cell.
+    /// Return the depth override of `bus`'s deficit segment `seg` at `(stage, block)`:
+    /// the block cell when it is not `Inherit`, else the stage cell.
     #[inline]
     #[must_use]
-    pub fn bus_deficit_segment_at_block(
+    pub fn bus_deficit_depth_at_block(
         &self,
         bus: usize,
         stage: usize,
         block: usize,
         seg: usize,
-    ) -> DeficitSegment {
-        self.bus_deficit.segment_at_block(bus, stage, block, seg)
+    ) -> DeficitDepthOverride {
+        self.bus_deficit_depths
+            .override_at_block(bus, stage, block, seg)
     }
 }
 
@@ -294,8 +297,6 @@ impl ResolvedPenalties {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(feature = "serde")]
-    use crate::test_support::{BusSpec, make_bus};
 
     fn make_hydro_penalties() -> HydroPenalties {
         HydroPenalties {
@@ -477,45 +478,21 @@ mod tests {
                 ncs: np,
             },
         );
-        let bus = make_bus(BusSpec {
-            id: 1,
-            deficit_segments: vec![
-                DeficitSegment {
-                    depth_mw: Some(100.0),
-                    cost_per_mwh: 500.0,
-                },
-                DeficitSegment {
-                    depth_mw: None,
-                    cost_per_mwh: 1000.0,
-                },
-            ],
-            ..Default::default()
-        });
-        let mut table = ResolvedDeficitSegments::seeded(&[bus], 3, 2);
-        table
-            .stage_segment_mut(0, 1, 0)
-            .expect("in-range stage cell")
-            .cost_per_mwh = 600.0;
-        let written = DeficitSegment {
-            depth_mw: Some(40.0),
-            cost_per_mwh: 700.0,
-        };
+        let mut table = ResolvedDeficitDepths::new(&[2], 3, 2);
+        let stage_cell = DeficitDepthOverride::Capped(60.0);
+        let block_cell = DeficitDepthOverride::Capped(40.0);
         *table
-            .block_segment_mut(0, 2, 1, 1)
-            .expect("in-range block cell") = Some(written);
-        original.set_bus_deficit(table);
+            .stage_override_mut(0, 1, 0)
+            .expect("in-range stage cell") = stage_cell;
+        *table
+            .block_override_mut(0, 2, 1, 1)
+            .expect("in-range block cell") = block_cell;
+        original.set_bus_deficit_depths(table);
 
         let json = serde_json::to_string(&original).expect("serialize");
         let restored: ResolvedPenalties = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(original, restored);
-        assert_eq!(restored.bus_deficit_segment_at_block(0, 2, 1, 1), written);
-        assert!(
-            (restored
-                .bus_deficit_segment_at_block(0, 1, 0, 0)
-                .cost_per_mwh
-                - 600.0)
-                .abs()
-                < f64::EPSILON
-        );
+        assert_eq!(restored.bus_deficit_depth_at_block(0, 2, 1, 1), block_cell);
+        assert_eq!(restored.bus_deficit_depth_at_block(0, 1, 0, 0), stage_cell);
     }
 }

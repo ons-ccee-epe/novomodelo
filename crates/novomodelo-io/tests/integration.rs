@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use arrow::array::{Array, Int32Array};
 use arrow::record_batch::RecordBatch;
 use novomodelo_core::AnticipatedConfig;
-use novomodelo_core::DeficitSegment;
+use novomodelo_core::DeficitDepthOverride;
 use novomodelo_core::EntityId;
 use novomodelo_core::System;
 use novomodelo_io::constraints::scenario::DataAtom;
@@ -1697,58 +1697,13 @@ fn test_thermal_bounds_block_row_cost_accepted_by_load_case() {
 
 // ── bus deficit override file ────────────────────────────────────────────────
 
-/// Writes `constraints/penalty_overrides_bus_deficit.parquet` from explicit rows.
-fn write_bus_deficit_override_parquet(dir: &Path, rows: &[BusDeficitOverrideRow]) {
-    use arrow::array::Float64Array;
-    use arrow::datatypes::{DataType, Field, Schema};
-    use parquet::arrow::ArrowWriter;
-    use std::sync::Arc;
-
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("bus_id", DataType::Int32, false),
-        Field::new("stage_id", DataType::Int32, false),
-        Field::new("block_id", DataType::Int32, true),
-        Field::new("segment_index", DataType::Int32, false),
-        Field::new("depth_mw", DataType::Float64, true),
-    ]));
-
-    let batch = RecordBatch::try_new(
-        Arc::clone(&schema),
-        vec![
-            Arc::new(Int32Array::from(
-                rows.iter().map(|r| r.bus_id.0).collect::<Vec<_>>(),
-            )),
-            Arc::new(Int32Array::from(
-                rows.iter().map(|r| r.stage_id).collect::<Vec<_>>(),
-            )),
-            Arc::new(Int32Array::from(
-                rows.iter().map(|r| r.block_id).collect::<Vec<_>>(),
-            )),
-            Arc::new(Int32Array::from(
-                rows.iter().map(|r| r.segment_index).collect::<Vec<_>>(),
-            )),
-            Arc::new(Float64Array::from(
-                rows.iter().map(|r| r.depth_mw).collect::<Vec<_>>(),
-            )),
-        ],
-    )
-    .unwrap();
-
-    std::fs::create_dir_all(dir.join("constraints")).unwrap();
-    let file = std::fs::File::create(dir.join("constraints/penalty_overrides_bus_deficit.parquet"))
-        .unwrap();
-    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
-    writer.write(&batch).unwrap();
-    writer.close().unwrap();
-}
-
 /// An override naming an undeclared bus is refused once per bus, not once per row.
 #[test]
 fn test_bus_deficit_override_unknown_bus_rejected_by_load_case() {
     let dir = TempDir::new().unwrap();
     helpers::make_multi_entity_case(&dir);
 
-    write_bus_deficit_override_parquet(
+    helpers::write_bus_deficit_override_parquet(
         dir.path(),
         &[
             BusDeficitOverrideRow {
@@ -1783,7 +1738,7 @@ fn test_bus_deficit_override_unknown_bus_rejected_by_load_case() {
     }
 }
 
-/// Block rows beat stage rows beat the global curve, and the loaded table survives the
+/// Block rows beat stage rows beat the bus's curve, and the loaded overlay survives the
 /// postcard round-trip the broadcast uses.
 #[test]
 fn test_bus_deficit_override_resolves_into_loaded_system() {
@@ -1797,7 +1752,7 @@ fn test_bus_deficit_override_resolves_into_loaded_system() {
         segment_index,
         depth_mw,
     };
-    write_bus_deficit_override_parquet(
+    helpers::write_bus_deficit_override_parquet(
         dir.path(),
         &[
             row(0, None, 0, Some(250.0)),
@@ -1822,35 +1777,31 @@ fn test_bus_deficit_override_resolves_into_loaded_system() {
     };
     let (bus1, bus2) = (position(1), position(2));
     let penalties = system.penalties();
-    let segment = |depth_mw, cost_per_mwh| DeficitSegment {
-        depth_mw,
-        cost_per_mwh,
-    };
 
     assert_eq!(
-        penalties.bus_deficit_segment_at_block(bus1, 0, 0, 0),
-        segment(Some(250.0), 1000.0)
+        penalties.bus_deficit_depth_at_block(bus1, 0, 0, 0),
+        DeficitDepthOverride::Capped(250.0)
     );
     assert_eq!(
-        penalties.bus_deficit_segment_at_block(bus1, 1, 0, 0),
-        segment(Some(400.0), 1000.0)
+        penalties.bus_deficit_depth_at_block(bus1, 0, 0, 1),
+        DeficitDepthOverride::Unbounded
     );
     assert_eq!(
-        penalties.bus_deficit_segment_at_block(bus1, 1, 0, 1),
-        segment(None, 5000.0)
+        penalties.bus_deficit_depth_at_block(bus1, 1, 0, 0),
+        DeficitDepthOverride::Capped(400.0)
+    );
+    assert_eq!(
+        penalties.bus_deficit_depth_at_block(bus1, 1, 0, 1),
+        DeficitDepthOverride::Unbounded
     );
     for stage in 0..2 {
-        assert_eq!(
-            penalties.bus_deficit_segment_at_block(bus2, stage, 0, 0),
-            segment(Some(500.0), 1000.0)
-        );
-        assert_eq!(
-            penalties.bus_deficit_segment_at_block(bus2, stage, 0, 1),
-            segment(None, 5000.0)
-        );
+        for seg in 0..2 {
+            assert_eq!(
+                penalties.bus_deficit_depth_at_block(bus2, stage, 0, seg),
+                DeficitDepthOverride::Inherit
+            );
+        }
     }
-    assert_eq!(penalties.bus_deficit().bus_segment_count(bus1), Some(2));
-    assert_eq!(penalties.bus_deficit().bus_segment_count(bus2), Some(2));
 
     let bytes = postcard::to_allocvec(&system).unwrap();
     let decoded: System = postcard::from_bytes(&bytes).unwrap();
@@ -1858,9 +1809,8 @@ fn test_bus_deficit_override_resolves_into_loaded_system() {
     assert_eq!(
         decoded
             .penalties()
-            .bus_deficit_segment_at_block(bus1, 1, 0, 0)
-            .depth_mw,
-        Some(400.0)
+            .bus_deficit_depth_at_block(bus1, 1, 0, 0),
+        DeficitDepthOverride::Capped(400.0)
     );
 }
 
@@ -1870,7 +1820,7 @@ fn test_bus_deficit_override_incomplete_key_rejected_by_load_case() {
     let dir = TempDir::new().unwrap();
     helpers::make_multi_entity_case(&dir);
 
-    write_bus_deficit_override_parquet(
+    helpers::write_bus_deficit_override_parquet(
         dir.path(),
         &[BusDeficitOverrideRow {
             bus_id: EntityId::from(1),
@@ -1899,7 +1849,7 @@ fn test_bus_deficit_override_negative_depth_rejected_by_load_case() {
     let dir = TempDir::new().unwrap();
     helpers::make_multi_entity_case(&dir);
 
-    write_bus_deficit_override_parquet(
+    helpers::write_bus_deficit_override_parquet(
         dir.path(),
         &[
             BusDeficitOverrideRow {

@@ -4086,7 +4086,8 @@ mod deficit_cost_follows_lp {
         StageStateConfig,
     };
     use novomodelo_core::{
-        DeficitSegment, EntityId, LoadModel, ResolvedDeficitSegments, System, SystemBuilder,
+        DeficitDepthOverride, DeficitSegment, EntityId, LoadModel, ResolvedDeficitDepths, System,
+        SystemBuilder,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
@@ -4113,17 +4114,14 @@ mod deficit_cost_follows_lp {
         &[OVERRIDDEN_BLOCK_HOURS, OTHER_BLOCK_HOURS],
     ];
     const MAX_BLOCKS: usize = 2;
-    const OVERRIDE_SEGMENT: DeficitSegment = DeficitSegment {
-        depth_mw: Some(OVERRIDE_DEPTH_MW),
-        cost_per_mwh: FIRST_SEGMENT_COST,
-    };
+    const OVERRIDE_DEPTH: DeficitDepthOverride = DeficitDepthOverride::Capped(OVERRIDE_DEPTH_MW);
 
     /// derived: the first segment covers `BASE_DEPTH_MW` of the load at its cost and the
     /// last covers the remainder, per hour.
     const BASE_COST_PER_HOUR: f64 =
         BASE_DEPTH_MW * FIRST_SEGMENT_COST + (LOAD_MW - BASE_DEPTH_MW) * LAST_SEGMENT_COST;
-    /// derived: the block override deepens the first segment to `OVERRIDE_DEPTH_MW` at the
-    /// same cost.
+    /// derived: the block override deepens the first segment to `OVERRIDE_DEPTH_MW`; the
+    /// cost stays the base curve's.
     const OVERRIDE_COST_PER_HOUR: f64 =
         OVERRIDE_DEPTH_MW * FIRST_SEGMENT_COST + (LOAD_MW - OVERRIDE_DEPTH_MW) * LAST_SEGMENT_COST;
     /// derived: stage 0 has no override.
@@ -4175,8 +4173,8 @@ mod deficit_cost_follows_lp {
     }
 
     /// One bus, no supply and a fixed load, so the deficit is the whole load. A
-    /// `block_override` replaces the first segment at block 0 of stage 1.
-    fn system(block_override: Option<DeficitSegment>) -> System {
+    /// `block_override` replaces the first segment's depth at block 0 of stage 1.
+    fn system(block_override: Option<DeficitDepthOverride>) -> System {
         let bus = make_bus(
             EntityId(BUS_ID),
             BusSpec {
@@ -4211,13 +4209,17 @@ mod deficit_cost_follows_lp {
                     .load_models(load_models.clone())
             },
             |pass1, _, penalties| {
-                if let Some(segment) = block_override {
-                    let mut table =
-                        ResolvedDeficitSegments::seeded(pass1.buses(), n_stages, MAX_BLOCKS);
+                if let Some(depth) = block_override {
+                    let counts: Vec<usize> = pass1
+                        .buses()
+                        .iter()
+                        .map(|bus| bus.deficit_segments.len())
+                        .collect();
+                    let mut table = ResolvedDeficitDepths::new(&counts, n_stages, MAX_BLOCKS);
                     *table
-                        .block_segment_mut(0, 1, 0, 0)
-                        .expect("override cell is in range") = Some(segment);
-                    penalties.set_bus_deficit(table);
+                        .block_override_mut(0, 1, 0, 0)
+                        .expect("override cell is in range") = depth;
+                    penalties.set_bus_deficit_depths(table);
                 }
             },
         )
@@ -4292,7 +4294,7 @@ mod deficit_cost_follows_lp {
             STAGE1_OVERRIDE_COST, STAGE1_BASE_COST,
             "the override must move the stage-1 cost"
         );
-        let costs = stage_deficit_costs(system(Some(OVERRIDE_SEGMENT)));
+        let costs = stage_deficit_costs(system(Some(OVERRIDE_DEPTH)));
         assert_stage_costs(&costs, [STAGE0_COST, STAGE1_OVERRIDE_COST]);
     }
 

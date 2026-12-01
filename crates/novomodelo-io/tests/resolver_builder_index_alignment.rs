@@ -22,7 +22,8 @@ use std::sync::Arc;
 use arrow::array::{Float64Array, Int32Array};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novomodelo_core::EntityId;
+use novomodelo_core::{DeficitDepthOverride, EntityId};
+use novomodelo_io::constraints::BusDeficitOverrideRow;
 use novomodelo_io::{LoadError, load_case};
 use parquet::arrow::ArrowWriter;
 use tempfile::TempDir;
@@ -406,6 +407,136 @@ fn bus_penalty_override_follows_declared_id_through_canonical_resort() {
          override leaked onto bus 2's canonical slot)",
         b2.excess_cost
     );
+}
+
+/// Two buses whose `operational_start_date` order is the REVERSE of their id
+/// order (bus 1 dated 2030, bus 2 dated 2020), both on the default two-segment
+/// deficit curve, plus a `constraints/penalty_overrides_bus_deficit.parquet`
+/// declared only for bus 1: a stage-wide row (`depth_mw=250.0`) and a block-0 row
+/// (`depth_mw=400.0`) at stage 0, which has two blocks. Exercises
+/// `resolve_bus_deficit`'s bus axis, for the `buses` family.
+fn make_bus_deficit_id_date_misaligned_case(dir: &TempDir) {
+    let root = dir.path();
+
+    helpers::write_file(root, "config.json", helpers::VALID_CONFIG_JSON);
+    helpers::write_file(root, "penalties.json", helpers::VALID_PENALTIES_JSON);
+    helpers::write_file(
+        root,
+        "initial_conditions.json",
+        helpers::VALID_INITIAL_CONDITIONS_JSON,
+    );
+    helpers::write_file(
+        root,
+        "stages.json",
+        r#"{
+    "policy_graph": {
+        "type": "finite_horizon",
+        "annual_discount_rate": 0.06,
+        "transitions": []
+    },
+    "stages": [
+        {
+            "id": 0,
+            "start_date": "2024-01-01",
+            "end_date": "2024-02-01",
+            "blocks": [
+                { "id": 0, "name": "B0", "hours": 372.0 },
+                { "id": 1, "name": "B1", "hours": 372.0 }
+            ],
+            "num_openings": 1
+        }
+    ]
+}"#,
+    );
+
+    helpers::write_file(
+        root,
+        "system/buses.json",
+        r#"{
+    "buses": [
+        { "id": 1, "name": "BUS_1_LATE", "operational_start_date": "2030-01-01" },
+        { "id": 2, "name": "BUS_2_EARLY", "operational_start_date": "2020-01-01" }
+    ]
+}"#,
+    );
+    helpers::write_file(root, "system/lines.json", r#"{ "lines": [] }"#);
+    helpers::write_file(root, "system/hydros.json", r#"{ "hydros": [] }"#);
+    helpers::write_file(root, "system/thermals.json", r#"{ "thermals": [] }"#);
+
+    let row = |block_id, segment_index, depth_mw| BusDeficitOverrideRow {
+        bus_id: EntityId::from(1),
+        stage_id: 0,
+        block_id,
+        segment_index,
+        depth_mw,
+    };
+    helpers::write_bus_deficit_override_parquet(
+        root,
+        &[
+            row(None, 0, Some(250.0)),
+            row(None, 1, None),
+            row(Some(0), 0, Some(400.0)),
+            row(Some(0), 1, None),
+        ],
+    );
+}
+
+/// A `resolve_bus_deficit` override follows its declared bus through the
+/// canonical resort exactly like the bus penalty case above: the block row wins
+/// at its block, the stage row serves the stage's other block, and the bus that
+/// declared nothing inherits its curve.
+#[test]
+fn bus_deficit_override_follows_declared_id_through_canonical_resort() {
+    let dir = TempDir::new().unwrap();
+    make_bus_deficit_id_date_misaligned_case(&dir);
+
+    let system = load_case(dir.path()).unwrap_or_else(|e| panic!("expected Ok(System): {e}"));
+
+    let buses = system.buses();
+    assert_eq!(buses.len(), 2, "expected exactly 2 buses");
+
+    let pos_b1 = buses
+        .iter()
+        .position(|b| b.id == EntityId::from(1))
+        .expect("bus 1 present in System::buses()");
+    let pos_b2 = buses
+        .iter()
+        .position(|b| b.id == EntityId::from(2))
+        .expect("bus 2 present in System::buses()");
+
+    assert_eq!(
+        pos_b2, 0,
+        "bus 2 (earlier operational_start_date) must sort first in canonical order"
+    );
+    assert_eq!(
+        pos_b1, 1,
+        "bus 1 (later operational_start_date) must sort second in canonical order"
+    );
+
+    let penalties = system.penalties();
+    let depth = |bus, block, seg| penalties.bus_deficit_depth_at_block(bus, 0, block, seg);
+
+    assert_eq!(
+        depth(pos_b1, 0, 0),
+        DeficitDepthOverride::Capped(400.0),
+        "bus 1 (declared the block override, canonical position {pos_b1}) should read it at block 0"
+    );
+    assert_eq!(
+        depth(pos_b1, 1, 0),
+        DeficitDepthOverride::Capped(250.0),
+        "bus 1's stage row should serve block 1"
+    );
+    for block in 0..2 {
+        assert_eq!(depth(pos_b1, block, 1), DeficitDepthOverride::Unbounded);
+        for seg in 0..2 {
+            assert_eq!(
+                depth(pos_b2, block, seg),
+                DeficitDepthOverride::Inherit,
+                "bus 2 (declared NO override, canonical position {pos_b2}) must inherit its \
+                 curve (an override here would mean bus 1's rows leaked onto bus 2's canonical slot)"
+            );
+        }
+    }
 }
 
 /// Two transmission lines whose `operational_start_date` order is the REVERSE

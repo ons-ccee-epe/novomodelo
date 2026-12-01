@@ -149,7 +149,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         &data.hydro_unit_group_bounds,
         &blocks_per_stage,
     ));
-    penalties.set_bus_deficit(resolve_bus_deficit(
+    penalties.set_bus_deficit_depths(resolve_bus_deficit(
         &data.buses,
         n_stages,
         stage_index,

@@ -26,7 +26,7 @@ use novomodelo_core::{
     AnticipatedConfig, BoundsCountsSpec, BoundsDefaults, Bus, BusStagePenalties,
     ContractBlockBounds, DeficitSegment, EntityId, HydroBlockBounds, HydroPenalties,
     HydroStageBounds, LineBlockBounds, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
-    PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedDeficitSegments,
+    PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedDeficitDepths,
     ResolvedPenalties, SystemBuilder, TailraceFlow, ThermalBlockBounds, scenario::InflowModel,
 };
 use novomodelo_stochastic::normal::precompute::PrecomputedNormal;
@@ -1447,7 +1447,7 @@ fn multi_segment_system_with_generic(
 
 /// No-hydro, no-thermal, no-line system with one stage per `stage_block_hours`
 /// entry (stage `i` spans calendar month `i + 1` of 2024) and one block per hour
-/// value. An installed `deficit_table` replaces the one the builder seeds.
+/// value. An installed `deficit_depths` overlay is set on the resolved penalties.
 #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 #[expect(
     clippy::needless_pass_by_value,
@@ -1458,7 +1458,7 @@ fn deficit_test_system(
     stage_block_hours: &[&[f64]],
     generic_constraints: Vec<novomodelo_core::GenericConstraint>,
     generic_bounds: novomodelo_core::ResolvedGenericConstraintBounds,
-    deficit_table: Option<ResolvedDeficitSegments>,
+    deficit_depths: Option<ResolvedDeficitDepths>,
 ) -> novomodelo_core::System {
     use chrono::NaiveDate;
     use novomodelo_core::scenario::LoadModel;
@@ -1524,8 +1524,8 @@ fn deficit_test_system(
                 .resolved_generic_bounds(generic_bounds.clone())
         },
         |_, _, penalties| {
-            if let Some(table) = deficit_table {
-                penalties.set_bus_deficit(table);
+            if let Some(table) = deficit_depths {
+                penalties.set_bus_deficit_depths(table);
             }
         },
     )
