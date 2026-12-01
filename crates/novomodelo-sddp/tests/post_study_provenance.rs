@@ -144,22 +144,17 @@ fn post_study_reports_padded_water_calendar_on_legacy_twin() {
 }
 
 #[test]
-fn post_study_names_unpadded_thermal_calendar_as_water_calendar() {
+fn post_study_reports_an_empty_declared_water_calendar_beside_thermal_stages() {
     let section = section(&deck(
         "../../examples/deterministic/d55-post-study-anticipated-lanes",
     ))
     .expect("d55 declares a post-study thermal calendar");
 
-    let stages = vec![row((2024, 7, 1), (2024, 8, 1), 744.0)];
     assert_eq!(
         section,
         PostStudyProvenance {
-            thermal: Some(declared(stages.clone())),
-            water: PostStudyCalendarProvenance {
-                origin: PostStudyCalendarOrigin::Thermal,
-                stages,
-                padding: None,
-            },
+            thermal: Some(declared(vec![row((2024, 7, 1), (2024, 8, 1), 744.0)])),
+            water: declared(vec![]),
         }
     );
 }
