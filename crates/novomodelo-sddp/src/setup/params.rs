@@ -19,19 +19,21 @@ use crate::{
     stopping_rule::{StoppingMode, StoppingRule, StoppingRuleSet},
 };
 
-/// Simulation's `enumerated`-selection declaration, carried on
-/// [`StudyParams`] until the node graph resolves
-/// [`StudyParams::n_scenarios`] (config load holds no graph to derive the
-/// count from). A plain externally-tagged enum carrying no
-/// `#[serde(tag = ...)]`, so it round-trips over the MPI broadcast wire
-/// without a postcard mirror type.
+/// How simulation's scenario count is resolved, carried on [`StudyParams`]
+/// until the node graph resolves [`StudyParams::n_scenarios`] (config load
+/// holds no graph to derive the count from). A plain externally-tagged enum
+/// carrying no `#[serde(tag = ...)]`, so it round-trips over the MPI
+/// broadcast wire without a postcard mirror type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SimulationEnumeratedRequest {
+pub enum SimulationCountRequest {
     /// `sampled` selection (or the default); [`StudyParams::n_scenarios`] is
     /// already final.
     Sampled,
     /// `enumerated` selection declared; the count is graph-derived downstream.
     Enumerated,
+    /// `replay` selection declared; the count is the size of the simulation's
+    /// scenario libraries, resolved in setup.
+    Replay,
 }
 
 /// Default number of forward-pass trajectories when not specified in config.
@@ -130,14 +132,15 @@ pub struct StudyParams {
     /// Stopping rule set (rules + mode) governing when training halts.
     pub stopping_rule_set: StoppingRuleSet,
     /// Number of simulation scenarios (0 if simulation is disabled, or a
-    /// placeholder while [`Self::simulation_enumerated`] is
-    /// [`SimulationEnumeratedRequest::Enumerated`], until the node graph
-    /// resolves the derived count).
+    /// placeholder while [`Self::simulation_count`] is
+    /// [`SimulationCountRequest::Enumerated`] or
+    /// [`SimulationCountRequest::Replay`], until setup resolves the count).
     pub n_scenarios: u32,
     /// `simulation.selection`'s resolution — the setup layer re-resolves
     /// [`Self::n_scenarios`] from the node graph once it exists when this is
-    /// [`SimulationEnumeratedRequest::Enumerated`].
-    pub simulation_enumerated: SimulationEnumeratedRequest,
+    /// [`SimulationCountRequest::Enumerated`], and from the simulation's
+    /// libraries when it is [`SimulationCountRequest::Replay`].
+    pub simulation_count: SimulationCountRequest,
     /// `simulation.cut_set`. Described on
     /// [`cut_set`](novomodelo_io::config::SimulationConfig::cut_set).
     pub simulation_cut_set: CutSet,
@@ -281,15 +284,16 @@ impl StudyParams {
             mode: stopping_mode,
         };
 
-        let (n_scenarios, simulation_enumerated) = if config.simulation.enabled {
+        let (n_scenarios, simulation_count) = if config.simulation.enabled {
+            // Neither the node graph nor the scenario libraries exist yet; 0 is a
+            // placeholder `from_broadcast_params` overwrites once they do.
             match config.resolve_num_scenarios() {
-                NumScenariosResolution::Sampled(n) => (n, SimulationEnumeratedRequest::Sampled),
-                // The node graph does not exist yet; 0 is a placeholder
-                // `from_broadcast_params` overwrites once it does.
-                NumScenariosResolution::Enumerated => (0, SimulationEnumeratedRequest::Enumerated),
+                NumScenariosResolution::Sampled(n) => (n, SimulationCountRequest::Sampled),
+                NumScenariosResolution::Enumerated => (0, SimulationCountRequest::Enumerated),
+                NumScenariosResolution::Replay => (0, SimulationCountRequest::Replay),
             }
         } else {
-            (0, SimulationEnumeratedRequest::Sampled)
+            (0, SimulationCountRequest::Sampled)
         };
 
         let simulation_cut_set = match config.simulation.cut_set {
@@ -354,7 +358,7 @@ impl StudyParams {
             first_iteration_trial_storage: config.first_iteration_trial_storage(),
             stopping_rule_set,
             n_scenarios,
-            simulation_enumerated,
+            simulation_count,
             simulation_cut_set,
             io_channel_capacity: config.simulation.io_channel_capacity,
             policy_path,
@@ -989,8 +993,8 @@ mod tests {
             .expect("sampled simulation selection is valid");
         assert_eq!(params.n_scenarios, 500);
         assert_eq!(
-            params.simulation_enumerated,
-            super::SimulationEnumeratedRequest::Sampled
+            params.simulation_count,
+            super::SimulationCountRequest::Sampled
         );
     }
 
@@ -1010,7 +1014,7 @@ mod tests {
 
     /// `from_config` accepts a simulation `enumerated` selection: `n_scenarios`
     /// carries the `0` placeholder and the request is
-    /// [`super::SimulationEnumeratedRequest::Enumerated`], with the census count
+    /// [`super::SimulationCountRequest::Enumerated`], with the census count
     /// resolved from the node graph downstream.
     #[test]
     fn from_config_accepts_simulation_enumerated_selection() {
@@ -1021,8 +1025,22 @@ mod tests {
             .expect("enumerated simulation selection is valid");
         assert_eq!(params.n_scenarios, 0);
         assert_eq!(
-            params.simulation_enumerated,
-            super::SimulationEnumeratedRequest::Enumerated
+            params.simulation_count,
+            super::SimulationCountRequest::Enumerated
+        );
+    }
+
+    #[test]
+    fn from_config_accepts_simulation_replay_selection() {
+        let mut config = base_test_config();
+        config.simulation.enabled = true;
+        config.simulation.selection = Some(SimulationSelection::Replay {});
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+            .expect("replay simulation selection is valid");
+        assert_eq!(params.n_scenarios, 0);
+        assert_eq!(
+            params.simulation_count,
+            super::SimulationCountRequest::Replay
         );
     }
 

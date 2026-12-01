@@ -339,6 +339,9 @@ declare_rules! {
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW = "semantic.5a.58",
         Semantic, BusinessRuleViolation, Error,
         "A generic_constraint_bounds.parquet row gives a block_id to a constraint with a stage-volume term";
+    SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ = "semantic.5a.72",
+        Semantic, BusinessRuleViolation, Error,
+        "A generic constraint with a stage-volume term reads hydro_availability or a bus_load_value without a block";
     POST_STUDY_FILE_MISSING = "semantic.5a.59",
         Semantic, ModelQuality, Warning,
         "A deck declaring a travel-time arc has no post_study_stages.json";
@@ -375,6 +378,9 @@ declare_rules! {
     POST_STUDY_CALENDARS_WITH_LEGACY_FILES = "semantic.5a.71",
         Semantic, BusinessRuleViolation, Error,
         "stages.json declares a post_study_* list while the case uses the deprecated initial_conditions.json file set";
+    SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED = "semantic.5a.73",
+        Semantic, ModelQuality, Warning,
+        "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro's filling starts or after it leaves operation, where it has no effect";
     TRAVEL_TIME_INVALID = "travel_time.1",
         Semantic, InvalidValue, Error,
         "A hydro's travel_time_hours is negative or not finite";

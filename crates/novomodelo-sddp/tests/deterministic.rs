@@ -5854,7 +5854,7 @@ converges_case!(
     d39_converges_to_known_optimum,
     "d39-prefilling-upstream-of-filling",
     "D39",
-    4_882_544.0,
+    D39_EXPECTED_COST,
     1.0
 );
 
@@ -5875,6 +5875,129 @@ converges_case!(
     10_185_524.0,
     1.0
 );
+
+/// D39's optimum, shared by its convergence test and its minimum-outflow copies.
+const D39_EXPECTED_COST: f64 = 4_882_544.0;
+const D39_DIR: &str = "../../examples/deterministic/d39-prefilling-upstream-of-filling";
+/// U_up: `PreFilling` at stages 0-2, `Filling` at 3-4, `Operating` at 5.
+const D39_UPSTREAM_ID: i32 = 1;
+const D39_UPSTREAM_FILLING_STAGES: [u32; 2] = [3, 4];
+const D39_BLOCKS_PER_STAGE: [usize; 6] = [1, 1, 3, 2, 3, 1];
+const D39_STAGE_HOURS: f64 = 720.0;
+/// `penalties.json`'s `outflow_violation_below_cost`, in $/(m³/s·h).
+const D39_OUTFLOW_BELOW_COST: f64 = 5000.0;
+const D39_UPSTREAM_MIN_OUTFLOW_M3S: f64 = 20.0;
+const D39_UPSTREAM_MAX_SPILLAGE_M3S: f64 = 15.0;
+
+fn d39_with_an_upstream_min_outflow(max_spillage_m3s: Option<f64>) -> tempfile::TempDir {
+    let case = copy_case_dir(Path::new(D39_DIR));
+    edit_hydros_json(case.path(), |json| {
+        let upstream = json["hydros"]
+            .as_array_mut()
+            .expect("hydros.json holds a hydros array")
+            .iter_mut()
+            .find(|hydro| hydro["id"] == D39_UPSTREAM_ID)
+            .expect("D39 declares U_up");
+        upstream["outflow"]["min_outflow_m3s"] = D39_UPSTREAM_MIN_OUTFLOW_M3S.into();
+        if let Some(cap) = max_spillage_m3s {
+            upstream["spillage"] = serde_json::json!({ "max_spillage_m3s": cap });
+        }
+    });
+    case
+}
+
+/// U_up's per-block `outflow_slack_below_m3s` by stage id; asserts one row per block.
+fn d39_upstream_outflow_slack_below(
+    scenario: &novomodelo_sddp::SimulationScenarioResult,
+) -> Vec<(u32, Vec<f64>)> {
+    assert_eq!(scenario.stages.len(), D39_BLOCKS_PER_STAGE.len());
+    scenario
+        .stages
+        .iter()
+        .zip(D39_BLOCKS_PER_STAGE)
+        .map(|(stage, n_blocks)| {
+            let slacks: Vec<f64> = stage
+                .hydros
+                .iter()
+                .filter(|row| row.hydro_id == D39_UPSTREAM_ID)
+                .map(|row| row.outflow_slack_below_m3s)
+                .collect();
+            assert_eq!(slacks.len(), n_blocks, "stage {}", stage.stage_id);
+            (stage.stage_id, slacks)
+        })
+        .collect()
+}
+
+/// derived: U_up releases nothing while `PreFilling`, where its outflow rows are
+/// free, and D39's optimum already releases the minimum at its later stages, so
+/// the bound stays at [`D39_EXPECTED_COST`].
+#[test]
+fn d39_prefilling_min_outflow_adds_no_penalty() {
+    let case = d39_with_an_upstream_min_outflow(None);
+    let (result, scenarios, _) = run_with_simulation(case.path());
+
+    assert!(
+        result.final_gap.abs() < 1e-6,
+        "gap={:.2e}",
+        result.final_gap
+    );
+    assert_cost(
+        result.final_lb,
+        D39_EXPECTED_COST,
+        1.0,
+        "D39 with an upstream minimum outflow",
+    );
+    for (stage_id, slacks) in d39_upstream_outflow_slack_below(&scenarios[0]) {
+        assert!(
+            slacks.iter().all(|&slack| slack.abs() < 1e-6),
+            "stage {stage_id}: U_up outflow slack {slacks:?}"
+        );
+    }
+}
+
+/// derived: in `Filling` U_up's turbining is pinned at 0 and its spillage capped,
+/// so the minimum leaves `min − cap` of slack at every block, priced over the
+/// stage's hours; its free rows while `PreFilling` and its turbines while
+/// `Operating` leave none.
+#[test]
+fn d39_filling_min_outflow_binds_through_the_spillage_cap() {
+    let case = d39_with_an_upstream_min_outflow(Some(D39_UPSTREAM_MAX_SPILLAGE_M3S));
+    let (result, scenarios, _) = run_with_simulation(case.path());
+
+    assert!(
+        result.final_gap.abs() < 1e-6,
+        "gap={:.2e}",
+        result.final_gap
+    );
+    let scenario = &scenarios[0];
+    let filling_slack_m3s = D39_UPSTREAM_MIN_OUTFLOW_M3S - D39_UPSTREAM_MAX_SPILLAGE_M3S;
+    for ((stage_id, slacks), stage) in d39_upstream_outflow_slack_below(scenario)
+        .into_iter()
+        .zip(&scenario.stages)
+    {
+        let expected_slack = if D39_UPSTREAM_FILLING_STAGES.contains(&stage_id) {
+            filling_slack_m3s
+        } else {
+            0.0
+        };
+        assert!(
+            slacks
+                .iter()
+                .all(|&slack| (slack - expected_slack).abs() < 1e-6),
+            "stage {stage_id}: U_up outflow slack {slacks:?}, expected {expected_slack}"
+        );
+        let stage_cost: f64 = stage
+            .costs
+            .iter()
+            .map(|cost| cost.outflow_violation_below_cost)
+            .sum();
+        let expected_cost = expected_slack * D39_OUTFLOW_BELOW_COST * D39_STAGE_HOURS;
+        assert!(
+            (stage_cost - expected_cost).abs() < 1e-2,
+            "stage {stage_id}: outflow_violation_below_cost {stage_cost}, expected {expected_cost}"
+        );
+    }
+}
 
 /// D33: per-stage varying block counts (convergence companion to
 /// [`d33_per_stage_block_count_varies`], which only checks the structural strides).
@@ -11322,7 +11445,7 @@ mod enumerated_external {
         StoppingMode, StoppingRule, StoppingRuleSet, StudySetup,
         cut::CutSet,
         hydro_models::PrepareHydroModelsResult,
-        setup::{SimulationEnumeratedRequest, StudyParams},
+        setup::{SimulationCountRequest, StudyParams},
     };
     use novomodelo_solver::ActiveSolver;
     use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
@@ -11519,7 +11642,7 @@ mod enumerated_external {
                 mode: StoppingMode::Any,
             },
             n_scenarios,
-            simulation_enumerated: SimulationEnumeratedRequest::Sampled,
+            simulation_count: SimulationCountRequest::Sampled,
             simulation_cut_set: CutSet::All,
             io_channel_capacity: 0,
             policy_path: String::new(),

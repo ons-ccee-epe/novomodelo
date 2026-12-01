@@ -415,7 +415,7 @@
     },
     "ParallelismConfig": {
       "additionalProperties": false,
-      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the result-preserving knobs that shape how training work is\nscheduled across workers, apart from the algorithm-semantics fields at the\n`training` root. Thread count itself stays a CLI concern (`--threads`).",
+      "description": "Parallel-execution settings (`config.json → training.parallelism`).\n\nGroups the knobs that shape how training work is scheduled across workers,\napart from the algorithm-semantics fields at the `training` root. The\nscheduler and its block size can change the results; the thread count, a\nCLI concern (`--threads`), does not.",
       "properties": {
         "backward_scheduler": {
           "$ref": "#/$defs/BackwardScheduler",
@@ -988,7 +988,7 @@
       ]
     },
     "SimulationSelection": {
-      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively. Each method accepts only its own parameters, so pairing a\ncount with `enumerated` is a parse error.",
+      "description": "Post-training scenario selection and its method-specific parameters\n(`config.json → simulation.selection`).\n\nThe `method` key selects how scenarios are chosen: `sampled` draws\n`num_scenarios` trajectories; `enumerated` walks the scenario set\nexhaustively; `replay` simulates each member of the scenario libraries\nonce. Each method accepts only its own parameters, so pairing a count with\n`enumerated` or `replay` is a parse error.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -1017,6 +1017,20 @@
           "properties": {
             "method": {
               "const": "enumerated",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each member of the `historical` or `external` scenario libraries\nsimulated once, scenario s reading member s; the count is the library size.",
+          "properties": {
+            "method": {
+              "const": "replay",
               "type": "string"
             }
           },

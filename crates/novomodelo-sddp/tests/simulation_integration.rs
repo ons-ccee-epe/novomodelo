@@ -69,7 +69,7 @@ use novomodelo_sddp::{
     policy::orchestration::{CheckpointParams, write_checkpoint},
     risk_measure::RiskMeasure,
     setup::{
-        ExtendedStageDates, SimulationEnumeratedRequest, StudySetup,
+        ExtendedStageDates, SimulationCountRequest, StudySetup,
         node_graph::{NodePos, Traversal},
     },
     simulate,
@@ -1580,7 +1580,7 @@ fn as_enumerated_census(mut setup: StudySetup) -> StudySetup {
         .expect("node_scenario_count must not overflow on these fixtures")
         .try_into()
         .expect("K must fit u32 on these fixtures");
-    setup.simulation_enumerated = SimulationEnumeratedRequest::Enumerated;
+    setup.simulation_count = SimulationCountRequest::Enumerated;
     setup.simulation_config.n_scenarios = derived_k;
     setup
 }
@@ -2344,10 +2344,7 @@ fn warm_4ree_solves_meet_every_row() {
         });
     enable_simulation_warm_start(&mut setup);
     assert!(
-        matches!(
-            setup.simulation_enumerated,
-            SimulationEnumeratedRequest::Sampled
-        ),
+        matches!(setup.simulation_count, SimulationCountRequest::Sampled),
         "examples/4ree must simulate sampled scenarios"
     );
 
@@ -2604,6 +2601,129 @@ mod compact_dcs_simulation {
             serde_json::to_vec(&simulate_sampled(&compact)).expect("results serialize"),
             serde_json::to_vec(&simulate_sampled(&compact)).expect("results serialize"),
             "a second compact simulation on a fresh pool moved a result"
+        );
+    }
+}
+
+mod replay_draw {
+    use std::collections::BTreeSet;
+
+    use novomodelo_io::config::{
+        InflowNonNegativityMethod as CfgInflowMethod, SimulationSelection,
+    };
+    use novomodelo_sddp::setup::SimulationCountRequest;
+    use novomodelo_sddp::simulation::SimulationScenarioResult;
+
+    use crate::common::in_code_studies::historical_par0_study;
+    use crate::common::{build_setup_in_code, run_simulation};
+
+    const N_WINDOWS: usize = 5;
+    const INITIAL_STORAGE_HM3: f64 = 100.0;
+
+    fn records() -> [[f64; 3]; N_WINDOWS] {
+        std::array::from_fn(|w| {
+            let w = w as f64;
+            [10.0 + w, 20.0 + w, 30.0 + w]
+        })
+    }
+
+    fn simulated(
+        request: SimulationCountRequest,
+        n_threads: usize,
+    ) -> Vec<SimulationScenarioResult> {
+        let (system, config) =
+            historical_par0_study(&records(), CfgInflowMethod::Truncation, INITIAL_STORAGE_HM3);
+        let mut setup = build_setup_in_code(system, &config);
+        setup.simulation_count = request;
+        let mut results = run_simulation(&mut setup, n_threads);
+        results.sort_by_key(|r| r.scenario_id);
+        results
+    }
+
+    fn incremental_inflows(scenario: &SimulationScenarioResult) -> Vec<f64> {
+        scenario
+            .stages
+            .iter()
+            .map(|stage| {
+                let [hydro] = stage.hydros.as_slice() else {
+                    panic!(
+                        "stage {} has {} hydro rows",
+                        stage.stage_id,
+                        stage.hydros.len()
+                    );
+                };
+                hydro.incremental_inflow_m3s
+            })
+            .collect()
+    }
+
+    fn bits(results: &[SimulationScenarioResult]) -> Vec<u64> {
+        results
+            .iter()
+            .flat_map(|scenario| {
+                let inflows = incremental_inflows(scenario).into_iter().map(f64::to_bits);
+                let costs = scenario
+                    .stages
+                    .iter()
+                    .flat_map(|stage| stage.costs.iter().map(|c| c.total_cost.to_bits()));
+                inflows.chain(costs)
+            })
+            .collect()
+    }
+
+    fn assert_scenario_s_reads_window_s(results: &[SimulationScenarioResult]) {
+        let windows = records();
+        assert_eq!(results.len(), windows.len(), "one scenario per window");
+        for (s, (scenario, window)) in results.iter().zip(windows).enumerate() {
+            assert_eq!(scenario.scenario_id as usize, s, "scenario ids run 0..N");
+            let inflows = incremental_inflows(scenario);
+            assert_eq!(
+                inflows.len(),
+                window.len(),
+                "scenario {s}: one inflow per stage"
+            );
+            for (t, (z, record)) in inflows.into_iter().zip(window).enumerate() {
+                assert!(
+                    (z - record).abs() <= 1e-9 * record.abs().max(1.0),
+                    "scenario {s} stage {t}: incremental inflow {z} must be the record {record}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replay_request_simulates_window_s_at_scenario_s() {
+        let results = simulated(SimulationCountRequest::Replay, 1);
+        assert_scenario_s_reads_window_s(&results);
+        assert_eq!(
+            bits(&results),
+            bits(&simulated(SimulationCountRequest::Replay, 3)),
+            "1 and 3 threads must agree bit for bit"
+        );
+    }
+
+    #[test]
+    fn a_replay_selection_simulates_each_window_once() {
+        let (system, mut config) =
+            historical_par0_study(&records(), CfgInflowMethod::Truncation, INITIAL_STORAGE_HM3);
+        config.simulation.selection = Some(SimulationSelection::Replay {});
+        let mut setup = build_setup_in_code(system, &config);
+        let mut results = run_simulation(&mut setup, 1);
+        results.sort_by_key(|r| r.scenario_id);
+        assert_scenario_s_reads_window_s(&results);
+    }
+
+    #[test]
+    fn sampled_request_on_the_same_study_repeats_a_window() {
+        let results = simulated(SimulationCountRequest::Sampled, 1);
+        assert_eq!(results.len(), N_WINDOWS, "one scenario per requested draw");
+        let windows_read: BTreeSet<i64> = results
+            .iter()
+            .map(|scenario| (incremental_inflows(scenario)[0] - 10.0).round() as i64)
+            .collect();
+        assert!(
+            windows_read.len() < N_WINDOWS,
+            "the hashed draw read every window once: {windows_read:?}"
         );
     }
 }

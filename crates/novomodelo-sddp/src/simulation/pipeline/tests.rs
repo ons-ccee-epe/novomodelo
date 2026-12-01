@@ -11,7 +11,7 @@ use novomodelo_solver::{
     Basis, FreezeScratch, LpSolution, ProfiledSolver, RowBatch, SolverError, SolverInterface,
     SolverStatistics, StageTemplate, freeze_rows_into_template,
 };
-use novomodelo_stochastic::StochasticContext;
+use novomodelo_stochastic::{LibraryDraw, StochasticContext};
 
 use super::{SimStageIds, SimulationOutputSpec, map_sim_solver_error};
 use crate::{
@@ -68,6 +68,7 @@ where
         node_bases,
         comm,
         traversal,
+        library_draw: LibraryDraw::Hashed,
     };
     state.run(&mut inputs)
 }
@@ -106,6 +107,7 @@ where
         node_bases,
         comm,
         traversal,
+        library_draw: LibraryDraw::Hashed,
     };
     state.run(&mut inputs)
 }
@@ -1136,6 +1138,7 @@ fn loaded_template(
             node_bases: &[],
             comm: &StubComm { rank: 0, size: 1 },
             traversal: &Traversal::default(),
+            library_draw: LibraryDraw::Hashed,
         })
         .unwrap();
     workspaces[0].solver.inner().loaded[0]

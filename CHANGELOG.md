@@ -23,8 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joined by `&` and `|`; a condition reading an LP variable is refused.
 - `constraints/generic_constraints.json` expressions read scenario data:
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
-  for a bus with no load or a block its stage lacks. `if(cond, a, b)` picks by
-  a data-only condition; its branches may differ only in constants and data.
+  for a bus with no load or a block its stage lacks. A constraint with a
+  stage-volume term must name the block `k`.
+- `if(cond, a, b)` in `constraints/generic_constraints.json` expressions picks
+  by a data-only condition; its branches may differ only in constants and data.
 - A bound or `active_when` side of `constraints/generic_constraints.json` that
   evaluates to infinity or NaN at a solve, as a division by a zero load does,
   stops the run.
@@ -34,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint the file leaves unbounded.
 - `hydro_availability(h)` in `constraints/generic_constraints.json`: the sum of
   the maximum generation of plant `h`'s unit groups at each stage and block,
-  read as data. A condition may not read it, nor may it scale an LP variable.
+  read as data. A condition may not read it, nor may it scale an LP variable
+  or appear in a constraint with a stage-volume term.
 - `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
   the generation of unit group `g` of plant `h`. A group sharing its bus with
   another group of the plant is refused.
@@ -43,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `source_bus` to `target_bus`.
 - Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
   `novomodelo version` lists the accepted codecs in a new `codecs` line.
+
+#### Inflow model
+
+- `{"method": "replay"}` in `simulation.selection` of `config.json` simulates
+  each historical year, or each external scenario, once. It needs a
+  `historical` or `external` scheme in `scenario_source`; schemes giving
+  different scenario counts are refused.
 
 #### Results and outputs
 
@@ -75,9 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Inflow model
 
 - `"sampling_method": "qmc_halton"` in `stages.json` draws a different opening
-  tree and forward noise for the same seed: no opening now sits at the extreme
-  normal quantile, as every first opening did. Results change for studies
-  using it.
+  tree and forward noise for the same seed. Results change for studies using it.
 - A group in `scenarios/correlation.json` of which only part carries noise now
   correlates the entities that do, where it was ignored; `novomodelo run` and
   `novomodelo validate` warn, naming the group. Results change for such
@@ -90,8 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one row per resolved constraint row, LP term and data value it reads. Move
   readers of the old file to the new ones.
 - `novomodelo run` on several MPI ranks refuses to start when the ranks build
-  different hydro plant, load, non-controllable source, historical inflow or
-  stage LP models, naming the first that differs.
+  different models of the case, naming the first that differs.
 
 ### Fixed
 
@@ -120,6 +127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
   dropped the backwater of the plant upstream. Such a dip is now accepted.
   Results change for the plants upstream of it.
+- `min_outflow_m3s` was charged as violation cost at the stages before a
+  plant's filling starts or after it leaves operation. `novomodelo validate`
+  warns about a value set there in `constraints/hydro_bounds.parquet`.
+  Results change for studies with such a plant.
 
 #### Policy
 
@@ -133,17 +144,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs of the same case when an LP solve took longer than 15 seconds; results
   no longer depend on solve time. Results change for cases with such solves.
 - `novomodelo run` on several MPI ranks reported a failed MPI call as
-  "communicator is in an invalid state", a root of 0 or a buffer size of 0, not
-  its MPI error code and message or the real sizes.
+  "communicator is in an invalid state", not its MPI error code and message.
 - The simulation's `LP infeasible at scenario …, stage …` error of
   `novomodelo run` named the stage by its position, not by its `id` in
   `stages.json`; the two differ when the ids are not 0, 1, 2, ….
 - `slurm_job_id` was missing from `training/metadata.json` and
   `simulation/metadata.json`, and the run summary had no `SLURM:` line, when
   `novomodelo run` ran on MPI ranks under SLURM.
-- `training/solver/retry_histogram.parquet` and
-  `simulation/solver/retry_histogram.parquet` were always empty in a CLP
-  build; they now count the solves recovered by a retry, per `retry_level`.
 - `novomodelo run`'s simulation summary counted every scenario as completed,
   with 0 failed, when some scenario outputs failed to write.
 

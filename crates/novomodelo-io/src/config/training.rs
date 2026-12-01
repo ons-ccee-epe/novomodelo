@@ -621,9 +621,10 @@ pub enum PresolveMode {
 
 /// Parallel-execution settings (`config.json → training.parallelism`).
 ///
-/// Groups the result-preserving knobs that shape how training work is
-/// scheduled across workers, apart from the algorithm-semantics fields at the
-/// `training` root. Thread count itself stays a CLI concern (`--threads`).
+/// Groups the knobs that shape how training work is scheduled across workers,
+/// apart from the algorithm-semantics fields at the `training` root. The
+/// scheduler and its block size can change the results; the thread count, a
+/// CLI concern (`--threads`), does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

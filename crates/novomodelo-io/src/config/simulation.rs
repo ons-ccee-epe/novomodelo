@@ -101,8 +101,9 @@ pub enum SimulationRowSet {
 ///
 /// The `method` key selects how scenarios are chosen: `sampled` draws
 /// `num_scenarios` trajectories; `enumerated` walks the scenario set
-/// exhaustively. Each method accepts only its own parameters, so pairing a
-/// count with `enumerated` is a parse error.
+/// exhaustively; `replay` simulates each member of the scenario libraries
+/// once. Each method accepts only its own parameters, so pairing a count with
+/// `enumerated` or `replay` is a parse error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -113,22 +114,28 @@ pub enum SimulationSelection {
         num_scenarios: u32,
     },
     /// Exhaustive enumeration of the scenario set.
-    // A braced variant, not a unit one: serde enforces `deny_unknown_fields`
-    // only for braced variants of an internally tagged enum, and this variant
-    // must reject a stray `num_scenarios`.
+    // `Enumerated` and `Replay` are braced, not unit, variants: serde enforces
+    // `deny_unknown_fields` only for braced variants of an internally tagged
+    // enum, and both must reject a stray `num_scenarios`.
     Enumerated {},
+    /// Each member of the `historical` or `external` scenario libraries
+    /// simulated once, scenario s reading member s; the count is the library size.
+    Replay {},
 }
 
 /// Effective simulation scenario-count resolution
 /// ([`Config::resolve_num_scenarios`](super::Config::resolve_num_scenarios)):
-/// either a concrete sampled count or a signal that the count is derived from
-/// the policy graph downstream, since config load holds no graph.
+/// either a concrete sampled count or a signal that the count is derived
+/// downstream from the policy graph or the scenario libraries, which config
+/// load does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumScenariosResolution {
     /// `num_scenarios` sampled simulation trajectories.
     Sampled(u32),
     /// Exhaustive enumeration; the count is derived from the policy graph.
     Enumerated,
+    /// Library replay; the count is the size of the simulation's scenario libraries.
+    Replay,
 }
 
 #[cfg(test)]
@@ -193,6 +200,22 @@ mod tests {
             result.is_err(),
             "a count under enumerated must be rejected as unrepresentable"
         );
+    }
+
+    #[test]
+    fn replay_selection_parses_as_the_replay_method() {
+        let json = serde_json::json!({"method": "replay"});
+        let parsed: SimulationSelection = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(parsed, SimulationSelection::Replay {});
+        assert_eq!(serde_json::to_value(parsed).unwrap(), json);
+    }
+
+    #[test]
+    fn replay_selection_with_a_scenario_count_is_deserialize_error() {
+        let parsed = serde_json::from_str::<SimulationSelection>(
+            r#"{"method": "replay", "num_scenarios": 3}"#,
+        );
+        assert!(parsed.is_err(), "{parsed:?}");
     }
 
     #[test]

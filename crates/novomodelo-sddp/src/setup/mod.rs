@@ -85,8 +85,9 @@ pub use node_graph::{
 };
 pub use params::{
     BoundaryStateRequirements, DEFAULT_COST_SCALE_FACTOR, DEFAULT_FORWARD_PASSES, DEFAULT_SEED,
-    SimulationEnumeratedRequest, StudyParams,
+    SimulationCountRequest, StudyParams,
 };
+use scenario_library_set::PhaseLibraryRefs;
 pub use scenario_library_set::{PhaseLibraries, ScenarioLibraries};
 pub use solve_inputs::SolveInputs;
 pub use stage_data::StageData;
@@ -200,14 +201,12 @@ pub struct StudySetup {
     /// Simulation pipeline parameters, stored directly as [`crate::simulation::SimulationConfig`].
     pub simulation_config: SimulationConfig,
 
-    /// Whether simulation's scenario source is a declared census
-    /// (`simulation.selection = enumerated`) or Monte Carlo sampling —
-    /// resolved once the node graph exists, mirroring
-    /// [`Self::simulation_config`]'s `n_scenarios`. The caller reads this to
-    /// select [`crate::simulation::SimulationWeighting::Census`] vs
-    /// [`crate::simulation::SimulationWeighting::Uniform`] for
-    /// `aggregate_simulation`.
-    pub simulation_enumerated: SimulationEnumeratedRequest,
+    /// How simulation's scenario count was resolved — a declared census
+    /// (`simulation.selection = enumerated`) or Monte Carlo sampling — once
+    /// the node graph exists, mirroring [`Self::simulation_config`]'s
+    /// `n_scenarios`. The weighting `aggregate_simulation` applies comes from
+    /// [`Traversal::simulation_weighting`], not from this field.
+    pub simulation_count: SimulationCountRequest,
 
     /// The cuts simulation loads into each stage LP.
     pub simulation_cut_set: CutSet,
@@ -494,6 +493,7 @@ impl StudySetup {
 
         let (loop_params, simulation_config) = resolve_phase_configs(
             &node_graph,
+            scenario_libraries.simulation_view(),
             &config,
             system.hydros(),
             &study_stage_ids,
@@ -566,7 +566,7 @@ impl StudySetup {
             study_stage_dates,
             loop_params,
             simulation_config,
-            simulation_enumerated: config.simulation_enumerated,
+            simulation_count: config.simulation_count,
             simulation_cut_set: config.simulation_cut_set,
             policy_path: config.policy_path,
             events: EventParams {
@@ -1839,9 +1839,9 @@ fn build_checked_node_graph(
         stochastic,
     )?;
 
-    let simulation_enumerated =
-        config.simulation_enumerated == SimulationEnumeratedRequest::Enumerated;
-    let simulation_runs = config.n_scenarios > 0 || simulation_enumerated;
+    let simulation_enumerated = config.simulation_count == SimulationCountRequest::Enumerated;
+    let simulation_runs =
+        config.n_scenarios > 0 || config.simulation_count != SimulationCountRequest::Sampled;
     reject_unsupported_combinations_under_lognormal(
         config.inflow_residual,
         has_par_model(stochastic),
@@ -1874,17 +1874,20 @@ fn build_checked_node_graph(
 
 /// Resolve the training and simulation phase configs: re-resolve any
 /// `enumerated`-declared forward-pass/scenario count against the now-built
-/// node graph, then assemble [`LoopParams`] and [`SimulationConfig`].
+/// node graph and a `replay` scenario count against the simulation's
+/// libraries, then assemble [`LoopParams`] and [`SimulationConfig`].
 ///
 /// # Errors
 ///
-/// Propagates [`resolve_enumerated_training_count`]'s and
-/// [`resolve_enumerated_simulation_count`]'s admissibility and overflow errors,
+/// Propagates [`resolve_enumerated_training_count`]'s,
+/// [`resolve_enumerated_simulation_count`]'s and
+/// [`resolve_replay_simulation_count`]'s admissibility and overflow errors,
 /// and [`max_iterations_from_rules`]'s error for a rule set with no
 /// `IterationLimit` rule; returns [`SddpError::Validation`] for an
 /// `io_channel_capacity` that does not fit `usize`.
 fn resolve_phase_configs(
     node_graph: &NodeGraph,
+    libraries: PhaseLibraryRefs<'_>,
     config: &StudyParams,
     hydros: &[Hydro],
     study_stage_ids: &[i32],
@@ -1894,22 +1897,20 @@ fn resolve_phase_configs(
     // Resolves any `enumerated`-declared phase's actual count now that the
     // graph exists — config load could only signal the request, never the
     // count. `forward_passes`/`n_scenarios` carry a `sampled`-shaped
-    // placeholder until this point when enumerated was requested.
+    // placeholder until this point when enumerated or replay was requested.
     warn_on_enumeration_asymmetry(
         config.training_enumerated,
-        matches!(
-            config.simulation_enumerated,
-            SimulationEnumeratedRequest::Enumerated
-        ),
+        matches!(config.simulation_count, SimulationCountRequest::Enumerated),
     );
     let forward_passes = if config.training_enumerated {
         resolve_enumerated_training_count(node_graph)?
     } else {
         config.forward_passes
     };
-    let n_scenarios = match config.simulation_enumerated {
-        SimulationEnumeratedRequest::Enumerated => resolve_enumerated_simulation_count(node_graph)?,
-        SimulationEnumeratedRequest::Sampled => config.n_scenarios,
+    let n_scenarios = match config.simulation_count {
+        SimulationCountRequest::Enumerated => resolve_enumerated_simulation_count(node_graph)?,
+        SimulationCountRequest::Sampled => config.n_scenarios,
+        SimulationCountRequest::Replay => resolve_replay_simulation_count(libraries)?,
     };
     let max_iterations = max_iterations_from_rules(&config.stopping_rule_set)?;
     let io_channel_capacity = usize::try_from(config.io_channel_capacity).map_err(|_| {
@@ -2762,6 +2763,69 @@ fn resolve_enumerated_training_count(node_graph: &NodeGraph) -> Result<u32, Sddp
 /// See [`enumerated_admissible_count`].
 fn resolve_enumerated_simulation_count(node_graph: &NodeGraph) -> Result<u32, SddpError> {
     enumerated_admissible_count(node_graph, "simulation", "scenario")
+}
+
+/// Resolve the `replay`-declared SIMULATION scenario count: the common size of
+/// the libraries the simulation reads, which every class that has one must share.
+///
+/// # Errors
+///
+/// Returns [`SddpError::Validation`] when no class has a library, when the
+/// libraries differ in size, or when the size exceeds `u32`.
+fn resolve_replay_simulation_count(libraries: PhaseLibraryRefs<'_>) -> Result<u32, SddpError> {
+    let sizes: Vec<(&str, usize)> = [
+        (
+            "inflow historical",
+            libraries
+                .historical
+                .map(HistoricalScenarioLibrary::n_windows),
+        ),
+        (
+            "inflow external",
+            libraries
+                .external_inflow
+                .map(ExternalScenarioLibrary::n_scenarios),
+        ),
+        (
+            "load external",
+            libraries
+                .external_load
+                .map(ExternalScenarioLibrary::n_scenarios),
+        ),
+        (
+            "ncs external",
+            libraries
+                .external_ncs
+                .map(ExternalScenarioLibrary::n_scenarios),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(class, size)| size.map(|size| (class, size)))
+    .collect();
+    let Some(&(_, count)) = sizes.first() else {
+        return Err(SddpError::Validation(
+            "simulation.selection.method = \"replay\" needs a simulation class with a `historical` \
+             or `external` scenario scheme, and none has one"
+                .to_string(),
+        ));
+    };
+    if sizes.iter().any(|&(_, size)| size != count) {
+        let found: Vec<String> = sizes
+            .iter()
+            .map(|(class, size)| format!("{class} = {size}"))
+            .collect();
+        return Err(SddpError::Validation(format!(
+            "simulation.selection.method = \"replay\" needs every class with a library to hold \
+             the same number of scenarios, found {}",
+            found.join(", ")
+        )));
+    }
+    u32::try_from(count).map_err(|_| {
+        SddpError::Validation(format!(
+            "simulation.selection.method = \"replay\" resolved {count} scenarios, exceeding the \
+             u32 scenario count the engine addresses"
+        ))
+    })
 }
 
 /// The first node pinning an [`OpeningSource::External`] scenario column, in

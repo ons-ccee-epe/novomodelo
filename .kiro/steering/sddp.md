@@ -1539,8 +1539,10 @@ materialises as one stage-level row per stage, addressed by a bounds row with a
 null `block_id`. `novomodelo-io` refuses each input that would split that row:
 the expression parser (`build_variable_ref`) refuses a block argument on a
 volume term, and `check_stage_volume_constraints` refuses a per-(stage, block)
-parameter, a bounds row with a block id, and any other term that is not a stage
-amount, which is how a block-dependent flow term would split it.
+parameter, a bounds row with a block id, a data read the LP takes per block
+(`bus_load_value(n)` without a block, any `hydro_availability`), and any other
+term that is not a stage amount, which is how a block-dependent flow term would
+split it.
 `fill_generic_constraint_entries` backs the refusal with a `debug_assert!`. A
 `SystemBuilder` caller that bypasses `novomodelo-io` in a release build gets
 per-block rows, each carrying the whole-stage volume, with no error. That path
@@ -2116,6 +2118,43 @@ check, mutation-verified against re-adding `d` to either row),
 `max_outflow_binds_the_non_diverted_flow_on_a_diverter` (`tests/hydro_sim.rs`,
 run-of-river diverters where the diverted flow would otherwise satisfy the
 minimum or evade the maximum).
+
+### The outflow rows are free during PreFilling
+
+At a stage where `hydro_phase` is `PreFilling`, both outflow rows of the hydro
+are `(−∞, +∞)` at every block, and both outflow slacks are pinned `[0, 0]` with
+their price kept. `PreFilling` covers the stages before a filling plant's
+`start_stage_id` and every stage outside the operating window of a plant
+without filling. `outflow_bounds_apply` (`lp/builder/hydro_state.rs`) is the
+one predicate; `fill_operational_violation_rows` and `fill_block_family` read
+it, and the layout does not change. Turbining and spillage are pinned there
+(see "Spillage is frozen `[0, 0]` during PreFilling"), so `q + s = 0`, and a
+live minimum row would charge `σ_below = min_outflow` at every block, a
+constant no decision avoids. In `Filling` and `Operating` both rows keep their
+bounds.
+
+The wrong-but-compiling alternatives:
+
+- gating by `is_suspended`: the minimum is dropped in `Filling`, where the
+  plant still spills;
+- gating by `filling.is_some()`: a plant without filling keeps the constant
+  before entry and after exit;
+- the slacks pinned with the rows kept: `q + s = 0 < min_outflow`, so the stage
+  is infeasible;
+- removing the rows or the columns at a `PreFilling` stage: the families stop
+  being hydro-keyed, so a reader that indexes them by hydro reads another
+  hydro's slack.
+
+Read: `lp/builder/hydro_state.rs` (`hydro_phase`, `outflow_bounds_apply`),
+`lp/builder/rows.rs` (`fill_operational_violation_rows`),
+`lp/builder/columns.rs` (`fill_block_family`).
+
+Pinned by `test_prefilling_frees_both_outflow_rows_and_pins_their_slacks` and
+its twin `test_filling_and_operating_keep_the_outflow_rows`
+(`lp/builder/columns.rs`), `d39_prefilling_min_outflow_adds_no_penalty` (a D39
+copy with a minimum outflow on the upstream plant trains to the D39 bound) and
+`d39_filling_min_outflow_binds_through_the_spillage_cap` (the minimum still
+binds in `Filling`), both in `tests/deterministic.rs`.
 
 ## Cut pool is append-only; basis matches by slot identity
 
@@ -2810,7 +2849,7 @@ Enumerated simulation warms each terminal leaf's solve from a stored basis, but
 training captures one only for the single leaf its scenario-0 forward walked; the
 other same-pool leaves would otherwise cold-solve the boundary-cut-heavy terminal
 LP. `pool_fill_basis_cache` (`setup/node_graph.rs`, called once from
-`StudySetup::simulate`, gated on `simulation_enumerated == Enumerated`) fills each
+`StudySetup::simulate`, gated on `simulation_count == Enumerated`) fills each
 empty leaf slot with a same-pool sibling's `CapturedBasis` **re-tagged with the
 target leaf's own `node_id`**. This is the licensed way to warm sibling fan leaves
 WITHOUT weakening the node-tag filter above: the filter still matches `node_id` to

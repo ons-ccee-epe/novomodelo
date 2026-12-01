@@ -161,7 +161,8 @@ fn par_a_historical_replay_roundtrip() {
         },
         &transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     let n_hydros = 1;
     let safe_max_order = max_order.max(1);
@@ -272,7 +273,8 @@ fn derived_seed_differs_from_window_lags_roundtrip() {
         },
         &transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     let safe_max_order = max_order.max(1);
     let mut lag_state = vec![0.0_f64; safe_max_order];
@@ -373,7 +375,8 @@ fn ar0_par_a_roundtrip() {
         },
         &transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     let safe_max_order = max_order.max(1);
     let mut lag_state = vec![0.0_f64; safe_max_order];
@@ -482,7 +485,8 @@ fn derived_seed_shorter_than_max_order_roundtrip() {
         },
         &transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     let max_order = par.max_order();
     let safe = max_order.max(1);
@@ -586,7 +590,8 @@ fn two_windows_shared_derived_seed_roundtrip() {
         },
         &transitions,
         0,
-    );
+    )
+    .expect("complete inflow history");
 
     let safe = max_order.max(1);
     let mut reconstructed = vec![0.0_f64];

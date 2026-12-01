@@ -17,7 +17,7 @@ use novomodelo_sddp::{
     cut::CutSet,
     setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
-        SimulationEnumeratedRequest, StageIdx, TypedVec,
+        SimulationCountRequest, StageIdx, TypedVec,
     },
 };
 
@@ -103,8 +103,9 @@ pub(crate) struct BroadcastConfig {
     pub(crate) n_scenarios: u32,
     /// `simulation.selection`'s resolution; every rank re-resolves
     /// `n_scenarios` from the node graph once it exists when this is
-    /// [`SimulationEnumeratedRequest::Enumerated`].
-    pub(crate) simulation_enumerated: SimulationEnumeratedRequest,
+    /// [`SimulationCountRequest::Enumerated`], and from the simulation's
+    /// libraries when it is [`SimulationCountRequest::Replay`].
+    pub(crate) simulation_count: SimulationCountRequest,
     pub(crate) simulation_cut_set: CutSet,
     pub(crate) io_channel_capacity: u32,
     pub(crate) policy_path: String,
@@ -200,7 +201,7 @@ impl BroadcastConfig {
             stopping_rules,
             stopping_mode,
             n_scenarios: params.n_scenarios,
-            simulation_enumerated: params.simulation_enumerated,
+            simulation_count: params.simulation_count,
             simulation_cut_set: params.simulation_cut_set,
             io_channel_capacity: params.io_channel_capacity,
             policy_path: params.policy_path,

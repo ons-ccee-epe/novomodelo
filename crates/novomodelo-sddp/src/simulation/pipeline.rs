@@ -12,7 +12,7 @@ use novomodelo_comm::Communicator;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::{ContractType, EntityId, HydroPastDefluence, TrainingEvent};
 use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
-use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
+use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler, LibraryDraw};
 
 use crate::cut::{CutPool, CutSet};
 use crate::energy_conversion::EnergyConversionSet;
@@ -967,6 +967,7 @@ where
         node_bases,
         comm,
         traversal,
+        library_draw: LibraryDraw::Hashed,
     })
 }
 

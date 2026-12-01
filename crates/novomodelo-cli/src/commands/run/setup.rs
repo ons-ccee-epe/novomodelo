@@ -525,7 +525,7 @@ fn build_study_setup(
         first_iteration_trial_storage: bcast_config.first_iteration_trial_storage,
         stopping_rule_set,
         n_scenarios: bcast_config.n_scenarios,
-        simulation_enumerated: bcast_config.simulation_enumerated,
+        simulation_count: bcast_config.simulation_count,
         simulation_cut_set: bcast_config.simulation_cut_set,
         io_channel_capacity: bcast_config.io_channel_capacity,
         policy_path: bcast_config.policy_path.clone(),
