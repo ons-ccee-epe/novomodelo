@@ -11,9 +11,12 @@ from __future__ import annotations
 import json
 import pathlib
 import shutil
-from typing import Any
+from typing import TYPE_CHECKING
 
 from _novomodelo_cli import run_cli
+
+if TYPE_CHECKING:
+    from novomodelo._types import RunResult
 
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 _SDDP_TESTS = _REPO_ROOT / "crates" / "novomodelo-sddp" / "tests"
@@ -42,7 +45,7 @@ def copy_trimmed(
 
 def run_both(
     case_dir: pathlib.Path, tmp_path: pathlib.Path, cli_binary: pathlib.Path
-) -> tuple[pathlib.Path, pathlib.Path, dict[str, Any]]:
+) -> tuple[pathlib.Path, pathlib.Path, RunResult]:
     """Run ``case_dir`` through the CLI and Python.
 
     Returns the CLI output directory, the Python output directory and the

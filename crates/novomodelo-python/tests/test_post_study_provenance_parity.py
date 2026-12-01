@@ -54,7 +54,9 @@ def _run_both(
     """
     out_cli, out_py, result = run_both(case_dir, tmp_path, cli_binary)
     cli, py = _provenance(out_cli), _provenance(out_py)
-    returned = result["provenance"].get("post_study")
+    provenance = result["provenance"]
+    assert provenance is not None, f"{case_dir.name}: the run result has no provenance"
+    returned = provenance.get("post_study")
     assert returned == py.get("post_study"), (
         f"{case_dir.name}: the run result's post_study differs from the file's:\n"
         f"result: {returned}\nfile:   {py.get('post_study')}"
