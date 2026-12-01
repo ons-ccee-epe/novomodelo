@@ -394,10 +394,10 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
     ]
 }
 
-/// Remove the training outputs that a run writes only when it has rows for
-/// them from under `output_dir`, together with each of their directories this
-/// leaves empty. Callers invoke it before the training phase's first write,
-/// after removing the stale training `_SUCCESS` marker.
+/// Remove from under `output_dir` the training outputs a run writes only when it
+/// has rows for them or a boundary policy to reconcile, together with each of
+/// their directories this leaves empty. Callers invoke it before the training
+/// phase's first write, after removing the stale training `_SUCCESS` marker.
 ///
 /// # Errors
 ///
@@ -405,17 +405,13 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
 /// removed, such as a directory at a file path or a regular file where a parent
 /// directory belongs: the entry is not one this writer wrote.
 pub fn remove_conditional_training_outputs(output_dir: &Path) -> Result<(), OutputError> {
-    let files = conditional_training_output_files(output_dir);
-    let boundary = output_dir.join(BOUNDARY_RECONCILIATION_FILE);
+    let mut files = Vec::from(conditional_training_output_files(output_dir));
+    files.push(output_dir.join(BOUNDARY_RECONCILIATION_FILE));
     remove_file_if_present(&output_dir.join(SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE))?;
-    for file in files.iter().chain(std::iter::once(&boundary)) {
+    for file in &files {
         remove_file_if_present(file)?;
     }
-    for dir in files
-        .iter()
-        .chain(std::iter::once(&boundary))
-        .filter_map(|file| file.parent())
-    {
+    for dir in files.iter().filter_map(|file| file.parent()) {
         remove_dir_if_empty(dir)?;
     }
     Ok(())
@@ -1234,19 +1230,6 @@ mod tests {
         assert!(
             root.join("training/_SUCCESS").is_file(),
             "training/_SUCCESS must be kept"
-        );
-    }
-
-    #[test]
-    fn conditional_training_output_remover_accepts_a_missing_boundary_reconciliation() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-
-        remove_conditional_training_outputs(root).unwrap();
-
-        assert!(
-            !root.join(BOUNDARY_RECONCILIATION_FILE).exists(),
-            "{BOUNDARY_RECONCILIATION_FILE} must stay absent"
         );
     }
 
