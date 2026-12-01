@@ -58,7 +58,7 @@ pub(crate) struct RawBusPenalties {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawDeficitSegment {
-    /// MW depth of this segment. `null` means the segment is unbounded (last segment).
+    /// MW depth of this segment, at least 0. `null` means the segment is unbounded (last segment).
     depth_mw: Option<f64>,
     /// Cost per `MWh` of deficit in this segment ($/`MWh`).
     cost: f64,

@@ -1,6 +1,7 @@
-//! Layer 5a — bound-override-family validation: block-axis rules for the
-//! Parquet families, plus block_id-agnostic stage-wide envelope rules (e.g.
-//! `check_bound_raises_declared_capacity`, rule 43, and its group-axis mirror
+//! Layer 5a — validation of the bound-override families and the bus deficit
+//! override: block-axis rules for the Parquet families, plus block_id-agnostic
+//! stage-wide envelope rules (e.g. `check_bound_raises_declared_capacity`,
+//! rule 43, and its group-axis mirror
 //! `check_group_bound_raises_declared_capacity`, rule 45).
 //!
 //! [`resolve_bounds`](crate::resolution::resolve_bounds) resolves each family's
@@ -113,7 +114,7 @@ fn block_id_clause(block_id: Option<i32>) -> String {
     }
 }
 
-/// Rule 35: rejects a bound-override row whose `block_id` is negative or outside
+/// Rule 35: rejects an override row whose `block_id` is negative or outside
 /// `[0, n_blocks)` for the stage it names, across the block-eligible bound
 /// families in the fixed order thermal, hydro, line, pumping, contract, hydro
 /// unit group, generic constraint, then the bus deficit override family. A bus
@@ -264,7 +265,7 @@ fn check_row(
     }
 }
 
-/// Rule 49: rejects a bound-override row whose `stage_id` names no declared study
+/// Rule 49: rejects an override row whose `stage_id` names no declared study
 /// stage, across the thermal, hydro, line, pumping, contract and hydro unit
 /// group bound families and the bus deficit override family. Admission is
 /// membership in the declared id set — the same map

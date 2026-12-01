@@ -45,7 +45,7 @@
           "type": "number"
         },
         "depth_mw": {
-          "description": "MW depth of this segment. `null` means unbounded (last segment only).",
+          "description": "MW depth of this segment, at least 0. `null` means unbounded (last segment only).",
           "format": "double",
           "type": [
             "number",
