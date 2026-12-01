@@ -116,8 +116,7 @@ pub(crate) fn run_stage_solve_over<'ws, 'c, S: SolverInterface>(
             num_row_for_invariant,
             base_row_for_invariant,
         )?;
-
-        ws.solver.record_reconstruction_stats();
+        ws.basis_reconstructions += 1;
 
         ws.solver.solve(Some(&ws.scratch_basis))
     } else {
@@ -871,9 +870,8 @@ mod tests {
     /// The terminal-static entry applies a node-matching stored basis
     /// verbatim — `ws.scratch_basis` ends up byte-identical to the stored
     /// `col_status`/`row_status` — and never calls `reconstruct_basis`:
-    /// `basis_reconstructions` (incremented only by `record_reconstruction_stats`,
-    /// which `run_stage_solve`'s reconstruct branch calls and
-    /// `run_stage_solve_terminal_static` does not) stays at zero.
+    /// `SolverWorkspace::basis_reconstructions` (incremented only in
+    /// `run_stage_solve`'s reconstruct branch) stays at zero.
     #[test]
     fn run_stage_solve_terminal_static_applies_basis_1to1_without_reconstruct_basis() {
         let template = make_template();
@@ -909,15 +907,8 @@ mod tests {
             node_id: NodeId(5),
         };
 
-        // `basis_reconstructions` is HiGHS-only telemetry (CLP's
-        // `SolverInterface` never overrides `record_reconstruction_stats`), so
-        // it is meaningful only under the `highs` backend; the backend-agnostic
-        // proof that no reconstruction happened is the byte-for-byte copy
-        // assertion below, which runs under both backends.
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "sanity: a fresh workspace starts with no reconstructions"
         );
 
@@ -934,20 +925,15 @@ mod tests {
             ws.scratch_basis.row_status, captured.basis.row_status,
             "terminal-static must copy row_status verbatim, never reconstruct it"
         );
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "run_stage_solve_terminal_static must never invoke reconstruct_basis"
         );
     }
 
     /// Interior (non-terminal) warm starts still go through `reconstruct_basis`:
-    /// `basis_reconstructions` increments by exactly one, unlike the
-    /// terminal-static entry above. HiGHS-only: CLP's `SolverInterface` never
-    /// overrides `record_reconstruction_stats`, so the counter would stay `0`
-    /// there regardless of whether `reconstruct_basis` ran.
-    #[cfg(feature = "highs")]
+    /// `SolverWorkspace::basis_reconstructions` increments by exactly one, unlike
+    /// the terminal-static entry above.
     #[test]
     fn run_stage_solve_interior_warm_start_invokes_reconstruct_basis() {
         let template = make_template();
@@ -990,19 +976,17 @@ mod tests {
             "interior warm start should succeed: {result:?}"
         );
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            1,
+            ws.basis_reconstructions, 1,
             "run_stage_solve's slot-identity path must invoke reconstruct_basis"
         );
     }
 
     /// Wraps [`ActiveSolver`] with a fixed `warm_starts()` answer, recording each
-    /// `solve`'s basis argument and each `record_reconstruction_stats` call.
+    /// `solve`'s basis argument.
     struct WarmStartProbe {
         inner: ActiveSolver,
         warm: bool,
         offered: Vec<bool>,
-        reconstructions_recorded: usize,
     }
 
     impl WarmStartProbe {
@@ -1011,7 +995,6 @@ mod tests {
                 inner: ActiveSolver::new().expect("ActiveSolver::new()"),
                 warm,
                 offered: Vec::new(),
-                reconstructions_recorded: 0,
             }
         }
     }
@@ -1058,10 +1041,6 @@ mod tests {
         fn solver_name_version(&self) -> String {
             self.inner.solver_name_version()
         }
-        fn record_reconstruction_stats(&mut self) {
-            self.reconstructions_recorded += 1;
-            self.inner.record_reconstruction_stats();
-        }
     }
 
     /// A node-matching, well-formed stored basis for `make_template()`.
@@ -1082,8 +1061,8 @@ mod tests {
 
     /// Solves once through the interior entry and once through the
     /// terminal-static entry with a valid same-node stored basis, returning
-    /// the probe's recorded `(offered, reconstructions_recorded)`.
-    fn probe_both_entries(warm: bool) -> (Vec<bool>, usize, SolverWorkspace<WarmStartProbe>) {
+    /// the probe's recorded `offered` and the workspace.
+    fn probe_both_entries(warm: bool) -> (Vec<bool>, SolverWorkspace<WarmStartProbe>) {
         let template = make_template();
         let templates = std::slice::from_ref(&template);
         let geometry = equipment_free_geometry(&[0]);
@@ -1110,19 +1089,19 @@ mod tests {
             .expect("terminal-static solve must succeed");
 
         let probe = ws.solver.inner();
-        (probe.offered.clone(), probe.reconstructions_recorded, ws)
+        (probe.offered.clone(), ws)
     }
 
     #[test]
     fn run_stage_solve_cold_profile_skips_reconstruction() {
-        let (offered, reconstructions, ws) = probe_both_entries(false);
+        let (offered, ws) = probe_both_entries(false);
         assert_eq!(
             offered,
             vec![false, false],
             "a cold solver must receive solve(None) on both entries"
         );
         assert_eq!(
-            reconstructions, 0,
+            ws.basis_reconstructions, 0,
             "a cold solver must never record a reconstruction"
         );
         assert!(
@@ -1133,10 +1112,10 @@ mod tests {
 
     #[test]
     fn run_stage_solve_warm_profile_offers_the_stored_basis() {
-        let (offered, reconstructions, _) = probe_both_entries(true);
+        let (offered, ws) = probe_both_entries(true);
         assert_eq!(offered, vec![true, true]);
         assert_eq!(
-            reconstructions, 1,
+            ws.basis_reconstructions, 1,
             "only the interior entry reconstructs; terminal-static copies 1:1"
         );
     }

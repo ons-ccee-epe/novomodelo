@@ -74,10 +74,19 @@ mod extraction_nonuniform_block_bases {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -505,10 +514,19 @@ mod policy_entity_manifest {
         let dir = case_dir(name);
         let config =
             novomodelo_io::parse_config(&dir.join("config.json")).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -973,7 +991,6 @@ mod cell_partition_gates {
                     .stages(vec![stage.clone()])
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         )
     }
@@ -1236,7 +1253,6 @@ mod cell_partition_gates {
                         annual: None,
                     }])
             },
-            0,
             |system, bounds, _| restore_generous_hydro_limits(system, bounds),
         );
 

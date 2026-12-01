@@ -246,7 +246,6 @@ fn build_system_with_upstream_max_generation(
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, bounds, _| {
             for stage in 0..n_stages {
                 bounds
@@ -371,7 +370,6 @@ fn build_two_cell_system(block_mode: BlockMode) -> System {
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, _, _| {},
     );
 
@@ -508,7 +506,6 @@ fn build_prefilling_system(
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, bounds, _| {
             for stage in 0..n_stages {
                 bounds
@@ -614,7 +611,6 @@ fn build_exited_plant_system() -> System {
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, _, _| {},
     );
 

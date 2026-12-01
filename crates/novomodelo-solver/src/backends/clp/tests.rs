@@ -497,7 +497,6 @@ fn test_clp_statistics_into_equals_statistics() {
         buf.total_basis_set_time_seconds,
         owned.total_basis_set_time_seconds
     );
-    assert_eq!(buf.basis_reconstructions, owned.basis_reconstructions);
     assert_eq!(buf.retry_level_histogram, owned.retry_level_histogram);
 }
 
@@ -807,4 +806,24 @@ fn an_escalated_solve_captures_the_tolerance_before_the_profile_is_restored() {
     assert_eq!(outcome.attempts, 1);
     assert_eq!(solver.accepted_primal_tolerance, 3e-8);
     assert_eq!(solver.statistics().row_violations, 0);
+}
+
+#[test]
+fn a_recovered_escalation_counts_one_solve_at_its_rung() {
+    let mut solver = ClpSolver::new().expect("CLP solver creation failed");
+    solver.load_model(&make_fixture_stage_template());
+    let escalation = solver
+        .escalate_solve()
+        .expect("the first rung must solve the feasible fixture");
+
+    solver.record_recovered_escalation(&escalation);
+
+    let stats = solver.statistics();
+    let rung = usize::try_from(escalation.attempts - 1).expect("attempts fit in usize");
+    assert_eq!(stats.retry_level_histogram.len(), LADDER_RUNGS);
+    assert_eq!(stats.retry_level_histogram[rung], 1);
+    assert_eq!(
+        stats.retry_level_histogram.iter().sum::<u64>(),
+        stats.success_count - stats.first_try_successes
+    );
 }

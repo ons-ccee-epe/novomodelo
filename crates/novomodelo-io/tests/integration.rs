@@ -855,9 +855,7 @@ fn test_lead_time_single_decider_on_disk_load() {
 
     // Every study stage is a legitimate delivery-stage index for the
     // delivery-anchored ring: the resolved bounds must be correct there, not
-    // merely absent a panic. The k_max=0 contribution this LeadTime plant
-    // makes to the padded thermal-bounds axis pads no region a real study
-    // ever reads.
+    // merely absent a panic.
     for stage in 0..system.n_stages() {
         let bb = system.bounds().thermal_block_base(THERMAL_IDX_ANT, stage);
         assert!(

@@ -207,7 +207,6 @@ fn build_system() -> novomodelo_core::System {
         .collect();
 
     let k_max = LEAD_STAGES as usize;
-    let thermal_axis = N_STAGES + k_max;
 
     // Zero seeds: the K=2 ring's two pre-study deliveries (stage 0 and stage 1)
     // are decided before the study, at zero MW, mirroring the K=2 reconciliation
@@ -246,13 +245,10 @@ fn build_system() -> novomodelo_core::System {
                 .initial_conditions(initial_conditions.clone())
                 .policy_graph(policy_graph.clone())
         },
-        k_max,
         |_, bounds, _| {
-            // The loop fills the whole thermal axis [0, n_stages + k), so the study's
-            // resolved bounds are total. The decision columns read the study stages'
-            // cost and capacity; a delivery past the horizon is priced from the
-            // post-study calendar, not from this axis.
-            for s in 0..thermal_axis {
+            // A delivery past the horizon is priced from the post-study calendar,
+            // not from these cells.
+            for s in 0..N_STAGES {
                 *bounds.thermal_block_base_mut(0, s) = ThermalBlockBounds {
                     min_generation_mw: 0.0,
                     max_generation_mw: 100.0,
@@ -442,7 +438,6 @@ fn build_mixed_lead_system(reversed: bool) -> novomodelo_core::System {
         .collect();
 
     let k_max = MIXED_LEAD_LONG_LEAD as usize;
-    let thermal_axis = MIXED_LEAD_N_STAGES + k_max;
 
     // Each thermal's own pre-study commitment history, built the way
     // `build_system` builds its single thermal's: one zero-MW window per
@@ -479,7 +474,7 @@ fn build_mixed_lead_system(reversed: bool) -> novomodelo_core::System {
     // (decision stages 2-4 deliver at stages 5-7, i.e. post-study indices
     // 0-2) and the short lead's own single one (decision stage 4 delivers
     // at stage 5, post-study index 0).
-    let post_study_stages: Vec<PostStudyStage> = (MIXED_LEAD_N_STAGES..thermal_axis)
+    let post_study_stages: Vec<PostStudyStage> = (MIXED_LEAD_N_STAGES..MIXED_LEAD_N_STAGES + k_max)
         .map(|i| PostStudyStage {
             start_date: mixed_lead_stage_date(i),
             duration_hours: MIXED_LEAD_POST_STUDY_MONTH_HOURS[i - MIXED_LEAD_N_STAGES],
@@ -542,15 +537,11 @@ fn build_mixed_lead_system(reversed: bool) -> novomodelo_core::System {
                 .policy_graph(policy_graph.clone())
                 .post_study_stages(Some(post_study.clone()))
         },
-        k_max,
         |_, bounds, _| {
-            // The loop fills the whole thermal axis [0, n_stages + k_max) for both
-            // thermals regardless of their own (shallower) lead, so the study's
-            // resolved bounds are total. The decision columns read the study stages'
-            // cost and capacity; a delivery past the horizon is priced from the
-            // post-study calendar below, not from this axis.
+            // A delivery past the horizon is priced from the post-study calendar,
+            // not from these cells.
             for thermal_idx in 0..2 {
-                for s in 0..thermal_axis {
+                for s in 0..MIXED_LEAD_N_STAGES {
                     *bounds.thermal_block_base_mut(thermal_idx, s) = ThermalBlockBounds {
                         min_generation_mw: 0.0,
                         max_generation_mw: 100.0,
@@ -731,14 +722,12 @@ fn build_delivery_oracle_system(annual_discount_rate: f64) -> novomodelo_core::S
                 .policy_graph(policy_graph.clone())
                 .post_study_stages(Some(delivery_oracle_post_study(boundaries[2])))
         },
-        1,
         |_, bounds, _| {
-            for axis in 0..=DELIVERY_ORACLE_N_STAGES {
-                *bounds.thermal_block_base_mut(0, axis) = ThermalBlockBounds {
+            for (stage, &cost_per_mwh) in DELIVERY_ORACLE_ANTICIPATED_COST.iter().enumerate() {
+                *bounds.thermal_block_base_mut(0, stage) = ThermalBlockBounds {
                     min_generation_mw: 0.0,
                     max_generation_mw: DELIVERY_ORACLE_ANTICIPATED_CAP_MW,
-                    cost_per_mwh: DELIVERY_ORACLE_ANTICIPATED_COST
-                        [axis.min(DELIVERY_ORACLE_N_STAGES - 1)],
+                    cost_per_mwh,
                 };
             }
         },
@@ -911,7 +900,6 @@ fn build_parallel_evap_system() -> novomodelo_core::System {
                 .initial_conditions(initial_conditions.clone())
                 .policy_graph(policy_graph.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1095,7 +1083,6 @@ fn build_stochastic_parallel_system() -> novomodelo_core::System {
                 .initial_conditions(initial_conditions.clone())
                 .policy_graph(policy_graph.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1415,7 +1402,6 @@ fn build_chronological_noise_system(spec: &ChronologicalNoiseSpec) -> novomodelo
                 builder
             }
         },
-        0,
         |_, bounds, _| {
             bounds.hydro_bounds_mut(0, 0).water_withdrawal_m3s = spec.water_withdrawal_m3s;
         },
@@ -1706,7 +1692,6 @@ fn build_same_path_system(
                     ..HorizonGraph::default()
                 })
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1946,7 +1931,6 @@ fn build_prefilling_withdrawal_route_system(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, bounds, _| {
             for stage in 0..PREFILLING_ROUTE_N_STAGES {
                 for (position, withdrawal_m3s) in withdrawals_m3s.into_iter().enumerate() {
@@ -2138,7 +2122,6 @@ fn build_two_hydro_evap_system() -> novomodelo_core::System {
                 .initial_conditions(initial_conditions.clone())
                 .policy_graph(policy_graph.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -2556,7 +2539,6 @@ fn build_fpha_lag_system(options: FphaLagOptions) -> novomodelo_core::System {
                     ..HorizonGraph::default()
                 })
         },
-        FPHA_LAG_ANTICIPATED_LEAD as usize,
         |_, _, _| {},
     )
 }

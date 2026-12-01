@@ -1131,7 +1131,6 @@ fn make_min_outflow_system() -> novomodelo_core::System {
                 .load_models(load_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     )
 }

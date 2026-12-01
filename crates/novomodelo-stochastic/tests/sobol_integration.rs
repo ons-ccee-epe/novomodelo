@@ -18,14 +18,14 @@ use novomodelo_core::{
 };
 use novomodelo_stochastic::{
     ClassDimensions, ClassSchemes, NoisePointSpec, OpeningTreeInputs, build_stochastic_context,
-    tree::qmc_sobol::{SobolPrecomputed, scrambled_sobol_point},
+    tree::qmc_sobol::{SobolPrecomputed, generate_qmc_sobol, scrambled_sobol_point},
 };
 
 mod common;
 use common::{
     InflowModelSpec, StageSpec, correlated_correlation, deficit_bus, drawn_tree,
     identity_correlation, identity_correlation_model, make_inflow_model, make_stage, norm_cdf,
-    single_block, sized_hydro,
+    normal_stratum_counts, quantile_clamp, single_block, sized_hydro,
 };
 
 // ---------------------------------------------------------------------------
@@ -60,6 +60,27 @@ fn make_stage_sobol_with_block(index: usize, id: i32, branching_factor: usize) -
         },
         ..Default::default()
     })
+}
+
+/// An `n`-opening tree from the batch path and one from the per-scenario path,
+/// both opening-major.
+fn both_paths(seed: u64, n: usize, dim: usize) -> [Vec<f64>; 2] {
+    let mut batch = vec![0.0_f64; n * dim];
+    generate_qmc_sobol(seed, 0, n, dim, &mut batch);
+    let ctx = SobolPrecomputed::new(seed, 0, 0, dim);
+    let mut point = vec![0.0_f64; n * dim];
+    for (scenario, out) in point.chunks_exact_mut(dim).enumerate() {
+        let spec = NoisePointSpec {
+            sampling_seed: seed,
+            iteration: 0,
+            scenario: scenario as u32,
+            stream_id: 0,
+            total_scenarios: n as u32,
+            dim,
+        };
+        scrambled_sobol_point(&spec, &ctx, out);
+    }
+    [batch, point]
 }
 
 fn build_sobol_context(
@@ -314,6 +335,44 @@ fn sobol_point_wise_consistency() {
                 "scenarios {i} and {j} produced identical noise vectors — \
                  point-wise Sobol is not scenario-distinct"
             );
+        }
+    }
+}
+
+#[test]
+fn sobol_no_opening_sits_at_the_quantile_clamp() {
+    let clamp = quantile_clamp();
+    for seed in 0..20_u64 {
+        for n in [1, 2, 20, 50, 64, 100, 200, 256] {
+            for (path, tree) in both_paths(seed, n, 10).iter().enumerate() {
+                let lowest = tree.iter().copied().fold(f64::INFINITY, f64::min);
+                assert!(
+                    lowest > clamp,
+                    "seed={seed} n={n} path={path}: an opening sits at the clamp {clamp}"
+                );
+            }
+        }
+    }
+}
+
+/// One-dimensional property only: the affine scrambling keeps each coordinate's
+/// `2^k`-prefix stratified, but not the two-dimensional net.
+#[test]
+fn sobol_first_2_pow_k_openings_fill_each_stratum_once() {
+    let dim = 8;
+    for seed in 0..20_u64 {
+        for k in 1..=7 {
+            let m = 1_usize << k;
+            for (path, tree) in both_paths(seed, m, dim).iter().enumerate() {
+                for d in 0..dim {
+                    let coords: Vec<f64> = tree.chunks_exact(dim).map(|o| o[d]).collect();
+                    let counts = normal_stratum_counts(&coords, m);
+                    assert!(
+                        counts.iter().all(|&c| c == 1),
+                        "seed={seed} dim={d} k={k} path={path}: stratum counts {counts:?}"
+                    );
+                }
+            }
         }
     }
 }

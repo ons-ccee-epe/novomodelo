@@ -12,6 +12,7 @@ Run with (from the repo root):
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import shutil
 from collections.abc import Callable
@@ -1141,7 +1142,7 @@ def _parity_violations(
     error_class: type[BaseException] | None,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
 ) -> list[str]:
     anchor = f"[{kind}]" if outcome == "BracketedRefusal" else fragment
     violations: list[str] = []
@@ -1151,7 +1152,7 @@ def _parity_violations(
         if run_error is not None:
             violations.append(f"run raised {run_error!r}, expected no error")
         validate_text = "\n".join(w["message"] for w in validate_result["warnings"])
-        run_text = run_stderr
+        run_text = run_warnings
         run_marker: str | None = "warning:"
     else:
         if validate_result["valid"]:
@@ -1185,7 +1186,7 @@ def _parity_violations(
 )
 def test_validate_and_run_report_identically(
     tmp_path: pathlib.Path,
-    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
     base_case: str,
     mutate: Callable[[pathlib.Path], None],
     outcome: str,
@@ -1211,7 +1212,11 @@ def test_validate_and_run_report_identically(
         run_error = None
     except Exception as exc:
         run_error = exc
-    run_stderr = capfd.readouterr().err
+    run_warnings = "\n".join(
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "novomodelo" and r.levelno == logging.WARNING
+    )
     error_class = (
         getattr(novomodelo.errors, error_class_name) if error_class_name else None
     )
@@ -1224,7 +1229,7 @@ def test_validate_and_run_report_identically(
             error_class,
             validate_result,
             run_error,
-            run_stderr,
+            run_warnings,
         )
         == []
     )
@@ -1287,7 +1292,7 @@ _HOLDS = [
         _WARNING_LINE,
         _valid(_WARNING_LINE),
         None,
-        f"novomodelo-python: policy validation warning: {_WARNING_LINE}\n",
+        f"policy validation warning: {_WARNING_LINE}",
         id="Warning",
     ),
 ]
@@ -1322,7 +1327,7 @@ _MISMATCHES = [
         _WARNING_LINE,
         _valid(),
         ValueError("boom"),
-        f"novomodelo-python: policy validation warning: {_WARNING_LINE}\n",
+        f"policy validation warning: {_WARNING_LINE}",
         ("run raised", "validate reported no line"),
         id="Warning",
     ),
@@ -1330,7 +1335,7 @@ _MISMATCHES = [
 
 
 @pytest.mark.parametrize(
-    ("outcome", "kind", "fragment", "validate_result", "run_error", "run_stderr"),
+    ("outcome", "kind", "fragment", "validate_result", "run_error", "run_warnings"),
     _HOLDS,
 )
 def test_parity_check_holds_for_each_outcome_shape(
@@ -1339,7 +1344,7 @@ def test_parity_check_holds_for_each_outcome_shape(
     fragment: str,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
 ) -> None:
     """A matching validate/run pair of each shape yields no violation."""
     assert (
@@ -1350,7 +1355,7 @@ def test_parity_check_holds_for_each_outcome_shape(
             ValueError,
             validate_result,
             run_error,
-            run_stderr,
+            run_warnings,
         )
         == []
     )
@@ -1363,7 +1368,7 @@ def test_parity_check_holds_for_each_outcome_shape(
         "fragment",
         "validate_result",
         "run_error",
-        "run_stderr",
+        "run_warnings",
         "expected",
     ),
     _MISMATCHES,
@@ -1374,7 +1379,7 @@ def test_parity_check_flags_each_outcome_shape_mismatch(
     fragment: str,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
     expected: tuple[str, ...],
 ) -> None:
     """A mismatched validate/run pair of each shape names the broken rule."""
@@ -1385,7 +1390,7 @@ def test_parity_check_flags_each_outcome_shape_mismatch(
         ValueError,
         validate_result,
         run_error,
-        run_stderr,
+        run_warnings,
     )
     for needle in expected:
         assert any(needle in v for v in violations), violations

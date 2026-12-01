@@ -2851,7 +2851,6 @@ fn bounds_with_entities(n_hydros: usize, n_pumping: usize, n_stages: usize) -> R
             n_pumping,
             n_contracts: 0,
             n_stages,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {

@@ -25,11 +25,11 @@ run exercises the surface most prone to drift between the two hand-maintained
 write paths: `scenario_summary.parquet`, the reshaped `paths.parquet`, the
 per-entity simulation Parquet files (buses/costs/hydros/thermals/
 hydro_bus_generation), and the Hive-partitioned `scenario_id=NNNN/` layout.
-The recursive walk below reads that layout by listing the directory tree
-directly (`Path.rglob`), never through a pyarrow hive-partition dataset
-inference: `scenario_id` is both the Hive partition key AND an in-file Int32
-column, so `pyarrow.dataset`'s schema-merging would raise on the collision. A
-plain directory walk has no such ambiguity.
+The recursive walk (`_output_compare.relative_files`) reads that layout by
+listing the directory tree directly (`Path.rglob`), never through a pyarrow
+hive-partition dataset inference: `scenario_id` is both the Hive partition key
+AND an in-file Int32 column, so `pyarrow.dataset`'s schema-merging would raise
+on the collision. A plain directory walk has no such ambiguity.
 
 The second case (`examples/deterministic/d57-fpha-zero-turbine-capacity`) has
 one plant that requests FPHA but has no turbine capacity. It is here to check
@@ -65,6 +65,7 @@ import pytest
 from _post_study_decks import build_self_boundary_case
 
 from _novomodelo_cli import resolve_cli_binary, run_cli
+from _output_compare import relative_files
 
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 D28_CASE = _REPO_ROOT / "examples" / "deterministic" / "d28-decomp-weekly-monthly"
@@ -93,16 +94,6 @@ _EXPECTED_SIMULATION_ENTITY_DIRS = (
     "thermals",
     "hydro_bus_generation",
 )
-
-
-def _relative_files(root: pathlib.Path) -> set[str]:
-    """Return the set of file paths under `root`, POSIX-relative to `root`.
-
-    A plain recursive directory walk (`Path.rglob`), not a Parquet-dataset
-    read -- so the Hive-partitioned `scenario_id=NNNN/` directories are
-    captured as ordinary paths with no hive-vs-column ambiguity.
-    """
-    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
 
 
 def _file_set_diff_message(
@@ -260,8 +251,8 @@ def test_cli_python_output_file_sets_are_equal(
     """
     cli_output: pathlib.Path = request.getfixturevalue(f"{case}_cli_output")
     py_output: pathlib.Path = request.getfixturevalue(f"{case}_python_output")
-    cli_files = _relative_files(cli_output)
-    py_files = _relative_files(py_output)
+    cli_files = relative_files(cli_output)
+    py_files = relative_files(py_output)
     assert cli_files == py_files, _file_set_diff_message(
         cli_output, py_output, cli_files, py_files
     )
@@ -311,7 +302,7 @@ def test_generic_constraint_case_writes_the_echo_and_the_violations_on_both_path
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d59_cli_output, d59_python_output):
-        files = _relative_files(root)
+        files = relative_files(root)
         for rel in expected:
             assert rel in files, f"D59 output {root} is missing {rel}"
 
@@ -330,7 +321,7 @@ def test_stage_volume_case_echoes_the_declared_coefficient_on_both_paths(
         "simulation/violations/generic/scenario_id=0000/data.parquet",
     )
     for root in (d60_cli_output, d60_python_output):
-        files = _relative_files(root)
+        files = relative_files(root)
         for rel in expected:
             assert rel in files, f"D60 output {root} is missing {rel}"
         terms = pq.read_table(root / "generic_constraints/terms.parquet")
@@ -350,7 +341,7 @@ def test_boundary_case_writes_the_reconciliation_file_on_both_paths(
     """
     expected = "training/boundary_reconciliation.json"
     for root in (boundary_cli_output, boundary_python_output):
-        assert expected in _relative_files(root), (
+        assert expected in relative_files(root), (
             f"boundary output {root} is missing {expected}"
         )
 
@@ -367,7 +358,7 @@ def test_case_exercises_the_drift_prone_output_surface(
     this, a case that happened to skip the drift-prone surface would make the
     file-set equality test pass vacuously.
     """
-    files = _relative_files(d28_python_output)
+    files = relative_files(d28_python_output)
 
     assert "simulation/scenario_summary.parquet" in files
     assert "simulation/paths.parquet" in files
@@ -401,11 +392,11 @@ def test_missing_python_output_file_fails_the_gate(
     scratch = tmp_path / "python_output_missing_one_file"
     shutil.copytree(d28_python_output, scratch)
 
-    cli_files = _relative_files(d28_cli_output)
-    py_files_before = _relative_files(scratch)
+    cli_files = relative_files(d28_cli_output)
+    py_files_before = relative_files(scratch)
     removed = sorted(py_files_before)[0]
     (scratch / removed).unlink()
-    py_files_after = _relative_files(scratch)
+    py_files_after = relative_files(scratch)
     assert removed not in py_files_after
 
     with pytest.raises(AssertionError, match=re.escape(removed)):

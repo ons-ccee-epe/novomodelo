@@ -173,7 +173,6 @@ mod inflow_lag_audit {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -412,7 +411,6 @@ mod prefilling_audit {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, _, _| {},
         )
     }

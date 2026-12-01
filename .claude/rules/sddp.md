@@ -1,6 +1,43 @@
 ---
 paths:
   - "crates/novomodelo-sddp/**/*.rs"
+  - "crates/novomodelo-cli/src/commands/broadcast.rs"
+  - "crates/novomodelo-cli/src/commands/run/outputs.rs"
+  - "crates/novomodelo-cli/src/commands/run/setup.rs"
+  - "crates/novomodelo-cli/tests/cli_run.rs"
+  - "crates/novomodelo-cli/tests/cli_validate.rs"
+  - "crates/novomodelo-cli/tests/refusal_parity.rs"
+  - "crates/novomodelo-core/src/commissioning.rs"
+  - "crates/novomodelo-core/src/constraints/generic_constraint.rs"
+  - "crates/novomodelo-core/src/constraints/initial_conditions.rs"
+  - "crates/novomodelo-core/src/entities/hydro.rs"
+  - "crates/novomodelo-core/src/model/post_study.rs"
+  - "crates/novomodelo-io/src/config/mod.rs"
+  - "crates/novomodelo-io/src/config/modeling.rs"
+  - "crates/novomodelo-io/src/config/policy.rs"
+  - "crates/novomodelo-io/src/config/training.rs"
+  - "crates/novomodelo-io/src/constraints/generic.rs"
+  - "crates/novomodelo-io/src/extensions/production_models.rs"
+  - "crates/novomodelo-io/src/stages.rs"
+  - "crates/novomodelo-io/src/validation/semantic/block_bounds.rs"
+  - "crates/novomodelo-io/src/validation/semantic/constraints.rs"
+  - "crates/novomodelo-io/src/validation/semantic/hydro.rs"
+  - "crates/novomodelo-io/src/validation/semantic/mod.rs"
+  - "crates/novomodelo-io/src/validation/semantic/scenarios.rs"
+  - "crates/novomodelo-io/src/validation/semantic/thermal.rs"
+  - "crates/novomodelo-io/tests/post_study_stages.rs"
+  - "crates/novomodelo-python/src/run.rs"
+  - "crates/novomodelo-python/tests/test_periodic_checkpoint.py"
+  - "crates/novomodelo-python/tests/test_policy_load_validation.py"
+  - "crates/novomodelo-python/tests/test_refusal_parity.py"
+  - "crates/novomodelo-stochastic/src/par/evaluate.rs"
+  - "crates/novomodelo-stochastic/src/par/lag_kernel.rs"
+  - "crates/novomodelo-stochastic/src/par/precompute.rs"
+  - "crates/novomodelo-stochastic/src/season_cast/mod.rs"
+  - "crates/novomodelo-stochastic/src/seeds.rs"
+  - "docs/design/wire-format-evolution.md"
+  - "examples/4ree"
+  - "scripts/ci/run-mpi-launcher-gates.sh"
 ---
 
 # SDDP Numerical & Algorithm Conventions
@@ -107,9 +144,11 @@ The wrong-but-compiling alternatives:
   (an anticipated coefficient against a lag entry). The intercept gains a
   per-cut roughly constant bias, so the cut sits too high: an invalid,
   still-converging bound that, under a state-coupling terminal boundary FCF,
-  drives `final_lb > final_ub` — a persistent negative gap halting a `gap` rule
-  at a spurious crossover. The gather reduces to the positional dot bit for bit
-  for an all-enabled pool (`global_state_index(j) == j`);
+  drives `final_lb > final_ub` — a persistent negative gap beyond
+  `gap_crossing_allowance`, at which a `gap` rule does not stop and the
+  monitor warns once, so training ends on another rule with that bound. The
+  gather reduces to the positional dot bit for bit for an all-enabled pool
+  (`global_state_index(j) == j`);
 - an intercept taken before the lag coefficients are rebuilt: it misses the
   lag terms `Σ β(h, l)·â(h, l)`, so the cut is shifted by them at every trial
   state;
@@ -760,10 +799,17 @@ trial state, so a cut taken with the correction frozen at `l*(x̂_k, ω)` can
 exceed the true successor cost at any `x` where `l*(x, ω) ≠ l*(x̂_k, ω)` —
 where truncation is deeper, and, when the extra water must be spilled at a
 cost or against a spillage bound, also where it is shallower. The lower bound
-is then not guaranteed to stay below the upper bound, and a `gap` rule
-(admitted only under enumerated forward selection,
-`reject_gap_under_sampled_selection`) can report false convergence because it
-reads `(UB − LB).max(0.0)`. This is not remedied. Each stored cut stays a
+is then not guaranteed to stay below the upper bound. A `gap` rule (admitted
+only under enumerated forward selection,
+`reject_gap_under_sampled_selection`) reads a crossing `LB − UB` within
+`gap_crossing_allowance(LB)`, `GAP_CROSSING_RELATIVE_ALLOWANCE` times
+`max(1, |LB|)`, as the float noise of a closed gap and clamps the gap to 0; a
+larger crossing satisfies neither tolerance, so training continues to another
+rule, and `ConvergenceMonitor::update` warns once. Pinned by
+`gap_crossing_beyond_the_allowance_does_not_converge`,
+`gap_crossing_allowance_scales_with_the_lower_bound`,
+`gap_negative_float_noise_clamps_to_zero_and_converges` and
+`gap_crossing_beyond_the_allowance_warns_once`. Each stored cut stays a
 valid minorant of the successor value with the slack bounds frozen at its own
 trial state, which is what the cut oracles assert (`check_pool` in
 `tests/common/stored_cut_oracles.rs`), so validity is checked on every truncation
@@ -777,7 +823,9 @@ Read: `stochastic/noise.rs` (`realize_inflow`, `apply_inflow_slack_col_bounds`),
 (`push_local_inflow_coupling`),
 `lp/builder/generic_constraints.rs` (`push_local_inflow_rate`),
 `stochastic/inflow_method.rs` (`truncates`, `slack_is_priced`),
-`solve/stage_solve.rs` (`assemble_outgoing_state`). Pinned by
+`solve/stage_solve.rs` (`assemble_outgoing_state`), and, for the `gap` rule,
+`convergence/stopping_rule.rs` (`gap_crossing_allowance`) and
+`convergence/convergence.rs` (`ConvergenceMonitor::update`). Pinned by
 `test_realize_inflow_truncation_keeps_the_raw_inflow_and_fixes_the_correction`
 (`ẑ` is never clamped; bounds `[l*, l*]` — forbids clamping η),
 `test_realize_inflow_truncation_with_penalty_caps_the_correction`
@@ -991,7 +1039,7 @@ Read: `crates/novomodelo-stochastic/src/par/evaluate.rs`
 (`reserve_for_pool_capacity`), `training/backward/opening_solve.rs`
 (`solve_backward_opening`), `training/stage_solve_prep.rs` (`NoiseTermSource`),
 `setup/mod.rs` (`reject_unsupported_combinations_under_lognormal`),
-`validate_phases.rs` (`inflow_residual_warnings`),
+`crates/novomodelo-sddp/src/validate_phases.rs` (`inflow_residual_warnings`),
 `crates/novomodelo-io/src/config/modeling.rs` (`InflowResidualDistribution`),
 `crates/novomodelo-stochastic/src/par/precompute.rs`
 (`PrecomputedPar::fingerprint`) and
@@ -1052,7 +1100,7 @@ and `a_normal_residual_policy_loads_and_simulates_under_lognormal_with_no_warnin
 `lognormal_3p_refuses_enumerated_selection_in_either_phase`,
 `lognormal_3p_refuses_every_conflict_in_one_error` and
 `lognormal_3p_refuses_nothing_under_normal_or_without_a_par_model`; the
-warnings, in `validate_phases.rs`,
+warnings, in `crates/novomodelo-sddp/src/validate_phases.rs`,
 `validate_study_under_lognormal_3p_warns_once_about_nonpositive_seasonal_means`,
 `validate_study_under_lognormal_3p_names_a_shared_season_once`,
 `validate_study_under_lognormal_3p_with_method_none_warns_about_negative_inflows`,
@@ -1266,7 +1314,8 @@ The wrong-but-compiling alternatives:
   and a twin shifted below 0 at zero flow warns once);
 - the check at a storage below the window's `v_min`, such as `min_storage_hm3`: it
   warns on a plane the window never reads that low. Pinned by
-  `precomputed_plane_check_reads_v_min_from_the_fitting_window` (`scenarios.rs`)
+  `precomputed_plane_check_reads_v_min_from_the_fitting_window`
+  (`crates/novomodelo-io/src/validation/semantic/scenarios.rs`)
   and the same round-trip test, where some read-back plane is below 0 at
   `(min_storage_hm3, 0, 0)`.
 
@@ -1602,7 +1651,7 @@ The wrong-but-compiling alternatives, and the tests that pin them:
 - **Echoing τ times the coefficient.** The echo then reports a τ-scaled value
   instead of the coefficient the user declared. Pinned by
   `stage_volume_row_echoes_the_user_coefficient_not_tau`
-  (`generic_constraint_echo.rs`) and
+  (`crates/novomodelo-sddp/src/generic_constraint_echo.rs`) and
   `d60_echo_carries_the_declared_coefficient_and_shapes`
   (`tests/deterministic.rs`).
 
@@ -3170,11 +3219,14 @@ The wrong-but-compiling alternatives:
   comparison of values does, so that test and the single value function are the
   guard. More states than the column block in one call is not demonstrated.
 
-Read: `cut/ownership.rs` (`scan_block`, `ROW_BLOCK`, `M_BLOCK`), `gemm.rs`
+Read: `cut/ownership.rs` (`scan_block`, `ROW_BLOCK`, `M_BLOCK`),
+`crates/novomodelo-sddp/src/gemm.rs`
 (`gemm_block`, `PINNED_MAX_ROWS`, `PINNED_MAX_COLUMNS`).
-Pinned by `gemm_block_element_is_independent_of_the_block_shape` (`gemm.rs`: an
+Pinned by `gemm_block_element_is_independent_of_the_block_shape`
+(`crates/novomodelo-sddp/src/gemm.rs`: an
 element equals the same element alone, in column chunks and in row chunks),
-`resolved_kernel_is_the_unfused_baseline` (`gemm.rs`: the kernel the build
+`resolved_kernel_is_the_unfused_baseline` (`crates/novomodelo-sddp/src/gemm.rs`:
+the kernel the build
 resolves rounds each product), `ownership_blocks_stay_inside_the_pinned_gemm_envelope`,
 `incremental_record_equals_rebuild_and_reference` (structure, on values every
 summation order computes exactly) and
@@ -3190,8 +3242,9 @@ sum in different orders, so a bracket taken from `gemm_block` loses the bits of
 `rhs_reference::cut_bracket`, and a value taken from a `cut/rhs.rs` dot loses
 the bits of the rebuilt record.
 Read: `cut/rhs.rs` (`cut_brackets_into`), `cut/ownership.rs` (`scan_block`),
-`gemm.rs` (`gemm_block`). Pinned by
-`gemm_block_element_is_independent_of_the_block_shape` (`gemm.rs`),
+`crates/novomodelo-sddp/src/gemm.rs` (`gemm_block`). Pinned by
+`gemm_block_element_is_independent_of_the_block_shape`
+(`crates/novomodelo-sddp/src/gemm.rs`),
 `incremental_record_equals_rebuild_on_inexact_values` (`cut/ownership.rs`) and
 `batched_brackets_equal_the_scalar_reference_bit_for_bit` (`cut/rhs.rs`).
 
@@ -3706,7 +3759,8 @@ The wrong-but-compiling alternatives:
   record, so their `Σ y·β` terms leave the cut and their bindings are not
   counted.
 
-Read: `config.rs` (`CutManagementConfig::tracks_binding_activity`),
+Read: `crates/novomodelo-sddp/src/config.rs`
+(`CutManagementConfig::tracks_binding_activity`),
 `training/session/mod.rs` (`TrainingSession::new`),
 `training/backward_pass_state.rs` (`BackwardPassState::set_binding_tracking`,
 `run_one_backward_level`, `compute_one_backward_node`,
@@ -3728,7 +3782,8 @@ Read: `config.rs` (`CutManagementConfig::tracks_binding_activity`),
 (`StudySetup::train`, `StudySetup::train_with_solver_profiles`),
 `crates/novomodelo-cli/src/commands/broadcast.rs` (`BroadcastConfig`,
 `broadcast_value`). Pinned by
-`tracks_binding_activity_only_for_a_budget_or_the_dynamic_method` (`config.rs`:
+`tracks_binding_activity_only_for_a_budget_or_the_dynamic_method`
+(`crates/novomodelo-sddp/src/config.rs`:
 the truth table over a budget and every strategy);
 `binding_is_recorded_only_when_tracking_is_on`
 (`training/backward/tests.rs`: with the switch off, under both schedulers, the
@@ -3798,7 +3853,7 @@ The live scheduler spellings are `by_scenario` (the default) and `by_node`, both
 under `training.parallelism.backward_scheduler`. The spellings `trial_point` /
 `opening_block` are unknown-variant deserialize errors, with no `serde(alias)`
 fallback, pinned by
-`retired_scheduler_spellings_are_deserialize_error`
+`trial_point_and_opening_block_scheduler_spellings_are_deserialize_errors`
 (`crates/novomodelo-io/src/config/training.rs`).
 
 The opt-in by-node scheduler
@@ -3840,7 +3895,8 @@ cut-free core.
 Read: `training/backward/by_node.rs`
 (`process_stage_backward_by_node`'s claim loop, `by_node_finish`),
 `workspace/workspace.rs` (`OpeningRecords`, `ByNodeFinishScratch`),
-`claim_scatter.rs` (`canonical_scatter`), `training/backward/successor_cut.rs`
+`crates/novomodelo-sddp/src/claim_scatter.rs` (`canonical_scatter`),
+`training/backward/successor_cut.rs`
 (`aggregate_successor_cut`), `training/backward_pass_state.rs`
 (`compute_one_backward_node`'s scheduler dispatch via
 `resolve_backward_scheduler`), `training/backward/by_node.rs`
@@ -4021,10 +4077,12 @@ end-of-horizon form `(1−λ)E[Z] + λ·CVaR_α[Z]` over path totals — is the
 wrong-but-compiling alternative. For a nested measure `ρ_nested ≥
 ρ_end-of-horizon`, so the end-of-horizon bound is NOT a valid upper bound on the
 nested objective: it can (and on `decomp-mar-26-rv2-reduced` does) fall BELOW the
-nested lower bound, giving a persistent negative gap that halts a `gap` rule at a
-spurious LB/UB crossover before the policy has converged. Same `evaluate_risk`
-weighting, wrong recursion. The nested `Ṽ(root)` is `≥ V* ≥ LB` at every
-iteration, so the gap stays non-negative and closes only at true convergence.
+nested lower bound, giving a persistent negative gap; beyond
+`gap_crossing_allowance` a `gap` rule does not stop at it and the monitor
+warns once, so training ends on another rule against a bound that is not an
+upper bound. Same `evaluate_risk` weighting, wrong recursion. The nested
+`Ṽ(root)` is `≥ V* ≥ LB` at every iteration, so the gap stays non-negative and
+closes only at true convergence.
 
 `Expectation` (and `CVaR { lambda: 0 }`, which
 [`effective`](RiskMeasure::effective) collapses to it) leaves the bound at the
@@ -4292,8 +4350,9 @@ because `θ_t`'s objective coefficient IS `d_t`, so
 
 Subtracting `θ_t` at the terminal boundary stage — the interior form — is the
 wrong-but-compiling alternative: it drops the post-horizon FCF from the UB /
-simulation cost alone, leaving `LB ≫ UB` (a NEGATIVE gap the stopping rule's
-`.max(0.0)` clamp then reads as "converged"). The branch is gated on
+simulation cost alone, leaving `LB ≫ UB` (a NEGATIVE gap beyond
+`gap_crossing_allowance`, at which a `gap` rule does not stop and the monitor
+warns once). The branch is gated on
 `terminal && pool.has_prefix_cuts()`; a non-boundary study pins terminal `θ`
 to `[0, 0]` (forward) or leaves the terminal pool empty with `θ`'s `0.0` lower
 bound driving it to `0` (simulation), so the fix is byte-neutral there.
@@ -4521,7 +4580,7 @@ communicator that writes rank 0's segment only) and
 `a_two_rank_gather_numbers_each_peer_row_from_its_offset` (two cooperating ranks
 in one process, the peer's padding row stored and not sent: fails under the
 local-row key and under rank 0's rows only),
-`a_gather_that_cannot_decode_a_peer_segment_still_issues_every_collective` (rank
+`a_gather_that_cannot_decode_a_peer_segment_issues_every_collective` (rank
 0 returns the decode error after consuming every collective the peer issued) and
 `a_payload_length_that_does_not_fit_an_i32_count_fails_naming_its_rank` (a `-1`
 length is refused naming its rank and node), with the `complete` flag of a clean
@@ -4633,7 +4692,7 @@ The wrong-but-compiling alternatives:
   and is still marked not whole, so the message says the run failed.
 
 Read: `policy/full_fcf_load.rs` (`check_resume_serves`, `check_full_fcf_load`),
-`novomodelo_io::ProducerBlock`, `config.rs`
+`novomodelo_io::ProducerBlock`, `crates/novomodelo-sddp/src/config.rs`
 (`CutManagementConfig::tracks_binding_activity`), `training/session/mod.rs`
 (`interior_cut_nodes`). Pinned by, in `tests/full_fcf_load.rs`, each with a warm
 start of the same checkpoint that loads:
@@ -4786,7 +4845,8 @@ The wrong-but-compiling alternatives:
   `novomodelo run` refuses.
 
 Read: `policy/policy_load.rs` (`inject_boundary_cuts`, `check_resume_boundary`,
-`refuse_changed_boundary`, `terminal_boundary_pool`), `validate_phases.rs` (`validate_study`,
+`refuse_changed_boundary`, `terminal_boundary_pool`),
+`crates/novomodelo-sddp/src/validate_phases.rs` (`validate_study`,
 `check_configured_full_fcf_load`), `cut/pool.rs` (`CutPool::record_binding`,
 `CutPool::restart_activity_clock`).
 Pinned by `level1_with_a_budget_and_a_boundary_resume_equals_the_uninterrupted_run`
@@ -4867,7 +4927,7 @@ one. It then reads the selected pool's `cost_scale_factor` through
 `cuts/<pool>.bin` self-describing. Four named rejects guard the boundary load:
 every pool in the checkpoint carrying the `priced_state_date` sentinel (a
 pre-dated checkpoint) REJECTS, advising re-export
-(`load_boundary_cuts_undated_pools_reject_with_reexport_hint`); a boundary date
+(`load_boundary_cuts_undated_pools_reject_with_the_rerun_remedy`); a boundary date
 matching zero pools, or more than one pool, REJECTS — naming the boundary date
 and every pool's own priced date, or every matching pool id, respectively; a
 resolved pool whose `cost_scale_factor` reads `None` (a pre-self-describing
@@ -4897,7 +4957,7 @@ Read: `policy/policy_load.rs` (`validate_policy_load`, `slot_identity`,
 `PolicyLoadKind::CHECK_SLOT_IDENTITY_EXACT`), `policy/reconcile.rs`
 (`build_rebind`, `rebind_cut`). Pinned by the `validate_policy_load_full_fcf_*`
 (FullFcf exact match, unchanged, including
-`validate_policy_load_full_fcf_still_rejects_differing_state_dimension`),
+`validate_policy_load_full_fcf_rejects_differing_state_dimension`),
 `validate_policy_load_boundary_injection_allows_differing_state_dimension` and
 `validate_policy_load_boundary_injection_does_not_check_slot_identity`
 (BoundaryInjection defers to reconcile), and
@@ -4911,11 +4971,11 @@ end-to-end NEWAVE→DECOMP acceptance regression
 clean-break rejects in `tests/boundary_self_describing_clean_break.rs`
 (`boundary_load_reads_cost_scale_from_bin`,
 `boundary_load_rejects_pre_self_describing_checkpoint`). The date-equality
-selector itself is pinned by `policy_load.rs`'s own
+selector itself is pinned by `policy/policy_load.rs`'s own
 `load_boundary_cuts_selects_the_pool_priced_at_the_boundary_date`,
 `load_boundary_cuts_unmatched_boundary_date_rejects_naming_available_dates`,
 `load_boundary_cuts_multi_pool_date_tie_rejects_naming_both_pools`, and
-`load_boundary_cuts_undated_pools_reject_with_reexport_hint`.
+`load_boundary_cuts_undated_pools_reject_with_the_rerun_remedy`.
 
 A checkpoint predating `FORMAT_VERSION` is pinned by
 `boundary_load_rejects_pre_format_version_checkpoint`, also in
@@ -5043,7 +5103,7 @@ Read: `policy/policy_load.rs` (`check_season_compatibility`,
 `boundary_load_rejects_differing_season_count`,
 `boundary_load_rejects_source_missing_a_modeled_hydro_par_order`,
 `boundary_load_rejects_differing_par_order_naming_hydro_and_season`,
-`boundary_load_rejects_absent_source_season_descriptor_with_reexport_hint`,
+`boundary_load_rejects_absent_source_season_descriptor_with_the_rerun_remedy`,
 `boundary_load_without_a_study_season_descriptor_skips_the_gate`,
 `boundary_load_accepts_a_source_par_order_at_a_season_the_study_never_references`,
 and
@@ -5089,7 +5149,7 @@ Read: `policy/policy_load.rs` (`check_topology_subset`, `load_boundary_cuts`),
 `boundary_load_absent_manifest_skips_the_topology_gate`,
 `load_boundary_cuts_entity_id_mismatch_rejects`, and
 `load_boundary_cuts_storage_slot_absent_from_differently_typed_source_rejects`
-(all in `policy/policy_load.rs`), plus `reconcile.rs`'s own
+(all in `policy/policy_load.rs`), plus `policy/reconcile.rs`'s own
 `build_rebind_storage_miss_rejects_naming_hydro` and
 `build_rebind_lag_miss_rejects_naming_lag_depth`, which exercise
 `build_rebind`'s postcondition directly.
@@ -5137,7 +5197,7 @@ by `inflow_lag_differing_reference_dates_reject_naming_both_dates`,
 `inflow_lag_matching_reference_dates_copy`, and
 `inflow_lag_sentinel_on_either_side_copies_by_identity` (`policy/reconcile.rs`
 unit tests), and `boundary_injection_differing_lag_reference_date_rejects`
-and `boundary_injection_undated_source_lag_still_copies` (both in
+and `boundary_injection_undated_source_lag_copies_by_identity` (both in
 `tests/boundary_reconcile_defaults.rs`), alongside the unchanged
 no-regression case `boundary_injection_storage_lag_identity_match_succeeds`
 and the bridge regressions `newave_source_reconciles_into_decomp_current`
@@ -5372,7 +5432,7 @@ additionally pinned by `policy/reconcile.rs`'s own
 `transit_bucket_non_overlapping_arrival_interval_zeroes`,
 `transit_bucket_join_ignores_subindex`,
 `transit_bucket_sentinel_interval_is_a_structural_pad`, and
-`unrecognized_entity_type_still_rejects_by_identity`, plus the boundary-load
+`unrecognized_entity_type_rejects_by_identity`, plus the boundary-load
 round trip `load_boundary_cuts_matching_transit_bucket_arrival_interval_round_trips`
 (`policy/policy_load.rs`) and
 `boundary_injection_transit_bucket_blends_on_identical_arrival_interval` and
@@ -5405,7 +5465,7 @@ non-zero on a load that is otherwise bit-identical, and would wrongly fire a
 superset-source warning on a faithful reload of a study's own terminal
 manifest. Pinned by
 `dropped_source_positions_excludes_sentinel_forward_family_pads` and
-`dropped_source_positions_still_reports_an_unreferenced_storage_slot`
+`dropped_source_positions_reports_an_unreferenced_storage_slot`
 (`policy/reconcile.rs`), and by
 `boundary_injection_report_target_shaped_superset_is_copy_only` and
 `boundary_injection_report_fan_out_matrix_coverage`
@@ -5597,7 +5657,8 @@ order. `build_transit_bucket_topology` derives `column_order` from that canonica
 iteration alone. Emitting buckets in traversal order instead makes the state
 layout input-declaration-order-dependent, breaking the
 declaration-order-invariance hard rule.
-Read: `bucket_topology.rs` (`build_transit_bucket_topology`,
+Read: `crates/novomodelo-sddp/src/bucket_topology.rs`
+(`build_transit_bucket_topology`,
 `TransitBucketTopology::column_order`). Pinned by the bucket column-order
 declaration-invariance regression: two systems differing only in the
 declaration order of their hydros produce identical `column_order` and
@@ -5712,7 +5773,8 @@ reproduction, alongside the passing `t_v <= horizon` round-trip, in
 `tests/hydro_sim.rs`.
 Read: `lp/indexer/state_space.rs` (`StateRegion::cut_enabled`),
 `lp/indexer/cut_state_projection.rs` (`CutStateProjection::new`),
-`bucket_topology.rs` (`horizon_cap_active`), `lp/builder/columns.rs`
+`crates/novomodelo-sddp/src/bucket_topology.rs` (`horizon_cap_active`),
+`lp/builder/columns.rs`
 (`fill_anticipated_slot_columns`, `fill_transit_bucket_columns`),
 `crates/novomodelo-io/src/config/policy.rs` (`PolicyConfig::boundary`). Pinned by
 `every_bucket_dim_projects_including_deep_terminal_lags` (every bucket dim, the
@@ -5754,7 +5816,8 @@ arm requires the dropped lag `d` at stage `t` to satisfy `t + d >= n_stages`,
 so the drop is provably confined to a target past the horizon and unreachable
 once `boundary_present` un-caps the mask; the `HashMap` lookup the check needs
 lives inside the `debug_assert!` argument, so it does not exist in release.
-Read: `bucket_topology.rs` (`horizon_cap_active`), `lp/builder/layout.rs`
+Read: `crates/novomodelo-sddp/src/bucket_topology.rs` (`horizon_cap_active`),
+`lp/builder/layout.rs`
 (`build_transit_bucket_row_pos`), `lp/builder/columns.rs` (`fill_transit_bucket_columns`).
 Pinned by the horizon-depth-cap regression (the last stage's active-lag cap
 reaches zero, so no slot targets past the horizon), `build_transit_bucket_row_pos`'s
@@ -5762,7 +5825,8 @@ own consumption regression (that same cap sequence emitting correspondingly
 fewer rows), a sub-stage-delay case's last-stage release, whose dropped
 share surfaces as an uneven per-stage delivery split rather than a credited
 one, and `transit_bucket_mask_covers_every_arc_deposit_depth_under_boundary`
-(`bucket_topology.rs`), which asserts `per_stage_mask` dominates every
+(`crates/novomodelo-sddp/src/bucket_topology.rs`), which asserts
+`per_stage_mask` dominates every
 arc's deposit depth on both the parallel and chronological tables under
 `boundary_present` and is strictly exceeded at some stage without it.
 
@@ -5790,7 +5854,8 @@ The bucket state stays a pure function of stage lengths, never of
   paths. Pinned by
   `setup::calendar_cross_wire_tests::water_consumers_ignore_the_thermal_calendar`,
   `resolution_base_uses_declared_water_calendar_unpadded` and
-  `resolution_base_pads_without_post_study_file` (`bucket_topology.rs`).
+  `resolution_base_pads_without_post_study_file`
+  (`crates/novomodelo-sddp/src/bucket_topology.rs`).
 - **Shared arrival density.** A chronological stage's per-block deposit shares
   `block_deposits`/`within_stage_routing` and the stage-level `stage_weights`
   come from the same shared arrival density (`resolve_spread`'s
@@ -5813,7 +5878,8 @@ The bucket state stays a pure function of stage lengths, never of
 Read: `lead_time/mod.rs` (`resolve_spread`'s
 `block_deposits`/`within_stage_routing`/`arrival_density` fields,
 `resolve_block_factors`'s `BlockFactors`, `resolve_arrival_density_at`),
-`bucket_topology.rs` (`build_arc_arrival_density`), `lp/builder/entries.rs`
+`crates/novomodelo-sddp/src/bucket_topology.rs` (`build_arc_arrival_density`),
+`lp/builder/entries.rs`
 (`fill_chronological_water_entries`),
 `lp/builder/delivery_ring.rs` (`resolve_bucket_arrival_density`). Pinned
 by the shared-density-consistency regression exercising the aggregation
@@ -5892,8 +5958,10 @@ the frozen digest. Four invariants hold across the two paths:
   `transit_bucket_dates_onto_the_post_study_calendar_and_sentinels_past_it`
   (`policy/policy_export.rs`).
 
-Read: `time_value.rs` (`WaterDeliveryBasis`, `DeliveryCalendar::water`),
-`bucket_topology.rs` (`resolution_base`, `extend_for_resolution`),
+Read: `crates/novomodelo-sddp/src/time_value.rs` (`WaterDeliveryBasis`,
+`DeliveryCalendar::water`),
+`crates/novomodelo-sddp/src/bucket_topology.rs` (`resolution_base`,
+`extend_for_resolution`),
 `setup/mod.rs` (`resolve_state_and_topology`), `policy/policy_export.rs`
 (`build_stage_entity_manifest`).
 
@@ -5922,9 +5990,10 @@ Read: `lp/builder/entries.rs` (`push_maturing_bucket_coupling`,
 and `prefilling_plants_maturing_bucket_at_a_sink_lands_on_no_row` (entries.rs),
 `exited_plant_transit_reaches_the_next_operating_plant_at_the_hand_derived_cost`
 (hand-derived lower bound 2380 $ and a -10 $/hm³ bucket cut coefficient) and
-`exited_plant_transit_conserves_every_released_hm3` (`filling_commissioning.rs`),
+`exited_plant_transit_conserves_every_released_hm3`
+(`tests/filling_commissioning.rs`),
 and `hydro_inflow_rows_count_an_exited_plants_maturing_transit_water_on_a_parallel_stage`
-(`hydro_inflow_travel_time.rs`).
+(`tests/hydro_inflow_travel_time.rs`).
 
 ## Anticipated thermal commitments
 
@@ -6038,7 +6107,8 @@ Read: `crates/novomodelo-core/src/constraints/initial_conditions.rs`
 (`StageCalendar::covers_exactly`, `StageCalendar::coverage`).
 Pinned by `test_anticipated_lead_time_coverage_pmo_calendar` and
 `test_anticipated_lead_time_coverage_pmo_calendar_under_coverage_rejected`
-(in-study coverage, `thermal.rs`); and, all in
+(in-study coverage, `crates/novomodelo-io/src/validation/semantic/thermal.rs`);
+and, all in
 `crates/novomodelo-io/tests/post_study_stages.rs`:
 `test_fixed_post_horizon_windows_tiling_class_four_stages_loads` and
 `test_untiled_fixed_post_horizon_stage_rejected` (V2),
@@ -6049,7 +6119,7 @@ Pinned by `test_anticipated_lead_time_coverage_pmo_calendar` and
 `test_nonzero_fixed_commitment_outside_commissioning_window_rejected`,
 `test_zero_fixed_commitment_outside_commissioning_window_accepted`, and
 `test_fixed_commitment_inside_commissioning_window_accepted` (V5),
-`test_retired_no_carrier_advice_is_absent_from_every_diagnostic` and
+`test_no_diagnostic_advises_shortening_the_lead` and
 `test_fixed_commitment_window_message_makes_no_infeasibility_claim` (the
 converted class-4 record carries no reject/infeasibility language),
 `test_v2_v3_v4_and_v5_violations_are_all_reported` (multi-violation), and
@@ -6078,7 +6148,7 @@ delivery stages. Pinned by the owner's unit tests
 (`crates/novomodelo-io/src/validation/semantic/thermal.rs`) and
 `delivery_stage_ids_continue_into_the_declared_post_study_ids`
 (`crates/novomodelo-sddp/src/time_value.rs`); each deck scan compares its side to
-the ids declared in `stages.json`.
+the ids the deck declares.
 
 Read: `crates/novomodelo-core/src/model/post_study.rs`
 (`post_study_thermal_stage_id`),
@@ -6577,15 +6647,15 @@ overlay-ignoring base read safe, must update BOTH readers; updating only one
 prices a commitment against a different bound than its own box permits.
 
 Read: `lp/builder/columns.rs` (`fill_anticipated_columns`),
-`time_value.rs` (`TimeValue::relative_delivery_discount`),
+`crates/novomodelo-sddp/src/time_value.rs` (`TimeValue::relative_delivery_discount`),
 `lp/builder/template.rs` (`finalize_stage_objective`, which divides the stage-`t` price by the cost scale and gives θ the one-step factor that carries it to the root),
 `lp/builder/state_box.rs` (`fill_commitment_hold_box`, the box reader of the same
 delivery-anchored base),
 `lp/indexer/anticipated_gate.rs` (`is_anticipated_decision_active_for_delivery`),
 `lp/builder/generic_constraints.rs` (`resolve_anticipated_decision`),
-`novomodelo-io` `validation/semantic/thermal.rs`
-(`warn_thermal_generation_on_anticipated_thermal`), `novomodelo-io`
-`validation/semantic/block_bounds.rs`
+`crates/novomodelo-io/src/validation/semantic/thermal.rs`
+(`warn_thermal_generation_on_anticipated_thermal`),
+`crates/novomodelo-io/src/validation/semantic/block_bounds.rs`
 (`check_block_id_on_anticipated_thermal`, the rule the base read's safety
 depends on). Pinned by
 `test_anticipated_decision_after_stage_zero_is_priced_relative_to_its_own_stage`
@@ -6627,7 +6697,8 @@ does not give it.
 A _genuine_ over-commitment — past the delivery bound by more than solver noise —
 is NOT a runtime verdict and NOT the seam's to catch: it is rejected before the
 study runs, at `novomodelo-io` load time, by `check_committed_value_bounds`
-(`validation/semantic/thermal.rs`), which checks each committed value against the
+(`crates/novomodelo-io/src/validation/semantic/thermal.rs`), which checks each
+committed value against the
 delivery-stage resolved generation box. The seam absorbs solver noise; the
 load-time validator rejects the modelling error. Letting the seam decide which
 overshoot is "genuine" is the wrong-but-compiling alternative this split forbids:
@@ -6638,8 +6709,9 @@ distinguishes noise from error, because the validator has already rejected any
 genuine over-commitment at load.
 
 Read: `solve/stage_solve.rs` (`assemble_outgoing_state`, the read-back seam),
-`lp/builder/scaling.rs` (`apply_commitment_hold_col_scale_unscale`), and `novomodelo-io`
-`validation/semantic/thermal.rs` (`check_committed_value_bounds`, the load-time
+`lp/builder/scaling.rs` (`apply_commitment_hold_col_scale_unscale`), and
+`crates/novomodelo-io/src/validation/semantic/thermal.rs`
+(`check_committed_value_bounds`, the load-time
 over-commitment reject). Pinned for the seam by
 `anticipated_commitment_drifted_over_cap_is_absorbed` (a seed a hair past the cap
 trains to completion rather than aborting, `tests/anticipated_scenarios.rs`), and

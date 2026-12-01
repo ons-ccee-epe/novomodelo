@@ -2444,7 +2444,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 2,
-                k_max: 1,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {

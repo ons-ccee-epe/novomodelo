@@ -48,6 +48,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from _novomodelo_cli import run_cli
+from _output_compare import relative_files
 
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 D02_CASE = _REPO_ROOT / "examples" / "deterministic" / "d02-single-hydro"
@@ -148,16 +149,11 @@ def _write_bounds_rows_per_cell(case: pathlib.Path) -> None:
     )
 
 
-def _relative_files(root: pathlib.Path) -> set[str]:
-    """Return the set of file paths under `root`, POSIX-relative to `root`."""
-    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
-
-
 def _constraint_files(root: pathlib.Path) -> set[str]:
     """Return the generic-constraint output files under `root`, POSIX-relative to `root`."""
     return {
         f
-        for f in _relative_files(root)
+        for f in relative_files(root)
         if f.startswith(tuple(f"{prefix}/" for prefix in _CONSTRAINT_PREFIXES))
     }
 

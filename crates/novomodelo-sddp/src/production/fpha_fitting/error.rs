@@ -30,17 +30,15 @@ pub(crate) enum FphaFittingError {
         v_curr: f64,
     },
 
-    /// `height_m` decreases between consecutive rows.
-    ///
-    /// Heights must be non-decreasing: greater volume always gives a higher or
-    /// equal water surface.
+    /// `height_m` falls between consecutive rows by more than
+    /// `envelope_tolerance`.
     NonMonotonicHeight {
         hydro_name: String,
-        /// Row whose height is strictly less than the previous row's.
+        /// Row whose height is below the previous row's by more than the tolerance.
         index: usize,
         /// Height at the previous row (m).
         h_prev: f64,
-        /// Height at the current row (m); must satisfy `h_curr >= h_prev`.
+        /// Height at the current row (m).
         h_curr: f64,
     },
 

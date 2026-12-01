@@ -37,9 +37,10 @@ use crate::errors::{ErrorSource, OUTPUT_WRITE_ERROR_PREFIX, convert_error};
 use crate::io::{ValidateFailure, build_validation_report};
 use crate::model::PySystem;
 use crate::run::{
-    LoadedStudy, PhaseError, RunError, SimSummary, TrainingPhaseResult, apply_training_policy_mode,
-    build_study_setup, resolved_thread_count, run_in_scoped_pool, run_simulation_phase_py,
-    run_training_phase_py, run_training_phase_py_streaming, write_skipped_simulation_py,
+    DiagnosticLevel, LoadedStudy, PhaseError, RunError, SimSummary, TrainingPhaseResult,
+    apply_training_policy_mode, build_study_setup, log_diagnostic, resolved_thread_count,
+    run_in_scoped_pool, run_simulation_phase_py, run_training_phase_py,
+    run_training_phase_py_streaming, run_watching_signals, write_skipped_simulation_py,
     write_training_outputs,
 };
 
@@ -331,7 +332,7 @@ impl Study {
         &mut self,
         on_iteration: Option<Py<PyAny>>,
         shutdown_flag: &Arc<AtomicUsize>,
-    ) -> Result<Policy, RunError> {
+    ) -> Result<(Policy, Option<PyErr>), RunError> {
         if !self.config.training.enabled {
             let synthetic = TrainingResult::new(
                 0.0,
@@ -346,12 +347,15 @@ impl Study {
                 None,
                 CheckpointBasisStore::default(),
             );
-            return Ok(Policy {
-                training_result: synthetic,
-                fcf: self.setup.fcf.clone(),
-                num_stages: self.setup.num_stages(),
-                converged: false,
-            });
+            return Ok((
+                Policy {
+                    training_result: synthetic,
+                    fcf: self.setup.fcf.clone(),
+                    num_stages: self.setup.num_stages(),
+                    converged: false,
+                },
+                None,
+            ));
         }
 
         let seed = self.seed;
@@ -363,7 +367,7 @@ impl Study {
         let system = self.system.as_ref();
         let config = &self.config;
 
-        let phase_result: Result<(TrainingPhaseResult, Option<PyErr>, PathBuf), PhaseError> =
+        let (phase_result, interrupt) = run_watching_signals(shutdown_flag, || {
             run_in_scoped_pool(threads, |n| {
                 remove_success_marker(&output_dir.join("training")).map_err(|e| {
                     format!("{OUTPUT_WRITE_ERROR_PREFIX}: stale training marker: {e}")
@@ -393,7 +397,10 @@ impl Study {
                 )?;
 
                 Ok::<_, PhaseError>((training, callback_error, policy_dir))
-            })?;
+            })
+        });
+        let phase_result: Result<(TrainingPhaseResult, Option<PyErr>, PathBuf), PhaseError> =
+            phase_result?;
 
         let (mut training, callback_error, policy_dir) = phase_result?;
 
@@ -410,12 +417,15 @@ impl Study {
             return Err(RunError::Sddp { error, message });
         }
 
-        Ok(Policy {
-            training_result: training.result,
-            fcf: setup.fcf.clone(),
-            num_stages: setup.num_stages(),
-            converged: training.output.converged,
-        })
+        Ok((
+            Policy {
+                training_result: training.result,
+                fcf: setup.fcf.clone(),
+                num_stages: setup.num_stages(),
+                converged: training.output.converged,
+            },
+            interrupt,
+        ))
     }
 
     /// GIL-free policy reconstruction: read checkpoint from disk, validate, return [`Policy`].
@@ -431,7 +441,10 @@ impl Study {
         let policy_dir = locate_policy_dir(kind, &out_dir, setup)?;
         let (fcf, training_result) =
             check_full_fcf_load(kind, &policy_dir, system, setup, &mut |msg| {
-                eprintln!("novomodelo-python: policy validation warning: {msg}");
+                log_diagnostic(
+                    DiagnosticLevel::Warning,
+                    &format!("policy validation warning: {msg}"),
+                );
             })?
             .into_simulation_policy();
         Ok(Policy {
@@ -654,10 +667,8 @@ impl Study {
     /// [`Study::load_policy`] to load a previously trained policy from disk before
     /// calling [`Study::simulate`].
     ///
-    /// Policy validation warnings and boundary reconciliation summaries are
-    /// written directly to standard error from Rust, with no parameter to
-    /// suppress them. They go to file descriptor 2 and are **not** captured by
-    /// `contextlib.redirect_stderr` or pytest's `capsys`.
+    /// Policy validation warnings go to the `novomodelo` logger of the `logging`
+    /// module at `WARNING`, and the boundary cut summary at `INFO`.
     ///
     /// # Arguments
     ///
@@ -686,7 +697,8 @@ impl Study {
     fn train(&mut self, py: Python<'_>, on_iteration: Option<Py<PyAny>>) -> PyResult<Policy> {
         let shutdown_flag = Arc::new(AtomicUsize::new(0));
         match py.detach(|| self.train_native(on_iteration, &shutdown_flag)) {
-            Ok(policy) => Ok(policy),
+            Ok((_, Some(interrupt))) => Err(interrupt),
+            Ok((policy, None)) => Ok(policy),
             Err(RunError::Callback(err)) => Err(err),
             Err(RunError::Load(err)) => Err(convert_error(ErrorSource::Load(&err))),
             Err(RunError::PolicyLoad(err)) => Err(convert_error(ErrorSource::PolicyLoad(&err))),
@@ -730,7 +742,7 @@ impl Study {
 
     /// Run the simulation phase against this study's in-memory [`StudySetup`]
     /// using the supplied [`Policy`], writing the `simulation/` artifacts and
-    /// returning a `{"n_scenarios", "completed"}` dict.
+    /// returning a `{"n_scenarios", "completed", "failed"}` dict.
     ///
     /// The policy's FCF is installed into the study via
     /// [`StudySetup::replace_fcf`] before simulating, so a trained `Policy` (from
@@ -759,10 +771,8 @@ impl Study {
     /// [`crate::run::run_via_study`], invoking the same writers; byte-identity
     /// is not yet asserted by a test.
     ///
-    /// Simulation write warnings are written directly to standard error from
-    /// Rust, with no parameter to suppress them. They go to file descriptor 2
-    /// and are **not** captured by `contextlib.redirect_stderr` or pytest's
-    /// `capsys`.
+    /// Simulation write warnings go to the `novomodelo` logger of the `logging`
+    /// module at `WARNING`.
     ///
     /// # Errors
     ///
@@ -791,6 +801,7 @@ impl Study {
         let dict = PyDict::new(py);
         dict.set_item("n_scenarios", summary.n_scenarios)?;
         dict.set_item("completed", summary.completed)?;
+        dict.set_item("failed", summary.failed)?;
         Ok(dict.into())
     }
 }

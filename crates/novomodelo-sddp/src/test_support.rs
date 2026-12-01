@@ -72,8 +72,8 @@ use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
 use crate::lower_bound::{LbEvalScratch, LbEvalScratchBundle, evaluate_lower_bound};
 use crate::lp::builder::inflow_coupling::InflowCouplingSink;
 use crate::lp::builder::{
-    FactGroups, GenericConstraintRowEntry, InflowCoupling, PatchBuffer, StageGeometry, StageLayout,
-    StageTemplates, StateBox, encode_stage_templates_facts, encode_time_value_facts,
+    GenericConstraintRowEntry, InflowCoupling, PatchBuffer, StageGeometry, StageLayout,
+    StageTemplates, StateBox, digest_fact_groups,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockRowFamily, ChainRuleSlots, ClosingCoefficients, CutStateProjection,
@@ -716,9 +716,8 @@ pub fn geometry(
     let anticipated_lead_stages = vec![dims.lead_stages; dims.n_anticipated];
 
     // Delivery axis wide enough to cover stage 0 + the widest declared lead,
-    // matching state_layout_with_transit_buckets's own margin (mirrors
-    // AntFixtures::bounds_with_n_stages's widening in entries.rs) — otherwise
-    // a genuinely-reachable delivery stage indexes past CtxFixture::default's
+    // matching state_layout_with_transit_buckets's own margin — otherwise a
+    // genuinely-reachable delivery stage indexes past CtxFixture::default's
     // 1-long bounds/time_value axis.
     let delivery_axis_len = anticipated_lead_stages.iter().copied().max().unwrap_or(0) + 2;
     let bounds = ResolvedBounds::new(
@@ -729,7 +728,6 @@ pub fn geometry(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: delivery_axis_len,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {
@@ -937,8 +935,9 @@ pub fn hydro_only_bus_solution(objective: f64, theta_val: f64) -> LpSolution {
     }
 }
 
-/// Test-only [`StageContext`] builder. Slice fields default to `&[]`; a
-/// setter exists only for a field some literal in the crate sets away from
+/// Test-only [`StageContext`] builder. Slice fields default to `&[]`, except
+/// `study_stage_ids`, which defaults to the positional ids `0..templates.len()`;
+/// a setter exists only for a field some literal in the crate sets away from
 /// that default.
 pub struct StageContextFixture<'a> {
     templates: &'a [StageTemplate],
@@ -955,6 +954,7 @@ pub struct StageContextFixture<'a> {
     discount_factors: &'a [f64],
     cumulative_discount_factors: &'a [f64],
     study_stage_ids: &'a [i32],
+    positional_study_stage_ids: Vec<i32>,
     anticipated_windows: &'a [(Option<i32>, Option<i32>)],
     stage_lag_transitions: &'a [StageLagTransition],
     noise_group_ids: &'a [u32],
@@ -994,6 +994,7 @@ impl<'a> StageContextFixture<'a> {
             discount_factors: &[],
             cumulative_discount_factors: &[],
             study_stage_ids: &[],
+            positional_study_stage_ids: (0_i32..).take(templates.len()).collect(),
             anticipated_windows: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
@@ -1101,6 +1102,7 @@ impl<'a> StageContextFixture<'a> {
     #[must_use]
     pub fn study_stage_ids(mut self, v: &'a [i32]) -> Self {
         self.study_stage_ids = v;
+        self.positional_study_stage_ids.clear();
         self
     }
 
@@ -1142,7 +1144,11 @@ impl<'a> StageContextFixture<'a> {
             ncs_stochastic_dense_col: self.ncs_stochastic_dense_col,
             ncs_stochastic_windows: self.ncs_stochastic_windows,
             anticipated_windows: self.anticipated_windows,
-            study_stage_ids: self.study_stage_ids,
+            study_stage_ids: if self.positional_study_stage_ids.is_empty() {
+                self.study_stage_ids
+            } else {
+                &self.positional_study_stage_ids
+            },
             ncs_max_gen: self.ncs_max_gen,
             ncs_allow_curtailment: self.ncs_allow_curtailment,
             discount_factors: self.discount_factors,
@@ -2948,7 +2954,7 @@ fn fan_or_chain_system_builder(
         .stages(stages.clone())
         .build()
         .expect("fan_or_chain probe: valid entities");
-    let (bounds, mut penalties) = resolved_tables(&probe, 0);
+    let (bounds, mut penalties) = resolved_tables(&probe);
     for stage in 0..n_stages {
         penalties
             .hydro_penalties_mut(0, stage)
@@ -3373,9 +3379,10 @@ impl SolverInterface for TemplateCaptureSolver {
     }
 
     fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
-        Err(SolverError::Unsupported(
-            "TemplateCaptureSolver never solves",
-        ))
+        Err(SolverError::InternalError {
+            message: "TemplateCaptureSolver never solves".to_string(),
+            error_code: None,
+        })
     }
 
     fn get_basis(&mut self, _out: &mut Basis) {}
@@ -5477,14 +5484,12 @@ pub fn stage_entity_manifests(setup: &StudySetup, system: &System) -> Vec<(i32, 
 /// group name, for the plan safety net's per-deck snapshot.
 #[must_use]
 pub fn template_fact_groups(setup: &StudySetup) -> BTreeMap<&'static str, Vec<u8>> {
-    let mut groups = FactGroups::new();
-    encode_stage_templates_facts(
-        &setup.inputs.stage_data.stage_templates,
-        &setup.inputs.stage_data.state,
-        &mut groups,
-    );
-    encode_time_value_facts(&setup.inputs.stage_data.time_value, &mut groups);
-    groups
+    let stage_data = &setup.inputs.stage_data;
+    digest_fact_groups(
+        &stage_data.stage_templates,
+        &stage_data.state,
+        &stage_data.time_value,
+    )
 }
 
 /// Asserts `a` and `b` are the same LP; every `f64` compares by `to_bits()`, so

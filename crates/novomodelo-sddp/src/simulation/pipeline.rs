@@ -12,9 +12,7 @@ use novomodelo_comm::Communicator;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::{ContractType, EntityId, HydroPastDefluence, TrainingEvent};
 use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
-use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, SampleRequest,
-};
+use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
 
 use crate::cut::{CutPool, CutSet};
 use crate::energy_conversion::EnergyConversionSet;
@@ -31,7 +29,7 @@ use crate::stage_solve::fill_unscaled;
 use crate::stage_solve::fill_unscaled_dual;
 use crate::{
     FutureCostFunction, SddpError,
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     lp::indexer::HydroCellIndex,
     policy::resolved_generic_coefficients::NonFiniteRowBound,
     setup::ExtendedStageDates,
@@ -171,7 +169,7 @@ pub struct SimulationOutputSpec<'a> {
 /// Groups the scenario identifiers, scratch buffers, and noise sampler so the
 /// processor does not exceed the clippy `too_many_arguments` budget.
 pub(crate) struct ScenarioIds<'a> {
-    /// Local scenario ID (0-based index within this rank's assigned slice).
+    /// Global scenario index (0-based), equal to `global_scenario`.
     pub(crate) scenario_id: u32,
     /// This scenario's "path" identity passed to `ForwardSampler::sample` and
     /// the transition draw — the scenario's own native id, mirroring how a
@@ -347,19 +345,11 @@ impl SimLookups {
 /// lazy modes of [`StageOpeningSolver`] so both report failures identically.
 fn map_sim_solver_error(e: SddpError, ids: &SimStageIds) -> SimulationError {
     match e {
-        Infeasible {
-            stage, scenario, ..
-        } => {
-            #[allow(clippy::cast_possible_truncation)]
-            let scenario_id = scenario as u32;
-            #[allow(clippy::cast_possible_truncation)]
-            let stage_id = stage as u32;
-            SimulationError::LpInfeasible {
-                scenario_id,
-                stage_id,
-                solver_message: "LP infeasible".to_string(),
-            }
-        }
+        Infeasible { .. } => SimulationError::LpInfeasible {
+            scenario_id: ids.scenario_id,
+            stage_id: ids.stage_id_u32,
+            solver_message: "LP infeasible".to_string(),
+        },
         Solver(other) => SimulationError::SolverError {
             scenario_id: ids.scenario_id,
             stage_id: ids.stage_id_u32,
@@ -459,14 +449,7 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
         location: fault.location,
         value: fault.value,
     })?;
-    // stage_id (the commissioning key the dormancy predicate compares NCS windows
-    // against), NOT the stage index `t`: they differ when negative-id placeholder
-    // stages are filtered out.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    let stage_id = training_ctx
-        .stages
-        .get(t.0)
-        .map_or(t.0 as i32, |stage| stage.id);
+    let stage_id = ctx.study_stage_id(t);
     let n_stochastic_ncs = stochastic.n_stochastic_ncs();
 
     // mem::take (capacity retained) so these can be filled from `view` slices tied
@@ -836,27 +819,20 @@ pub(crate) fn process_scenario_stages<S: SolverInterface>(
         // declared domain id, resolved by position from the ordered study ids.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stage_seed = t.0 as u32;
-        // Domain id by position; falls back to the positional index only if a
-        // caller supplies a short study_stage_ids (never in production, where it
-        // has one entry per study stage).
-        let output_stage_id = ctx
-            .study_stage_id(t)
-            .unwrap_or_else(|| i32::try_from(t.0).unwrap_or(i32::MAX));
-        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-        let noise = ids.sampler.sample(SampleRequest {
-            iteration: SIMULATION_ITERATION,
-            scenario: ids.global_scenario,
-            stage: stage_seed,
-            stage_idx: t.0,
-            noise_buf: ids.raw_noise_buf,
-            corr_scratch: ids.corr_scratch,
-            total_scenarios: ids.total_scenarios,
-            noise_group_id: ctx.noise_group_id_at(t),
-            node_opening_offset,
-            node_opening_len,
-            pinned_scenario: node_graph.node_pinned_scenario(node),
-            tables: ids.noise_tables,
-        })?;
+        let output_stage_id = ctx.study_stage_id(t);
+        let noise = ids.sampler.sample(ctx.sample_request(
+            node_graph,
+            t,
+            node,
+            SampleDraw {
+                iteration: SIMULATION_ITERATION,
+                scenario: ids.global_scenario,
+                total_scenarios: ids.total_scenarios,
+                tables: ids.noise_tables,
+                noise_buf: ids.raw_noise_buf,
+                corr_scratch: ids.corr_scratch,
+            },
+        ))?;
         let raw_noise = noise.as_slice();
 
         let (cost, result) = solve_simulation_stage(
@@ -1009,7 +985,7 @@ pub(crate) fn run_simulation<S, C: Communicator>(
 where
     S: SolverInterface<Profile = ActiveProfile> + Send,
 {
-    let mut state = SimulationState::new(inputs.training_ctx.horizon.num_stages());
+    let mut state = SimulationState::new();
     state.set_profile(inputs.config.profile);
     state.run(inputs)
 }

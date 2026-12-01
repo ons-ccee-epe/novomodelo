@@ -688,7 +688,6 @@ fn resolve_study_hydro_bounds(data: &ParsedData) -> (Vec<i32>, ResolvedBounds) {
             contracts: &[],
         },
         ids.len(),
-        0,
         StageIdResolver::from_study_stage_ids(&ids).index_map(),
         &BoundsOverrides {
             hydro: &data.hydro_bounds,

@@ -171,8 +171,9 @@ mod d38_dead_volume_filling_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
-        let h2 = system_for_check
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
+        let h2 = system
             .hydros()
             .iter()
             .find(|h| h.id.0 == H2_ID)
@@ -197,10 +198,10 @@ mod d38_dead_volume_filling_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -745,9 +746,10 @@ mod d40_filling_cascade_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, downstream) in [(H_UP_ID, H_DOWN_ID), (H_DOWN_ID, H_SINK_ID)] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -780,10 +782,10 @@ mod d40_filling_cascade_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1187,10 +1189,12 @@ mod prefilling_spillage_frozen {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1587,7 +1591,6 @@ mod filling_cut_validity {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |system, bounds, _| {
                 for hydro in 0..system.hydros().len() {
                     for stage in 0..N_STAGES {
@@ -1934,10 +1937,12 @@ mod d35_pumping_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2110,10 +2115,12 @@ mod d36_thermal_line_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2400,13 +2407,14 @@ mod d42_nonfilling_hydro_commissioning {
 
         // Load + parse succeed: a non-filling hydro carrying a commissioning window is
         // valid (the relaxed filling⟹entry guard), and the three windows round-trip.
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, entry, downstream) in [
             (H_NEW_ID, Some(ENTRY_STAGE_ID as i32), Some(H_DOWN_ID)),
             (H_DOWN_ID, None, None),
             (H_TAIL_ID, Some(ENTRY_STAGE_ID as i32), None),
         ] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -2429,10 +2437,10 @@ mod d42_nonfilling_hydro_commissioning {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),

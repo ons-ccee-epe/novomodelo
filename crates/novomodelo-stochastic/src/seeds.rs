@@ -19,6 +19,12 @@ pub struct DerivedInflowSeeds {
     /// Lag-slot seeds, entity-major: `lag_values[pos * l_state + lag]`, lag
     /// index `0` is lag 1 (most recent).
     pub lag_values: Vec<f64>,
+    /// Coverage fraction of each lag slot's season occurrence, laid out as
+    /// `lag_values`.
+    pub lag_coverage: Vec<f64>,
+    /// Number of leading lag slots whose season occurrence resolved; the slots
+    /// past it hold `0.0` in `lag_values` and `lag_coverage`.
+    pub resolved_lags: usize,
     /// Per-hydro accumulator seed for the first stage's in-progress occurrence.
     pub accum: Vec<f64>,
     /// Per-hydro coverage fraction seed.
@@ -31,6 +37,8 @@ impl DerivedInflowSeeds {
     pub fn zero(n_hydros: usize, l_state: usize) -> Self {
         Self {
             lag_values: vec![0.0_f64; n_hydros * l_state],
+            lag_coverage: vec![0.0_f64; n_hydros * l_state],
+            resolved_lags: 0,
             accum: vec![0.0_f64; n_hydros],
             weight: vec![0.0_f64; n_hydros],
         }
@@ -127,7 +135,10 @@ pub fn derive_inflow_seeds(
     }
 
     let mut seeds = DerivedInflowSeeds::zero(n_hydros, l_state);
-    let occurrences = calendar.season_occurrences(season_map, season_def, l_state);
+    let occurrences = calendar
+        .season_occurrences(season_map, season_def, l_state)
+        .unwrap_or_default();
+    seeds.resolved_lags = occurrences.len().saturating_sub(1);
 
     for (pos, hydro) in hydros.iter().enumerate() {
         let record_windows = record_by_hydro
@@ -142,10 +153,11 @@ pub fn derive_inflow_seeds(
         seeds.accum[pos] = in_progress_projection.value * in_progress_projection.coverage;
         seeds.weight[pos] = in_progress_projection.coverage;
 
-        if let Some(occurrences) = &occurrences {
-            for (k, occurrence) in occurrences.iter().enumerate().skip(1) {
-                seeds.lag_values[pos * l_state + (k - 1)] = cast(&merged, occurrence).value;
-            }
+        for (k, occurrence) in occurrences.iter().enumerate().skip(1) {
+            let slot = pos * l_state + (k - 1);
+            let projection = cast(&merged, occurrence);
+            seeds.lag_values[slot] = projection.value;
+            seeds.lag_coverage[slot] = projection.coverage;
         }
     }
 
@@ -212,7 +224,10 @@ fn derive_inflow_seeds_reference(
             else {
                 continue;
             };
-            seeds.lag_values[pos * l_state + (k - 1)] = projection.value;
+            let slot = pos * l_state + (k - 1);
+            seeds.lag_values[slot] = projection.value;
+            seeds.lag_coverage[slot] = projection.coverage;
+            seeds.resolved_lags = k;
         }
     }
 
@@ -368,6 +383,8 @@ mod tests {
             derive_inflow_seeds(&[], &[], &empty_hydros, &first_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(0, l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
 
@@ -375,6 +392,8 @@ mod tests {
         let seeds = derive_inflow_seeds(&[], &[], &hydros, &no_season_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(hydros.len(), l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
 
@@ -383,6 +402,8 @@ mod tests {
             derive_inflow_seeds(&[], &[], &hydros, &unresolvable_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(hydros.len(), l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
     }
@@ -527,8 +548,68 @@ mod tests {
         );
 
         assert_eq!(actual.lag_values, expected.lag_values);
+        assert_eq!(actual.lag_coverage, expected.lag_coverage);
+        assert_eq!(actual.resolved_lags, expected.resolved_lags);
         assert_eq!(actual.accum, expected.accum);
         assert_eq!(actual.weight, expected.weight);
+    }
+
+    fn annual_depth_record() -> Vec<InflowHistoryRow> {
+        let occurrences = [
+            (date(2026, 3, 1), date(2026, 4, 1)),
+            (date(2026, 2, 1), date(2026, 3, 1)),
+            (date(2026, 1, 1), date(2026, 2, 1)),
+            (date(2025, 12, 1), date(2026, 1, 1)),
+            (date(2025, 11, 1), date(2025, 12, 1)),
+            (date(2025, 10, 1), date(2025, 11, 1)),
+            (date(2025, 9, 1), date(2025, 10, 1)),
+            (date(2025, 8, 1), date(2025, 9, 1)),
+            (date(2025, 7, 1), date(2025, 8, 1)),
+            (date(2025, 6, 16), date(2025, 7, 1)),
+        ];
+        occurrences
+            .into_iter()
+            .zip(1_u32..)
+            .map(|((start_date, end_date), lag)| InflowHistoryRow {
+                hydro_id: EntityId(1),
+                start_date,
+                end_date,
+                value_m3s: 100.0 * f64::from(lag),
+            })
+            .collect()
+    }
+
+    /// The record covers lags 1 to 9 whole, half of lag 10 and nothing older.
+    #[test]
+    #[allow(clippy::float_cmp)] // one window per occurrence keeps cast's value and coverage ratios bit-exact
+    fn derive_inflow_seeds_reports_slot_coverage_through_the_annual_depth() {
+        let season_map = monthly_season_map(MonthlyLabels::OneBased);
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(1)];
+
+        let seeds = derive_inflow_seeds(
+            &annual_depth_record(),
+            &[],
+            &hydros,
+            &first_stage,
+            &season_map,
+            12,
+        );
+
+        assert_eq!(seeds.resolved_lags, 12);
+        assert_eq!(seeds.lag_coverage[..9], [1.0; 9]);
+        assert!(
+            seeds.lag_coverage[9] > 0.0 && seeds.lag_coverage[9] < 1.0,
+            "lag 10 is covered in part, got {}",
+            seeds.lag_coverage[9]
+        );
+        assert_eq!(seeds.lag_coverage[10..], [0.0, 0.0]);
+        assert_eq!(
+            seeds.lag_values,
+            [
+                100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 0.0, 0.0
+            ]
+        );
     }
 
     #[test]
@@ -537,6 +618,7 @@ mod tests {
             lag_values: vec![1.0, 2.0, 3.0, 4.0],
             accum: vec![5.0, 6.0],
             weight: vec![7.0, 8.0],
+            ..DerivedInflowSeeds::zero(2, 2)
         };
 
         let seed = owned.as_seed(2);

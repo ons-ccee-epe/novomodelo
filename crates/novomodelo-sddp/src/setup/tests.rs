@@ -20,7 +20,7 @@ use crate::test_support::builders::{
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use novomodelo_io::constraints::ScenarioLayer;
-use novomodelo_io::test_support::owned_piece_defaults;
+use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
 use novomodelo_stochastic::ExternalScenarioLibrary;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
@@ -206,7 +206,6 @@ fn minimal_system_with_policy_graph(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: n_st,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: default_hydro_bounds(),
@@ -356,7 +355,6 @@ fn minimal_fpha_misconfigured_system(n_stages: usize) -> novomodelo_core::System
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -1967,30 +1965,7 @@ fn accessor_methods_return_expected_values() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 50);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.inputs.stage_data.stage_templates.templates.len(),
@@ -2069,30 +2044,7 @@ fn stage_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.stage_ctx();
 
     assert_eq!(
@@ -2117,30 +2069,7 @@ fn training_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.training_ctx();
 
     assert_eq!(
@@ -2178,30 +2107,7 @@ fn simulation_ctx_propagates_dynamic_dcs_from_setup() {
         }),
         ..RowSelectionConfig::default()
     };
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.simulation_ctx();
 
     let expected = DcsConfig {
@@ -2224,30 +2130,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
     let system = minimal_system(3);
     let mut config = minimal_config(2, 10);
     config.modeling.inflow_residual.distribution = InflowResidualDistribution::Lognormal3p;
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -2263,30 +2146,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
 fn training_and_simulation_contexts_default_the_inflow_residual_to_normal() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -2305,30 +2165,7 @@ fn train_completes_within_iteration_limit() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -2355,30 +2192,7 @@ fn train_generates_cuts_in_fcf() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -2622,30 +2436,7 @@ fn simulation_config_reflects_setup_fields() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let sim_cfg = setup.simulation_config();
     assert_eq!(sim_cfg.n_scenarios, setup.simulation_config.n_scenarios);
@@ -2662,30 +2453,7 @@ fn create_workspace_pool_returns_correct_size() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -2702,30 +2470,7 @@ fn simulation_pool_scratch_is_sized_from_the_study_owners() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -2761,30 +2506,7 @@ fn build_training_output_non_empty() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -2823,30 +2545,7 @@ fn simulate_after_train_returns_nonempty_costs() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
@@ -3124,8 +2823,16 @@ fn prepare_stochastic_no_history_no_tree_returns_none_report_and_generated_prove
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed with no optional files");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed with no optional files");
 
     assert!(
         result.estimation_report.is_none(),
@@ -3167,8 +2874,16 @@ fn prepare_stochastic_with_stats_file_present_skips_estimation() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed when stats file is present");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed when stats file is present");
 
     assert!(
         result.estimation_report.is_none(),
@@ -3200,8 +2915,16 @@ fn prepare_stochastic_no_opening_tree_gives_non_user_supplied_provenance() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 0, &source, None)
-        .expect("prepare_stochastic must succeed with no opening tree file");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        0,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with no opening tree file");
 
     assert_ne!(
         result.stochastic.provenance().opening_tree,
@@ -3327,7 +3050,6 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -3350,8 +3072,16 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 42, &source, None)
-        .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        42,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
 
     assert_eq!(
         result.stochastic.opening_tree().n_stages(),
@@ -3680,7 +3410,6 @@ fn minimal_system_2_hydros_with_history(
                     past_defluences: vec![],
                 })
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -4038,7 +3767,6 @@ fn staggered_dates_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -4264,7 +3992,6 @@ fn filling_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.hydro_bounds_mut(1, stage).filling_min_rate_m3s = 0.0;
@@ -4692,8 +4419,6 @@ fn system_with_anticipated_thermals(
         })
         .collect();
 
-    let k_max_bounds = k_values.iter().copied().max().unwrap_or(0) as usize;
-
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -4711,10 +4436,9 @@ fn system_with_anticipated_thermals(
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -4858,10 +4582,9 @@ fn system_with_two_anticipated_thermals_staggered_dates(
                     past_defluences: vec![],
                 })
         },
-        3,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -5368,7 +5091,6 @@ fn bug_doc_reproduction_system() -> novomodelo_core::System {
     minimal_system_with_anticipated_and_commitments(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
         bug_doc_reproduction_past_commits(),
     )
@@ -5528,30 +5250,7 @@ fn initial_state_rejects_a_covered_stage_beyond_the_plants_own_lead() {
 fn historical_library_none_for_insample() {
     let system = minimal_system(2);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert!(
         setup
@@ -5701,7 +5400,6 @@ fn system_with_historical_inflow(n_stages: usize) -> novomodelo_core::System {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -5870,7 +5568,6 @@ fn external_inflow_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_scenarios(external_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6030,7 +5727,6 @@ fn external_load_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6220,7 +5916,6 @@ fn zero_sigma_external_load_system() -> System {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6484,7 +6179,6 @@ fn external_ncs_library_built_when_scheme_is_external() {
                 .ncs_models(ncs_models.clone())
                 .external_ncs_scenarios(external_ncs_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6630,7 +6324,6 @@ fn historical_library_fails_when_no_valid_windows() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6690,30 +6383,7 @@ fn test_simulate_uses_simulation_scheme() {
         openings: None,
     });
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let train_ctx = setup.training_ctx();
     assert_eq!(
@@ -6791,30 +6461,7 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
     });
 
     // The stochastic context is built for the training scheme (InSample).
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert!(
         setup.training_ctx().historical_library.is_none(),
@@ -6832,21 +6479,18 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
 fn minimal_system_with_anticipated(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
 ) -> novomodelo_core::System {
     minimal_system_with_anticipated_and_commitments(
         stage_hours,
         anticipated_config,
-        k_max_bounds,
         post_study_stages,
         Vec::new(),
     )
 }
 
 /// Like [`minimal_system`] but the thermal carries `anticipated_config` and each
-/// stage's block runs for the matching `stage_hours` entry. `k_max_bounds`
-/// widens the thermal stage-bounds axis for delivery-stage padding.
+/// stage's block runs for the matching `stage_hours` entry.
 /// `post_study_stages` threads straight onto the built system for post-horizon
 /// commitment-window fixtures. `past_commits` seeds
 /// `initial_conditions.past_anticipated_commitments` directly.
@@ -6857,7 +6501,6 @@ fn minimal_system_with_anticipated(
 fn minimal_system_with_anticipated_and_commitments(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
     past_commits: Vec<novomodelo_core::AnticipatedCommitmentHistory>,
 ) -> novomodelo_core::System {
@@ -6968,10 +6611,9 @@ fn minimal_system_with_anticipated_and_commitments(
                 })
                 .post_study_stages(post_study_stages.clone())
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -6991,7 +6633,6 @@ fn minimal_system_with_anticipated_lead_stages(
     minimal_system_with_anticipated(
         &vec![744.0; n_stages],
         AnticipatedConfig::LeadStages(lead_stages),
-        lead_stages as usize,
         None,
     )
 }
@@ -7077,7 +6718,6 @@ fn test_anticipated_resolve_point_pmo_calendar() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 168.0, 720.0, 720.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -7106,7 +6746,7 @@ fn test_anticipated_resolve_point_pmo_calendar() {
 #[test]
 fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -7127,7 +6767,7 @@ fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
 #[test]
 fn ring_depth_counts_pre_study_occupancy() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -7167,7 +6807,6 @@ fn test_anticipated_resolve_point_fanout_calendar() {
     let system = minimal_system_with_anticipated(
         &[720.0, 168.0, 168.0, 168.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -7201,7 +6840,6 @@ fn resolve_anticipated_commitments_widens_lead_time_plant_lead_to_the_ring_depth
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments_core(
@@ -7354,30 +6992,7 @@ fn state_space_build_matches_the_loose_constructor() {
 fn stage_data_state_matches_indexer_role_a_uniform() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_state_layout_finalized(&setup.inputs.stage_data.state);
 }
@@ -7492,51 +7107,26 @@ fn resolve_state_layout_floors_declared_depth_at_ar_order() {
     );
 }
 
-/// Cross-crate coherence: novomodelo-io's seed lag depth
-/// (`novomodelo_io::seed_lag_state_depth`, the formula `max_seed_lag_depth` uses) and
-/// novomodelo-sddp's `resolve_state_layout` dense stride (`state.max_par_order`) must
-/// return the identical `L_state` for a study with no loaded boundary — both are
-/// the PAR-derived depth. A drift desyncs the load-time seed derivation from the
-/// runtime state layout. A loaded boundary may widen the runtime deeper (its own
-/// lags are supplied by the boundary cuts, not seeded), so this coherence is the
-/// no-boundary case. The fixture's fitted AR order is 2 with no annual component.
+/// Cross-crate coherence: the validation's seed lag depth
+/// (`novomodelo_stochastic::par::lag_state_depth`, which `max_seed_lag_depth` calls)
+/// and `resolve_state_layout`'s dense stride (`state.max_par_order`) agree without a
+/// loaded boundary. A loaded boundary may widen the runtime deeper (its own lags are
+/// supplied by the boundary cuts, not seeded), so this coherence is the no-boundary
+/// case. The fixture's fitted AR order is 2 with no annual component.
 #[test]
-fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
+fn lag_state_depth_matches_resolve_state_layout_depth() {
     const FIXTURE_AR_ORDER: usize = 2;
 
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
+    let setup = setup_with_config(&system, &config);
 
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
-
-    let io_depth = novomodelo_io::seed_lag_state_depth(FIXTURE_AR_ORDER, false);
+    let seed_depth = novomodelo_stochastic::par::lag_state_depth(FIXTURE_AR_ORDER, false);
     assert_eq!(
-        setup.inputs.stage_data.state.max_par_order, io_depth,
-        "novomodelo-io seed depth and resolve_state_layout dense stride must agree \
-         (both the PAR-derived depth) without a loaded boundary"
+        setup.inputs.stage_data.state.max_par_order, seed_depth,
+        "the validation's seed lag depth and resolve_state_layout's dense stride must \
+         agree without a loaded boundary"
     );
 }
 
@@ -7548,30 +7138,7 @@ fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
 fn stage_id_resolver_agrees_with_study_stage_ids() {
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     // Resolver built independently from the System's study stages.
     let ids: Vec<i32> = system
@@ -7600,30 +7167,7 @@ fn stage_id_resolver_agrees_with_study_stage_ids() {
 fn stage_data_geometry_role_b_matches_reference_build() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let geometry = &setup.inputs.stage_data.stage_templates.geometry_per_stage[0];
     let study_dims = &setup.inputs.stage_data.study_dims;
@@ -7714,30 +7258,7 @@ fn cut_row_from_state_matches_reference_loop() {
 
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-        ScenarioLayer::default(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let state = &setup.inputs.stage_data.state;
     let n_state = state.n_state;
@@ -7934,7 +7455,6 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
                 .load_models(load_models.clone())
                 .initial_conditions(InitialConditions::default())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -7946,8 +7466,7 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
     )
 }
 
-fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
-    let config = minimal_config(1, 10);
+fn setup_with_config(system: &novomodelo_core::System, config: &Config) -> StudySetup {
     let stochastic = build_stochastic_context(
         system,
         42,
@@ -7964,13 +7483,17 @@ fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
     .expect("stochastic context");
     StudySetup::new(
         system,
-        &config,
+        config,
         stochastic,
         PrepareHydroModelsResult::default_from_system(system),
         Vec::new(),
         ScenarioLayer::default(),
     )
     .expect("setup")
+}
+
+fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
+    setup_with_config(system, &minimal_config(1, 10))
 }
 
 /// The `t + 1` governance rule: with `stages[1].state_config.inflow_lags =
@@ -8138,7 +7661,6 @@ fn test_anticipated_resolve_point_k0_uniform_calendar() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments(
@@ -8176,7 +7698,6 @@ fn resolve_anticipated_commitments_warns_on_k0_sub_stage_lead() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
 
@@ -8244,7 +7765,6 @@ fn warn_on_sub_stage_lead_emits_once_per_self_delivered_stage() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 744.0],
         AnticipatedConfig::LeadTime(200.0),
-        0,
         None,
     );
 
@@ -8307,7 +7827,6 @@ fn resolve_anticipated_commitments_core_reports_the_extended_delivery_width() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
 
@@ -8332,7 +7851,6 @@ fn resolve_anticipated_commitments_core_matches_study_only_width_without_post_st
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
     );
 
@@ -8366,7 +7884,6 @@ fn warn_on_boundary_absent_post_study_delivery_fires_once_when_boundary_absent()
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -8418,7 +7935,6 @@ fn warn_on_boundary_absent_post_study_delivery_silent_when_boundary_present() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -8457,7 +7973,6 @@ fn warn_on_boundary_absent_fires_for_nonzero_fixed_value_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -8510,7 +8025,6 @@ fn warn_on_boundary_absent_silent_for_all_zero_stub_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -8562,7 +8076,6 @@ fn warn_on_boundary_absent_names_dual_cause_plant_once() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -8625,7 +8138,6 @@ fn lead_time_fanout_rejected_at_setup() {
     let system = minimal_system_with_anticipated(
         &[744.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(900.0),
-        2,
         None,
     );
 
@@ -8760,7 +8272,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 2usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -8776,7 +8287,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }
@@ -8892,7 +8402,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 1usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -8908,7 +8417,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }
@@ -9045,7 +8553,6 @@ fn test_contract_prices_per_block_are_uniform_without_overlay() {
             n_pumping: 0,
             n_contracts,
             n_stages: blocks_per_stage.len(),
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );
@@ -9094,7 +8601,6 @@ fn test_contract_price_table_carries_per_block_override() {
             n_pumping: 0,
             n_contracts: 2,
             n_stages: 1,
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );
@@ -10667,6 +10173,7 @@ fn lag_seed(weight: &[f64], accum: &[f64]) -> DerivedInflowSeeds {
         lag_values: vec![0.0; weight.len()],
         accum: accum.to_vec(),
         weight: weight.to_vec(),
+        ..DerivedInflowSeeds::zero(weight.len(), 1)
     }
 }
 

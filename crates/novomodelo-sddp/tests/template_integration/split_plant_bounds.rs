@@ -28,11 +28,13 @@ fn build_d51_templates() -> (novomodelo_core::System, StageTemplates) {
 fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageTemplates) {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("d51 config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("d51 load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("d51 load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),

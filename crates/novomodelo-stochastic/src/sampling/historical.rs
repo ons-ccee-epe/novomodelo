@@ -44,7 +44,12 @@ use novomodelo_core::{
 use siphasher::sip::SipHasher13;
 use std::hash::Hasher as _;
 
-use crate::{StochasticError, par::precompute::PrecomputedPar, seeds::DerivedSeed};
+use crate::{
+    StochasticError,
+    fnv1a::{FNV1A_OFFSET, fnv1a_fold},
+    par::precompute::PrecomputedPar,
+    seeds::DerivedSeed,
+};
 
 use super::{eta_inversion::run_eta_inversion, window::history_row_key};
 
@@ -223,6 +228,26 @@ impl HistoricalScenarioLibrary {
         );
         let offset = (window * self.n_stages + stage) * self.n_hydros;
         &mut self.eta[offset..offset + self.n_hydros]
+    }
+
+    /// 64-bit FNV-1a hash of the window, stage, hydro and lag-depth counts, the
+    /// window years, the bit patterns of the η table and the seed digest, in that
+    /// order; equal libraries give equal values.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let hash = [self.n_windows, self.n_stages, self.n_hydros, self.max_order]
+            .into_iter()
+            .fold(FNV1A_OFFSET, |hash, count| {
+                fnv1a_fold(hash, &(count as u64).to_le_bytes())
+            });
+        let hash = self
+            .window_years
+            .iter()
+            .fold(hash, |hash, year| fnv1a_fold(hash, &year.to_le_bytes()));
+        let hash = self.eta.iter().fold(hash, |hash, value| {
+            fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+        });
+        fnv1a_fold(hash, &self.seed_digest.to_le_bytes())
     }
 }
 
@@ -689,6 +714,31 @@ mod tests {
     fn test_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<HistoricalScenarioLibrary>();
+    }
+
+    fn fingerprint_fixture() -> HistoricalScenarioLibrary {
+        let mut lib = HistoricalScenarioLibrary::new(2, 3, 2, 1, vec![1990, 1995]);
+        lib.eta_slice_mut(1, 2).copy_from_slice(&[0.5, -0.25]);
+        lib.seed_digest = 7;
+        lib
+    }
+
+    #[test]
+    fn fingerprint_changes_with_each_field() {
+        let base = fingerprint_fixture().fingerprint();
+        assert_eq!(base, fingerprint_fixture().fingerprint());
+
+        let mut eta_bumped = fingerprint_fixture();
+        let last = eta_bumped.eta.len() - 1;
+        eta_bumped.eta[last] = f64::from_bits(eta_bumped.eta[last].to_bits() + 1);
+        let mut year_bumped = fingerprint_fixture();
+        year_bumped.window_years[1] += 1;
+        let mut digest_changed = fingerprint_fixture();
+        digest_changed.seed_digest += 1;
+
+        assert_ne!(base, eta_bumped.fingerprint());
+        assert_ne!(base, year_bumped.fingerprint());
+        assert_ne!(base, digest_changed.fingerprint());
     }
 
     // -----------------------------------------------------------------------

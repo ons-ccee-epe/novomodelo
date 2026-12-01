@@ -55,6 +55,7 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
+use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
 };
@@ -91,7 +92,7 @@ pub use solve_inputs::SolveInputs;
 pub use stage_data::StageData;
 pub use stochastic_pipeline::{
     PrepareStochasticResult, build_ncs_factor_entries, build_stochastic_context_for_study,
-    load_load_factors_for_stochastic, prepare_stochastic, study_stage_noise_group_ids,
+    prepare_stochastic, study_stage_noise_group_ids,
 };
 
 use std::collections::HashMap;
@@ -584,6 +585,19 @@ impl StudySetup {
             boundary_requirements: config.boundary,
         })
     }
+
+    /// 64-bit FNV-1a digest of the stage LP templates and the time-value facts
+    /// in canonical byte order: setups built from the same inputs give the same
+    /// digest whatever order their entities are declared in.
+    #[must_use]
+    pub fn template_digest(&self) -> u64 {
+        let stage_data = &self.inputs.stage_data;
+        template_digest(
+            &stage_data.stage_templates,
+            &stage_data.state,
+            &stage_data.time_value,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -938,7 +952,9 @@ fn build_ncs_entity_data(
 ///
 /// # Errors
 ///
-/// [`SddpError::Validation`] when the post-processed template list is empty.
+/// [`SddpError::Validation`] when the post-processed template list is empty;
+/// [`SddpError::LpIndexOverflow`] when a stage LP does not fit the solver's `i32`
+/// indices.
 fn build_postprocessed_templates(
     system: &System,
     stochastic: &StochasticContext,
@@ -959,7 +975,7 @@ fn build_postprocessed_templates(
         state,
         topology,
         inputs,
-    );
+    )?;
 
     let scaling_report = template_postprocess::postprocess_templates(
         &mut stage_templates,
@@ -1865,7 +1881,8 @@ fn build_checked_node_graph(
 /// Propagates [`resolve_enumerated_training_count`]'s and
 /// [`resolve_enumerated_simulation_count`]'s admissibility and overflow errors,
 /// and [`max_iterations_from_rules`]'s error for a rule set with no
-/// `IterationLimit` rule.
+/// `IterationLimit` rule; returns [`SddpError::Validation`] for an
+/// `io_channel_capacity` that does not fit `usize`.
 fn resolve_phase_configs(
     node_graph: &NodeGraph,
     config: &StudyParams,
@@ -1895,6 +1912,12 @@ fn resolve_phase_configs(
         SimulationEnumeratedRequest::Sampled => config.n_scenarios,
     };
     let max_iterations = max_iterations_from_rules(&config.stopping_rule_set)?;
+    let io_channel_capacity = usize::try_from(config.io_channel_capacity).map_err(|_| {
+        SddpError::Validation(format!(
+            "simulation.io_channel_capacity {} does not fit this platform's usize",
+            config.io_channel_capacity
+        ))
+    })?;
     let storage_grid = match config.first_iteration_trial_storage {
         FirstIterationTrialStorage::Forward => None,
         FirstIterationTrialStorage::StorageGrid => Some(StorageGrid::new(hydros, study_stage_ids)),
@@ -1913,7 +1936,7 @@ fn resolve_phase_configs(
         },
         SimulationConfig {
             n_scenarios,
-            io_channel_capacity: config.io_channel_capacity,
+            io_channel_capacity,
             profile: simulation_profile,
             forward_seed: simulation_forward_seed,
         },
@@ -2999,9 +3022,11 @@ fn build_contract_prices_per_stage(
 ) -> Vec<Vec<f64>> {
     let bounds = system.bounds();
     let n_contracts = system.contracts().len();
-    (0..geometry_per_stage.len())
-        .map(|t| {
-            let n_blks = geometry_per_stage[t].n_blks;
+    geometry_per_stage
+        .iter()
+        .enumerate()
+        .map(|(t, geometry)| {
+            let n_blks = geometry.n_blks;
             (0..n_contracts)
                 .flat_map(|c| {
                     (0..n_blks)

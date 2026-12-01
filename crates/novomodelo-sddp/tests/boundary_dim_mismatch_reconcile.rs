@@ -548,7 +548,6 @@ fn run_build_system() -> System {
                 .initial_conditions(initial_conditions.clone())
                 .post_study_stages(Some(run_post_study_stages()))
         },
-        1,
         |system, bounds, penalties| {
             let upstream_pos = system
                 .hydros()

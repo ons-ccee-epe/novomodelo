@@ -178,7 +178,6 @@ fn one_bus_system(n_stages: usize) -> novomodelo_core::System {
             n_pumping: 0,
             n_contracts: 0,
             n_stages: n_st,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {
@@ -369,7 +368,6 @@ fn one_hydro_system(n_stages: usize, lag_order: usize) -> novomodelo_core::Syste
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, penalties| {
             for s in 0..penalties.n_stages() {
                 penalties.hydro_penalties_mut(0, s).fpha_violation_cost = 5000.0;
@@ -515,7 +513,6 @@ fn fpha_system_with_turbined_cost(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -704,7 +701,6 @@ fn two_bus_system_with_stochastic_load(
             }
             builder
         },
-        0,
         |_, bounds, penalties| {
             for h in 0..n_hydros_in_system {
                 for s in 0..n_stages {
@@ -872,7 +868,6 @@ fn one_fpha_hydro_system_with_block_bounds(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, _| {
             *bounds.hydro_block_base_mut(0, 0) = hydro_block;
         },
@@ -1123,7 +1118,6 @@ fn four_hydro_mixed_system_with(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     );
 
@@ -1419,7 +1413,6 @@ fn evap_hydro_system_with_violation_cost(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1480,7 +1473,6 @@ fn multi_segment_system(buses: Vec<Bus>, block_hours: f64) -> novomodelo_core::S
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1624,7 +1616,6 @@ fn one_hydro_system_with_withdrawal(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for s in 0..n_stages {
                 bounds.hydro_bounds_mut(0, s).water_withdrawal_m3s = water_withdrawal_m3s;
@@ -1702,7 +1693,6 @@ fn one_bus_system_n_blks(n_blks: usize) -> novomodelo_core::System {
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1846,7 +1836,6 @@ fn one_bus_system_n_blks_with_generic(
                 .generic_constraints(constraints.clone())
                 .resolved_generic_bounds(bounds.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -1960,7 +1949,6 @@ fn one_bus_one_thermal_system(
                 .generic_constraints(constraints.clone())
                 .resolved_generic_bounds(bounds.clone())
         },
-        0,
         |_, bounds, _| {
             bounds.thermal_block_base_mut(0, 0).cost_per_mwh = 0.0;
         },
@@ -2114,7 +2102,6 @@ fn one_hydro_active_violations(n_stages: usize) -> novomodelo_core::System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -2311,7 +2298,6 @@ fn two_hydro_par_system(
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, _, penalties| {
             for h in 0..system.hydros().len() {
                 for s in 0..penalties.n_stages() {
@@ -2330,9 +2316,7 @@ fn two_hydro_par_system(
 /// `min_generation_mw`, `max_generation_mw`) and `n_stages` study stages.
 ///
 /// System geometry: 0 hydros, 1 thermal (anticipated), 1 bus, 1 block per
-/// stage, 1 deficit segment. `ResolvedBounds` is constructed with `k_max =
-/// lead_stages` so delivery-stage lookups (`t + K_i`) never exceed the thermal
-/// stage axis.
+/// stage, 1 deficit segment.
 ///
 /// Column layout for this geometry (0 hydros, 1 thermal, 1 anticipated, 1 blk):
 /// - `n_ant_state  = n_anticipated * k_max = 1 * lead_stages`
@@ -2425,8 +2409,6 @@ fn one_anticipated_thermal_system(
         })
         .collect();
 
-    let k_max = lead_stages as usize;
-
     novomodelo_sddp::test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -2435,7 +2417,6 @@ fn one_anticipated_thermal_system(
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |_, _, _| {},
     )
 }
@@ -2566,8 +2547,6 @@ fn two_thermal_one_anticipated_system(
         })
         .collect();
 
-    let k_max = lead_stages as usize;
-
     novomodelo_sddp::test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -2576,7 +2555,6 @@ fn two_thermal_one_anticipated_system(
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |_, _, _| {},
     )
 }
@@ -2699,9 +2677,6 @@ fn two_anticipated_thermal_system(n_stages: usize) -> novomodelo_core::System {
         })
         .collect();
 
-    // k_max = max(K_0, K_1) = 2.
-    let k_max = 2_usize;
-
     novomodelo_sddp::test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -2710,7 +2685,6 @@ fn two_anticipated_thermal_system(n_stages: usize) -> novomodelo_core::System {
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |_, _, _| {},
     )
 }
@@ -2864,9 +2838,6 @@ fn one_hydro_one_ant_system(n_stages: usize) -> novomodelo_core::System {
         })
         .collect();
 
-    // k_max = K = 2 (single anticipated thermal with lead_stages=2).
-    let k_max = 2_usize;
-
     novomodelo_sddp::test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -2877,7 +2848,6 @@ fn one_hydro_one_ant_system(n_stages: usize) -> novomodelo_core::System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |system, _, penalties| {
             for h in 0..system.hydros().len() {
                 for s in 0..penalties.n_stages() {
@@ -3092,8 +3062,6 @@ fn build_hydro_one_ant_system(
         })
         .collect();
 
-    let k_max = lead_stages as usize;
-
     let policy_graph = HorizonGraph {
         stage_discount_rate_overrides: std::collections::BTreeMap::new(),
         graph_type: PolicyGraphType::FiniteHorizon,
@@ -3114,7 +3082,6 @@ fn build_hydro_one_ant_system(
                 .load_models(load_models.clone())
                 .policy_graph(policy_graph.clone())
         },
-        k_max,
         |system, _, penalties| {
             for h in 0..system.hydros().len() {
                 for s in 0..penalties.n_stages() {
@@ -3300,7 +3267,6 @@ fn build_k0_baseline_system() -> novomodelo_core::System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, _, penalties| {
             for h in 0..system.hydros().len() {
                 for s in 0..penalties.n_stages() {

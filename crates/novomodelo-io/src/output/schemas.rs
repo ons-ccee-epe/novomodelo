@@ -523,6 +523,8 @@ pub(crate) fn scenario_summary_schema() -> Schema {
 
 /// Schema of the iteration-level convergence log, one row per `iteration`.
 ///
+/// `gap_percent` is `100·(upper_bound − lower_bound) / max(1, |lower_bound|)`,
+/// unclamped: negative when the lower bound exceeds the upper.
 /// `upper_bound_std` is null under an exact bound and `gap_percent` where the
 /// gap is undefined (a lower bound at or below zero); every other column is
 /// non-null. See output-schemas.md SS6.1.

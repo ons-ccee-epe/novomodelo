@@ -66,10 +66,12 @@ mod simulation_only {
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -286,10 +288,19 @@ mod d17_signed_evaporation {
 
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -521,10 +532,12 @@ mod d41_energy_contracts_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -756,12 +769,13 @@ mod multi_resolution_integration {
     /// Uses `config.training_scenario_source()`, not [`ScenarioSource::default()`]:
     /// the default silently falls back to `InSample` and bypasses the PAR(1) pipeline.
     fn build_setup(case_dir: &Path, config: &novomodelo_io::Config) -> StudySetup {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let config_path = case_dir.join("config.json");
         let source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source");
-        let prep = prepare_stochastic(system, case_dir, config, 42, &source, None)
+        let prep = prepare_stochastic(system, case_dir, &artifacts, config, 42, &source, None)
             .expect("prepare_stochastic");
         let hydro_models =
             prepare_hydro_models(&prep.system, case_dir, false).expect("prepare_hydro_models");
@@ -1307,12 +1321,13 @@ mod decomp_integration {
         case_dir: &Path,
         config: &novomodelo_io::Config,
     ) -> (StudySetup, novomodelo_core::System) {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let config_path = case_dir.join("config.json");
         let source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source");
-        let prep = prepare_stochastic(system, case_dir, config, 42, &source, None)
+        let prep = prepare_stochastic(system, case_dir, &artifacts, config, 42, &source, None)
             .expect("prepare_stochastic");
         let hydro_models =
             prepare_hydro_models(&prep.system, case_dir, false).expect("prepare_hydro_models");
@@ -1786,7 +1801,6 @@ mod transit_seed_output {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, bounds, penalties| {
                 for stage in 0..n_stages {
                     bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
@@ -2124,7 +2138,6 @@ mod transit_seed_round_trip {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, penalties| {
                 for stage in 0..n_stages {
                     for hydro in 0..2 {
@@ -2619,7 +2632,6 @@ mod diversion_outflow_bounds {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, bounds, penalties| {
                 // Source-only resolved overrides at canonical position 0 (the exercised
                 // outflow bound, the diversion cap, and the sub-inflow turbine cap); the
@@ -3114,7 +3126,6 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                     .initial_conditions(initial_conditions.clone())
                     .post_study_stages(Some(post_study_stages()))
             },
-            1,
             |_, bounds, penalties| {
                 for stage in 0..N_STAGES {
                     bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
@@ -3886,7 +3897,6 @@ mod generic_slack_penalty_basis {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }

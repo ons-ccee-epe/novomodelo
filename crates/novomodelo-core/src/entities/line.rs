@@ -30,7 +30,8 @@ pub struct Line {
     pub direct_capacity_mw: f64,
     /// Maximum flow from target to source \[MW\]. Hard bound.
     pub reverse_capacity_mw: f64,
-    /// Transmission losses as percentage (e.g., 2.5 means 2.5%).
+    /// Transmission losses as a percentage of the flow (2.5 means 2.5 %). Not modeled in
+    /// the dispatch; only the simulation exchange output reports them.
     pub losses_percent: f64,
     /// Regularization cost per `MWh` exchanged \[$/`MWh`\].
     pub exchange_cost: f64,

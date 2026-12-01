@@ -52,7 +52,7 @@ and carries no dependency on LP or MIP solvers.
 | `sampling::class_sampler` | Per-class noise source enum (`ClassSampler`): InSample tree segment copy, OutOfSample fresh noise, Historical window replay, and External library lookup                                                                       |
 | `sampling::window`        | Historical window discovery: `discover_historical_windows` finds contiguous year spans covering the study period in `inflow_history.parquet`                                                                                   |
 | `context`                 | `StochasticContext` integration type and `build_stochastic_context` pipeline entry point                                                                                                                                       |
-| `error`                   | `StochasticError` — nine variants covering six failure domains of the stochastic layer                                                                                                                                         |
+| `error`                   | `StochasticError` — one variant per failure of the stochastic layer                                                                                                                                                            |
 
 ## Deterministic, communication-free noise generation
 
@@ -94,9 +94,8 @@ No external dependencies or system libraries are required — everything
 covers unit tests, a PAR(p) conformance suite (`tests/conformance.rs`, verified
 against hand-computed AR(0)/AR(1) fixtures), a reproducibility suite
 (`tests/reproducibility.rs`, covering seed determinism, opening-tree seed
-sensitivity, declaration-order invariance, and an infrastructure-genericity
-grep gate that fails CI if algorithm-specific references leak into this crate),
-and doc-tests for all public types.
+sensitivity and declaration-order invariance), and doc-tests for all public
+types.
 
 ## Links
 

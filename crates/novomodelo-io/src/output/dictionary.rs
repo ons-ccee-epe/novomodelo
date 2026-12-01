@@ -905,7 +905,8 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "convergence",
         "gap_percent",
-        "Relative optimality gap in percent (nullable)",
+        "Relative optimality gap in percent, 100 * (UB - LB) / max(1, |LB|); \
+         negative when LB > UB, null when LB <= 0",
     ),
     ("convergence", "cuts_added", "Cuts added in this iteration"),
     (
@@ -1226,7 +1227,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "retry_histogram",
         "retry_level",
-        "Retry escalation level (0-based)",
+        "Retry level in the solver backend's own numbering (0-based)",
     ),
     (
         "retry_histogram",
@@ -2344,7 +2345,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2400,7 +2400,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2472,7 +2471,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2599,7 +2597,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 2,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2831,7 +2828,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -2917,7 +2913,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -3685,7 +3680,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),

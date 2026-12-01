@@ -608,19 +608,16 @@ mod tests {
     fn make_simulation_finished() -> TrainingEvent {
         TrainingEvent::SimulationFinished {
             scenarios: 200,
-            output_dir: "/tmp/output".to_string(),
             elapsed_ms: 10_000,
         }
     }
 
     fn make_simulation_started(n_scenarios: u32, ranks: u32) -> TrainingEvent {
         TrainingEvent::SimulationStarted {
-            case_name: "test-case".to_string(),
             n_scenarios,
             n_stages: 12,
             ranks,
             threads_per_rank: 4,
-            timestamp: "2026-04-24T00:00:00Z".to_string(),
         }
     }
 
@@ -1049,13 +1046,11 @@ mod tests {
         let handle = run_progress_thread(rx, RenderMode::Log, 5, 120);
 
         tx.send(TrainingEvent::TrainingStarted {
-            case_name: "test".to_string(),
             stages: 12,
             hydros: 4,
             thermals: 126,
             ranks: 1,
             threads_per_rank: 1,
-            timestamp: "2026-04-22T00:00:00Z".to_string(),
         })
         .unwrap();
         for i in 1..=5 {

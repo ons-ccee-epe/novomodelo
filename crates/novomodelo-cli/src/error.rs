@@ -1,15 +1,7 @@
 //! CLI error type with exit code mapping and terminal formatting.
 //!
-//! [`CliError`] is the single error type returned by all subcommand functions.
-//!
-//! # Exit codes
-//!
-//! | Code | Variant | Cause |
-//! |------|---------|-------|
-//! | 1 | [`CliError::Validation`] | Case directory failed validation |
-//! | 2 | [`CliError::Io`] | File missing, permission denied, disk full |
-//! | 3 | [`CliError::Solver`] | LP infeasible or solver error during training/simulation |
-//! | 4 | [`CliError::Internal`] | Communication failure, unexpected state, channel crash |
+//! [`CliError`] is the single error type returned by all subcommand functions;
+//! [`ExitCode`] owns every process exit code.
 
 use console::Term;
 
@@ -23,6 +15,7 @@ use novomodelo_sddp::SddpError::CheckpointWrite;
 use novomodelo_sddp::SddpError::Communication;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
+use novomodelo_sddp::SddpError::LpIndexOverflow;
 use novomodelo_sddp::SddpError::NonFiniteGenericConstraint;
 use novomodelo_sddp::SddpError::PolicySoftwareMismatch;
 use novomodelo_sddp::SddpError::Simulation;
@@ -32,15 +25,64 @@ use novomodelo_sddp::SddpError::UnresolvedGenericCapacity;
 use novomodelo_sddp::SddpError::Validation;
 use novomodelo_sddp::SddpError::WireVersionMismatch;
 use novomodelo_sddp::SimulationError;
-use novomodelo_sddp::SimulationError::LpInfeasible;
-use novomodelo_sddp::SimulationError::SolverError;
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
 
+/// Every way a command ends, with the code the process exits with. The exit
+/// code table of the crate README lists the same codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitCode {
+    /// The command completed without errors.
+    Success,
+    /// [`CliError::Validation`].
+    Validation,
+    /// [`CliError::Io`].
+    Io,
+    /// [`CliError::Solver`].
+    Solver,
+    /// [`CliError::Internal`].
+    Internal,
+    /// A signal stopped `novomodelo run` at an iteration boundary.
+    StoppedOnRequest,
+    /// A panic: the code Rust exits a panicking process with, and the one a
+    /// panicking rank aborts an MPI job with.
+    Panic,
+}
+
+impl ExitCode {
+    const ALL: [Self; 7] = [
+        Self::Success,
+        Self::Validation,
+        Self::Io,
+        Self::Solver,
+        Self::Internal,
+        Self::StoppedOnRequest,
+        Self::Panic,
+    ];
+
+    /// The process exit code.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Success => 0,
+            Self::Validation => 1,
+            Self::Io => 2,
+            Self::Solver => 3,
+            Self::Internal => 4,
+            Self::StoppedOnRequest => 5,
+            Self::Panic => 101,
+        }
+    }
+
+    fn from_code(code: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|exit| exit.code() == code)
+    }
+}
+
 /// Errors that can occur during CLI command execution.
 ///
-/// Each variant maps to a specific exit code (see the module-level table).
+/// Each variant maps to an [`ExitCode`].
 ///
 /// # Examples
 ///
@@ -111,11 +153,12 @@ impl CliError {
     /// ```
     pub fn exit_code(&self) -> i32 {
         match self {
-            Self::Validation { .. } => 1,
-            Self::Io { .. } => 2,
-            Self::Solver { .. } => 3,
-            Self::Internal { .. } => 4,
+            Self::Validation { .. } => ExitCode::Validation,
+            Self::Io { .. } => ExitCode::Io,
+            Self::Solver { .. } => ExitCode::Solver,
+            Self::Internal { .. } => ExitCode::Internal,
         }
+        .code()
     }
 
     /// The error a rank returns for a failure code agreed from rank 0's writes;
@@ -123,16 +166,16 @@ impl CliError {
     pub(crate) fn for_peer_failure(exit_code: i32) -> Self {
         const MESSAGE: &str =
             "rank 0 failed to write the run outputs; failing on every rank in lockstep";
-        match exit_code {
-            1 => Self::Validation {
+        match ExitCode::from_code(exit_code) {
+            Some(ExitCode::Validation) => Self::Validation {
                 report: MESSAGE.to_string(),
                 already_rendered: false,
             },
-            2 => Self::Io {
+            Some(ExitCode::Io) => Self::Io {
                 source: Error::other(MESSAGE),
                 context: "rank 0".into(),
             },
-            3 => Self::Solver {
+            Some(ExitCode::Solver) => Self::Solver {
                 message: MESSAGE.to_string(),
             },
             _ => Self::Internal {
@@ -289,14 +332,13 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             ),
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => comm_err.to_string(),
-            Validation(msg) | Simulation(msg) => msg,
-            WireVersionMismatch { encoded, expected } => format!(
-                "wire format version mismatch: encoded={encoded}, expected={expected}; \
-                 restart all ranks with the same binary"
-            ),
+            Validation(msg) => msg,
+            Simulation(sim) => sim.to_string(),
             other @ (Stochastic(_)
+            | WireVersionMismatch { .. }
             | BasisShapeMismatch { .. }
             | PolicySoftwareMismatch { .. }
+            | LpIndexOverflow { .. }
             | NonFiniteGenericConstraint { .. }
             | UnresolvedGenericCapacity { .. }) => other.to_string(),
         };
@@ -336,33 +378,7 @@ impl From<FullFcfLoadError> for CliError {
 
 impl From<novomodelo_sddp::SimulationError> for CliError {
     fn from(err: SimulationError) -> Self {
-        match err {
-            LpInfeasible {
-                scenario_id,
-                stage_id,
-                solver_message,
-            } => Self::Solver {
-                message: format!(
-                    "LP infeasible at scenario {scenario_id}, stage {stage_id}: {solver_message}"
-                ),
-            },
-            SolverError {
-                scenario_id,
-                stage_id,
-                solver_message,
-            } => Self::Solver {
-                message: format!(
-                    "solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}"
-                ),
-            },
-            refused @ SimulationError::NonFiniteGenericConstraint { .. } => Self::Validation {
-                report: refused.to_string(),
-                already_rendered: false,
-            },
-            other => Self::Internal {
-                message: other.to_string(),
-            },
-        }
+        Self::from(SddpError::from(err))
     }
 }
 
@@ -371,7 +387,9 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 mod tests {
     use super::*;
     use novomodelo_comm::CommError;
+    use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
+    use std::collections::BTreeSet;
 
     fn expected_exit_code(class: ErrorClass) -> i32 {
         match class {
@@ -447,6 +465,42 @@ mod tests {
             message: "channel closed unexpectedly".to_string(),
         };
         assert_eq!(err.exit_code(), 4);
+    }
+
+    #[test]
+    fn exit_codes_are_pinned() {
+        let codes: Vec<(ExitCode, i32)> = ExitCode::ALL
+            .iter()
+            .map(|&exit| (exit, exit.code()))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                (ExitCode::Success, 0),
+                (ExitCode::Validation, 1),
+                (ExitCode::Io, 2),
+                (ExitCode::Solver, 3),
+                (ExitCode::Internal, 4),
+                (ExitCode::StoppedOnRequest, 5),
+                (ExitCode::Panic, 101),
+            ]
+        );
+    }
+
+    #[test]
+    fn readme_exit_code_table_lists_every_exit_code() {
+        let readme = include_str!("../README.md");
+        let (_, section) = readme
+            .split_once("## Exit Code Contract")
+            .expect("the README has an exit code section");
+        let listed: BTreeSet<i32> = section
+            .lines()
+            .take_while(|line| !line.starts_with("## "))
+            .filter_map(|line| line.strip_prefix("| `")?.split_once('`'))
+            .filter_map(|(code, _)| code.parse().ok())
+            .collect();
+        let expected: BTreeSet<i32> = ExitCode::ALL.iter().map(|exit| exit.code()).collect();
+        assert_eq!(listed, expected, "README exit code table against ExitCode");
     }
 
     #[test]
@@ -667,7 +721,6 @@ mod tests {
 
     #[test]
     fn cli_exit_code_follows_the_error_class() {
-        use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
         use std::path::PathBuf;
 
         let errors = vec![
@@ -675,6 +728,11 @@ mod tests {
                 context: "no data".to_string(),
             }),
             Validation("bad config".to_string()),
+            LpIndexOverflow {
+                stage_id: 0,
+                dimension: "row index",
+                value: i32::MAX as usize + 1,
+            },
             Io(LoadError::parse("config.json", "unexpected end of input")),
             Io(LoadError::SchemaError {
                 path: PathBuf::from("system/buses.json"),
@@ -708,7 +766,7 @@ mod tests {
             },
             Solver(novomodelo_solver::SolverError::Infeasible),
             Communication(CommError::InvalidCommunicator),
-            Simulation("output channel closed".to_string()),
+            Simulation(SimulationError::ChannelClosed),
             WireVersionMismatch {
                 encoded: 0,
                 expected: 1,
@@ -752,6 +810,12 @@ mod tests {
             let description = err.to_string();
             assert_eq!(CliError::from(err).exit_code(), expected, "{description}");
         }
+    }
+
+    #[test]
+    fn cli_exit_code_follows_the_policy_load_error_class() {
+        use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
+        use std::path::PathBuf;
 
         let mut policy_load_errors = vec![
             FullFcfLoadError::Refused(Validation("state_dimension mismatch".to_string())),
@@ -896,7 +960,7 @@ mod tests {
 
     #[test]
     fn from_sddp_error_simulation_maps_to_internal() {
-        let sddp_err = Simulation("output channel closed".to_string());
+        let sddp_err = Simulation(SimulationError::ChannelClosed);
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Internal { .. }),
@@ -918,6 +982,13 @@ mod tests {
             "SimulationError::LpInfeasible must map to CliError::Solver, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 3);
+        let CliError::Solver { message } = cli_err else {
+            unreachable!("checked above")
+        };
+        assert_eq!(
+            message,
+            "LP infeasible at scenario 5, stage 3: primal infeasible"
+        );
     }
 
     #[test]

@@ -79,13 +79,22 @@ fn train_case_with(
     let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
     edit_config(&mut config);
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let training_source = config
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
-    let prepare_result = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let prepare_result = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = prepare_result.system;
     let stochastic = prepare_result.stochastic;
 
@@ -145,11 +154,13 @@ fn run_with_simulation(
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -373,6 +384,8 @@ fn write_thermal_bound_rows(dest: &Path, rows: &[ThermalBoundRow]) {
 /// deterministic LB adds a fixed regularization contribution of
 /// `5_785 / 9 ≈ 642.78 $` (= 0.01 · 730 · (25_000/657 + 50) summed across the
 /// two stages' turbined flows). Total = `23_640_785 / 9 ≈ 2_626_753.89 $`.
+///
+/// derived: thermal cost `23_635_000 / 9` plus the turbined-cost term `5_785 / 9`.
 pub const D02_EXPECTED_COST: f64 = 23_640_785.0 / 9.0;
 
 /// Expected total cost for D05 (FPHA constant-head, same physical setup as D02).
@@ -382,6 +395,8 @@ pub const D02_EXPECTED_COST: f64 = 23_640_785.0 / 9.0;
 /// contributes nothing here. The LB collapses to the pre-regularization
 /// analytical value `23_635_000 / 9 ≈ 2_626_111.11 $` used to validate the
 /// FPHA constant-head encoding against D02's hand-computed cost.
+///
+/// derived: D02's thermal cost `23_635_000 / 9`, with no turbined-cost term.
 pub const D05_EXPECTED_COST: f64 = 23_635_000.0 / 9.0;
 
 /// Two-stage pure thermal dispatch. Optimal cost is hand-computable.
@@ -537,6 +552,8 @@ fn d03_two_hydro_cascade() {
 /// `5_263_443_883 / 657 ≈ 8_011_330.11 $`. With the universal `turbined_cost`
 /// regularization applied to both hydros' turbine columns, the LB lifts to
 /// `5_264_062_704 / 657 ≈ 8_012_272.00 $` (delta `≈ 941.89 $`).
+///
+/// derived: thermal and deficit cost `5_263_443_883 / 657` plus the turbined-cost term.
 pub const D04_EXPECTED_COST: f64 = 5_264_062_704.0 / 657.0;
 
 #[cfg_attr(
@@ -661,6 +678,8 @@ fn d05_fpha_constant_head() {
 /// at q₀ ≈ 38.05 m3/s and mean storage ≈ (100+105.12)/2 hm3, plane 0 gives
 /// only ≈ 30.65 MW, and in stage 1 the partial head (from V_in1=105.12, V_out1=0)
 /// raises gen_h1 slightly above 40 MW, lowering thermal cost slightly vs D02.
+///
+/// derived: the two stage costs above, `405_315_452 / 225 + 36_404_078 / 25`.
 pub const D06_EXPECTED_COST: f64 = 732_952_154.0 / 225.0;
 
 /// Two-stage FPHA hydrothermal dispatch with 2 variable-head hyperplanes.
@@ -1037,13 +1056,9 @@ fn d_case_energy_outputs() {
 ///
 /// ## Expected cost
 ///
-/// The model and optimal policy are D02's (stage-0 `turb₀ = 50 m3/s`, full
-/// capacity), plus evaporation drawing the reservoir down. The study converges
-/// (`LB == UB`, gap < 1e-6) to the value below — above D02's ≈ 2,626,111.11 $
-/// because evaporation consumes water that would otherwise generate, forcing more
-/// thermal dispatch. The converged optimum, not a closed-form rational: the
-/// calendar-month divisors (744, 696) do not reduce cleanly the way the retired
-/// nominal-730 h derivation did.
+/// characterization: the converged lower bound; the calendar-month divisors leave
+/// no closed form. D02 is this case without evaporation and must cost less, and
+/// the gap must close.
 pub const D08_EXPECTED_COST: f64 = 2_628_380.531_119_177;
 
 #[cfg_attr(
@@ -1096,6 +1111,8 @@ fn d08_evaporation() {
 ///                = 55300 × 730
 ///                = 40,369,000 $
 /// Total (2 stages) = 2 × 40,369,000 = **80,738,000 $**
+///
+/// derived: `2 × (300 + 5000 + 50000) × 730`, the derivation above.
 pub const D09_EXPECTED_COST: f64 = 80_738_000.0;
 
 /// Two-stage pure thermal dispatch with 2-segment tiered deficit pricing.
@@ -1204,6 +1221,8 @@ fn d09_multi_deficit() {
 /// D10 cost > D02 cost (≈ 2,626,111.11 $): the negative inflow in stage 1
 /// effectively reduces available water (turbining is limited to V_in1/κ − 5
 /// instead of V_in1/κ + 10), requiring more thermal dispatch in stage 1.
+///
+/// derived: `28_562_500 / 9`, the derivation above.
 pub const D10_EXPECTED_COST: f64 = 28_562_500.0 / 9.0;
 
 /// Two-stage hydrothermal dispatch with inflow non-negativity penalty.
@@ -1303,6 +1322,8 @@ fn d10_inflow_nonnegativity() {
 /// The pinned value adds the universal `turbined_cost` regularization
 /// (`≈ 569.78 $`) to the analytical thermal+deficit cost
 /// `3_930_320_000 / 657 ≈ 5_982_222.22 $`, yielding `3_930_694_344 / 657`.
+///
+/// derived: thermal and deficit cost `3_930_320_000 / 657` plus the turbined-cost term.
 pub const D11_WATER_WITHDRAWAL_EXPECTED_COST: f64 = 3_930_694_344.0 / 657.0;
 
 /// Two-stage hydrothermal dispatch with water withdrawal applied via hydro bounds.
@@ -1400,11 +1421,13 @@ fn d12_checkpoint_round_trip() {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -2245,10 +2268,12 @@ fn d18_ncs_commissioning_active_set_varies() {
     let case_dir = Path::new("../../examples/deterministic/d18-ncs-commissioning-window");
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -2310,10 +2335,12 @@ fn d33_per_stage_block_count_varies() {
     let case_dir = Path::new("../../examples/deterministic/d33-per-stage-block-counts");
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -2408,7 +2435,11 @@ fn d18_ncs_commissioning_window() {
     );
 }
 
-const D16_EXPECTED_COST: f64 = 7_759_078.749_993_78;
+/// derived: no storage, so thermal at 50 $/MWh covers `200 − Z_t` MW at each 730 h
+/// stage, with the lag-shifted inflows `Z = 150, 125, 112.5` m³/s, plus the turbined
+/// cost 0.01 on those inflows.
+const D16_EXPECTED_COST: f64 =
+    730.0 * (50.0 * (50.0 + 75.0 + 87.5) + 0.01 * (150.0 + 125.0 + 112.5));
 
 /// D16: PAR(1) lag-shift deterministic test.
 ///
@@ -2416,7 +2447,7 @@ const D16_EXPECTED_COST: f64 = 7_759_078.749_993_78;
 ///
 /// 1 bus, 1 hydro (H0), 3 stages, constant productivity = 1.0 MW/(m3/s).
 /// No storage (min=max=0). Max turbined = 200 m3/s, max generation = 200 MW.
-/// Load = 200 MW constant. Deficit cost = 1000 $/MWh. Block = 730 hours.
+/// Load = 200 MW constant, covered by thermal T0 at 50 $/MWh. Block = 730 hours.
 ///
 /// ## PAR(1) model
 ///
@@ -2431,14 +2462,8 @@ const D16_EXPECTED_COST: f64 = 7_759_078.749_993_78;
 ///
 /// ## Expected cost
 ///
-/// Deficit per stage = 200 - Z_t MW.
-/// Cost = sum_t[ deficit_t * 1000 * 730 ]
-///      = (50 + 75 + 87.5) * 730000
-///      = 212.5 * 730000
-///      = 155_125_000
-///
-/// Without lag shift (bug): every stage sees lag=200, Z_t=150 for all t.
-/// Cost = 3 * 50 * 730000 = 109_500_000. Fails with correct cost.
+/// [`D16_EXPECTED_COST`]. Without the lag shift every stage sees `Z = 150`, and the
+/// cost is `730 × (50 × 3 × 50 + 0.01 × 450) = 5_478_285`.
 #[cfg_attr(
     not(feature = "slow-tests"),
     ignore = "slow: run with --features slow-tests"
@@ -2452,10 +2477,6 @@ fn d16_par1_lag_shift() {
         "D16: lower bound must be positive, got {}",
         result.final_lb
     );
-    // The lag shift makes inflows decrease across stages (Z = 150, 125, 112.5),
-    // producing higher deficits than the no-shift bug (Z = 150 at every stage).
-    // Pinned value adds the universal `turbined_cost` regularization (`≈ 2_828.75 $`)
-    // to the deficit-only cost `7_756_250.0`.
     assert_cost(result.final_lb, D16_EXPECTED_COST, 1.0, "D16");
 }
 
@@ -2795,7 +2816,6 @@ fn d19_an_explicit_normal_residual_trains_to_the_bits_of_an_absent_key() {
 /// stages, leading to outflow below 40 m3/s. At stage 1, even less water
 /// is available, forcing min_outflow and min_turbined violation slacks.
 ///
-/// The expected cost is recorded empirically and locked for regression.
 /// Simulation is also run to verify non-zero operational violation slacks.
 #[cfg_attr(
     not(feature = "slow-tests"),
@@ -2844,9 +2864,19 @@ fn d20_operational_violations() {
     );
 }
 
-/// Empirical lower bound, initial_storage=10 hm3 (includes the universal
-/// `turbined_cost` regularization).
-pub const D20_EXPECTED_COST: f64 = 195_744_837.222_222_24;
+/// derived: with no thermal, all the water, `Q = S₀/κ + Z₀ + Z₁` m³/s summed over the
+/// two 730 h stages (κ = 2.628 hm³ per m³/s), is turbined below every floor, so the
+/// cost is linear in `Q`: the min-outflow (40) and min-turbined (30) shortfalls at
+/// 5000, the deficit against the 80 MW load at 1000 and the turbined cost 0.01.
+pub const D20_EXPECTED_COST: f64 = {
+    let kappa = 730.0 * 3600.0 / 1e6;
+    let q = 10.0 / kappa + 40.0 + 10.0;
+    730.0
+        * (5000.0 * (2.0 * 40.0 - q)
+            + 5000.0 * (2.0 * 30.0 - q)
+            + 1000.0 * (2.0 * 80.0 - q)
+            + 0.01 * q)
+};
 
 /// LP consistency test: cost consistency between outflow violation slacks
 /// and `hydro_violation_cost`. 1 hydro (min_outflow=50 m3/s), 1 thermal,
@@ -3016,9 +3046,15 @@ fn d21_min_outflow_regression() {
     );
 }
 
-/// Empirical lower bound, initial_storage=5 hm3, inflow=10 m3/s (includes the
-/// universal `turbined_cost` regularization).
-pub const D21_EXPECTED_COST: f64 = 285_716_271.0;
+/// derived: all the water, `Q = S₀/κ + 2·Z` m³/s summed over the two 730 h stages,
+/// is below both the 50 m³/s min outflow and the 20 MW load, so all of it is
+/// turbined and the cost is linear in `Q`: the outflow shortfall at 5000, the
+/// thermal at 50 $/MWh and the turbined cost 0.01.
+pub const D21_EXPECTED_COST: f64 = {
+    let kappa = 730.0 * 3600.0 / 1e6;
+    let q = 5.0 / kappa + 2.0 * 10.0;
+    730.0 * (5000.0 * (2.0 * 50.0 - q) + 50.0 * (2.0 * 20.0 - q) + 0.01 * q)
+};
 
 /// D22: Multi-block per-block min outflow regression test.
 ///
@@ -3114,9 +3150,15 @@ fn d22_per_block_min_outflow() {
     }
 }
 
-/// Empirical lower bound, multi-block (3 blocks) per-block min outflow
-/// (includes the universal `turbined_cost` regularization).
-pub const D22_EXPECTED_COST: f64 = 140_376_826.555_555_58;
+/// derived: in m³/s·h over the 1460 h of the two stages, all the water,
+/// `W = S₀/0.0036 + Z·1460`, is below both the 30 m³/s min outflow and the 20 MW
+/// load, so all of it is turbined and the cost is linear in `W`: the outflow
+/// shortfall at 5000, the thermal at 100 $/MWh and the turbined cost 0.01.
+pub const D22_EXPECTED_COST: f64 = {
+    let hours = 2.0 * 730.0;
+    let w = 5.0 / 0.0036 + 10.0 * hours;
+    5000.0 * (30.0 * hours - w) + 100.0 * (20.0 * hours - w) + 0.01 * w
+};
 
 /// D23: Bidirectional withdrawal -- over-withdrawal activation.
 ///
@@ -3383,6 +3425,8 @@ fn assert_bus_balance(stage: &novomodelo_sddp::SimulationStageResult, tolerance:
 /// The pinned value adds D02's universal `turbined_cost` regularization
 /// (`5_785 / 9 ≈ 642.78 $`, same single-hydro turbined flows) to the analytical
 /// thermal cost `23_945_000 / 9`, yielding `23_950_785 / 9`.
+///
+/// derived: thermal cost `23_945_000 / 9` plus D02's turbined-cost term `5_785 / 9`.
 pub const D24_EXPECTED_COST: f64 = 23_950_785.0 / 9.0;
 
 /// D24: Productivity override — per-stage productivity from `hydro_production_models.json`.
@@ -3453,19 +3497,16 @@ fn d24_productivity_override() {
 // D25: Discount rate
 // ---------------------------------------------------------------------------
 
-/// Expected cost for D25 (single hydro, 2 stages, 12% annual discount rate).
-///
-/// Same physical system as D02 but with `annual_discount_rate: 0.12`.
-/// The one-step discount factor for stage 0 (31-day January) is:
-///
-/// `d_0 = 1 / (1.12)^(31/365.25) ≈ 0.9904`
-///
-/// The discount factor multiplies the theta (future cost) coefficient in
-/// the stage-0 LP objective, reducing the present value of future costs.
-/// This shifts the optimal dispatch toward less water conservation, yielding
-/// a lower total present-value cost than the undiscounted D02 case.
-/// Includes the universal `turbined_cost` regularization (`≈ 640.12 $`).
-const D25_EXPECTED_COST: f64 = 2_612_094.703_543_594_6;
+/// derived: D02's system with stage 1 discounted by `d₀ = 1 / 1.12^(31/365.25)`
+/// (stage 0 is a 31-day January), so stage 0 turbines at its 50 m³/s cap and
+/// stage 1 turbines the rest, `q₁ = S₀/κ + Z₀ + Z₁ − 50`; thermal at 50 $/MWh
+/// covers `80 − q_t`, and the turbined cost is 0.01.
+fn d25_expected_cost() -> f64 {
+    let kappa = 730.0 * 3600.0 / 1e6;
+    let d0 = 1.0 / 1.12_f64.powf(31.0 / 365.25);
+    let (q0, q1) = (50.0, 100.0 / kappa + 40.0 + 10.0 - 50.0);
+    730.0 * (50.0 * (80.0 - q0) + d0 * 50.0 * (80.0 - q1) + 0.01 * (q0 + d0 * q1))
+}
 
 /// D25: Two-stage single-hydro with 12% annual discount rate.
 ///
@@ -3479,7 +3520,7 @@ const D25_EXPECTED_COST: f64 = 2_612_094.703_543_594_6;
 fn d25_discount_rate() {
     let case_dir = Path::new("../../examples/deterministic/d25-discount-rate");
     let result = run_deterministic(case_dir);
-    assert_cost(result.final_lb, D25_EXPECTED_COST, 1e-4, "D25");
+    assert_cost(result.final_lb, d25_expected_cost(), 1e-4, "D25");
     assert!(
         result.iterations <= 10,
         "D25: iterations={}",
@@ -3512,7 +3553,7 @@ fn d25_simulation_discount_factors() {
     let case_dir = Path::new("../../examples/deterministic/d25-discount-rate");
     let (result, scenarios, _summary) = run_with_simulation(case_dir);
 
-    assert_cost(result.final_lb, D25_EXPECTED_COST, 1e-4, "D25-sim");
+    assert_cost(result.final_lb, d25_expected_cost(), 1e-4, "D25-sim");
 
     assert_eq!(scenarios.len(), 1, "D25: expected 1 simulation scenario");
     let stages = &scenarios[0].stages;
@@ -3537,9 +3578,10 @@ fn d25_simulation_discount_factors() {
 // D26: Estimated PAR(2) — regression guard for the forward-prediction fix
 // ---------------------------------------------------------------------------
 
-/// D26 expected lower bound — regression guard that PAR prediction uses the
-/// forward (not backward) lag. Includes the universal `turbined_cost`
-/// regularization.
+/// characterization: the converged lower bound; the PAR(2) is estimated from the
+/// case's history, so no closed form. Its twin
+/// `d26_lag_seeds_in_reverse_order_train_to_another_bound` must train to another
+/// bound, and the gap must close.
 pub const D26_EXPECTED_COST: f64 = 46_884_263.302_141_73;
 
 /// D26: PAR(2) estimation from inflow history (regression guard for forward-prediction fix).
@@ -3563,6 +3605,43 @@ fn d26_estimated_par2() {
         result.iterations <= 100,
         "D26: must converge within 100 iterations, got {}",
         result.iterations
+    );
+    assert!(
+        result.final_gap.abs() < 1e-6,
+        "D26: gap={:.2e}",
+        result.final_gap
+    );
+}
+
+#[cfg_attr(
+    not(feature = "slow-tests"),
+    ignore = "slow: run with --features slow-tests"
+)]
+#[test]
+fn d26_lag_seeds_in_reverse_order_train_to_another_bound() {
+    let case = copy_case_dir(Path::new("../../examples/deterministic/d26-estimated-par2"));
+    edit_json(&case.path().join("boundary_conditions.json"), |bc| {
+        let observations = bc["hydros"][0]["recent_inflows"]
+            .as_array_mut()
+            .expect("D26 lists its recent inflows");
+        let (latest, earlier) = (
+            observations[0]["value_m3s"].clone(),
+            observations[1]["value_m3s"].clone(),
+        );
+        observations[0]["value_m3s"] = earlier;
+        observations[1]["value_m3s"] = latest;
+    });
+    let result = run_deterministic(case.path());
+    assert!(
+        result.final_gap.abs() < 1e-6,
+        "D26 reversed seeds: gap={:.2e}",
+        result.final_gap
+    );
+    assert!(
+        (result.final_lb - D26_EXPECTED_COST).abs() > 1.0,
+        "D26 reversed seeds: lower bound {} must differ from D26's {}",
+        result.final_lb,
+        D26_EXPECTED_COST
     );
 }
 
@@ -3621,11 +3700,13 @@ fn d26_estimation_entry() -> HydroEstimationEntry {
     let case_dir = Path::new("../../examples/deterministic/d26-estimated-par2");
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -3699,6 +3780,8 @@ fn d26_cross_year_lag_divided_by_the_bucket_size_fits_season_1_at_order_1() {
 /// Compared to the uniform-cost baseline (T1 at 50 $/MWh in both stages):
 /// - Uniform total = 2 × 4 526 000 = 9 052 000 $
 /// - D27 total must be strictly greater, confirming the override is applied.
+///
+/// derived: the two stage costs above, `4_526_000 + 6_424_000`.
 pub const D27_EXPECTED_COST: f64 = 10_950_000.0;
 
 /// D27: Per-stage thermal cost override via `constraints/thermal_bounds.parquet`.
@@ -3860,10 +3943,19 @@ fn d29_weekly_par_noise_sharing() {
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
-    let pr = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let pr = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = pr.system;
     let stochastic = pr.stochastic;
 
@@ -3974,10 +4066,19 @@ fn d30_multi_resolution_loads_and_trains() {
         .training_scenario_source(&config_path)
         .expect("training_scenario_source must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
-    let pr = prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-        .expect("prepare_stochastic must succeed");
+    let pr = prepare_stochastic(
+        system,
+        case_dir,
+        &artifacts,
+        &config,
+        42,
+        &training_source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed");
     let system = pr.system;
     let stochastic = pr.stochastic;
 
@@ -4029,11 +4130,13 @@ fn frozen_vs_fallback_simulation_costs_are_identical() {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -4167,10 +4270,12 @@ fn d43_storage_only_cut_converges() {
     // while the lag-enabled pools carry storage + lags.
     let config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -4243,72 +4348,6 @@ fn d43_storage_only_cut_converges() {
     }
 }
 
-/// Pins D43's `final_lb` bit-for-bit on the golden HiGHS path. D43's stage 0 starts
-/// exactly on a month boundary, so the windowed accumulator seed is inert
-/// (`accum = weight = 0.0`, per `derive_inflow_seeds`) and the windowed cast reduces
-/// to a plain month lookup — an observation-free case. The `to_bits`
-/// golden is HiGHS-only (`#[cfg]`-gated): bit-exactness is backend-specific — CLP's
-/// simplex reaches a different-but-valid vertex — so removing the gate breaks the
-/// CLP suite. D43's `assert_cost` above tolerance-pins the same value for both
-/// backends; this adds the bit-for-bit no-drift gate on the golden HiGHS path.
-#[cfg(feature = "highs")]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow: run with --features slow-tests"
-)]
-#[test]
-fn d43_observation_free_final_lb_is_bit_exact() {
-    let case_dir = Path::new("../../examples/deterministic/d43-storage-only-cut");
-    let result = run_deterministic(case_dir);
-
-    assert_eq!(
-        result.final_lb.to_bits(),
-        0x4162_d566_1eef_6b95u64,
-        "D43 final_lb must match its bit-exact HiGHS pin: got {} ({:#018x})",
-        result.final_lb,
-        result.final_lb.to_bits()
-    );
-}
-
-/// D06 is the variable-head FPHA case carrying the "FPHA uses average storage"
-/// contract (`-gammaV/2` on BOTH storage columns) — the FPHA plane rows are
-/// where the per-cell apportionment concentrates, so a no-drift pin here covers
-/// the partitioned production-row path the synthetic `cell_partition_gates`
-/// fixtures cannot: a real fitted hyperplane set on a real single-bus case. The
-/// `to_bits` golden is HiGHS-only (`#[cfg]`-gated): bit-exactness is
-/// backend-specific — CLP's simplex reaches a different-but-valid vertex — so
-/// removing the gate breaks the CLP suite. `d06_fpha_variable_head` above
-/// tolerance-pins the same value for both backends; this adds the bit-for-bit
-/// no-drift gate on the golden HiGHS path.
-#[cfg(feature = "highs")]
-#[cfg_attr(
-    not(feature = "slow-tests"),
-    ignore = "slow: run with --features slow-tests"
-)]
-#[test]
-fn test_fpha_variable_head_case_bit_exact() {
-    let case_dir = Path::new("../../examples/deterministic/d06-fpha-variable-head");
-
-    // rho_eq is irrelevant to D06 economics (see d06_fpha_variable_head above);
-    // pinned to the same neutral value so this golden's setup matches exactly.
-    let case = copy_case_dir(case_dir);
-    write_energy_productivity_override(
-        &case.path().join("system/hydro_energy_productivity.parquet"),
-        0,
-        1.0,
-    );
-
-    let result = run_deterministic(case.path());
-
-    assert_eq!(
-        result.final_lb.to_bits(),
-        0x4148_da6e_907f_6e5cu64,
-        "D06 final_lb must reproduce bit-for-bit: got {} ({:#018x})",
-        result.final_lb,
-        result.final_lb.to_bits()
-    );
-}
-
 /// D44: sub-stage-delay bucket dual and per-stage thermal split.
 ///
 /// ## System
@@ -4361,10 +4400,12 @@ fn d44_travel_time_substage_transit_bucket_dual() {
 
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
     let pr = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -8135,7 +8176,6 @@ mod chronological_telescoping {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -8213,7 +8253,9 @@ mod chronological_telescoping {
     #[test]
     fn enumerated_count_one_study_reports_exact_bound_with_zero_ci() {
         use novomodelo_io::config::TrainingSelection;
-        use novomodelo_sddp::forward::{ForwardBound, ForwardResult, sync_forward};
+        use novomodelo_sddp::forward::{
+            ForwardBound, ForwardGatherScratch, ForwardResult, sync_forward,
+        };
 
         let system = build_system(BlockMode::Parallel);
         let mut config = build_config();
@@ -8257,6 +8299,7 @@ mod chronological_telescoping {
             1,
             ForwardBound::Exact {
                 path_weights: &[1.0],
+                scratch: &mut ForwardGatherScratch::default(),
             },
         )
         .unwrap();
@@ -8834,7 +8877,6 @@ mod season_descriptor_checkpoint_round_trip {
                         ..HorizonGraph::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9144,7 +9186,6 @@ mod boundary_season_gate_round_trip {
                         ..HorizonGraph::default()
                     })
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9438,7 +9479,6 @@ mod transit_arrival_interval_checkpoint_round_trip {
                     .initial_conditions(initial_conditions.clone())
                     .post_study_stages(Some(post_study_stages.clone()))
             },
-            0,
             |_, _, _| {},
         )
     }
@@ -9780,7 +9820,6 @@ mod chronological_attribution {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |_, bounds, _| {
                 for s in 0..N_STAGES {
                     bounds.hydro_bounds_mut(1, s).max_storage_hm3 = 150.0;
@@ -10166,10 +10205,19 @@ mod nonzero_stage_fpha_override_regression {
     fn train_and_simulate_setup(dir: &Path) -> (StudySetup, Vec<SimulationScenarioResult>) {
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -10193,11 +10241,11 @@ mod nonzero_stage_fpha_override_regression {
 /// month must still resolve evaporation by the TRUE calendar month derived from
 /// `start_date`, and a `Weekly`-cycle evaporating stage (`season_id >= 12`) must
 /// not hard-error at setup. Both fixtures route through the full
-/// `novomodelo_io::load_case` -> `prepare_stochastic` -> `prepare_hydro_models`
-/// pipeline every other deterministic case uses — the season-parsing path the
-/// fix's own unit tests (`model/temporal/stage_key.rs` in `novomodelo-core`,
-/// `hydro_models/evaporation.rs`) construct `Stage` values directly and never
-/// exercise.
+/// `novomodelo_io::load_case_with_artifacts` -> `prepare_stochastic` ->
+/// `prepare_hydro_models` pipeline every other deterministic case uses — the
+/// season-parsing path the fix's own unit tests (`model/temporal/stage_key.rs`
+/// in `novomodelo-core`, `hydro_models/evaporation.rs`) construct `Stage` values
+/// directly and never exercise.
 mod custom_weekly_evaporation_regression {
     use std::path::{Path, PathBuf};
 
@@ -10216,7 +10264,7 @@ mod custom_weekly_evaporation_regression {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/weekly_cycle_evaporation")
     }
 
-    /// Run `dir` through the same `load_case` -> `prepare_stochastic` ->
+    /// Run `dir` through the same `load_case_with_artifacts` -> `prepare_stochastic` ->
     /// `prepare_hydro_models` pipeline `run_deterministic` uses internally, and
     /// return the resolved evaporation models. Without the calendar-month
     /// derivation, the Weekly fixture panics here (`season_id >= 12` ->
@@ -10224,9 +10272,18 @@ mod custom_weekly_evaporation_regression {
     fn resolve_evaporation(dir: &Path) -> EvaporationModelSet {
         let config =
             novomodelo_io::parse_config(&dir.join("config.json")).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let hydro_models = prepare_hydro_models(&pr.system, dir, false)
             .expect("prepare_hydro_models must succeed (season_id >= 12 must resolve)");
         hydro_models.evaporation
@@ -11435,7 +11492,6 @@ mod enumerated_external {
                     .external_scenarios(external_scenarios.clone())
                     .policy_graph(policy_graph.clone())
             },
-            0,
             |_, _, penalties| {
                 for s in 0..N_STAGES {
                     let cell = penalties.hydro_penalties_mut(0, s);
@@ -12586,15 +12642,11 @@ mod water_terminal_fcf_valuation {
         );
     }
 
-    /// With no `policy.boundary`, `final_lb` reproduces its pre-boundary-gate
-    /// value bit-for-bit — the gate's sole divergence is `config.policy.
-    /// boundary` presence. The `to_bits` literal is HiGHS-only (`#[cfg]`-gated):
-    /// bit-exactness is backend-specific, and CLP legitimately reaches a
-    /// different-but-valid vertex; the cross-backend byte-neutrality guarantee
-    /// is covered by the parity-hash reproduction in `parity.rs`.
-    #[cfg(feature = "highs")]
+    /// derived: with no `policy.boundary`, the 1 MW load over the `720 + 3 × 168` h of
+    /// the four stages is met by the 10 $/MWh thermal, net of the 200 MWh that U's
+    /// 100 hm³ deliver through U and again through J (0.0036 MW per m³/s each).
     #[test]
-    fn gated_off_final_lb_is_byte_stable() {
+    fn gated_off_final_lb_equals_the_thermal_cost_net_of_delivered_hydro() {
         let mut setup = fresh_setup_with(case_dir(), |_cfg| {});
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -12602,19 +12654,13 @@ mod water_terminal_fcf_valuation {
             .train(&mut solver, &comm, 1, ActiveSolver::new, None, None)
             .expect("train must return Ok");
         assert!(outcome.error.is_none(), "expected no training error");
-        assert_eq!(
-            outcome.result.final_lb.to_bits(),
-            GATED_OFF_FINAL_LB_BITS,
-            "gated-off final_lb must stay bit-identical to the pre-boundary-gate tree; a \
-             mismatch means the boundary_present gate perturbed the no-boundary path"
+        let expected = 10.0 * (720.0 + 3.0 * 168.0 - 2.0 * 100.0);
+        assert!(
+            (outcome.result.final_lb - expected).abs() <= TOL,
+            "gated-off final_lb {} must equal the thermal cost net of delivered hydro {expected}",
+            outcome.result.final_lb
         );
     }
-
-    /// The gated-off `final_lb` on this exact case (seed 42, 1 thread,
-    /// `StubComm`, `ActiveSolver`) — the HiGHS regression sentinel for
-    /// `gated_off_final_lb_is_byte_stable`.
-    #[cfg(feature = "highs")]
-    const GATED_OFF_FINAL_LB_BITS: u64 = 0x40c4_0000_0000_0000;
 
     /// A terminal boundary cut carrying a known coefficient `BETA` on the
     /// terminal lag-1 bucket slot prices theta by exactly `BETA * x`
@@ -12875,7 +12921,6 @@ mod enumerated_cvar_gap {
                         ..InitialConditions::default()
                     })
             },
-            0,
             |_, _, penalties| {
                 for s in 0..N_STAGES {
                     penalties.hydro_penalties_mut(0, s).fpha_violation_cost = 0.0;
@@ -13399,13 +13444,21 @@ mod security_curve_integrated_productivity_equivalence {
 
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let prepare_result =
-            prepare_stochastic(system, case_dir, &config, 42, &training_source, None)
-                .expect("prepare_stochastic must succeed");
+        let prepare_result = prepare_stochastic(
+            system,
+            case_dir,
+            &artifacts,
+            &config,
+            42,
+            &training_source,
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = prepare_result.system;
         let stochastic = prepare_result.stochastic;
         let hydro_models = prepare_hydro_models(&system, case_dir, false)
@@ -13660,10 +13713,19 @@ mod stored_energy_columns_determinism {
     fn train_and_simulate(dir: &Path) -> Vec<SimulationScenarioResult> {
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 

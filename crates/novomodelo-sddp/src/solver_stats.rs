@@ -218,7 +218,6 @@ pub fn aggregate_solver_statistics(
         result.total_load_model_time_seconds += s.total_load_model_time_seconds;
         result.total_set_bounds_time_seconds += s.total_set_bounds_time_seconds;
         result.total_basis_set_time_seconds += s.total_basis_set_time_seconds;
-        result.basis_reconstructions += s.basis_reconstructions;
         ensure_histogram_capacity(&mut result.retry_level_histogram, &s.retry_level_histogram);
         for (dst, src) in result
             .retry_level_histogram
@@ -739,7 +738,6 @@ mod tests {
             total_load_model_time_seconds: 1.0,
             total_set_bounds_time_seconds: 0.25,
             total_basis_set_time_seconds: 0.1,
-            basis_reconstructions: 0,
             row_violations: 1,
             retry_level_histogram: vec![0; 12],
         };
@@ -757,7 +755,6 @@ mod tests {
             total_load_model_time_seconds: 3.0,
             total_set_bounds_time_seconds: 0.75,
             total_basis_set_time_seconds: 0.3,
-            basis_reconstructions: 0,
             row_violations: 6,
             retry_level_histogram: vec![0; 12],
         };
@@ -795,7 +792,6 @@ mod tests {
             total_load_model_time_seconds: 0.1,
             total_set_bounds_time_seconds: 0.02,
             total_basis_set_time_seconds: 0.01,
-            basis_reconstructions: 0,
             row_violations: 0,
             retry_level_histogram: vec![0; 12],
         };
@@ -891,7 +887,6 @@ mod tests {
             total_load_model_time_seconds: 1.0,
             total_set_bounds_time_seconds: 0.25,
             total_basis_set_time_seconds: 0.05,
-            basis_reconstructions: 4,
             row_violations: 2,
             retry_level_histogram: vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         };
@@ -909,7 +904,6 @@ mod tests {
             total_load_model_time_seconds: 3.0,
             total_set_bounds_time_seconds: 0.75,
             total_basis_set_time_seconds: 0.15,
-            basis_reconstructions: 10,
             row_violations: 3,
             retry_level_histogram: vec![0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         };
@@ -932,7 +926,6 @@ mod tests {
         assert_eq!(agg.retry_level_histogram[0], 1);
         assert_eq!(agg.retry_level_histogram[1], 2);
         assert_eq!(agg.retry_level_histogram[2], 0);
-        assert_eq!(agg.basis_reconstructions, 14);
     }
 
     fn make_delta(lp_solves: u64) -> SolverStatsDelta {

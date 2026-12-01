@@ -322,7 +322,6 @@ mod anticipated_backward_cut {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            fixture.k_max,
             |_, _, _| {},
         )
     }
@@ -933,7 +932,6 @@ mod hm_distribute_conservation {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            1,
             |_, _, _| {},
         )
     }
@@ -1363,7 +1361,6 @@ mod anticipated_pre_horizon_seed_delivery {
                     .initial_conditions(initial_conditions.clone())
                     .policy_graph(policy_graph.clone())
             },
-            k,
             |_, _, penalties| {
                 for s in 0..n_stages {
                     penalties
@@ -2203,7 +2200,6 @@ mod anticipated_d_t_saturation {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k,
             |_, _, penalties| {
                 for s in 0..n_stages {
                     penalties
@@ -2629,8 +2625,6 @@ mod anticipated_forward_pass {
             })
             .collect();
 
-        let k_max: usize = 2;
-
         let initial_conditions = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(3),
@@ -2666,14 +2660,13 @@ mod anticipated_forward_pass {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k_max,
             |_, bounds, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
                 }
-                for s in 0..n_stages + k_max {
+                for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).max_generation_mw = 100.0;
@@ -3021,7 +3014,6 @@ mod anticipated_closed_form_lb_k1_single_thermal {
     // ---------------------------------------------------------------------------
 
     const N_STAGES: usize = 2;
-    const K_MAX: usize = 1;
     const BLOCK_HOURS: f64 = 1.0;
 
     /// MW.
@@ -3178,7 +3170,6 @@ mod anticipated_closed_form_lb_k1_single_thermal {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            K_MAX,
             |_, _, _| {},
         )
     }
@@ -3414,7 +3405,6 @@ mod lead_time_single_decider_end_to_end {
     };
 
     const N_STAGES: usize = 3;
-    const K_MAX: usize = 1;
     const LEAD_TIME_HOURS: f64 = 744.0;
     const BLOCK_HOURS: f64 = 744.0;
 
@@ -3550,7 +3540,6 @@ mod lead_time_single_decider_end_to_end {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            K_MAX,
             |_, _, _| {},
         )
     }
@@ -3935,7 +3924,6 @@ mod anticipated_numerical_reconciliation_k2 {
                     .initial_conditions(initial_conditions.clone())
                     .policy_graph(policy_graph.clone())
             },
-            k,
             |_, _, penalties| {
                 for s in 0..n_stages {
                     penalties
@@ -4131,7 +4119,6 @@ mod anticipated_bridge_st_cruz_nova_k1 {
             NaiveDate::from_ymd_opt(2024, 9, 1).unwrap() + TimeDelta::days(31 * index as i64)
         };
 
-        let k: usize = 1;
         let n_stages: usize = 5;
 
         let bus = make_bus(
@@ -4322,7 +4309,6 @@ mod anticipated_bridge_st_cruz_nova_k1 {
                     .initial_conditions(initial_conditions.clone())
                     .policy_graph(policy_graph.clone())
             },
-            k,
             |_, _, penalties| {
                 for s in 0..n_stages {
                     penalties
@@ -4659,8 +4645,6 @@ mod anticipated_convergence_slow {
             })
             .collect();
 
-        let k_max: usize = 2;
-
         let initial_conditions = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(3),
@@ -4696,14 +4680,13 @@ mod anticipated_convergence_slow {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            k_max,
             |_, bounds, penalties| {
                 for s in 0..n_stages {
                     penalties
                         .hydro_penalties_mut(0, s)
                         .storage_violation_below_cost = 500.0;
                 }
-                for s in 0..n_stages + k_max {
+                for s in 0..n_stages {
                     bounds.thermal_block_base_mut(0, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).cost_per_mwh = 0.0;
                     bounds.thermal_block_base_mut(1, s).max_generation_mw = 100.0;
@@ -4910,15 +4893,13 @@ mod a1b_value_cut_identity_anchor {
     const BACKUP_CAP: f64 = 200.0;
     const ANT_COST: f64 = 5.0;
 
-    // Stage-varying anticipated delivery caps, indexed by delivery stage over the
-    // `N_STAGES + K_MAX` axis `fill_anticipated_columns` reads. Stage 0 is the
-    // seed-delivery stage AND the decision-anchored decoy for the delivery-1
+    // Stage-varying anticipated delivery caps, indexed by delivery stage. Stage 0
+    // is the seed-delivery stage AND the decision-anchored decoy for the delivery-1
     // decision; the delivery-stage-1 (150) and delivery-stage-2 (80) caps differ,
     // which is what makes the delivery-anchoring mutation non-vacuous — constant caps
     // would make a decision-anchored read indistinguishable from a delivery-anchored
     // one.
-    const THERMAL_AXIS: usize = N_STAGES + K_MAX;
-    const DELIVERY_CAP: [f64; THERMAL_AXIS] = [150.0, 150.0, 80.0, 80.0];
+    const DELIVERY_CAP: [f64; N_STAGES] = [150.0, 150.0, 80.0];
 
     // EntityId ordering: bus 1, backup T0 = 2, anticipated T1 = 3. System::build
     // sorts thermals by EntityId, so thermal_idx 0 = backup, 1 = anticipated.
@@ -5055,9 +5036,8 @@ mod a1b_value_cut_identity_anchor {
                     .initial_conditions(initial_conditions.clone())
                     .policy_graph(policy_graph.clone())
             },
-            K_MAX,
             |_, bounds, _| {
-                for s in 0..THERMAL_AXIS {
+                for s in 0..N_STAGES {
                     bounds
                         .thermal_block_base_mut(THERMAL_IDX_ANT, s)
                         .max_generation_mw = DELIVERY_CAP[s];
@@ -5455,7 +5435,6 @@ mod a1c_stage_count_mode_anchor {
     // ── single-decider LeadTime end-to-end on the d37 unequal-hours calendar ──
 
     const LEAD_TIME_HOURS: f64 = 1440.0;
-    const K_MAX: usize = 1;
     const D_LOAD: f64 = 50.0;
     const M_ANT: f64 = 100.0;
     const B_BACK: f64 = 200.0;
@@ -5481,8 +5460,8 @@ mod a1c_stage_count_mode_anchor {
         // invariant valid. `StageCalendar::coverage` divides overlap by each
         // stage's REAL `[start_date, end_date)` calendar span — 744h here, not
         // the declared `D37_DURATIONS[0]` (730h) — so stage 0's window must
-        // span the full 744h to hit exact fraction 1.0 (K_MAX=1, so no later
-        // stage boundary is ever addressed by a window).
+        // span the full 744h to hit exact fraction 1.0 (the history is one window,
+        // so no later stage boundary is ever addressed by a window).
         let stage_date = |index: usize| {
             NaiveDate::from_ymd_opt(2024, 1, 1).unwrap() + TimeDelta::days(31 * index as i64)
         };
@@ -5597,7 +5576,6 @@ mod a1c_stage_count_mode_anchor {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            K_MAX,
             |_, _, _| {},
         )
     }
@@ -5967,7 +5945,6 @@ mod anticipated_ring_axis_regressions {
                     })
                     .post_study_stages(Some(collision_post_study()))
             },
-            4,
             |_, _, _| {},
         )
     }
@@ -6109,7 +6086,6 @@ mod anticipated_ring_axis_regressions {
                     })
                     .post_study_stages(Some(post_study.clone()))
             },
-            4,
             |_, _, _| {},
         )
     }
@@ -6364,9 +6340,8 @@ mod anticipated_ring_axis_regressions {
                     })
                     .post_study_stages(Some(post_study.clone()))
             },
-            4,
             |_, bounds, _| {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds
                         .thermal_block_base_mut(THERMAL_IDX_BACKUP, s)
                         .cost_per_mwh = BACKUP_COST;
@@ -6394,9 +6369,8 @@ mod anticipated_ring_axis_regressions {
                         past_defluences: vec![],
                     })
             },
-            4,
             |_, bounds, _| {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds
                         .thermal_block_base_mut(THERMAL_IDX_BACKUP, s)
                         .cost_per_mwh = BACKUP_COST;
@@ -6657,7 +6631,6 @@ mod anticipated_no_boundary_fixed_value_inertness {
     };
 
     const N_STAGES: usize = 2;
-    const K_MAX: usize = 1;
     const BLOCK_HOURS: f64 = 1.0;
 
     /// The single in-study decision (stage 0) targets delivery at this stage.
@@ -6787,7 +6760,6 @@ mod anticipated_no_boundary_fixed_value_inertness {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            K_MAX,
             |_, bounds, _| {
                 bounds
                     .thermal_block_base_mut(THERMAL_IDX_ANT, DELIVERY_STAGE)
@@ -6907,7 +6879,6 @@ mod fixed_delivery_output {
     };
 
     const N_STAGES: usize = 2;
-    const K_MAX: usize = 1;
     const BLOCK_HOURS: f64 = 1.0;
     const BUS_ID: EntityId = EntityId(1);
 
@@ -7057,7 +7028,6 @@ mod fixed_delivery_output {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            K_MAX,
             |_, _, _| {},
         )
     }

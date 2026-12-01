@@ -109,13 +109,15 @@ fn main() {
     config.training.selection = Some(TrainingSelection::sampled(3));
     config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit { limit: 10 }]);
 
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let loaded = novomodelo_io::load_case_with_artifacts(case_dir)
+        .expect("load_case_with_artifacts must succeed");
 
     let novomodelo_sddp::PrepareStochasticResult {
         system, stochastic, ..
     } = prepare_stochastic(
-        system,
+        loaded.system,
         case_dir,
+        &loaded.artifacts,
         &config,
         42,
         &ScenarioSource::default(),

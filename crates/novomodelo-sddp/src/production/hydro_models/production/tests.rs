@@ -950,13 +950,14 @@ fn computed_export_rows_round_trip_through_parquet() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let (per_stage, _) = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1313,13 +1314,14 @@ fn per_range_fits_differ_when_windows_differ() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let (per_stage, _) = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1377,13 +1379,14 @@ fn per_season_fits_differ_when_season_configs_differ() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let (per_stage, _) = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1414,13 +1417,14 @@ fn single_config_dedup_yields_identical_planes_across_stages() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let (per_stage, _) = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1459,13 +1463,14 @@ fn export_rows_carry_stage_id_and_canonical_order() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1530,13 +1535,14 @@ fn coverage_gap_returns_validation_error() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let err = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1591,13 +1597,14 @@ fn constant_productivity_stage_range_is_not_fit() {
     let mut export_rows = Vec::new();
     let families_map = empty_families_map();
     let (system, fractions) = entity_fit_context(&hydro);
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
     let (per_stage, _) = super::fit_computed_planes_per_stage(
         &hydro,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1728,14 +1735,15 @@ fn resolve_downstream_level_no_downstream_is_none() {
         .expect("system");
     let geometry_map: HashMap<EntityId, Vec<&HydroGeometryRow>> = HashMap::new();
     let fractions = flat_reference_fractions(0.5, system.hydros());
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
     let level = resolve_downstream_level(
         &hydro,
         StudyPos(stage.index),
-        &system,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
-    );
+    )
+    .expect("a plant with no downstream resolves");
     assert!(level.is_none(), "no downstream_id must resolve to None");
 }
 
@@ -1756,14 +1764,15 @@ fn resolve_downstream_level_matches_independent_forebay_height() {
     let geometry_map = geometry_map_for(&geo_rows);
     let fraction = 0.5;
     let fractions = flat_reference_fractions(fraction, system.hydros());
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
     let level = resolve_downstream_level(
         &upstream,
         StudyPos(stage.index),
-        &system,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
     )
+    .expect("downstream table builds")
     .expect("downstream level must resolve");
 
     // Independent reference: v_ref = v_min + fraction·(v_max − v_min) on the
@@ -1794,17 +1803,60 @@ fn resolve_downstream_level_missing_geometry_is_none() {
 
     let geometry_map: HashMap<EntityId, Vec<&HydroGeometryRow>> = HashMap::new();
     let fractions = flat_reference_fractions(0.5, system.hydros());
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
     let level = resolve_downstream_level(
         &upstream,
         StudyPos(stage.index),
-        &system,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
-    );
+    )
+    .expect("an absent table is not an error");
     assert!(
         level.is_none(),
         "missing downstream geometry must resolve to None"
+    );
+}
+
+#[test]
+fn resolve_downstream_level_reports_a_downstream_forebay_table_error() {
+    let mut upstream = make_hydro(0, HydroGenerationModel::Fpha);
+    upstream.downstream_id = Some(EntityId::from(1));
+    let downstream = make_hydro(1, HydroGenerationModel::ConstantProductivity);
+
+    let stage = make_stage(0);
+    let system = SystemBuilder::new()
+        .buses(vec![make_bus()])
+        .hydros(vec![upstream.clone(), downstream.clone()])
+        .build()
+        .expect("system");
+
+    let geo_rows =
+        [(100.0, 390.0), (1_000.0, 392.0), (2_000.0, 388.0)].map(|(volume_hm3, height_m)| {
+            HydroGeometryRow {
+                hydro_id: EntityId::from(1),
+                volume_hm3,
+                height_m,
+                area_km2: 10.0,
+            }
+        });
+    let geometry_map = geometry_map_for(&geo_rows);
+    let fractions = flat_reference_fractions(0.5, system.hydros());
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
+
+    let err = resolve_downstream_level(
+        &upstream,
+        StudyPos(stage.index),
+        &downstream_forebays,
+        &fractions,
+    )
+    .expect_err("a downstream table that failed to build is an error, not a missing level");
+
+    assert!(matches!(err, SddpError::Validation(_)), "got: {err:?}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&upstream.name) && msg.contains(&downstream.name),
+        "error must name both plants, got: {msg}"
     );
 }
 
@@ -1836,14 +1888,16 @@ fn resolve_tailrace_source_absent_from_map_is_entity() {
     let families_map =
         super::build_tailrace_families_map(&other_rows).expect("families map builds");
 
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
+
     let source = super::resolve_tailrace_source(
         &hydro,
         StudyPos(stage.index),
         &families_map,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
-        &system,
-    );
+    )
+    .expect("tailrace source resolves");
     match source {
         TailraceSource::Entity(model) => {
             assert_eq!(
@@ -1948,6 +2002,7 @@ fn dedup_key_separates_distinct_downstream_levels() {
         .hydros(vec![upstream.clone(), downstream])
         .build()
         .expect("two-hydro system builds");
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
     // One open-ended range → one config across both stages, so ONLY the
     // downstream level varies between the two stages.
@@ -1960,9 +2015,9 @@ fn dedup_key_separates_distinct_downstream_levels() {
         &upstream,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,
@@ -1976,18 +2031,18 @@ fn dedup_key_separates_distinct_downstream_levels() {
     let lvl0 = resolve_downstream_level(
         &upstream,
         StudyPos(stage0.index),
-        &system,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
     )
+    .expect("stage 0 level resolves")
     .expect("stage 0 level");
     let lvl1 = resolve_downstream_level(
         &upstream,
         StudyPos(stage1.index),
-        &system,
-        &geometry_map,
+        &downstream_forebays,
         &fractions,
     )
+    .expect("stage 1 level resolves")
     .expect("stage 1 level");
     assert_ne!(
         lvl0.to_bits(),
@@ -2085,6 +2140,7 @@ fn fit_computed_planes_per_stage_records_every_distinct_fit() {
         .hydros(vec![upstream.clone(), downstream])
         .build()
         .expect("two-hydro system builds");
+    let downstream_forebays = build_downstream_forebays(&system, &geometry_map);
 
     let config = computed_fpha_config(0);
     let stage_refs: Vec<&Stage> = vec![&stage0, &stage1];
@@ -2095,9 +2151,9 @@ fn fit_computed_planes_per_stage_records_every_distinct_fit() {
         &upstream,
         Some(&config),
         &geometry_map,
+        &downstream_forebays,
         &families_map,
         &fractions,
-        &system,
         &stage_refs,
         0.0,
         None,

@@ -1200,7 +1200,7 @@ mod interior_storage_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// All-zero penalties for one hydro across `N_STAGES` stages so no fixture-side
@@ -1393,6 +1393,7 @@ mod interior_storage_bound_tests {
         let layout = StageLayout::new(&ctx, &chrono_stage, STAGE_IDX);
         let template =
             super::super::template::build_single_stage_template(&ctx, &chrono_stage, STAGE_IDX)
+                .expect("the stage LP fits the solver i32 indices")
                 .template;
         let col_scale = super::super::compute_col_scale(
             template.num_cols,
@@ -1431,6 +1432,7 @@ mod interior_storage_bound_tests {
                 &parallel_stage,
                 STAGE_IDX,
             )
+            .expect("the stage LP fits the solver i32 indices")
             .template
         };
         let tpl_a = build_parallel();
@@ -1585,7 +1587,7 @@ mod diversion_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn penalties_one_hydro() -> ResolvedPenalties {
@@ -1905,7 +1907,7 @@ mod filling_phase_gating_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         bounds.hydro_block_base_mut(0, STAGE_IDX).max_diversion_m3s = Some(MAX_DIVERSION_M3S);
         bounds
     }
@@ -2970,7 +2972,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: K_MAX,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3097,7 +3098,6 @@ mod anticipated_objective_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -3259,10 +3259,9 @@ mod anticipated_objective_tests {
         base: CtxFixture,
     }
 
-    /// The fixture's `ResolvedBounds` table, sized `n_stages + k_max` per
-    /// [`BoundsCountsSpec::k_max`]'s contract; only `PSA_IN_STUDY`'s in-study
+    /// The fixture's `ResolvedBounds` table; only `PSA_IN_STUDY`'s in-study
     /// cells are populated.
-    fn psa_bounds(k_max: usize) -> ResolvedBounds {
+    fn psa_bounds() -> ResolvedBounds {
         let mut bounds = ResolvedBounds::new(
             &BoundsCountsSpec {
                 n_hydros: 0,
@@ -3271,7 +3270,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: PSA_N_STAGES,
-                k_max,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3382,8 +3380,7 @@ mod anticipated_objective_tests {
                     post_study_stage_hours: &post_study_stage_hours,
                 },
             );
-            let k_max = resolution.anchored_depth();
-            let bounds = psa_bounds(k_max);
+            let bounds = psa_bounds();
 
             let study_hours = [PSA_STUDY_HOURS; PSA_N_STAGES];
             let mut study_discount = Vec::with_capacity(PSA_N_STAGES);
@@ -3750,7 +3747,6 @@ mod block_family_slack_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: zero_hydro_stage_bounds(),
@@ -4067,7 +4063,7 @@ mod evaporation_slack_objective_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// One hydro's penalties with distinct nonzero evaporation-violation costs so a
@@ -4338,7 +4334,6 @@ mod contract_column_tests {
                 n_pumping: 0,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -4542,7 +4537,6 @@ mod thermal_block_bound_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5035,7 +5029,6 @@ mod line_contract_pumping_block_bound_tests {
                 n_pumping,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5696,7 +5689,7 @@ mod hydro_block_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         for h in 0..n_hydros {
             for s in 0..N_STAGES {
                 bounds.hydro_block_base_mut(h, s).max_diversion_m3s = None;
@@ -6715,7 +6708,7 @@ mod cell_column_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn zero_penalties(n_hydros: usize, n_stages: usize) -> ResolvedPenalties {

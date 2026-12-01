@@ -37,7 +37,10 @@
 use crate::{
     config::ShutdownSource,
     forward::SyncResult,
-    stopping_rule::{MonitorState, StopDecision, StoppingRuleSet, relative_gap_denominator},
+    stopping_rule::{
+        MonitorState, StopDecision, StoppingRule, StoppingRuleSet, gap_crossing_allowance,
+        relative_gap_denominator,
+    },
 };
 
 /// Tracks bound statistics and evaluates stopping rules across training
@@ -58,6 +61,8 @@ pub struct ConvergenceMonitor {
     iteration_count: u64,
     iteration_budget: u64,
     shutdown: Option<ShutdownSource>,
+    has_gap_rule: bool,
+    gap_crossing_warned: bool,
 }
 
 impl ConvergenceMonitor {
@@ -68,6 +73,10 @@ impl ConvergenceMonitor {
     /// reserves it up front.
     #[must_use]
     pub fn new(rule_set: StoppingRuleSet) -> Self {
+        let has_gap_rule = rule_set
+            .rules
+            .iter()
+            .any(|rule| matches!(rule, StoppingRule::Gap { .. }));
         Self {
             rule_set,
             lower_bound: 0.0,
@@ -79,6 +88,8 @@ impl ConvergenceMonitor {
             iteration_count: 0,
             iteration_budget: u64::MAX,
             shutdown: None,
+            has_gap_rule,
+            gap_crossing_warned: false,
         }
     }
 
@@ -131,6 +142,10 @@ impl ConvergenceMonitor {
     /// denominator, shared with the `Gap` stopping rule) to guard against
     /// division by zero.
     ///
+    /// With a [`StoppingRule::Gap`] in the set, warns once per monitor, at the
+    /// first iteration whose lower bound exceeds the upper bound by more than
+    /// that rule's crossing allowance.
+    ///
     /// [`StopMask::SIGNAL`]: crate::StopMask::SIGNAL
     /// [`StopMask::BUDGET_EXHAUSTED`]: crate::StopMask::BUDGET_EXHAUSTED
     pub fn update(
@@ -148,6 +163,20 @@ impl ConvergenceMonitor {
 
         self.iteration_count += 1;
         self.lower_bound_history.push(lb);
+
+        if self.has_gap_rule
+            && !self.gap_crossing_warned
+            && lb - self.upper_bound > gap_crossing_allowance(lb)
+        {
+            self.gap_crossing_warned = true;
+            tracing::warn!(
+                "iteration {}: the lower bound ({lb}) is above the upper bound ({}) by more \
+                 than numerical noise, so the `gap` stopping rule does not stop training at \
+                 this crossing; later crossings are not reported",
+                self.iteration_count,
+                self.upper_bound
+            );
+        }
 
         // avoid cloning the growing history vec; restored below
         let history = std::mem::take(&mut self.lower_bound_history);
@@ -227,11 +256,15 @@ impl ConvergenceMonitor {
 
 #[cfg(test)]
 mod tests {
+    use novomodelo_stochastic::test_support::WarnRecorder;
+
     use super::ConvergenceMonitor;
     use crate::{
         config::ShutdownSource,
         forward::SyncResult,
-        stopping_rule::{StopMask, StoppingMode, StoppingRule, StoppingRuleSet},
+        stopping_rule::{
+            StopMask, StoppingMode, StoppingRule, StoppingRuleSet, gap_crossing_allowance,
+        },
     };
 
     fn make_rule_set(rule: StoppingRule) -> StoppingRuleSet {
@@ -398,6 +431,53 @@ mod tests {
             "gap 30 exceeds tolerance 10; must not stop"
         );
         assert!(!decision.mask().contains(StopMask::GAP));
+    }
+
+    #[test]
+    fn gap_crossing_beyond_the_allowance_warns_once() {
+        let gap_rules = StoppingRuleSet {
+            rules: vec![
+                StoppingRule::IterationLimit { limit: 100 },
+                StoppingRule::Gap {
+                    tolerance: Some(1000.0),
+                    relative_tolerance: None,
+                },
+            ],
+            mode: StoppingMode::Any,
+        };
+        let noise = make_sync(100.0 - 0.5 * gap_crossing_allowance(100.0));
+        let crossing = make_sync(99.0);
+        let (subscriber, messages) = WarnRecorder::new();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut within_allowance = ConvergenceMonitor::new(gap_rules.clone());
+            assert!(within_allowance.update(100.0, &noise, 0.0).should_stop());
+
+            let mut monitor = ConvergenceMonitor::new(gap_rules);
+            for iteration in 1..=3 {
+                assert!(
+                    !monitor.update(100.0, &crossing, 0.0).should_stop(),
+                    "iteration {iteration}"
+                );
+            }
+
+            let mut without_gap_rule =
+                ConvergenceMonitor::new(make_rule_set(StoppingRule::IterationLimit { limit: 100 }));
+            without_gap_rule.update(100.0, &crossing, 0.0);
+        });
+        let recorded = messages.lock().expect("no recording thread panicked");
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        for expected in [
+            "iteration 1",
+            "lower bound (100)",
+            "upper bound (99)",
+            "`gap`",
+        ] {
+            assert!(
+                recorded[0].contains(expected),
+                "{expected}: {}",
+                recorded[0]
+            );
+        }
     }
 
     #[test]

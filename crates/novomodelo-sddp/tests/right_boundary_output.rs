@@ -149,7 +149,6 @@ fn build_system(with_commitment: bool, min_k: f64, max_k: f64) -> System {
             }
             builder
         },
-        1,
         |_, _, _| {},
     )
 }

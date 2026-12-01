@@ -151,7 +151,6 @@ pub use system::{
     parse_non_controllable_sources, parse_pumping_stations, parse_thermals,
 };
 pub use validation::scalar_parameters::validate_scalar_parameters;
-pub use validation::semantic::seed_lag_state_depth;
 pub use validation::structural::{FileManifest, InputFile, validate_structure};
 pub use validation::{ErrorKind, Severity, ValidationContext, ValidationEntry};
 
@@ -202,6 +201,9 @@ pub struct CaseArtifacts {
 
     /// Rows from `system/tailrace_curves.parquet`.
     pub tailrace_curves: Vec<extensions::TailraceCurveRow>,
+
+    /// Rows from `scenarios/inflow_ar_coefficients.parquet`.
+    pub inflow_ar_coefficients: Vec<InflowArCoefficientRow>,
 }
 
 /// Fully-loaded case bundle: the validated [`System`] plus the auxiliary
@@ -298,15 +300,26 @@ pub fn validate_case_with_artifacts(
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
     use crate::constraints::scenario::{ConstraintScenario, DataAtom};
     use crate::test_support::{make_minimal_case, write_file, write_parquet};
-    use crate::{CaseArtifacts, InputFile, LoadError, LoadedCase, load_case_with_artifacts};
+    use crate::{
+        CaseArtifacts, InputFile, LoadError, LoadedCase, load_case_with_artifacts,
+        parse_inflow_ar_coefficients,
+    };
     use arrow::array::{ArrayRef, Float64Array, Int32Array};
     use arrow::record_batch::RecordBatch;
     use novomodelo_core::resolved::GenericConstraintBoundEntry;
     use novomodelo_core::{EntityId, LinearTerm, ScalarExpr, VariableRef};
-    use std::sync::Arc;
     use tempfile::TempDir;
+
+    fn deterministic_deck(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic")
+            .join(name)
+    }
 
     #[test]
     fn case_artifacts_plane_reduction_defaults_to_none() {
@@ -315,9 +328,23 @@ mod tests {
     }
 
     #[test]
+    fn case_artifacts_carry_the_inflow_ar_coefficient_rows() {
+        let deck = deterministic_deck("d16-par1-lag-shift");
+        let loaded = load_case_with_artifacts(&deck).unwrap();
+        let file_rows =
+            parse_inflow_ar_coefficients(&deck.join("scenarios/inflow_ar_coefficients.parquet"))
+                .unwrap();
+        assert!(!loaded.artifacts.inflow_ar_coefficients.is_empty());
+        assert_eq!(loaded.artifacts.inflow_ar_coefficients, file_rows);
+
+        let without_ar =
+            load_case_with_artifacts(&deterministic_deck("d01-thermal-dispatch")).unwrap();
+        assert!(without_ar.artifacts.inflow_ar_coefficients.is_empty());
+    }
+
+    #[test]
     fn a_generic_case_carries_an_empty_scenario_layer() {
-        let case = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d13-generic-constraint");
+        let case = deterministic_deck("d13-generic-constraint");
         let file: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(case.join("constraints/generic_constraints.json"))
                 .expect("the constraints file reads"),

@@ -942,11 +942,10 @@ mod tests {
                     .stages(vec![make_stage()])
                     .post_study_stages(post_study_stages.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1363,7 +1362,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max: 0,
             },
             &bounds_defaults(),
         );
@@ -1620,11 +1618,10 @@ mod tests {
                         make_stage_ym(2, 2, 2024, 6),
                     ])
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1650,11 +1647,10 @@ mod tests {
                             .collect(),
                     )
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1685,11 +1681,10 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            3,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1737,11 +1732,10 @@ mod tests {
                     ])
                     .post_study_stages(Some(post_study.clone()))
             },
-            7,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1788,11 +1782,10 @@ mod tests {
                         stage(1, 1, stage0_end, stage1_end, 1, 840.0),
                     ])
             },
-            1,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }
@@ -1833,11 +1826,10 @@ mod tests {
                     .stages(monthly_stages_ending(64, 2031, 11))
                     .post_study_stages(post_study.clone())
             },
-            2,
             |system, bounds, penalties| {
                 *penalties = ResolvedPenalties::empty();
                 for t in 0..system.thermals().len() {
-                    for s in 0..bounds.thermal_stage_axis_len() {
+                    for s in 0..bounds.n_stages() {
                         bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                     }
                 }

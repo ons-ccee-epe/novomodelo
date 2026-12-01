@@ -160,7 +160,7 @@ pub(crate) struct SimulationState {
 impl SimulationState {
     /// Construct a new `SimulationState` with empty re-freeze buffers.
     #[must_use]
-    pub(crate) fn new(_num_stages: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             owned_frozen: None,
             freeze_batch: RowBatch {
@@ -258,12 +258,10 @@ impl SimulationState {
         if let Some(sender) = inputs.output.event_sender.as_ref() {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationStarted {
-                case_name: String::new(),
                 n_scenarios: inputs.config.n_scenarios,
                 n_stages: num_stages as u32,
                 ranks: world_size,
                 threads_per_rank: n_workers as u32,
-                timestamp: String::new(),
             });
         }
 
@@ -316,7 +314,6 @@ impl SimulationState {
             #[allow(clippy::cast_possible_truncation)]
             let _ = sender.send(TrainingEvent::SimulationFinished {
                 scenarios: inputs.config.n_scenarios,
-                output_dir: String::new(),
                 elapsed_ms: sim_start.elapsed().as_millis() as u64,
             });
         }
@@ -618,7 +615,7 @@ mod tests {
 
     #[test]
     fn simulation_state_new_allocates_empty_freeze_batch() {
-        let state = SimulationState::new(3);
+        let state = SimulationState::new();
         assert!(state.owned_frozen.is_none(), "owned_frozen must be None");
         assert_eq!(
             state.freeze_batch.num_rows, 0,

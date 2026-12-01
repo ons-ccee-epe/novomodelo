@@ -2646,6 +2646,7 @@ mod tests {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(hydro_count),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         }]

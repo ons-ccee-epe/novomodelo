@@ -959,6 +959,10 @@ pub struct SolverWorkspace<S: SolverInterface> {
     ///
     /// [`reconstruct_basis`]: crate::basis_reconstruct::reconstruct_basis
     pub(crate) scratch_basis: Basis,
+    /// Stored bases rebuilt by [`reconstruct_basis`] for this workspace's solves.
+    ///
+    /// [`reconstruct_basis`]: crate::basis_reconstruct::reconstruct_basis
+    pub(crate) basis_reconstructions: u64,
     /// Pre-allocated accumulators for the backward pass trial-point loop.
     /// Empty on simulation-only workspaces (`max_openings = 0`), which the
     /// backward pass never touches.
@@ -1009,6 +1013,7 @@ impl<S: SolverInterface> SolverWorkspace<S> {
             current_state: Vec::with_capacity(training_ctx.state.n_state),
             scratch: ScratchBuffers::new(training_ctx, stage_ctx, sizing),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum,
             worker_timing_buf: WorkerPhaseTimings::default(),
         }

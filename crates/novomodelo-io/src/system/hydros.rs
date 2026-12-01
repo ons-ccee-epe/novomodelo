@@ -276,7 +276,7 @@ impl RawGeneration {
 
 /// The `tailrace` sub-object. The `type` key selects the tailrace model.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) enum RawTailrace {
     /// Polynomial tailrace curve.
@@ -304,7 +304,7 @@ pub(crate) struct RawTailracePoint {
 
 /// The `hydraulic_losses` sub-object.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) enum RawHydraulicLosses {
     /// Losses as a fraction of net head.
@@ -321,7 +321,7 @@ pub(crate) enum RawHydraulicLosses {
 
 /// The `efficiency` sub-object.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) enum RawEfficiency {
     /// Constant efficiency across all operating points.
@@ -1938,13 +1938,13 @@ mod tests {
         );
     }
 
-    /// One hydro per entry, ids `0..`; each entry is the raw `"spillage": ...,`
-    /// member (trailing comma included) or an empty string for an absent key.
-    fn parse_with_spillage(spillage_members: &[&str]) -> Result<Vec<Hydro>, LoadError> {
-        let hydros = spillage_members
+    /// One hydro per entry, ids `0..`; each entry is one raw optional member such as
+    /// `"spillage": ...,` (trailing comma included) or an empty string for none.
+    fn parse_with_member(members: &[&str]) -> Result<Vec<Hydro>, LoadError> {
+        let hydros = members
             .iter()
             .enumerate()
-            .map(|(id, spillage)| {
+            .map(|(id, member)| {
                 format!(
                     r#"{{
             "id": {id}, "name": "H{id}",
@@ -1952,7 +1952,7 @@ mod tests {
             "downstream_id": null,
             "reservoir": {{ "min_storage_hm3": 0.0, "max_storage_hm3": 1000.0 }},
             "outflow": {{ "min_outflow_m3s": 0.0, "max_outflow_m3s": null }},
-            {spillage}
+            {member}
             "generation": {{
               "model": "constant_productivity",
               "min_turbined_m3s": 0.0, "max_turbined_m3s": 500.0,
@@ -1975,7 +1975,7 @@ mod tests {
     #[test]
     fn spillage_absent_null_and_empty_are_unbounded() {
         let hydros =
-            parse_with_spillage(&["", r#""spillage": null,"#, r#""spillage": {},"#]).unwrap();
+            parse_with_member(&["", r#""spillage": null,"#, r#""spillage": {},"#]).unwrap();
         assert_eq!(hydros.len(), 3);
         for hydro in &hydros {
             assert_eq!(hydro.min_spillage_m3s, None);
@@ -1985,7 +1985,7 @@ mod tests {
 
     #[test]
     fn spillage_values_are_copied() {
-        let hydros = parse_with_spillage(&[
+        let hydros = parse_with_member(&[
             r#""spillage": { "min_spillage_m3s": 2.0, "max_spillage_m3s": 500.0 },"#,
             r#""spillage": { "max_spillage_m3s": 500.0 },"#,
             r#""spillage": { "min_spillage_m3s": 2.0, "max_spillage_m3s": null },"#,
@@ -2009,8 +2009,7 @@ mod tests {
 
     #[test]
     fn negative_max_spillage_is_schema_error() {
-        let err =
-            parse_with_spillage(&[r#""spillage": { "max_spillage_m3s": -1.0 },"#]).unwrap_err();
+        let err = parse_with_member(&[r#""spillage": { "max_spillage_m3s": -1.0 },"#]).unwrap_err();
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.max_spillage_m3s"),
@@ -2020,8 +2019,7 @@ mod tests {
 
     #[test]
     fn negative_min_spillage_is_schema_error() {
-        let err =
-            parse_with_spillage(&[r#""spillage": { "min_spillage_m3s": -1.0 },"#]).unwrap_err();
+        let err = parse_with_member(&[r#""spillage": { "min_spillage_m3s": -1.0 },"#]).unwrap_err();
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.min_spillage_m3s"),
@@ -2031,10 +2029,46 @@ mod tests {
 
     #[test]
     fn unknown_spillage_key_is_refused() {
-        let err = parse_with_spillage(&[r#""spillage": { "max_spill": 1.0 },"#]).unwrap_err();
+        let err = parse_with_member(&[r#""spillage": { "max_spill": 1.0 },"#]).unwrap_err();
         assert!(
             err.to_string().contains("unknown field"),
             "expected an unknown-field error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_tailrace_key_is_refused() {
+        let err = parse_with_member(&[
+            r#""tailrace": { "type": "polynomial", "coefficients": [300.0, 0.1], "units": "m" },"#,
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown field `units`"),
+            "expected an unknown-field error naming `units`, got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_hydraulic_losses_key_is_refused() {
+        let err = parse_with_member(&[
+            r#""hydraulic_losses": { "type": "factor", "value": 0.03, "value_m": 1.0 },"#,
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown field `value_m`"),
+            "expected an unknown-field error naming `value_m`, got: {err}"
+        );
+    }
+
+    #[test]
+    fn unknown_efficiency_key_is_refused() {
+        let err = parse_with_member(&[
+            r#""efficiency": { "type": "constant", "value": 0.92, "curve": [] },"#,
+        ])
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown field `curve`"),
+            "expected an unknown-field error naming `curve`, got: {err}"
         );
     }
 

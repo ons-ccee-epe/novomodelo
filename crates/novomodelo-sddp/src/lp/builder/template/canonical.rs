@@ -6,6 +6,7 @@ use std::ops::Range;
 
 use novomodelo_core::{BlockMode, EntityId, PenaltyBasis, PostStudyThermalBound, SlackConfig};
 use novomodelo_solver::StageTemplate;
+use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 use crate::lp::builder::layout::PerSolveRow;
 use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
@@ -39,21 +40,21 @@ fn put_f64(buf: &mut Vec<u8>, value: f64) {
 }
 
 fn put_i32_slice(buf: &mut Vec<u8>, values: &[i32]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_i32(buf, v);
     }
 }
 
 fn put_f64_slice(buf: &mut Vec<u8>, values: &[f64]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_f64(buf, v);
     }
 }
 
 fn put_usize_slice(buf: &mut Vec<u8>, values: &[usize]) {
-    put_u64(buf, values.len() as u64);
+    put_usize(buf, values.len());
     for &v in values {
         put_usize(buf, v);
     }
@@ -374,8 +375,10 @@ pub(crate) fn encode_stage_templates_facts(
     let StageTemplates {
         templates,
         state_boxes,
-        pre_scaling_templates: _,
-        row_families: _,
+        #[cfg(any(test, feature = "test-support"))]
+            pre_scaling_templates: _,
+        #[cfg(any(test, feature = "test-support"))]
+            row_families: _,
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,
@@ -398,7 +401,7 @@ pub(crate) fn encode_stage_templates_facts(
     }
 
     let buf = group(groups, "layout.ncs_cols");
-    put_u64(buf, geometry_per_stage.len() as u64);
+    put_usize(buf, geometry_per_stage.len());
     for g in geometry_per_stage {
         put_usize(buf, g.ncs_generation.start);
     }
@@ -408,7 +411,7 @@ pub(crate) fn encode_stage_templates_facts(
     );
 
     let buf = group(groups, "layout.pumping_cols");
-    put_u64(buf, geometry_per_stage.len() as u64);
+    put_usize(buf, geometry_per_stage.len());
     for g in geometry_per_stage {
         put_usize(buf, g.pumping_flow.start);
     }
@@ -580,11 +583,42 @@ pub(crate) fn encode_time_value_facts(time_value: &TimeValue, groups: &mut FactG
     put_usize(buf, anticipated_bounds_stride);
 }
 
+/// The fact groups [`template_digest`] folds: every fact of `templates` and
+/// of `time_value`.
+pub(crate) fn digest_fact_groups(
+    templates: &StageTemplates,
+    state: &StateSpace,
+    time_value: &TimeValue,
+) -> FactGroups {
+    let mut groups = FactGroups::new();
+    encode_stage_templates_facts(templates, state, &mut groups);
+    encode_time_value_facts(time_value, &mut groups);
+    groups
+}
+
+fn fold_fact_groups(groups: &FactGroups) -> u64 {
+    groups.iter().fold(FNV1A_OFFSET, |hash, (key, bytes)| {
+        let hash = fnv1a_fold(hash, &(key.len() as u64).to_le_bytes());
+        let hash = fnv1a_fold(hash, key.as_bytes());
+        let hash = fnv1a_fold(hash, &(bytes.len() as u64).to_le_bytes());
+        fnv1a_fold(hash, bytes)
+    })
+}
+
+/// 64-bit FNV-1a digest of [`digest_fact_groups`].
+pub(crate) fn template_digest(
+    templates: &StageTemplates,
+    state: &StateSpace,
+    time_value: &TimeValue,
+) -> u64 {
+    fold_fact_groups(&digest_fact_groups(templates, state, time_value))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         EntityId, FactGroups, StageTemplate, StageTemplates, encode_lp_facts,
-        encode_stage_templates_facts, encode_time_value_facts,
+        encode_stage_templates_facts, encode_time_value_facts, fold_fact_groups,
     };
     use crate::test_support::state_layout;
     use crate::time_value::{PostStudyResolved, TimeValue};
@@ -595,23 +629,94 @@ mod tests {
         groups
     }
 
+    const SEMANTIC_GROUPS: [&str; 7] = [
+        "lp.col_bounds",
+        "lp.dims",
+        "lp.objective",
+        "lp.row_bounds",
+        "lp.scaling",
+        "lp.sparsity",
+        "lp.values",
+    ];
+
+    const INTERNAL_GROUPS: [&str; 18] = [
+        "layout.geometry",
+        "layout.ncs_cols",
+        "layout.pumping_cols",
+        "lp.deterministic_loads",
+        "lp.inflow_coupling",
+        "reporting.block_hours_per_stage",
+        "reporting.cost_scale_factor",
+        "reporting.diversion_upstream",
+        "reporting.generic_constraint_row_entries",
+        "reporting.hydro_productivities_per_stage",
+        "state_boxes",
+        "stochastic.load_buses",
+        "time_value.cumulative_discount_factors",
+        "time_value.delivery_cumulative_discount_factors",
+        "time_value.delivery_stage_ids",
+        "time_value.delivery_total_hours",
+        "time_value.discount_factors",
+        "time_value.post_study",
+    ];
+
     #[test]
-    fn lp_groups_are_the_documented_keys() {
-        let groups = one_stage(StageTemplate::empty());
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "lp.col_bounds",
-                "lp.dims",
-                "lp.objective",
-                "lp.row_bounds",
-                "lp.scaling",
-                "lp.sparsity",
-                "lp.values",
-            ]
+    fn every_fact_group_belongs_to_exactly_one_layer() {
+        let in_both: Vec<&str> = SEMANTIC_GROUPS
+            .into_iter()
+            .filter(|key| INTERNAL_GROUPS.contains(key))
+            .collect();
+        assert!(
+            in_both.is_empty(),
+            "fact groups listed in both layers: {in_both:?}"
         );
+
+        let lp_groups = one_stage(StageTemplate::empty());
+        let mut stage_groups = FactGroups::new();
+        encode_stage_templates_facts(
+            &StageTemplates::empty(1.0),
+            &state_layout(0, 0),
+            &mut stage_groups,
+        );
+        let time_value =
+            TimeValue::from_parts(vec![], vec![], vec![], vec![], PostStudyResolved::default());
+        let mut time_value_groups = FactGroups::new();
+        encode_time_value_facts(&time_value, &mut time_value_groups);
+
+        let checks: [(&str, Vec<&str>, Vec<&str>); 2] = [
+            (
+                "encode_lp_facts",
+                lp_groups.keys().copied().collect(),
+                SEMANTIC_GROUPS.to_vec(),
+            ),
+            (
+                "encode_stage_templates_facts and encode_time_value_facts",
+                stage_groups
+                    .keys()
+                    .chain(time_value_groups.keys())
+                    .copied()
+                    .collect(),
+                [SEMANTIC_GROUPS.as_slice(), INTERNAL_GROUPS.as_slice()].concat(),
+            ),
+        ];
+        for (encoders, written, listed) in checks {
+            let mut extra = written;
+            let mut missing = Vec::new();
+            for key in listed {
+                if let Some(at) = extra.iter().position(|&written_key| written_key == key) {
+                    extra.remove(at);
+                } else {
+                    missing.push(key);
+                }
+            }
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "{encoders}: missing groups (listed, not written) {missing:?}, extra groups \
+                 (written, not listed) {extra:?}; a new or renamed group goes into \
+                 SEMANTIC_GROUPS when it encodes the StageTemplate the solver receives and into \
+                 INTERNAL_GROUPS otherwise, in the same change"
+            );
+        }
     }
 
     #[test]
@@ -647,60 +752,6 @@ mod tests {
         let mut b = FactGroups::new();
         encode_lp_facts(&templates, &mut b);
         assert_eq!(a, b);
-    }
-
-    #[test]
-    fn stage_templates_groups_are_the_documented_keys() {
-        let templates = StageTemplates::empty(1.0);
-        let mut groups = FactGroups::new();
-        encode_stage_templates_facts(&templates, &state_layout(0, 0), &mut groups);
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "layout.geometry",
-                "layout.ncs_cols",
-                "layout.pumping_cols",
-                "lp.col_bounds",
-                "lp.deterministic_loads",
-                "lp.dims",
-                "lp.inflow_coupling",
-                "lp.objective",
-                "lp.row_bounds",
-                "lp.scaling",
-                "lp.sparsity",
-                "lp.values",
-                "reporting.block_hours_per_stage",
-                "reporting.cost_scale_factor",
-                "reporting.diversion_upstream",
-                "reporting.generic_constraint_row_entries",
-                "reporting.hydro_productivities_per_stage",
-                "state_boxes",
-                "stochastic.load_buses",
-            ]
-        );
-    }
-
-    #[test]
-    fn time_value_groups_are_the_documented_keys() {
-        let tv =
-            TimeValue::from_parts(vec![], vec![], vec![], vec![], PostStudyResolved::default());
-        let mut groups = FactGroups::new();
-        encode_time_value_facts(&tv, &mut groups);
-        let mut keys: Vec<&str> = groups.keys().copied().collect();
-        keys.sort_unstable();
-        assert_eq!(
-            keys,
-            vec![
-                "time_value.cumulative_discount_factors",
-                "time_value.delivery_cumulative_discount_factors",
-                "time_value.delivery_stage_ids",
-                "time_value.delivery_total_hours",
-                "time_value.discount_factors",
-                "time_value.post_study",
-            ]
-        );
     }
 
     #[test]
@@ -752,5 +803,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn template_digest_frames_each_group_by_key_and_length() {
+        let digest = |groups: &[(&'static str, Vec<u8>)]| {
+            fold_fact_groups(&groups.iter().cloned().collect::<FactGroups>())
+        };
+        assert_ne!(digest(&[("a", vec![0])]), digest(&[("a\u{1}", vec![])]));
+        let mut framed_c = 1_u64.to_le_bytes().to_vec();
+        framed_c.push(b'c');
+        assert_ne!(
+            digest(&[("a", vec![]), ("c", vec![])]),
+            digest(&[("a", framed_c)])
+        );
+    }
+
+    #[test]
+    fn template_digest_changes_with_one_byte_of_one_group() {
+        let mut template = StageTemplate::empty();
+        template.values = vec![1.0];
+        let groups = one_stage(template);
+        let mut moved = groups.clone();
+        *moved
+            .get_mut("lp.values")
+            .and_then(|bytes| bytes.last_mut())
+            .expect("lp.values holds the value") ^= 1;
+        assert_eq!(fold_fact_groups(&groups), fold_fact_groups(&groups.clone()));
+        assert_ne!(fold_fact_groups(&groups), fold_fact_groups(&moved));
     }
 }
