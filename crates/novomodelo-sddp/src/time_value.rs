@@ -3,7 +3,7 @@
 
 use novomodelo_core::{
     EntityId, HorizonGraph, PostStudyStage, PostStudyStages, PostStudyThermalBound, Stage, System,
-    WaterBucketStages,
+    WaterBucketStages, post_study_thermal_stage_id,
 };
 use novomodelo_stochastic::season_cast::post_study_calendar_stages;
 
@@ -505,16 +505,16 @@ impl TimeValue {
         );
 
         let study_stage_ids: Vec<i32> = study_stages.iter().map(|s| s.id).collect();
-        // Synthetic continuation from `study_stage_ids.last()`, never
+        // Synthetic continuation from the last study id, never
         // `post_study_calendar_stages`'s own `Stage::id`: those restart at `0`
         // and would make a post-study delivery compare as an early study stage.
-        let next_delivery_id = study_stage_ids.last().map_or(0, |&last| last + 1);
-        let end_delivery_id =
-            next_delivery_id.saturating_add(i32::try_from(calendar.n_post()).unwrap_or(i32::MAX));
+        let max_study_id = study_stage_ids.last().copied().unwrap_or(-1);
         let delivery_stage_ids: Vec<i32> = study_stage_ids
             .iter()
             .copied()
-            .chain(next_delivery_id..end_delivery_id)
+            .chain((0..calendar.n_post()).map(|position| {
+                post_study_thermal_stage_id(max_study_id, position).unwrap_or(i32::MAX)
+            }))
             .collect();
         debug_assert_eq!(
             delivery_stage_ids.len(),
@@ -765,9 +765,9 @@ mod tests {
             .expect("two-study-stage, two-post-study-stage system must build")
     }
 
-    /// The new owner: `DeliveryCalendar` splits a deck's study
-    /// and post-study hours into disjoint prefix/suffix slices, and the split
-    /// point matches `n_study`/`n_post`.
+    /// `DeliveryCalendar` splits a deck's study and post-study hours into
+    /// disjoint prefix/suffix slices, and the split point matches
+    /// `n_study`/`n_post`.
     #[test]
     fn delivery_calendar_splits_study_and_post_study_hours() {
         let system = system_with_post_study(WaterBucketStages::FromThermalStages);
@@ -868,8 +868,13 @@ fn stage(id: i32, start: chrono::NaiveDate, end: chrono::NaiveDate) -> Stage {
 mod from_system_tests {
     use super::{AnticipatedPlants, DeliveryCalendar, TimeValue, stage};
     use crate::test_support::builders::{self, BusSpec, ThermalSpec};
+    use crate::test_support::decks::{Deck, committed_decks};
     use crate::test_support::ymd;
     use novomodelo_core::{AnticipatedConfig, DeficitSegment, EntityId, SystemBuilder};
+    use novomodelo_io::test_support::{
+        declared_post_study_thermal_ids, declares_anticipated_thermal,
+    };
+    use std::path::Path;
 
     /// A two-stage system with one anticipated thermal resolves through
     /// `from_system` to the same `delivery_stage_ids` a study-only-axis
@@ -913,6 +918,49 @@ mod from_system_tests {
         let tv = TimeValue::from_system(&system, &anticipated_plants, calendar);
 
         assert_eq!(tv.delivery_stage_ids(), &[0, 1]);
+    }
+
+    #[test]
+    fn delivery_stage_ids_continue_into_the_declared_post_study_ids() {
+        let unswept = Deck {
+            key: "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary".to_string(),
+            dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/unswept_fixtures/dual_calendar_boundary"),
+        };
+        let decks: Vec<Deck> = committed_decks()
+            .into_iter()
+            .chain([unswept])
+            .filter(|deck| declares_anticipated_thermal(&deck.dir))
+            .collect();
+        let mut keys: Vec<&str> = decks.iter().map(|deck| deck.key.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary",
+                "examples/deterministic/d34-anticipated-varying-blocks",
+                "examples/deterministic/d37-anticipated-commissioning",
+                "examples/deterministic/d55-post-study-anticipated-lanes",
+            ]
+        );
+
+        for deck in &decks {
+            let system = novomodelo_io::load_case(&deck.dir)
+                .unwrap_or_else(|e| panic!("{}: load_case failed: {e}", deck.key));
+            let anticipated_plants = AnticipatedPlants::build(system.thermals());
+            let tv = TimeValue::from_system(
+                &system,
+                &anticipated_plants,
+                DeliveryCalendar::thermal(&system),
+            );
+            let n_study = system.stages().iter().filter(|s| s.id >= 0).count();
+            assert_eq!(
+                &tv.delivery_stage_ids()[n_study..],
+                declared_post_study_thermal_ids(&deck.dir).as_slice(),
+                "{}: the delivery stage ids must continue into the ids declared in stages.json",
+                deck.key
+            );
+        }
     }
 }
 

@@ -39,18 +39,18 @@
 #[cfg(feature = "schema")]
 pub mod schema;
 
+pub(crate) mod boundary;
 pub mod broadcast;
 pub mod config;
 pub mod constraints;
 pub mod error;
 pub(crate) mod expression;
 pub mod extensions;
-pub mod initial_conditions;
+pub(crate) mod legacy;
 pub mod output;
 pub(crate) mod parquet_helpers;
 pub mod penalties;
 pub(crate) mod pipeline;
-pub(crate) mod post_study_stages;
 pub mod report;
 pub mod resolution;
 pub mod scenarios;
@@ -90,7 +90,6 @@ pub use extensions::{
     parse_hydro_energy_productivity, parse_hydro_geometry, parse_production_models,
     parse_scalar_parameters_json,
 };
-pub use initial_conditions::parse_initial_conditions;
 pub use output::policy::codec::{deserialize_checkpoint_manifest, serialize_checkpoint_manifest};
 pub use output::policy::records::CheckpointManifest;
 pub use output::policy::{
@@ -144,7 +143,7 @@ pub use scenarios::{
     parse_load_factors, parse_load_seasonal_stats,
 };
 pub use stage_resolve::StageIdResolver;
-pub use stages::{StagesData, parse_stages};
+pub use stages::{PostStudyCalendarStage, PostStudyCalendars, StagesData, parse_stages};
 pub use system::{
     load_energy_contracts, load_lines, load_non_controllable_sources, load_pumping_stations,
     load_thermals, parse_buses, parse_energy_contracts, parse_hydros, parse_lines,

@@ -13,11 +13,18 @@ from __future__ import annotations
 import json
 import pathlib
 import shutil
+import sys
 import tempfile
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+sys.path.append(
+    str(pathlib.Path(__file__).resolve().parents[3] / "scripts" / "migrate")
+)
+
+import legacy_overlays
 
 VALID_CASE_1DTOY = "examples/1dtoy"
 VALID_CASE_4REE = "examples/4ree"
@@ -211,9 +218,10 @@ def test_validate_warns_on_arc_deck_without_post_study_file() -> None:
     """validate() surfaces a travel-time deck without a post-study file as one warning."""
     import novomodelo.io
 
-    case_dir = copy_case_to_tempdir("examples/deterministic/d44-travel-time-substage")
+    deck = "examples/deterministic/d44-travel-time-substage"
+    case_dir = copy_case_to_tempdir(deck)
     try:
-        (case_dir / "post_study_stages.json").unlink(missing_ok=True)
+        legacy_overlays.materialize_twin("post_study_stages_key", deck, case_dir)
 
         result = novomodelo.io.validate(str(case_dir))
 
@@ -227,6 +235,24 @@ def test_validate_warns_on_arc_deck_without_post_study_file() -> None:
         assert len(deprecations) == 1, result["warnings"]
     finally:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
+
+
+def test_validate_warns_on_legacy_boundary_file_set() -> None:
+    """validate() reports the deprecated boundary file set once, and a current deck never."""
+    import novomodelo.io
+
+    converter = "scripts/migrate/boundary_conditions.py"
+
+    legacy = novomodelo.io.validate(
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc"
+    )
+    assert legacy["valid"] is True, legacy["errors"]
+    legacy_hits = [w for w in legacy["warnings"] if converter in w["message"]]
+    assert len(legacy_hits) == 1, legacy["warnings"]
+
+    current = novomodelo.io.validate(VALID_CASE_1DTOY)
+    current_hits = [w for w in current["warnings"] if converter in w["message"]]
+    assert current_hits == [], current["warnings"]
 
 
 def test_validate_clean_case_accepts_pathlib_path() -> None:

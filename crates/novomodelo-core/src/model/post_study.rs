@@ -2,7 +2,7 @@
 //!
 //! An in-study GNL commitment delivered after the dispatch horizon has no
 //! dispatched stage to anchor its delivery-stage hours, fuel cost, or generation
-//! bounds against. `post_study_stages.json` is the sole post-horizon surface:
+//! bounds against. The post-study input is the sole post-horizon surface:
 //! [`PostStudyStages`] is the standalone boundary input carrying an ordered
 //! post-horizon calendar segment plus a per-`(thermal, post-study stage)`
 //! cost/bounds table those commitments resolve into by date.
@@ -48,7 +48,6 @@ use crate::Hydro;
 /// One post-horizon calendar stage: a `[start_date, start_date + duration_hours)`
 /// segment on which post-study deliveries are costed and bounded.
 ///
-/// `end_date` is not declared; it is `start_date` advanced by `duration_hours`.
 /// The containing [`PostStudyStages::thermal_stages`] is date-contiguous (each stage's
 /// end equals the next stage's `start_date`) and its first `start_date` equals
 /// the study horizon end (enforced by the `novomodelo-io` semantic validator, which
@@ -91,8 +90,8 @@ pub struct PostStudyThermalBound {
 /// Two calendars are carried: `thermal_stages` dates thermal deliveries and the
 /// bounds table; `water_bucket_stages` dates water-bucket slots.
 ///
-/// `None` on [`System`](crate::System) when `post_study_stages.json` is absent —
-/// inert and additive. Both vectors are stored in canonical order:
+/// `None` on [`System`](crate::System) when the case declares no post-study
+/// input — inert and additive. Both vectors are stored in canonical order:
 /// `thermal_stages` ascending by `start_date`; `thermal_bounds` by
 /// `(thermal_id, post_study_stage_index)` (declaration-order invariance).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -165,6 +164,18 @@ pub fn deepest_uncovered_travel_time_arc(
             declared_hours,
         })
     }
+}
+
+/// Id of the post-study thermal stage at `position` in `start_date` order:
+/// `max_study_id + 1 + position`, continuing the study's stage ids without a gap.
+///
+/// `max_study_id` is the largest study stage id, or `-1` for a study with no
+/// stage. `None` when the id would overflow `i32`.
+#[must_use]
+pub fn post_study_thermal_stage_id(max_study_id: i32, position: usize) -> Option<i32> {
+    i32::try_from(position)
+        .ok()
+        .and_then(|position| max_study_id.checked_add(1)?.checked_add(position))
 }
 
 #[cfg(test)]
@@ -332,5 +343,20 @@ mod tests {
             deepest_uncovered_travel_time_arc(&hydros, &water_calendar(&[168.0, 168.0])),
             None
         );
+    }
+
+    #[test]
+    fn post_study_thermal_stage_id_continues_the_study_ids() {
+        assert_eq!(post_study_thermal_stage_id(11, 0), Some(12));
+        assert_eq!(post_study_thermal_stage_id(11, 2), Some(14));
+        assert_eq!(post_study_thermal_stage_id(-1, 0), Some(0));
+    }
+
+    #[test]
+    fn post_study_thermal_stage_id_is_none_on_overflow() {
+        assert_eq!(post_study_thermal_stage_id(i32::MAX - 1, 0), Some(i32::MAX));
+        assert_eq!(post_study_thermal_stage_id(i32::MAX - 1, 1), None);
+        assert_eq!(post_study_thermal_stage_id(i32::MAX, 0), None);
+        assert_eq!(post_study_thermal_stage_id(0, usize::MAX), None);
     }
 }
