@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use novomodelo_io::Config;
@@ -103,9 +103,21 @@ fn assert_rows_equal_manifest_slots(manifests: &Manifests, rows: &Rows) {
             row.lag,
         );
     }
-    assert!(
-        matched > 0,
-        "no row matched a manifest bucket slot ({skipped} rows skipped)"
+    let scenarios = rows
+        .iter()
+        .map(|(scenario, _)| scenario)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let slots = manifests
+        .iter()
+        .flat_map(|(_, manifest)| manifest)
+        .filter(|slot| slot.family() == Some(StateFamily::HydroTransitBucket))
+        .count();
+    assert!(slots > 0, "no manifest bucket slot to compare");
+    assert_eq!(
+        matched,
+        slots * scenarios,
+        "every manifest bucket slot must match one row per scenario ({skipped} rows skipped)"
     );
 }
 
