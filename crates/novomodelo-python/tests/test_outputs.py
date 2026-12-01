@@ -459,6 +459,7 @@ _STALE_CONDITIONAL_TRAINING_OUTPUTS = (
     "generic_constraints/data_reads.parquet",
     "generic_constraints/resolved_echo.parquet",
     "anticipated/fixed_deliveries.parquet",
+    "training/boundary_reconciliation.json",
 )
 
 

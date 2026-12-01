@@ -58,7 +58,7 @@ pub use manifest::{
     TrainingMetadata, get_hostname, now_iso8601, read_simulation_metadata, read_training_metadata,
     write_simulation_metadata, write_training_metadata,
 };
-pub use provenance::write_provenance_report;
+pub use provenance::{write_boundary_reconciliation, write_provenance_report};
 pub use results_writer::{
     remove_success_marker, write_results, write_simulation_results,
     write_skipped_simulation_results, write_success_marker, write_training_results,
@@ -75,7 +75,8 @@ pub use stochastic::{
     write_inflow_seasonal_stats, write_load_seasonal_stats, write_noise_openings,
 };
 pub use training_writer::{
-    TrainingParquetWriter, remove_conditional_training_outputs, write_row_selection_records,
+    BOUNDARY_RECONCILIATION_FILE, TrainingParquetWriter, remove_conditional_training_outputs,
+    write_row_selection_records,
 };
 
 use fixed_delivery::FIXED_DELIVERIES_FILE;

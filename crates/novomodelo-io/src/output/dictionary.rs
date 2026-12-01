@@ -790,6 +790,16 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Water delivered this stage (non-zero only at lag 1)",
     ),
     (
+        "in_transit",
+        "arrival_start_date",
+        "Start date of the stage where in_transit_volume_hm3 arrives (YYYYMMDD); may fall after the study end; null past the post-study water calendar",
+    ),
+    (
+        "in_transit",
+        "arrival_end_date",
+        "End date of that stage (YYYYMMDD, exclusive; null past the post-study water calendar)",
+    ),
+    (
         "transit_seed",
         "hydro_id",
         "Upstream entity identifier whose release the window covers",
@@ -1256,7 +1266,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "anticipated_lanes",
         "delivery_date",
-        "YYYYMM01 anchor of the lane's resolved post-study delivery stage",
+        "First day of the delivery month (YYYYMM01)",
     ),
     (
         "anticipated_lanes",
@@ -1267,6 +1277,16 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "anticipated_lanes",
         "carried_committed_mw",
         "Committed value carried by the lane",
+    ),
+    (
+        "anticipated_lanes",
+        "delivery_start_date",
+        "Start date of the delivery stage (YYYYMMDD)",
+    ),
+    (
+        "anticipated_lanes",
+        "delivery_end_date",
+        "End date of the delivery stage (YYYYMMDD, exclusive)",
     ),
     ("generic_constraint_rows", "stage_id", "Study stage id"),
     (
@@ -3024,8 +3044,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 266,
-            "variables.csv must have exactly 266 data rows (one per column across all schemas)"
+            row_count, 268,
+            "variables.csv must have exactly 268 data rows (one per column across all schemas)"
         );
     }
 
@@ -4124,7 +4144,15 @@ mod tests {
         ),
         (
             "in_transit",
-            &["scenario_id", "stage_id", "node_id", "hydro_id", "lag"],
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "hydro_id",
+                "lag",
+                "arrival_start_date",
+                "arrival_end_date",
+            ],
         ),
         (
             "transit_seed",
@@ -4219,6 +4247,8 @@ mod tests {
                 "node_id",
                 "thermal_id",
                 "delivery_date",
+                "delivery_start_date",
+                "delivery_end_date",
             ],
         ),
         (

@@ -107,8 +107,8 @@ pub use output::policy::{
     serialize_stage_basis, serialize_stage_cuts, serialize_stage_states, write_policy_checkpoint,
 };
 pub use output::{
-    DeviationSummary, DeviationWorstEntry, DistributionInfo, EVAPORATION_MODELS_FILE,
-    FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE, FixedDeliveryRow,
+    BOUNDARY_RECONCILIATION_FILE, DeviationSummary, DeviationWorstEntry, DistributionInfo,
+    EVAPORATION_MODELS_FILE, FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE, FixedDeliveryRow,
     GENERIC_CONSTRAINT_DATA_READS_FILE, GENERIC_CONSTRAINT_ROWS_FILE,
     GENERIC_CONSTRAINT_TERMS_FILE, GenericConstraintDataReadEcho, GenericConstraintEcho,
     GenericConstraintEchoKey, GenericConstraintRowEcho, GenericConstraintTermEcho, HostLayout,
@@ -120,12 +120,13 @@ pub use output::{
     TrainingMetadata, TrainingOutput, TrainingParquetWriter, WorkerTimingRecord, get_hostname,
     now_iso8601, policy_checkpoint_remedy, read_simulation_metadata, read_training_metadata,
     remove_conditional_training_outputs, remove_simulation_outputs, remove_success_marker,
-    simulation_family_subpaths, write_dictionaries, write_evaporation_models, write_fixed_delivery,
-    write_fpha_deviation_points, write_fpha_hyperplanes, write_generic_constraint_echo,
-    write_hydro_model_summary, write_provenance_report, write_results, write_row_selection_records,
-    write_scaling_report, write_simulation_metadata, write_simulation_results,
-    write_simulation_solver_stats, write_skipped_simulation_results, write_solver_stats,
-    write_success_marker, write_training_metadata, write_training_results,
+    simulation_family_subpaths, write_boundary_reconciliation, write_dictionaries,
+    write_evaporation_models, write_fixed_delivery, write_fpha_deviation_points,
+    write_fpha_hyperplanes, write_generic_constraint_echo, write_hydro_model_summary,
+    write_provenance_report, write_results, write_row_selection_records, write_scaling_report,
+    write_simulation_metadata, write_simulation_results, write_simulation_solver_stats,
+    write_skipped_simulation_results, write_solver_stats, write_success_marker,
+    write_training_metadata, write_training_results,
 };
 pub use parquet_helpers::INPUT_PARQUET_CODECS;
 pub use penalties::parse_penalties;

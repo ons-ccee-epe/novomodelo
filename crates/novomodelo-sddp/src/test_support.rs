@@ -85,6 +85,7 @@ use crate::policy::policy_load::{
     FullFcf, PolicyLoadProof, PolicyStageManifest, validate_policy_load,
 };
 use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
+use crate::policy_export::build_stage_entity_manifest;
 use crate::risk_measure::BackwardOutcome;
 use crate::setup::node_graph::{
     NodeGraph, NodePos, OpeningSource, StageIdx, build_node_graph, enumerated_node_visit_counts,
@@ -4219,7 +4220,7 @@ fn build_external_distinct_fan_setup(
     leaf_state_config: StageStateConfig,
 ) -> StudySetup {
     assert!(
-        k >= 2 && k <= EXTERNAL_FAN_INFLOWS.len(),
+        (2..=EXTERNAL_FAN_INFLOWS.len()).contains(&k),
         "external fan k in 2..={}",
         EXTERNAL_FAN_INFLOWS.len()
     );
@@ -4331,7 +4332,7 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
     const STAGE0_COLUMNS: usize = 2;
 
     assert!(
-        k >= 2 && k <= EXTERNAL_FAN_INFLOWS.len(),
+        (2..=EXTERNAL_FAN_INFLOWS.len()).contains(&k),
         "external fan k in 2..={}",
         EXTERNAL_FAN_INFLOWS.len()
     );
@@ -4486,7 +4487,7 @@ pub fn water_binding_external_fan_setup_reversed(k: usize, max_iterations: u32) 
 )]
 fn build_water_binding_external_fan(k: usize, max_iterations: u32, reversed: bool) -> StudySetup {
     assert!(
-        k >= 2 && k <= WATER_BINDING_INFLOWS.len(),
+        (2..=WATER_BINDING_INFLOWS.len()).contains(&k),
         "water-binding fan k in 2..=3"
     );
 
@@ -5447,6 +5448,31 @@ pub fn trunk_fan_setup(
     trunk_fan_fixture(t_trunk, k, k_fan_config(forward_passes, max_iterations))
 }
 
+/// Every cut pool's `(stage_id, manifest)`, the manifest built as
+/// [`StudySetup::build_terminal_entity_manifest`] builds the terminal one, with
+/// `stage_id` resolved through `node_graph.pool_stage` (the pool ordinal is not a
+/// study-stage index on a branching graph).
+#[must_use]
+pub fn stage_entity_manifests(setup: &StudySetup, system: &System) -> Vec<(i32, Vec<EntitySlot>)> {
+    let inputs = &setup.inputs;
+    inputs
+        .cut_state_layouts
+        .iter()
+        .enumerate()
+        .map(|(pool, layout)| {
+            let stage_id = inputs.study_stage_ids[inputs.node_graph.pool_stage[pool].0];
+            let manifest = build_stage_entity_manifest(
+                system,
+                &inputs.stage_data.state,
+                &inputs.stage_data.study_dims.anticipated_plants,
+                layout,
+                stage_id,
+            );
+            (stage_id, manifest)
+        })
+        .collect()
+}
+
 /// Canonical byte encoding of `setup`'s stage-LP builder facts, keyed by fact
 /// group name, for the plan safety net's per-deck snapshot.
 #[must_use]
@@ -5488,7 +5514,6 @@ pub fn assert_templates_byte_identical(a: &StageTemplate, b: &StageTemplate, lab
     assert_eq!(*num_nz, b.num_nz, "{label}: num_nz");
     assert_eq!(*col_starts, b.col_starts, "{label}: col_starts");
     assert_eq!(*row_indices, b.row_indices, "{label}: row_indices");
-    let bits = |xs: &[f64]| xs.iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
     assert_eq!(bits(values), bits(&b.values), "{label}: values");
     assert_eq!(bits(col_lower), bits(&b.col_lower), "{label}: col_lower");
     assert_eq!(bits(col_upper), bits(&b.col_upper), "{label}: col_upper");

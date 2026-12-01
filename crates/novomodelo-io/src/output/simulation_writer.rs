@@ -401,6 +401,13 @@ pub struct TransitBucketWriteRecord {
     /// Delivered volume in hm³ that matured this stage; non-zero only at
     /// `lag == 1`.
     pub delayed_arrival_hm3: f64,
+    /// First day (`YYYYMMDD`) of the stage the outgoing volume
+    /// (`in_transit_volume_hm3`) arrives at; `None` past the water calendar.
+    /// It does not date `delayed_arrival_hm3`.
+    pub arrival_start_date: Option<i32>,
+    /// Day after that stage's last (`YYYYMMDD`, end exclusive); `None` exactly
+    /// when `arrival_start_date` is.
+    pub arrival_end_date: Option<i32>,
 }
 
 /// One windowed release record for an upstream entity — a rolling-seed
@@ -485,12 +492,16 @@ pub struct AnticipatedLaneWriteRecord {
     pub node_id: i32,
     /// Thermal unit entity ID owning this lane.
     pub thermal_id: i32,
-    /// `YYYYMM01` anchor of the lane's resolved post-study delivery stage.
+    /// First day of the delivery month (`YYYYMM01`).
     pub delivery_date: i32,
     /// Deposited decision in MW.
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW.
     pub carried_committed_mw: f64,
+    /// First day of the delivery stage (`YYYYMMDD`).
+    pub delivery_start_date: i32,
+    /// End of the delivery stage (`YYYYMMDD`, exclusive).
+    pub delivery_end_date: i32,
 }
 
 /// All simulation results for one stage within one scenario.
@@ -2241,6 +2252,8 @@ fn build_in_transit_batch<'a>(
     let mut lag = Int32Builder::with_capacity(n);
     let mut in_transit_volume_hm3 = Float64Builder::with_capacity(n);
     let mut delayed_arrival_hm3 = Float64Builder::with_capacity(n);
+    let mut arrival_start_date = Int32Builder::with_capacity(n);
+    let mut arrival_end_date = Int32Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2250,6 +2263,8 @@ fn build_in_transit_batch<'a>(
         lag.append_value(r.lag as i32);
         in_transit_volume_hm3.append_value(r.in_transit_volume_hm3);
         delayed_arrival_hm3.append_value(r.delayed_arrival_hm3);
+        arrival_start_date.append_option(r.arrival_start_date);
+        arrival_end_date.append_option(r.arrival_end_date);
     }
 
     RecordBatch::try_new(
@@ -2262,6 +2277,8 @@ fn build_in_transit_batch<'a>(
             Arc::new(lag.finish()),
             Arc::new(in_transit_volume_hm3.finish()),
             Arc::new(delayed_arrival_hm3.finish()),
+            Arc::new(arrival_start_date.finish()),
+            Arc::new(arrival_end_date.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("in_transit", e.to_string()))
@@ -2402,6 +2419,8 @@ fn build_anticipated_lanes_batch<'a>(
     let mut delivery_date = Int32Builder::with_capacity(n);
     let mut deposited_decision_mw = Float64Builder::with_capacity(n);
     let mut carried_committed_mw = Float64Builder::with_capacity(n);
+    let mut delivery_start_date = Int32Builder::with_capacity(n);
+    let mut delivery_end_date = Int32Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2411,6 +2430,8 @@ fn build_anticipated_lanes_batch<'a>(
         delivery_date.append_value(r.delivery_date);
         deposited_decision_mw.append_value(r.deposited_decision_mw);
         carried_committed_mw.append_value(r.carried_committed_mw);
+        delivery_start_date.append_value(r.delivery_start_date);
+        delivery_end_date.append_value(r.delivery_end_date);
     }
 
     RecordBatch::try_new(
@@ -2423,6 +2444,8 @@ fn build_anticipated_lanes_batch<'a>(
             Arc::new(delivery_date.finish()),
             Arc::new(deposited_decision_mw.finish()),
             Arc::new(carried_committed_mw.finish()),
+            Arc::new(delivery_start_date.finish()),
+            Arc::new(delivery_end_date.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("anticipated_lanes", e.to_string()))
@@ -3858,6 +3881,8 @@ mod tests {
                     lag: 1,
                     in_transit_volume_hm3: 11.0,
                     delayed_arrival_hm3: 7.0,
+                    arrival_start_date: Some(2024_0201),
+                    arrival_end_date: Some(2024_0301),
                 },
                 TransitBucketWriteRecord {
                     stage_id: 0,
@@ -3866,6 +3891,8 @@ mod tests {
                     lag: 2,
                     in_transit_volume_hm3: 22.0,
                     delayed_arrival_hm3: 0.0,
+                    arrival_start_date: None,
+                    arrival_end_date: None,
                 },
             ],
             generic_violations: vec![],
@@ -3919,6 +3946,22 @@ mod tests {
         assert_eq!((i32_col("hydro_id", 1), i32_col("lag", 1)), (1, 2));
         assert_eq!(f64_col("in_transit_volume_hm3", 1), 22.0);
         assert_eq!(f64_col("delayed_arrival_hm3", 1), 0.0);
+
+        let nullable_i32 = |name: &str, row: usize| {
+            batch
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<arrow::array::Int32Array>()
+                .unwrap_or_else(|| panic!("{name} must be Int32Array"))
+                .iter()
+                .nth(row)
+                .unwrap()
+        };
+        assert_eq!(nullable_i32("arrival_start_date", 0), Some(2024_0201));
+        assert_eq!(nullable_i32("arrival_end_date", 0), Some(2024_0301));
+        assert_eq!(nullable_i32("arrival_start_date", 1), None);
+        assert_eq!(nullable_i32("arrival_end_date", 1), None);
     }
 
     #[test]
@@ -4433,5 +4476,103 @@ mod tests {
                 "the {blocker} blocker must be left in place"
             );
         }
+    }
+
+    #[test]
+    fn anticipated_lanes_batch_appends_the_delivery_date_range_after_every_earlier_column() {
+        let records = [AnticipatedLaneWriteRecord {
+            stage_id: 2,
+            node_id: 4,
+            thermal_id: 7,
+            delivery_date: 2024_0401,
+            deposited_decision_mw: 55.0,
+            carried_committed_mw: 60.0,
+            delivery_start_date: 2024_0415,
+            delivery_end_date: 2024_0515,
+        }];
+
+        let batch = build_anticipated_lanes_batch(&records, 3, records.len()).unwrap();
+
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "thermal_id",
+                "delivery_date",
+                "deposited_decision_mw",
+                "carried_committed_mw",
+                "delivery_start_date",
+                "delivery_end_date",
+            ]
+        );
+        for tail in ["delivery_start_date", "delivery_end_date"] {
+            let field = schema.field_with_name(tail).unwrap();
+            assert_eq!(field.data_type(), &arrow::datatypes::DataType::Int32);
+            assert!(!field.is_nullable(), "{tail} must be non-nullable");
+        }
+        let int32 = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Int32Array>()
+                .unwrap()
+                .value(0)
+        };
+        assert_eq!(int32("delivery_date"), 2024_0401);
+        assert_eq!(int32("delivery_start_date"), 2024_0415);
+        assert_eq!(int32("delivery_end_date"), 2024_0515);
+    }
+
+    #[test]
+    fn in_transit_batch_appends_the_arrival_date_range_after_every_earlier_column() {
+        let records = [TransitBucketWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            hydro_id: 1,
+            lag: 1,
+            in_transit_volume_hm3: 11.0,
+            delayed_arrival_hm3: 7.0,
+            arrival_start_date: Some(2024_0201),
+            arrival_end_date: Some(2024_0301),
+        }];
+
+        let batch = build_in_transit_batch(&records, 3, records.len()).unwrap();
+
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "hydro_id",
+                "lag",
+                "in_transit_volume_hm3",
+                "delayed_arrival_hm3",
+                "arrival_start_date",
+                "arrival_end_date",
+            ]
+        );
+        for tail in ["arrival_start_date", "arrival_end_date"] {
+            let field = schema.field_with_name(tail).unwrap();
+            assert_eq!(field.data_type(), &arrow::datatypes::DataType::Int32);
+            assert!(field.is_nullable(), "{tail} must be nullable");
+        }
+        let column = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Int32Array>()
+                .unwrap()
+        };
+        assert_eq!(column("arrival_start_date").value(0), 2024_0201);
+        assert_eq!(column("arrival_end_date").value(0), 2024_0301);
     }
 }

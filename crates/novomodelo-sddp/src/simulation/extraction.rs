@@ -29,7 +29,7 @@ use crate::lp::indexer::{
     anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
-use crate::setup::NodeId;
+use crate::setup::{DeliveryStageDates, ExtendedStageDates, NodeId};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
     SimulationContractResult, SimulationCostResult, SimulationExchangeResult,
@@ -270,10 +270,10 @@ fn compute_anticipated_committed_mw(
 /// `carried_committed_mw` reads the ring slot the target lands in
 /// ([`StateSpace::commitment_hold_outgoing_col`]) — the SAME
 /// slot the deposit latches (`fill_anticipated_state_out_def_entries`), so the
-/// deposit row pins the two equal at the decider stage. `delivery_dates` is the
-/// extended delivery-stage anchor array indexed by delivery target `m` (study
-/// stages then the post-study continuation), the same calendar the policy
-/// manifest dates ring slots against via `delivery_anchor_at`. `thermal_id`
+/// deposit row pins the two equal at the decider stage. `delivery` is the
+/// extended delivery-stage dates indexed by delivery target `m` (study stages
+/// then the post-study continuation), the same calendar the policy manifest
+/// dates ring slots against via `delivery_anchor_at`. `thermal_id`
 /// resolves anticipated-local `local` through
 /// [`StudyDimensions::anticipated_plants`] into the system thermals, the
 /// canonical anticipated order the ring and manifest share.
@@ -285,7 +285,7 @@ fn compute_anticipated_committed_mw(
 pub(crate) fn extract_anticipated_lanes(
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
-    delivery_dates: &[i32],
+    delivery: &[DeliveryStageDates],
     stage_id: u32,
 ) -> Vec<SimulationAnticipatedLaneResult> {
     let state = spec.state;
@@ -305,10 +305,11 @@ pub(crate) fn extract_anticipated_lanes(
                 view.primal.len(),
             );
             debug_assert!(
-                m < delivery_dates.len(),
-                "delivery target {m} out of delivery_dates bounds {}",
-                delivery_dates.len(),
+                m < delivery.len(),
+                "delivery target {m} out of delivery bounds {}",
+                delivery.len(),
             );
+            let row = delivery[m];
             let sys_thermal = spec
                 .study_dims
                 .anticipated_plants
@@ -317,9 +318,11 @@ pub(crate) fn extract_anticipated_lanes(
             results.push(SimulationAnticipatedLaneResult {
                 stage_id,
                 thermal_id: spec.entity_counts.thermal_ids[sys_thermal],
-                delivery_date: delivery_dates[m],
+                delivery_date: row.anchor,
                 deposited_decision_mw: view.primal[decision_col],
                 carried_committed_mw: view.primal[carried_col],
+                delivery_start_date: row.start,
+                delivery_end_date: row.end,
             });
         }
     }
@@ -335,10 +338,12 @@ pub(crate) fn extract_anticipated_lanes(
 /// absent for a non-travel-time study. The in-transit volume is the outgoing
 /// bucket state `transit_buckets_out`; the delayed-arrival delivery is the incoming
 /// lag-1 bucket `b_1^in` (`transit_buckets_in` at the plant's first bucket), reported
-/// only at `lag == 1` where the water matures onto the balance row.
-fn extract_transit_buckets(
+/// only at `lag == 1` where the water matures onto the balance row. Each row is
+/// dated by the water-calendar stage `stage_index + lag` of `dates`.
+pub(crate) fn extract_transit_buckets(
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
+    dates: &ExtendedStageDates,
     stage_id: u32,
 ) -> Vec<SimulationTransitBucketResult> {
     let state = spec.state;
@@ -367,6 +372,7 @@ fn extract_transit_buckets(
         } else {
             0.0
         };
+        let arrival = dates.arrival(spec.stage_index, lag);
         #[allow(clippy::cast_possible_truncation)]
         results.push(SimulationTransitBucketResult {
             stage_id,
@@ -374,6 +380,8 @@ fn extract_transit_buckets(
             lag: lag as u32,
             in_transit_volume_hm3,
             delayed_arrival_hm3,
+            arrival_start_date: arrival.map(|(start, _)| start),
+            arrival_end_date: arrival.map(|(_, end)| end),
         });
     }
     results
@@ -1383,15 +1391,13 @@ pub(crate) fn extract_stage_result_with_lookups(
         contracts,
         non_controllables,
         inflow_lags,
-        transit_buckets: extract_transit_buckets(view, spec, stage_id),
         generic_violations,
         // Filled by `extract_sim_stage_result` from the solve's scratch, which
         // `StageExtractionSpec` does not carry.
         generic_activation: Vec::new(),
-        // The window-indexed delivery-date array lives outside `StageExtractionSpec`
-        // (`SimulationOutputSpec::extended_delivery_anchors`); the hot path
-        // (`extract_sim_stage_result`) populates this field as a post-step via
-        // `extract_anticipated_lanes` instead of through this shared builder.
+        // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
+        // in `SimulationOutputSpec::extended_stage_dates`, outside `StageExtractionSpec`.
+        transit_buckets: Vec::new(),
         anticipated_lanes: Vec::new(),
     }
 }

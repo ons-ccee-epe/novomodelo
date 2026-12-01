@@ -11,7 +11,7 @@ use super::{
     EntityCounts, HydroReverseLookup, SimulationHydroResult, SolutionView, StageExtractionSpec,
     accumulate_category_costs, assign_scenarios, extract_anticipated_lanes, extract_contracts,
     extract_generic_activation, extract_generic_violations, extract_pumping_stations,
-    extract_stage_result, extract_stub_collections,
+    extract_stage_result, extract_stub_collections, extract_transit_buckets,
 };
 use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
 
@@ -26,6 +26,7 @@ use crate::lp::indexer::{
     FphaLocal, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
+use crate::setup::{DeliveryStageDates, ExtendedStageDates};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
     SimulationInflowLagResult,
@@ -1480,7 +1481,7 @@ fn extract_thermals_marks_anticipated_thermals_when_indices_nonempty() {
 /// delivery decided at stage 1 (`m = 2`). Distinct primal values on the two ring
 /// columns prove the extractor reads the two distinct columns; the post-study
 /// target `m = 2` lands in slot `(2 % 2) * 1 + 0 = 0` and dates onto
-/// `delivery_dates[2]`.
+/// `delivery[2]`.
 #[test]
 fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decision() {
     let resolution = AnticipatedResolution {
@@ -1521,7 +1522,23 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     let mut primal = vec![0.0_f64; 8];
     primal[state.commit_out.start] = 31.0; // ring slot the target lands in (carried)
     primal[geometry.anticipated_decision.start] = 30.0; // decision column (deposited)
-    let delivery_dates = [2024_0101_i32, 2024_0201, 2024_0401];
+    let delivery = [
+        DeliveryStageDates {
+            anchor: 2024_0101,
+            start: 2024_0101,
+            end: 2024_0201,
+        },
+        DeliveryStageDates {
+            anchor: 2024_0201,
+            start: 2024_0201,
+            end: 2024_0301,
+        },
+        DeliveryStageDates {
+            anchor: 2024_0401,
+            start: 2024_0415,
+            end: 2024_0515,
+        },
+    ];
 
     let hydro_cell_index = test_support::identity_hydro_cell_index(1);
     let ec = zero_energy_conversion(0, 2);
@@ -1562,12 +1579,14 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     };
 
     // Decider stage (m = 2 is post-study): exactly one row, reading the two
-    // distinct ring columns and dating onto delivery_dates[2].
-    let rows = extract_anticipated_lanes(&view, &spec, &delivery_dates, 1);
+    // distinct ring columns and dating onto delivery[2].
+    let rows = extract_anticipated_lanes(&view, &spec, &delivery, 1);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].stage_id, 1);
     assert_eq!(rows[0].thermal_id, 7);
     assert_eq!(rows[0].delivery_date, 2024_0401);
+    assert_eq!(rows[0].delivery_start_date, 2024_0415);
+    assert_eq!(rows[0].delivery_end_date, 2024_0515);
     assert_eq!(rows[0].deposited_decision_mw, 30.0);
     assert_eq!(rows[0].carried_committed_mw, 31.0);
 
@@ -1577,7 +1596,7 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
         stage_index: 0,
         ..spec
     };
-    let rows_stage0 = extract_anticipated_lanes(&view, &spec_stage0, &delivery_dates, 0);
+    let rows_stage0 = extract_anticipated_lanes(&view, &spec_stage0, &delivery, 0);
     assert!(
         rows_stage0.is_empty(),
         "an in-study-only decision emits no anticipated-lane row"
@@ -6763,7 +6782,7 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6798,10 +6817,11 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         5,
     );
 
-    let tb = &result.transit_buckets;
+    let tb = &transit_buckets;
     assert_eq!(tb.len(), 2, "one row per declared bucket");
     assert_eq!(tb[0].stage_id, 5);
     assert_eq!(tb[0].hydro_id, 10);
@@ -6836,7 +6856,7 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
     let ec = zero_energy_conversion(2, 1);
 
     let inflow_m3s_per_hydro = [0.0; 2];
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6871,10 +6891,11 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    assert!(result.transit_buckets.is_empty());
+    assert!(transit_buckets.is_empty());
 }
 
 /// Row order follows the canonical `transit_bucket_column_order` (grouped by plant,
@@ -6909,7 +6930,7 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6944,20 +6965,20 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    let seq: Vec<(i32, u32)> = result
-        .transit_buckets
+    let seq: Vec<(i32, u32)> = transit_buckets
         .iter()
         .map(|r| (r.hydro_id, r.lag))
         .collect();
     assert_eq!(seq, vec![(10, 1), (10, 2), (20, 1)]);
     // Each plant's delayed arrival lands only on its lag-1 row.
-    assert_eq!(result.transit_buckets[0].delayed_arrival_hm3, 7.0);
-    assert_eq!(result.transit_buckets[1].delayed_arrival_hm3, 0.0);
-    assert_eq!(result.transit_buckets[2].delayed_arrival_hm3, 9.0);
-    assert_eq!(result.transit_buckets[2].in_transit_volume_hm3, 33.0);
+    assert_eq!(transit_buckets[0].delayed_arrival_hm3, 7.0);
+    assert_eq!(transit_buckets[1].delayed_arrival_hm3, 0.0);
+    assert_eq!(transit_buckets[2].delayed_arrival_hm3, 9.0);
+    assert_eq!(transit_buckets[2].in_transit_volume_hm3, 33.0);
 }
 
 // -------------------------------------------------------------------------

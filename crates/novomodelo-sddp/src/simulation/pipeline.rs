@@ -34,6 +34,7 @@ use crate::{
     context::{StageContext, TrainingContext},
     lp::indexer::HydroCellIndex,
     policy::resolved_generic_coefficients::NonFiniteRowBound,
+    setup::ExtendedStageDates,
     setup::node_graph::{NodeId, NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
         config::SimulationConfig,
@@ -42,7 +43,7 @@ use crate::{
         extraction::{
             HydroReverseLookup, SolutionView, StageExtractionSpec, TransitSeedArc,
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
-            extract_generic_activation, extract_stage_result_with_lookups,
+            extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
         },
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
@@ -147,12 +148,8 @@ pub struct SimulationOutputSpec<'a> {
     /// Optional event sender for streaming progress events to the CLI/UI.
     pub event_sender: Option<Sender<TrainingEvent>>,
 
-    /// Extended delivery-stage anchors: the `YYYYMM01` anchor of each delivery
-    /// target stage `m`, indexed by `m` (study stages then the synthetic
-    /// post-study continuation). The `anticipated_lanes` extractor dates a
-    /// post-study-targeted decision by `[m]`, matching the policy manifest's
-    /// `delivery_anchor_at` walk over the same extended calendar.
-    pub extended_delivery_anchors: &'a [i32],
+    /// Study-level dates read by the `anticipated_lanes` extractor and the transit-bucket arrival fill.
+    pub extended_stage_dates: &'a ExtendedStageDates,
 
     /// Declared travel-time arcs for the rolling-seed emitter
     /// ([`crate::setup::StudySetup::transit_seed_arcs`]). Empty when the study
@@ -712,10 +709,12 @@ pub(crate) fn extract_sim_stage_result(
         output.tailrace.lateral(),
         *training_ctx.inflow_method,
     );
+    result.transit_buckets =
+        extract_transit_buckets(&view, &spec, output.extended_stage_dates, ids.stage_id_u32);
     result.anticipated_lanes = extract_anticipated_lanes(
         &view,
         &spec,
-        output.extended_delivery_anchors,
+        output.extended_stage_dates.delivery(),
         ids.stage_id_u32,
     );
     result.generic_activation = extract_generic_activation(

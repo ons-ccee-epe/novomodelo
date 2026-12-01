@@ -256,6 +256,8 @@ impl IntoWriteRecord for SimulationTransitBucketResult {
             lag: s.lag,
             in_transit_volume_hm3: s.in_transit_volume_hm3,
             delayed_arrival_hm3: s.delayed_arrival_hm3,
+            arrival_start_date: s.arrival_start_date,
+            arrival_end_date: s.arrival_end_date,
         }
     }
 }
@@ -271,6 +273,8 @@ impl IntoWriteRecord for SimulationAnticipatedLaneResult {
             delivery_date: s.delivery_date,
             deposited_decision_mw: s.deposited_decision_mw,
             carried_committed_mw: s.carried_committed_mw,
+            delivery_start_date: s.delivery_start_date,
+            delivery_end_date: s.delivery_end_date,
         }
     }
 }
@@ -376,7 +380,6 @@ mod tests {
 
     use super::*;
     use crate::simulation::ScenarioCategoryCosts;
-    use novomodelo_io::output::simulation_writer::ScenarioWritePayload;
 
     fn make_cost(stage_id: u32, block_id: u32) -> SimulationCostResult {
         SimulationCostResult {
@@ -559,6 +562,8 @@ mod tests {
             lag,
             in_transit_volume_hm3: 12.0,
             delayed_arrival_hm3: if lag == 1 { 4.0 } else { 0.0 },
+            arrival_start_date: None,
+            arrival_end_date: None,
         }
     }
 

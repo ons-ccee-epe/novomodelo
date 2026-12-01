@@ -1,8 +1,9 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, ScenarioLibraries, StudySetup,
-    assert_external_library_widths, build_contract_prices_per_stage, study_horizon_end,
-    validate_par_shape,
+    BoundaryStateRequirements, DeliveryStageDates, NodeId, NodePos, PhaseLibraries,
+    ScenarioLibraries, StudySetup, assert_external_library_widths, bucket_arrival,
+    build_contract_prices_per_stage, build_extended_arrival_dates, build_extended_delivery_dates,
+    stage_interval, study_horizon_end, validate_par_shape,
 };
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
@@ -10767,4 +10768,145 @@ fn lag_point_mode_of_a_rebuild_stage_warns_once_naming_the_stage() {
     let recorded = messages.lock().unwrap();
     assert_eq!(recorded.len(), 1, "got: {recorded:?}");
     assert!(recorded[0].contains("stage 7"), "got: {}", recorded[0]);
+}
+
+#[test]
+fn bucket_arrival_dates_stage_t_plus_lag() {
+    let extended = [10, 20, 30, 40];
+
+    assert_eq!(bucket_arrival(&extended, 1, 2), Some(40));
+    assert_eq!(bucket_arrival(&extended, 2, 2), None);
+}
+
+#[test]
+fn stage_interval_end_is_exclusive() {
+    let stage = builders::make_stage(
+        0,
+        StageSpec {
+            start_date: test_support::ymd(2024, 7, 1),
+            end_date: test_support::ymd(2024, 8, 1),
+            ..StageSpec::default()
+        },
+    );
+
+    assert_eq!(stage_interval(&stage), (20_240_701, 20_240_801));
+}
+
+#[test]
+fn extended_delivery_dates_carry_exact_stage_interval() {
+    let system = SystemBuilder::new()
+        .buses(vec![builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        )])
+        .hydros(vec![bucket_seed_hydro(1, None, None)])
+        .stages(bucket_seed_study_stages(2, 744.0))
+        .post_study_stages(Some(PostStudyStages {
+            thermal_stages: vec![PostStudyStage {
+                start_date: test_support::ymd(2024, 7, 15),
+                duration_hours: 744.0,
+            }],
+            thermal_bounds: Vec::new(),
+            water_bucket_stages: WaterBucketStages::FromThermalStages,
+        }))
+        .build()
+        .expect("valid system");
+
+    let dates = build_extended_delivery_dates(&system, &DeliveryCalendar::thermal(&system));
+
+    assert_eq!(
+        dates,
+        [
+            DeliveryStageDates {
+                anchor: 20_240_101,
+                start: 20_240_101,
+                end: 20_240_102,
+            },
+            DeliveryStageDates {
+                anchor: 20_240_101,
+                start: 20_240_102,
+                end: 20_240_103,
+            },
+            DeliveryStageDates {
+                anchor: 20_240_701,
+                start: 20_240_715,
+                end: 20_240_815,
+            },
+        ]
+    );
+}
+
+fn monthly_arrival_system(post_study: Option<PostStudyStages>) -> System {
+    let stages = [(1, 2), (2, 3)]
+        .into_iter()
+        .enumerate()
+        .map(|(id, (from, to))| {
+            builders::make_stage(
+                id,
+                StageSpec {
+                    start_date: test_support::ymd(2024, from, 1),
+                    end_date: test_support::ymd(2024, to, 1),
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
+    SystemBuilder::new()
+        .buses(vec![builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        )])
+        .hydros(vec![bucket_seed_hydro(1, None, None)])
+        .stages(stages)
+        .post_study_stages(post_study)
+        .build()
+        .expect("valid system")
+}
+
+#[test]
+fn arrival_dates_follow_the_declared_water_calendar() {
+    let system = monthly_arrival_system(Some(PostStudyStages {
+        thermal_stages: vec![PostStudyStage {
+            start_date: test_support::ymd(2024, 3, 5),
+            duration_hours: 720.0,
+        }],
+        thermal_bounds: Vec::new(),
+        water_bucket_stages: WaterBucketStages::Declared(vec![PostStudyStage {
+            start_date: test_support::ymd(2024, 3, 1),
+            duration_hours: 744.0,
+        }]),
+    }));
+
+    assert_eq!(
+        build_extended_arrival_dates(&system),
+        [
+            (20_240_101, 20_240_201),
+            (20_240_201, 20_240_301),
+            (20_240_301, 20_240_401)
+        ]
+    );
+}
+
+#[test]
+fn padded_basis_arrival_dates_use_unpadded_calendar() {
+    let system = monthly_arrival_system(None);
+
+    assert_eq!(
+        build_extended_arrival_dates(&system),
+        [(20_240_101, 20_240_201), (20_240_201, 20_240_301)]
+    );
 }

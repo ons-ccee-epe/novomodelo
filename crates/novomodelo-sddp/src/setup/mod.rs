@@ -41,6 +41,7 @@ use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
 };
+use novomodelo_io::output::policy::encode_slot_date;
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
 use novomodelo_stochastic::DerivedSeed;
@@ -167,15 +168,8 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Extended delivery-stage anchors ([`build_extended_delivery_anchors`]):
-    /// the `YYYYMM01` anchor of each delivery target stage, indexed by delivery
-    /// target `m` (study stages then the synthetic post-study continuation).
-    /// Threaded into the simulation
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec)'s
-    /// `extended_delivery_anchors` so the `anticipated_lanes` extractor
-    /// dates a post-study-targeted decision without re-deriving the calendar
-    /// walk. Study-only when the study declares no post-study stage.
-    pub(crate) extended_delivery_anchors: Vec<i32>,
+    /// Threaded into [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
     /// from the bucket topology's arc list ([`build_transit_seed_arcs`]).
@@ -282,6 +276,52 @@ pub(crate) fn unresolved_boundary_requirements(config: &Config) -> BoundaryState
         BoundaryStateRequirements::present(0)
     } else {
         BoundaryStateRequirements::none()
+    }
+}
+
+/// The dates of one delivery target stage: `anchor` is its `YYYYMM01` month key,
+/// `start`/`end` its exact `YYYYMMDD` interval, `end` exclusive
+/// ([`stage_interval`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeliveryStageDates {
+    pub(crate) anchor: i32,
+    pub(crate) start: i32,
+    pub(crate) end: i32,
+}
+
+/// Study-level dates of the extended calendar (study stages then the synthetic
+/// post-study continuation), read by the simulation output post-steps.
+///
+/// `delivery[m]` holds the dates of delivery target stage `m`, matching the
+/// policy manifest's `delivery_anchor_at` walk over the same extended calendar.
+/// `arrival[m]` is the `YYYYMMDD` interval of water-calendar stage `m`, the dating
+/// the manifest gives its `HydroTransitBucket` slots. Tables with dates are built
+/// inside the crate.
+#[derive(Debug, Clone)]
+pub struct ExtendedStageDates {
+    delivery: Vec<DeliveryStageDates>,
+    arrival: Vec<(i32, i32)>,
+}
+
+impl ExtendedStageDates {
+    pub(crate) fn new(delivery: Vec<DeliveryStageDates>, arrival: Vec<(i32, i32)>) -> Self {
+        Self { delivery, arrival }
+    }
+
+    /// The empty tables, valid only for a study with no post-study anticipated
+    /// decision and no transit bucket.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn empty() -> Self {
+        Self::new(Vec::new(), Vec::new())
+    }
+
+    pub(crate) fn delivery(&self) -> &[DeliveryStageDates] {
+        &self.delivery
+    }
+
+    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<(i32, i32)> {
+        bucket_arrival(&self.arrival, t, lag)
     }
 }
 
@@ -490,8 +530,10 @@ impl StudySetup {
             config.budget,
         )?;
 
-        let extended_delivery_anchors =
-            build_extended_delivery_anchors(system, stage_data.time_value.calendar());
+        let extended_stage_dates = ExtendedStageDates::new(
+            build_extended_delivery_dates(system, stage_data.time_value.calendar()),
+            build_extended_arrival_dates(system),
+        );
 
         let simulation_tailrace =
             SimulationTailrace::build(&hydro_models.production, system.hydros());
@@ -517,7 +559,7 @@ impl StudySetup {
             },
             fcf,
             hydro_models,
-            extended_delivery_anchors,
+            extended_stage_dates,
             transit_seed_arcs,
             past_defluences: system.initial_conditions().past_defluences.clone(),
             study_stage_dates,
@@ -1359,7 +1401,7 @@ pub fn study_horizon_end(system: &System) -> Option<NaiveDate> {
 /// The extended dating calendar: the `study_stages` view chained with the
 /// borrowed `post_study_calendar`, so a slot maturing past the horizon dates
 /// onto its real post-study stage (study-only when the calendar is empty).
-/// Shared by [`build_extended_delivery_anchors`] and the policy manifest
+/// Shared by [`build_extended_delivery_dates`] and the policy manifest
 /// builders, so all derive one calendar.
 pub(crate) fn extended_delivery_stages<'a>(
     study_stages: &[&'a Stage],
@@ -1372,27 +1414,70 @@ pub(crate) fn extended_delivery_stages<'a>(
         .collect()
 }
 
-/// Extended delivery-stage anchors: the `YYYYMM01` anchor of each delivery
+/// The `YYYYMMDD` `(start, end)` interval of `stage` ([`encode_slot_date`]);
+/// the end is the exclusive `end_date`, never the last inclusive day. Pinned by
+/// `stage_interval_end_is_exclusive`.
+pub(crate) fn stage_interval(stage: &Stage) -> (i32, i32) {
+    (
+        encode_slot_date(stage.start_date),
+        encode_slot_date(stage.end_date),
+    )
+}
+
+/// The entry of `extended` (from [`extended_delivery_stages`]) that bucket
+/// `lag` of the stage at study position `t` arrives in: `t` is 0-based and
+/// `lag` is the 1-based maturity bucket, so `b_d^out(t)` arrives at index
+/// `t + d`, never `t + 1 + d`. `None` past the end of `extended`. Pinned by
+/// `bucket_arrival_dates_stage_t_plus_lag`.
+pub(crate) fn bucket_arrival<T: Copy>(extended: &[T], t: usize, lag: usize) -> Option<T> {
+    extended.get(t + lag).copied()
+}
+
+/// Extended delivery-stage dates: the [`DeliveryStageDates`] of each delivery
 /// target stage — the study stages (`id >= 0`) followed by the synthetic
 /// post-study continuation ([`DeliveryCalendar::post_study_stages`]) — indexed
 /// by delivery target `m`. The dating input the `anticipated_lanes` output
-/// extractor reads for a post-study-targeted decision (`delivery_dates[m]`),
+/// extractor reads for a post-study-targeted decision (`delivery[m]`),
 /// matching the policy manifest's `delivery_anchor_at` walk over the same
 /// extended calendar. Study-only, byte-identical to a study-stages walk, when
 /// no post-study stage is declared.
-fn build_extended_delivery_anchors(system: &System, calendar: &DeliveryCalendar) -> Vec<i32> {
+fn build_extended_delivery_dates(
+    system: &System,
+    calendar: &DeliveryCalendar,
+) -> Vec<DeliveryStageDates> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
-    let anchors: Vec<i32> = extended_delivery_stages(&study_stages, calendar.post_study_stages())
-        .iter()
-        .map(|s| year_month_day_anchor(s.start_date))
-        .collect();
+    let delivery: Vec<DeliveryStageDates> =
+        extended_delivery_stages(&study_stages, calendar.post_study_stages())
+            .iter()
+            .map(|s| {
+                let (start, end) = stage_interval(s);
+                DeliveryStageDates {
+                    anchor: year_month_day_anchor(s.start_date),
+                    start,
+                    end,
+                }
+            })
+            .collect();
     debug_assert!(
-        anchors.len() >= calendar.n_delivery(),
-        "extended delivery anchors ({}) must cover the delivery axis ({})",
-        anchors.len(),
+        delivery.len() >= calendar.n_delivery(),
+        "extended delivery dates ({}) must cover the delivery axis ({})",
+        delivery.len(),
         calendar.n_delivery(),
     );
-    anchors
+    delivery
+}
+
+/// The `YYYYMMDD` interval of each water-calendar stage — the study stages
+/// followed by [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's
+/// own construction — so a deck with no declared water calendar dates over the
+/// unpadded thermal calendar and the runtime padding stays undated.
+fn build_extended_arrival_dates(system: &System) -> Vec<(i32, i32)> {
+    let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
+    let water = DeliveryCalendar::water_for(system);
+    extended_delivery_stages(&study_stages, water.post_study_stages())
+        .into_iter()
+        .map(stage_interval)
+        .collect()
 }
 
 /// Declared travel-time arcs (upstream hydro id + travel time), projected
