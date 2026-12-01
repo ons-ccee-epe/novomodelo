@@ -402,7 +402,7 @@ pub struct TransitBucketWriteRecord {
     /// `lag == 1`.
     pub delayed_arrival_hm3: f64,
     /// First day (`YYYYMMDD`) of the stage the outgoing volume
-    /// (`in_transit_volume_hm3`) arrives at; `None` past the declared calendar.
+    /// (`in_transit_volume_hm3`) arrives at; `None` past the water calendar.
     /// It does not date `delayed_arrival_hm3`.
     pub arrival_start_date: Option<i32>,
     /// Day after that stage's last (`YYYYMMDD`, end exclusive); `None` exactly

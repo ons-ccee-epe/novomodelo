@@ -792,7 +792,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "in_transit",
         "arrival_start_date",
-        "Start date of the stage at which in_transit_volume_hm3 arrives (YYYYMMDD); does not date delayed_arrival_hm3; rows capped at the study horizon are dated past the study end by design; null past the post-study water calendar",
+        "Start date of the stage where in_transit_volume_hm3 arrives (YYYYMMDD); may fall after the study end; null past the post-study water calendar",
     ),
     (
         "in_transit",
