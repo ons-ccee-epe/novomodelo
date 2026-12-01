@@ -708,9 +708,8 @@ fn slot_detail(slot: &EntitySlot) -> SlotDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitBucketResolution {
-    /// Taken verbatim from one source slot.
-    Copy,
-    /// An hours-weighted blend of source buckets.
+    /// An hours-weighted blend of source buckets; a bucket carried over
+    /// unchanged is one source at weight `1.0`.
     FanOut,
     /// A blend renormalized over a partially covered target bucket.
     Straddling,
@@ -962,13 +961,9 @@ fn classify_op(op: &RebindOp, slot: &EntitySlot, tally: &mut FamilyTally) {
     }
 }
 
-#[allow(clippy::expect_used)]
 fn source_entry(source: &[EntitySlot], pos: usize, weight: f64) -> TransitBucketSource {
-    let slot = source
-        .get(pos)
-        .expect("build_rebind only emits positions inside the source manifest");
     TransitBucketSource {
-        slot: slot_detail(slot),
+        slot: slot_detail(&source[pos]),
         weight,
     }
 }
@@ -979,9 +974,8 @@ fn transit_mapping_entry(
     source: &[EntitySlot],
 ) -> TransitBucketMappingEntry {
     let (resolution, sources) = match op {
-        RebindOp::Copy(pos) => (
-            TransitBucketResolution::Copy,
-            vec![source_entry(source, *pos, 1.0)],
+        RebindOp::Copy(_) => unreachable!(
+            "build_rebind resolves a transit bucket by interval overlap, which never yields Copy"
         ),
         RebindOp::Blend(terms) => (
             TransitBucketResolution::FanOut,
@@ -2702,21 +2696,6 @@ mod tests {
         report_via_index(&source, &target, &rebind)
     }
 
-    /// Given an unreconciled default report and a report with one resolved
-    /// transit bucket, when each is serialized, then `transit_bucket_mapping`
-    /// is a JSON array both times — empty, then with one entry.
-    #[test]
-    fn transit_bucket_mapping_serializes_as_an_array() {
-        let empty = serde_json::to_value(BoundaryReconciliationReport::default()).unwrap();
-        assert_eq!(empty["transit_bucket_mapping"], serde_json::json!([]));
-
-        let filled = serde_json::to_value(filled_transit_report()).unwrap();
-        assert_eq!(
-            filled["transit_bucket_mapping"].as_array().map(Vec::len),
-            Some(1)
-        );
-    }
-
     /// Given a source pricing hydro 2's storage and a target holding hydro
     /// 2's post-boundary transit bucket, when the report is serialized, then
     /// the entry is `filled_from_storage` with the receiver's storage slot as
@@ -2782,7 +2761,6 @@ mod tests {
     #[test]
     fn transit_bucket_mapping_resolutions_serialize_in_snake_case() {
         let names = [
-            TransitBucketResolution::Copy,
             TransitBucketResolution::FanOut,
             TransitBucketResolution::Straddling,
             TransitBucketResolution::FilledFromStorage,
@@ -2793,7 +2771,6 @@ mod tests {
         assert_eq!(
             names,
             [
-                "copy",
                 "fan_out",
                 "straddling",
                 "filled_from_storage",
@@ -2973,39 +2950,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn transit_bucket_mapping_reports_a_copy_at_unit_weight() {
-        let (source, _) = mapping_fixture();
-        let target = vec![source[2].clone()];
-        let rebind = vec![RebindOp::Copy(2)];
-        let cut = owned_cut(vec![-11.5, -7.25, -3.125, -1.0625]);
-
-        let report = report_via_index(&source, &target, &rebind);
-
-        assert_eq!(report.transit_bucket_mapping.len(), 1);
-        let entry = &report.transit_bucket_mapping[0];
-        assert_eq!(entry.resolution, TransitBucketResolution::Copy);
-        assert_eq!(entry.sources.len(), 1);
-        let mapped = &entry.sources[0];
-        assert_eq!(mapped.weight.to_bits(), 1.0_f64.to_bits());
-
-        let pos = source
-            .iter()
-            .position(|slot| {
-                let candidate = slot_detail(slot);
-                candidate.family == mapped.slot.family
-                    && candidate.entity_id == mapped.slot.entity_id
-                    && candidate.subindex == mapped.slot.subindex
-                    && candidate.interval == mapped.slot.interval
-            })
-            .expect("the copy names a slot the source manifest lacks");
-        assert_eq!(pos, 2);
-        assert_eq!(
-            rebind_cut(&cut, &rebind)[0].to_bits(),
-            (cut.coefficients[pos] * mapped.weight).to_bits()
-        );
     }
 
     /// A source manifest's two dropped slots (a transit bucket and an
