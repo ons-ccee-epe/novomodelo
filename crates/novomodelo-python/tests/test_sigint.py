@@ -12,11 +12,17 @@ import json
 import os
 import pathlib
 import signal
+import sys
 import threading
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="os.kill with SIGINT terminates the process on Windows",
+)
 
 VALID_CASE = "examples/1dtoy"
 
