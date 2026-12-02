@@ -632,7 +632,8 @@ pub struct FamilyTally {
     pub straddling: usize,
     /// Target slots resolved by [`RebindOp::FillFromStorage`].
     pub filled_from_storage: usize,
-    /// Target-only [`RebindOp::Zero`] slots (excludes a sentinel-anticipated pad).
+    /// Target-only [`RebindOp::Zero`] slots, excluding a sentinel-dated anticipated or
+    /// transit-bucket pad.
     pub default_zero: usize,
     /// This family's source positions no op references.
     pub dropped_source: usize,

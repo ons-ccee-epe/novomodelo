@@ -5401,8 +5401,8 @@ have disjoint arrival intervals (each stamped from its own arrival stage on the
 study stages extended by the water calendar — the declared
 `post_study_water_stages` in `stages.json` (or the `water_bucket_stages` key of
 the deprecated `post_study_stages.json`), or the thermal post-study stages on
-the padded-thermal path;
-Water calendar paths below) and are told apart by that alone; re-introducing
+the padded-thermal path, none on a loaded deck; Water calendar paths below) and
+are told apart by that alone; re-introducing
 `subindex` into the join would reject a legitimate source whose lag indexing
 differs from the current study's. Under an identical source/current arrival
 interval the overlap is full and the single term's weight is
@@ -5946,14 +5946,18 @@ by `WaterDeliveryBasis::of` from the core `WaterBucketStages` carried on
   deprecated `post_study_stages.json`).** `DeliveryCalendar::water` is the study stages plus
   the declared water stages, and `resolution_base`'s `Declared` arm borrows it
   UNPADDED — no padding, no fallback to the thermal calendar.
-- **Padded thermal (`WaterBucketStages::FromThermalStages`, the core default: no
-  post-study calendar in `stages.json` and no deprecated `post_study_stages.json`;
-  on a deck with a travel-time arc only the legacy file set reaches it, since the
-  current format refuses an arc deck without `post_study_water_stages`).**
-  `DeliveryCalendar::water` is `DeliveryCalendar::thermal`,
-  and `resolution_base`'s `PaddedThermal` arm pads it with `extend_for_resolution`. That
-  arm is `extend_for_resolution`'s only production caller; the pad never exists
-  on the declared path. This path is recorded debt: it exists for decks without
+- **Padded thermal (`System::post_study_stages` is `None`: no post-study calendar
+  in `stages.json` and no deprecated `post_study_stages.json`; on a deck with a
+  travel-time arc only the legacy file set reaches it, since the current format
+  refuses an arc deck without `post_study_water_stages`).**
+  `DeliveryCalendar::water` is `DeliveryCalendar::thermal`, which on a loaded deck
+  holds the study stages alone, and `resolution_base`'s `PaddedThermal` arm pads
+  it with `extend_for_resolution`. That arm is `extend_for_resolution`'s only
+  production caller; the pad never exists on the declared path.
+  `WaterBucketStages::FromThermalStages`, the core default, also selects this
+  path, but only a `System` built in code carries it: both readers build every
+  `PostStudyStages` with `Declared`, an empty list when the deck declares no
+  water stage. This path is recorded debt: it exists for decks without
   a post-study file and is removed together with that case, not on its own.
 
 The basis is passed by value and never stored on `DeliveryCalendar`, which feeds
@@ -5990,9 +5994,10 @@ the frozen digest. Four invariants hold across the two paths:
   interval over the study stages extended by `DeliveryCalendar::water`: the
   declared `post_study_water_stages` (or the deprecated `water_bucket_stages`)
   on the declared path, with or without a loaded
-  boundary; the thermal post-study stages on the padded-thermal path. A slot
-  whose arrival lands past that calendar carries the sentinel. Anticipated ring
-  slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
+  boundary; the thermal post-study stages on the padded-thermal path, none on a
+  loaded deck. A slot whose arrival lands past that calendar carries the
+  sentinel, so on a loaded padded-thermal deck every arrival past the study does.
+  Anticipated ring slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
   calendar on the declared path moves every bucket interval a boundary fan-out
   joins on. Pinned by
   `public_manifest_dates_bucket_slots_from_water_bucket_stages`

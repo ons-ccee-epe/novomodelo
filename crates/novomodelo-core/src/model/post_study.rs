@@ -112,7 +112,9 @@ pub struct PostStudyStages {
 pub enum WaterBucketStages {
     /// The water calendar, used exactly: no padding, no fallback.
     Declared(Vec<PostStudyStage>),
-    /// The water calendar is [`PostStudyStages::thermal_stages`].
+    /// The water calendar is [`PostStudyStages::thermal_stages`]. Only a
+    /// [`System`](crate::System) built in code carries it: the `novomodelo-io`
+    /// readers produce `Declared`, or no [`PostStudyStages`] at all.
     #[default]
     FromThermalStages,
 }
