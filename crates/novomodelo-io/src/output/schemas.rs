@@ -968,7 +968,7 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
     },
     SchemaRegistryEntry {
         name: "anticipated_lanes",
-        csv_label: None,
+        csv_label: Some("anticipated_lanes"),
         schema_fn: build_anticipated_lanes_schema,
     },
     SchemaRegistryEntry {

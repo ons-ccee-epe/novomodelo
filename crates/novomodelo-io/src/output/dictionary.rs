@@ -3034,8 +3034,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 268,
-            "variables.csv must have exactly 268 data rows (one per column across all schemas)"
+            row_count, 276,
+            "variables.csv must have exactly 276 data rows (one per column across all schemas)"
         );
     }
 
@@ -3097,6 +3097,7 @@ mod tests {
                 "cut_selection",
                 "solver_iterations",
                 "retry_histogram",
+                "anticipated_lanes",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
              input under system/, scenarios/ or constraints/"
@@ -3156,6 +3157,40 @@ mod tests {
             headers.contains(&"nullable".to_string()),
             "header must contain 'nullable'"
         );
+    }
+
+    #[test]
+    fn variables_csv_lists_the_anticipated_lanes_columns() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
+
+        let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
+        let mut rdr = csv::Reader::from_reader(content.as_bytes());
+
+        let columns: Vec<(String, String)> = rdr
+            .records()
+            .map(Result::unwrap)
+            .filter(|row| row.get(0).unwrap() == "anticipated_lanes")
+            .map(|row| {
+                (
+                    row.get(1).unwrap().to_string(),
+                    row.get(2).unwrap().to_string(),
+                )
+            })
+            .collect();
+
+        let expected = [
+            ("scenario_id", "i32"),
+            ("stage_id", "i32"),
+            ("node_id", "i32"),
+            ("thermal_id", "i32"),
+            ("deposited_decision_mw", "f64"),
+            ("carried_committed_mw", "f64"),
+            ("delivery_start_date", "date32"),
+            ("delivery_end_date", "date32"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(columns, expected);
     }
 
     #[test]
