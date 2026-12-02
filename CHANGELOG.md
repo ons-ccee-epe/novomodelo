@@ -65,9 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A stage LP found infeasible logs the ids of its generic constraints without
   slack.
 - `simulation/anticipated_lanes` gains `delivery_start_date` and
-  `delivery_end_date`, the `YYYYMMDD` dates of the delivery stage. In
-  `simulation/in_transit`, `arrival_start_date` and `arrival_end_date` date the
-  stage where each bucket's water arrives.
+  `delivery_end_date`; `simulation/in_transit` gains `arrival_start_date` and
+  `arrival_end_date`. They date the delivery stage and the stage where each
+  bucket's water arrives.
 - `training/model_provenance.json` gains `post_study`: the stages of each
   post-study calendar, whether it is declared or taken from the thermal one, and
   the stages the run pads the water calendar with.
@@ -107,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `novomodelo run` on several MPI ranks now also refuses to start when the ranks
   build different hydro, NCS or stage LP models or historical inflow libraries,
   naming the first that differs.
+
+### Removed
+
+- **BREAKING:** `simulation/anticipated_lanes` drops `delivery_date`, the
+  delivery month as a `YYYYMM01` integer. Update readers to key lanes on
+  `delivery_start_date`.
 
 ### Fixed
 

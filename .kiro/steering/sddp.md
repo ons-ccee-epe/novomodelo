@@ -5231,10 +5231,11 @@ study may deliver either on a differently-shaped calendar (weekly, monthly, or
 a differing arc topology). `resolve_by_interval_overlap`
 reconciles each target slot `w` against the source intervals `M` of the SAME family
 it overlaps **by real calendar date**, not by subindex. The weight depends on
-the family's `QuantityClass` (`quantity_class` in `policy/reconcile.rs`, an
-exhaustive match with no wildcard arm, so a new `StateFamily` variant must declare
-its class before it compiles). The rule applies to every deck and has no opt-out
-flag.
+the family's `QuantityClass`, which `resolve_target_slot` passes beside that op
+from one arm per `StateFamily` with no wildcard arm: a new variant must declare its
+resolution before it compiles, and neither dated family can fall through to the
+identity resolution that yields `Copy`. The rule applies to every deck and has no
+opt-out flag.
 
 - **`Rate` (`AnticipatedThermalState`, MW).** Full coverage yields
   `RebindOp::Blend` with per-interval weight `overlap_hours(w, M) / H_M`, divided
@@ -5367,8 +5368,8 @@ have disjoint arrival intervals (each stamped from its own arrival stage on the
 study stages extended by the water calendar — the declared
 `post_study_water_stages` in `stages.json` (or the `water_bucket_stages` key of
 the deprecated `post_study_stages.json`), or the thermal post-study stages on
-the padded-thermal path;
-Water calendar paths below) and are told apart by that alone; re-introducing
+the padded-thermal path, none on a loaded deck; Water calendar paths below) and
+are told apart by that alone; re-introducing
 `subindex` into the join would reject a legitimate source whose lag indexing
 differs from the current study's. Under an identical source/current arrival
 interval the overlap is full and the single term's weight is
@@ -5403,7 +5404,7 @@ Folding after rescale, or reading a rescaled coefficient into the fold sum, is
 the wrong-but-compiling alternative: the conversion is not idempotent across
 that boundary, so a post-rescale fold prices the fixed commitment at the wrong
 scale.
-Read: `policy/reconcile.rs` (`QuantityClass`, `quantity_class`,
+Read: `policy/reconcile.rs` (`QuantityClass`, `resolve_target_slot`,
 `resolve_by_interval_overlap`, `build_rebind`, `FillFromStorage`,
 `receiver_storage_fill`, `rebind_cut`, `build_source_interval_index`, `overlap_hours`, `build_boundary_fold`,
 the `Blend`/`Renormalize` variants), `policy/policy_export.rs`
@@ -5418,7 +5419,7 @@ delivery stage's hours), the two quantity-class goldens
 (`-1,800`) and `transit_bucket_volume_golden_matches_unsplit_term` (`-8,640`),
 `mismatched_bucket_grid_uses_target_hours_for_every_deck` (a weekly source
 bucket grid read by a monthly target, the every-deck exception),
-`quantity_class_covers_every_state_family`, the `Blend`/`Renormalize` `rebind_cut` unit tests (both
+the `Blend`/`Renormalize` `rebind_cut` unit tests (both
 apply identical mechanics, distinction is only the weight),
 `tests/boundary_reconcile_defaults.rs` (the fan-out matrix and the superset
 bit-identity `to_bits` pin),
@@ -5437,7 +5438,9 @@ additionally pinned by `policy/reconcile.rs`'s own
 `transit_bucket_target_inside_one_source_interval_takes_its_target_hours_share`,
 `transit_bucket_non_overlapping_arrival_interval_zeroes`,
 `transit_bucket_join_ignores_subindex`,
-`transit_bucket_sentinel_interval_is_a_structural_pad`, and
+`transit_bucket_sentinel_interval_is_a_structural_pad`,
+`transit_bucket_never_resolves_to_copy_on_any_branch` (every transit
+resolution branch, none a `Copy`), and
 `unrecognized_entity_type_rejects_by_identity`, plus the boundary-load
 round trip `load_boundary_cuts_matching_transit_bucket_arrival_interval_round_trips`
 (`policy/policy_load.rs`) and
@@ -5910,14 +5913,18 @@ by `WaterDeliveryBasis::of` from the core `WaterBucketStages` carried on
   deprecated `post_study_stages.json`).** `DeliveryCalendar::water` is the study stages plus
   the declared water stages, and `resolution_base`'s `Declared` arm borrows it
   UNPADDED — no padding, no fallback to the thermal calendar.
-- **Padded thermal (`WaterBucketStages::FromThermalStages`, the core default: no
-  post-study calendar in `stages.json` and no deprecated `post_study_stages.json`;
-  on a deck with a travel-time arc only the legacy file set reaches it, since the
-  current format refuses an arc deck without `post_study_water_stages`).**
-  `DeliveryCalendar::water` is `DeliveryCalendar::thermal`,
-  and `resolution_base`'s `PaddedThermal` arm pads it with `extend_for_resolution`. That
-  arm is `extend_for_resolution`'s only production caller; the pad never exists
-  on the declared path. This path is recorded debt: it exists for decks without
+- **Padded thermal (`System::post_study_stages` is `None`: no post-study calendar
+  in `stages.json` and no deprecated `post_study_stages.json`; on a deck with a
+  travel-time arc only the legacy file set reaches it, since the current format
+  refuses an arc deck without `post_study_water_stages`).**
+  `DeliveryCalendar::water` is `DeliveryCalendar::thermal`, which on a loaded deck
+  holds the study stages alone, and `resolution_base`'s `PaddedThermal` arm pads
+  it with `extend_for_resolution`. That arm is `extend_for_resolution`'s only
+  production caller; the pad never exists on the declared path.
+  `WaterBucketStages::FromThermalStages`, the core default, also selects this
+  path, but only a `System` built in code carries it: both readers build every
+  `PostStudyStages` with `Declared`, an empty list when the deck declares no
+  water stage. This path is recorded debt: it exists for decks without
   a post-study file and is removed together with that case, not on its own.
 
 The basis is passed by value and never stored on `DeliveryCalendar`, which feeds
@@ -5954,9 +5961,10 @@ the frozen digest. Four invariants hold across the two paths:
   interval over the study stages extended by `DeliveryCalendar::water`: the
   declared `post_study_water_stages` (or the deprecated `water_bucket_stages`)
   on the declared path, with or without a loaded
-  boundary; the thermal post-study stages on the padded-thermal path. A slot
-  whose arrival lands past that calendar carries the sentinel. Anticipated ring
-  slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
+  boundary; the thermal post-study stages on the padded-thermal path, none on a
+  loaded deck. A slot whose arrival lands past that calendar carries the
+  sentinel, so on a loaded padded-thermal deck every arrival past the study does.
+  Anticipated ring slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
   calendar on the declared path moves every bucket interval a boundary fan-out
   joins on. Pinned by
   `public_manifest_dates_bucket_slots_from_water_bucket_stages`
@@ -6172,9 +6180,15 @@ holds the tables: `StudySetup` builds them once from `extended_delivery_stages` 
 `stage_interval` (`build_extended_delivery_dates`, `build_extended_arrival_dates`)
 and reads an arrival through `bucket_arrival`, the helpers
 `build_stage_entity_manifest` dates its slots with. `extract_stage_result` leaves
-the transit-bucket arrival dates `None` and the anticipated lanes empty; the
-simulation pipeline's post-step `extract_sim_stage_result` fills both from those
-tables.
+the transit buckets and the anticipated lanes empty; the simulation pipeline's
+post-step `extract_sim_stage_result` fills both from those tables
+(`extract_transit_buckets`, `extract_anticipated_lanes`).
+
+A date is a `NaiveDate` from `stage_interval` through the simulation result types
+and the write records; only two borders encode it. The policy exporter writes the
+manifest's `YYYYMMDD` slot stamps (`encode_slot_date`), and the Parquet writer
+writes Arrow `Date32` (`date32_days`). A cross-check of an output date against the
+manifest decodes the slot (`decode_slot_date`) and compares dates, never integers.
 
 - **Arrival anchor.** An `in_transit` row `(t, lag)`, `t` the 0-based study
   position of its stage and `lag` the 1-based maturity bucket, is dated by stage
@@ -6193,8 +6207,9 @@ tables.
   runtime padding of `extend_for_resolution` is null.
 - **Anticipated lanes.** `delivery_start_date` and `delivery_end_date` are
   `stage_interval` of delivery target `m`, on the axis described in
-  `### Post-study thermal ids continue the delivery axis`; `delivery_date` keeps
-  its month anchor.
+  `### Post-study thermal ids continue the delivery axis`. The row key is
+  `(thermal_id, delivery_start_date)`; a month-level date is no key, since two
+  stages shorter than a month can share one.
 
 Re-deriving a date in an extractor or writer, with `t + 1 + lag`, an inclusive end,
 a padded calendar or the sentinel passed through as a date, is the
@@ -6210,7 +6225,7 @@ mismatches rows. Pinned by `bucket_arrival_dates_stage_t_plus_lag`,
 `arrival_dates_invariant_to_declaration_order`
 (`crates/novomodelo-sddp/tests/in_transit_arrival_dating.rs`),
 `delivery_dates_match_manifest_ring_slots`, `delivery_dates_pin_mid_month_stage`
-and `delivery_date_keeps_month_anchor`
+and `delivery_dates_pin_month_aligned_stage`
 (`crates/novomodelo-sddp/tests/anticipated_lane_delivery_dating.rs`).
 
 Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
@@ -6219,7 +6234,7 @@ Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
 (`build_stage_entity_manifest`),
 `crates/novomodelo-sddp/src/simulation/pipeline.rs` (`extract_sim_stage_result`),
 `crates/novomodelo-sddp/src/simulation/extraction.rs`
-(`fill_transit_arrival_dates`, `extract_anticipated_lanes`).
+(`extract_transit_buckets`, `extract_anticipated_lanes`).
 
 ### The ring axis: the delivery axis with the fixed post-horizon window excised
 
