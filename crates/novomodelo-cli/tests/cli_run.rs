@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arrow::array::{Array, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{
+    Array, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
+};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_io::scenarios::parse_inflow_annual_component;
@@ -2215,6 +2217,15 @@ fn int32_column<'a>(batch: &'a RecordBatch, name: &str) -> &'a Int32Array {
         .unwrap_or_else(|| panic!("{name} must be Int32Array"))
 }
 
+fn date32_column<'a>(batch: &'a RecordBatch, name: &str) -> &'a Date32Array {
+    batch
+        .column_by_name(name)
+        .unwrap_or_else(|| panic!("missing column {name}"))
+        .as_any()
+        .downcast_ref::<Date32Array>()
+        .unwrap_or_else(|| panic!("{name} must be Date32Array"))
+}
+
 fn nullable(column: &Int32Array, row: usize) -> Option<i32> {
     column.is_valid(row).then(|| column.value(row))
 }
@@ -3177,7 +3188,7 @@ fn in_transit_agree(migrated: &[u8], legacy: &[u8], legacy_water_stages: usize) 
             return migrated.column_by_name(name) == legacy.column_by_name(name);
         }
         let (migrated_dates, legacy_dates) =
-            (int32_column(&migrated, name), int32_column(&legacy, name));
+            (date32_column(&migrated, name), date32_column(&legacy, name));
         (0..legacy_dates.len()).all(|row| {
             let same = match (migrated_dates.is_valid(row), legacy_dates.is_valid(row)) {
                 (true, true) => migrated_dates.value(row) == legacy_dates.value(row),

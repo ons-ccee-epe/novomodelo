@@ -359,8 +359,8 @@ fn build_in_transit_schema() -> Schema {
         Field::new("lag", DataType::Int32, false),
         Field::new("in_transit_volume_hm3", DataType::Float64, false),
         Field::new("delayed_arrival_hm3", DataType::Float64, false),
-        Field::new("arrival_start_date", DataType::Int32, true),
-        Field::new("arrival_end_date", DataType::Int32, true),
+        Field::new("arrival_start_date", DataType::Date32, true),
+        Field::new("arrival_end_date", DataType::Date32, true),
     ]);
     Schema::new(fields)
 }
@@ -426,8 +426,8 @@ fn build_anticipated_lanes_schema() -> Schema {
         Field::new("delivery_date", DataType::Int32, false),
         Field::new("deposited_decision_mw", DataType::Float64, false),
         Field::new("carried_committed_mw", DataType::Float64, false),
-        Field::new("delivery_start_date", DataType::Int32, false),
-        Field::new("delivery_end_date", DataType::Int32, false),
+        Field::new("delivery_start_date", DataType::Date32, false),
+        Field::new("delivery_end_date", DataType::Date32, false),
     ]);
     Schema::new(fields)
 }

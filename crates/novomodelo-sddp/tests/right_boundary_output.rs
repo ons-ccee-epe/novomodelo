@@ -1,6 +1,6 @@
 //! Integration coverage for the per-lane post-horizon commitment output
 //! (`simulation/anticipated_lanes`): the deposited decision and the ring's
-//! carried value, keyed `(thermal_id, delivery_date)`, riding the shared
+//! carried value, keyed `(thermal_id, delivery_start_date)`, riding the shared
 //! per-scenario simulation writer.
 //!
 //! The fixture mirrors `right_boundary_cost_semantics.rs`'s minimal shape:
@@ -56,12 +56,17 @@ const COST_PER_MWH: f64 = 37.5;
 /// its bound from the post-study thermal capability, so pinning that capability
 /// leaves the LP no freedom and the deposited/carried value is deterministic.
 const PINNED_MW: f64 = 30.0;
-/// `YYYYMM01` anchor of the declared post-study destination stage
-/// (`2024-04-01`) — the expected `delivery_date` on every emitted row.
-const EXPECTED_DELIVERY_DATE: i32 = 2024_0401;
-
 fn study_start() -> NaiveDate {
     NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date")
+}
+
+/// The declared post-study destination stage, `[2024-04-01, 2024-05-01)` — the
+/// expected delivery dates on every emitted row.
+fn expected_delivery_dates() -> (NaiveDate, NaiveDate) {
+    (
+        NaiveDate::from_ymd_opt(2024, 4, 1).expect("valid date"),
+        NaiveDate::from_ymd_opt(2024, 5, 1).expect("valid date"),
+    )
 }
 
 /// Two stages matching their real calendar span exactly (required for
@@ -212,7 +217,7 @@ mod partition_row_keying {
     use super::*;
 
     #[test]
-    fn decider_stage_emits_a_row_keyed_by_thermal_and_delivery_date() {
+    fn decider_stage_emits_a_row_keyed_by_thermal_and_delivery_start() {
         let system = build_system(true, PINNED_MW, PINNED_MW);
         let mut setup = build_setup_in_code(system, &config(1));
 
@@ -236,8 +241,9 @@ mod partition_row_keying {
             "row must key on the owning thermal"
         );
         assert_eq!(
-            row.delivery_date, EXPECTED_DELIVERY_DATE,
-            "delivery_date must be the resolved post-study destination stage's YYYYMM01 anchor"
+            (row.delivery_start_date, row.delivery_end_date),
+            expected_delivery_dates(),
+            "the delivery dates must be the resolved post-study destination stage's"
         );
         assert!(
             (row.deposited_decision_mw - PINNED_MW).abs() < 1e-6,
@@ -315,7 +321,10 @@ mod per_scenario_shape {
             );
             let row = &decider_stage.anticipated_lanes[0];
             assert_eq!(row.thermal_id, THERMAL_ID.0);
-            assert_eq!(row.delivery_date, EXPECTED_DELIVERY_DATE);
+            assert_eq!(
+                (row.delivery_start_date, row.delivery_end_date),
+                expected_delivery_dates()
+            );
             seen_scenarios.push(scenario.scenario_id);
         }
 
@@ -324,7 +333,7 @@ mod per_scenario_shape {
             seen_scenarios,
             (0..S).collect::<Vec<_>>(),
             "S={S} terminal scenarios must produce S per-scenario rows for the SAME \
-             (thermal_id, delivery_date) key -- never collapsed to a single value"
+             (thermal_id, delivery_start_date) key -- never collapsed to a single value"
         );
     }
 }

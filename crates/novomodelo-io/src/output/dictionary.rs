@@ -792,12 +792,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "in_transit",
         "arrival_start_date",
-        "Start date of the stage where in_transit_volume_hm3 arrives (YYYYMMDD); may fall after the study end; null past the post-study water calendar",
+        "Start date of the stage where in_transit_volume_hm3 arrives; may fall after the study end; null past the post-study water calendar",
     ),
     (
         "in_transit",
         "arrival_end_date",
-        "End date of that stage (YYYYMMDD, exclusive; null past the post-study water calendar)",
+        "End date of that stage (exclusive; null past the post-study water calendar)",
     ),
     (
         "transit_seed",
@@ -1282,12 +1282,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "anticipated_lanes",
         "delivery_start_date",
-        "Start date of the delivery stage (YYYYMMDD)",
+        "Start date of the delivery stage",
     ),
     (
         "anticipated_lanes",
         "delivery_end_date",
-        "End date of the delivery stage (YYYYMMDD, exclusive)",
+        "End date of the delivery stage (exclusive)",
     ),
     ("generic_constraint_rows", "stage_id", "Study stage id"),
     (

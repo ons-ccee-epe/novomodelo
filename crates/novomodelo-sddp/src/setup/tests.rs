@@ -10508,7 +10508,10 @@ fn stage_interval_end_is_exclusive() {
         },
     );
 
-    assert_eq!(stage_interval(&stage), (20_240_701, 20_240_801));
+    assert_eq!(
+        stage_interval(&stage),
+        (test_support::ymd(2024, 7, 1), test_support::ymd(2024, 8, 1))
+    );
 }
 
 #[test]
@@ -10545,18 +10548,18 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
         [
             DeliveryStageDates {
                 anchor: 20_240_101,
-                start: 20_240_101,
-                end: 20_240_102,
+                start: test_support::ymd(2024, 1, 1),
+                end: test_support::ymd(2024, 1, 2),
             },
             DeliveryStageDates {
                 anchor: 20_240_101,
-                start: 20_240_102,
-                end: 20_240_103,
+                start: test_support::ymd(2024, 1, 2),
+                end: test_support::ymd(2024, 1, 3),
             },
             DeliveryStageDates {
                 anchor: 20_240_701,
-                start: 20_240_715,
-                end: 20_240_815,
+                start: test_support::ymd(2024, 7, 15),
+                end: test_support::ymd(2024, 8, 15),
             },
         ]
     );
@@ -10613,9 +10616,9 @@ fn arrival_dates_follow_the_declared_water_calendar() {
     assert_eq!(
         build_extended_arrival_dates(&system),
         [
-            (20_240_101, 20_240_201),
-            (20_240_201, 20_240_301),
-            (20_240_301, 20_240_401)
+            (test_support::ymd(2024, 1, 1), test_support::ymd(2024, 2, 1)),
+            (test_support::ymd(2024, 2, 1), test_support::ymd(2024, 3, 1)),
+            (test_support::ymd(2024, 3, 1), test_support::ymd(2024, 4, 1)),
         ]
     );
 }
@@ -10626,6 +10629,9 @@ fn padded_basis_arrival_dates_use_unpadded_calendar() {
 
     assert_eq!(
         build_extended_arrival_dates(&system),
-        [(20_240_101, 20_240_201), (20_240_201, 20_240_301)]
+        [
+            (test_support::ymd(2024, 1, 1), test_support::ymd(2024, 2, 1)),
+            (test_support::ymd(2024, 2, 1), test_support::ymd(2024, 3, 1)),
+        ]
     );
 }

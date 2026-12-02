@@ -273,7 +273,7 @@ fn compute_anticipated_committed_mw(
 /// deposit row pins the two equal at the decider stage. `delivery` is the
 /// extended delivery-stage dates indexed by delivery target `m` (study stages
 /// then the post-study continuation), the same calendar the policy manifest
-/// dates ring slots against via `delivery_anchor_at`. `thermal_id`
+/// dates ring slots against. `thermal_id`
 /// resolves anticipated-local `local` through
 /// [`StudyDimensions::anticipated_plants`] into the system thermals, the
 /// canonical anticipated order the ring and manifest share.

@@ -34,11 +34,15 @@ use crate::training::training::CheckpointBasisStore;
 use crate::workspace::CapturedBasis;
 
 /// The manifest's `(interval_start, interval_end)` pair for a resolved delivery
-/// `stage`: [`stage_interval`], or the sentinel pair when there is none.
+/// `stage`: [`stage_interval`] under [`encode_slot_date`], or the sentinel pair
+/// when there is none.
 fn slot_interval_or_sentinel(stage: Option<&Stage>) -> (i32, i32) {
     stage.map_or(
         (ENTITY_SLOT_DATE_SENTINEL, ENTITY_SLOT_DATE_SENTINEL),
-        stage_interval,
+        |s| {
+            let (start, end) = stage_interval(s);
+            (encode_slot_date(start), encode_slot_date(end))
+        },
     )
 }
 

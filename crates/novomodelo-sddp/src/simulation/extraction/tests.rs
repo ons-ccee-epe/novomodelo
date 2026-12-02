@@ -1525,18 +1525,18 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     let delivery = [
         DeliveryStageDates {
             anchor: 2024_0101,
-            start: 2024_0101,
-            end: 2024_0201,
+            start: test_support::ymd(2024, 1, 1),
+            end: test_support::ymd(2024, 2, 1),
         },
         DeliveryStageDates {
             anchor: 2024_0201,
-            start: 2024_0201,
-            end: 2024_0301,
+            start: test_support::ymd(2024, 2, 1),
+            end: test_support::ymd(2024, 3, 1),
         },
         DeliveryStageDates {
             anchor: 2024_0401,
-            start: 2024_0415,
-            end: 2024_0515,
+            start: test_support::ymd(2024, 4, 15),
+            end: test_support::ymd(2024, 5, 15),
         },
     ];
 
@@ -1585,8 +1585,8 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     assert_eq!(rows[0].stage_id, 1);
     assert_eq!(rows[0].thermal_id, 7);
     assert_eq!(rows[0].delivery_date, 2024_0401);
-    assert_eq!(rows[0].delivery_start_date, 2024_0415);
-    assert_eq!(rows[0].delivery_end_date, 2024_0515);
+    assert_eq!(rows[0].delivery_start_date, test_support::ymd(2024, 4, 15));
+    assert_eq!(rows[0].delivery_end_date, test_support::ymd(2024, 5, 15));
     assert_eq!(rows[0].deposited_decision_mw, 30.0);
     assert_eq!(rows[0].carried_committed_mw, 31.0);
 
