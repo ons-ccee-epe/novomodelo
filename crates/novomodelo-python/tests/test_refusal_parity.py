@@ -154,6 +154,16 @@ def _stage_volume_constraint_with_a_block_bounds_row(case: pathlib.Path) -> None
     )
 
 
+def _stage_volume_constraint_reading_hydro_availability(case: pathlib.Path) -> None:
+    _set_constraint_expression(case, "hydro_outflow_volume(0) <= hydro_availability(0)")
+
+
+def _stage_volume_constraint_reading_a_bus_load_without_a_block(
+    case: pathlib.Path,
+) -> None:
+    _set_constraint_expression(case, "hydro_outflow_volume(0) <= bus_load_value(0)")
+
+
 def _misspelled_hydro_bounds_column(case: pathlib.Path) -> None:
     schema = pa.schema(
         [
@@ -714,6 +724,24 @@ ROWS = [
         outcome="BracketedRefusal",
         kind="BusinessRuleViolation",
         fragment="takes one row per stage with a null block_id",
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="stage_volume_constraint_reading_hydro_availability",
+        base_case="deterministic/d60-stage-outflow-volume-cap",
+        mutate=_stage_volume_constraint_reading_hydro_availability,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="`hydro_availability(0)` cannot appear beside a stage-volume term",
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="stage_volume_constraint_reading_a_bus_load_without_a_block",
+        base_case="deterministic/d60-stage-outflow-volume-cap",
+        mutate=_stage_volume_constraint_reading_a_bus_load_without_a_block,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="`bus_load_value(0)` cannot appear beside a stage-volume term",
         error_class_name="ValidationError",
     ),
     _row(

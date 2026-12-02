@@ -249,6 +249,47 @@ def test_validate_warns_on_legacy_boundary_file_set() -> None:
     assert current_hits == [], current["warnings"]
 
 
+def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None:
+    """validate() warns once about a minimum outflow set before the hydro enters operation."""
+    import novomodelo.io
+
+    case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
+    try:
+        hydros_path = case_dir / "system" / "hydros.json"
+        hydros = json.loads(hydros_path.read_text())
+        hydros["hydros"][0]["entry_stage_id"] = 2
+        hydros_path.write_text(json.dumps(hydros, indent=2))
+        (case_dir / "constraints").mkdir()
+        pq.write_table(
+            pa.table(
+                {
+                    "hydro_id": pa.array([0, 0], pa.int32()),
+                    "stage_id": pa.array([0, 2], pa.int32()),
+                    "min_outflow_m3s": pa.array([20.0, 30.0], pa.float64()),
+                }
+            ),
+            case_dir / "constraints" / "hydro_bounds.parquet",
+        )
+
+        result = novomodelo.io.validate(str(case_dir))
+
+        assert result["valid"] is True, result["errors"]
+        ignored = [
+            w
+            for w in result["warnings"]
+            if w["file"] == "constraints/hydro_bounds.parquet"
+        ]
+        assert len(ignored) == 1, result["warnings"]
+        assert ignored[0]["kind"] == "ModelQuality"
+        assert ignored[0]["message"] == (
+            "A minimum outflow has no effect before a hydro enters operation or "
+            "starts filling, or after it leaves operation, at 1 (hydro, stage) "
+            "pair(s): Hydro 0 at stage 0 (20)"
+        )
+    finally:
+        shutil.rmtree(case_dir.parent, ignore_errors=True)
+
+
 def test_validate_clean_case_accepts_pathlib_path() -> None:
     """validate() accepts a pathlib.Path, not just a str."""
     import novomodelo.io

@@ -406,6 +406,43 @@ def test_load_stochastic_opening_tree_shape(
     assert arr.shape[0] >= 1, "stage 0 must have at least one opening"
 
 
+def test_historical_residuals_openings_of_a_stage_take_different_windows(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Each opening of a historical_residuals stage is a different historical year."""
+    numpy = pytest.importorskip("numpy")
+    import novomodelo
+    import novomodelo.results
+
+    case = tmp_path / "case"
+    shutil.copytree(
+        _REPO_ROOT / "examples" / "deterministic" / "d26-estimated-par2", case
+    )
+    stages_path = case / "stages.json"
+    stages = json.loads(stages_path.read_text())
+    for stage in stages["stages"]:
+        stage["sampling_method"] = "historical_residuals"
+        stage["num_openings"] = 5
+    stages_path.write_text(json.dumps(stages))
+    output_dir = tmp_path / "out"
+    novomodelo.Study(
+        case,
+        output_dir=str(output_dir),
+        config_overrides={
+            "training.stopping_rules": [{"type": "iteration_limit", "limit": 1}],
+            "simulation.enabled": False,
+            "exports.stochastic": True,
+        },
+    ).train()
+
+    stochastic = novomodelo.results.load_stochastic(str(output_dir))
+
+    for stage in stages["stages"]:
+        openings = stochastic.opening_tree(stage["id"])
+        assert openings.shape[0] == 5
+        assert len(numpy.unique(openings, axis=0)) == 5, f"stage {stage['id']}"
+
+
 def test_load_stochastic_missing_artifacts_raises(tmp_path: pathlib.Path) -> None:
     """load_stochastic() raises FileNotFoundError on a default (no-exports) run.
 
