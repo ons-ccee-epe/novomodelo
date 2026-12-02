@@ -5264,10 +5264,11 @@ study may deliver either on a differently-shaped calendar (weekly, monthly, or
 a differing arc topology). `resolve_by_interval_overlap`
 reconciles each target slot `w` against the source intervals `M` of the SAME family
 it overlaps **by real calendar date**, not by subindex. The weight depends on
-the family's `QuantityClass` (`quantity_class` in `policy/reconcile.rs`, an
-exhaustive match with no wildcard arm, so a new `StateFamily` variant must declare
-its class before it compiles). The rule applies to every deck and has no opt-out
-flag.
+the family's `QuantityClass`, which `resolve_target_slot` passes beside that op
+from one arm per `StateFamily` with no wildcard arm: a new variant must declare its
+resolution before it compiles, and neither dated family can fall through to the
+identity resolution that yields `Copy`. The rule applies to every deck and has no
+opt-out flag.
 
 - **`Rate` (`AnticipatedThermalState`, MW).** Full coverage yields
   `RebindOp::Blend` with per-interval weight `overlap_hours(w, M) / H_M`, divided
@@ -5436,7 +5437,7 @@ Folding after rescale, or reading a rescaled coefficient into the fold sum, is
 the wrong-but-compiling alternative: the conversion is not idempotent across
 that boundary, so a post-rescale fold prices the fixed commitment at the wrong
 scale.
-Read: `policy/reconcile.rs` (`QuantityClass`, `quantity_class`,
+Read: `policy/reconcile.rs` (`QuantityClass`, `resolve_target_slot`,
 `resolve_by_interval_overlap`, `build_rebind`, `FillFromStorage`,
 `receiver_storage_fill`, `rebind_cut`, `build_source_interval_index`, `overlap_hours`, `build_boundary_fold`,
 the `Blend`/`Renormalize` variants), `policy/policy_export.rs`
@@ -5451,7 +5452,7 @@ delivery stage's hours), the two quantity-class goldens
 (`-1,800`) and `transit_bucket_volume_golden_matches_unsplit_term` (`-8,640`),
 `mismatched_bucket_grid_uses_target_hours_for_every_deck` (a weekly source
 bucket grid read by a monthly target, the every-deck exception),
-`quantity_class_covers_every_state_family`, the `Blend`/`Renormalize` `rebind_cut` unit tests (both
+the `Blend`/`Renormalize` `rebind_cut` unit tests (both
 apply identical mechanics, distinction is only the weight),
 `tests/boundary_reconcile_defaults.rs` (the fan-out matrix and the superset
 bit-identity `to_bits` pin),
@@ -5470,7 +5471,9 @@ additionally pinned by `policy/reconcile.rs`'s own
 `transit_bucket_target_inside_one_source_interval_takes_its_target_hours_share`,
 `transit_bucket_non_overlapping_arrival_interval_zeroes`,
 `transit_bucket_join_ignores_subindex`,
-`transit_bucket_sentinel_interval_is_a_structural_pad`, and
+`transit_bucket_sentinel_interval_is_a_structural_pad`,
+`transit_bucket_never_resolves_to_copy_on_any_branch` (every transit
+resolution branch, none a `Copy`), and
 `unrecognized_entity_type_rejects_by_identity`, plus the boundary-load
 round trip `load_boundary_cuts_matching_transit_bucket_arrival_interval_round_trips`
 (`policy/policy_load.rs`) and

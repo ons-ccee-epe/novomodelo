@@ -276,24 +276,20 @@ fn resolve_target_slot(
     match slot.family() {
         Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
         Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
-        Some(family @ (StateFamily::HydroTransitBucket | StateFamily::AnticipatedThermalState)) => {
-            match quantity_class(family) {
-                Some(class) => {
-                    let on_source_miss = match family {
-                        StateFamily::HydroTransitBucket => receiver_storage_fill(slot, by_identity),
-                        _ => RebindOp::Zero,
-                    };
-                    resolve_by_interval_overlap(
-                        slot,
-                        boundary_date,
-                        source_index,
-                        class,
-                        on_source_miss,
-                    )
-                }
-                None => resolve_by_identity(i, slot, by_identity),
-            }
-        }
+        Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Volume,
+            receiver_storage_fill(slot, by_identity),
+        ),
+        Some(StateFamily::AnticipatedThermalState) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Rate,
+            RebindOp::Zero,
+        ),
         None => resolve_by_identity(i, slot, by_identity),
     }
 }
@@ -308,16 +304,6 @@ pub(crate) enum QuantityClass {
     /// A held quantity (hm3): the target's coefficient is the hours-average
     /// of the source values it overlaps, weighted `overlap / H_target`.
     Volume,
-}
-
-/// The [`QuantityClass`] of a dated forward family; `None` for a family that
-/// never joins by interval.
-fn quantity_class(family: StateFamily) -> Option<QuantityClass> {
-    match family {
-        StateFamily::AnticipatedThermalState => Some(QuantityClass::Rate),
-        StateFamily::HydroTransitBucket => Some(QuantityClass::Volume),
-        StateFamily::HydroStorage | StateFamily::HydroInflowLag => None,
-    }
 }
 
 /// `HydroStorage` resolution, by `(entity_type, entity_id)` identity. Through
@@ -1070,10 +1056,9 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, QuantityClass, RebindOp, SlotDetail,
-        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
-        build_reconciliation_report, build_source_interval_index, dropped_source_positions,
-        quantity_class, rebind_cut, slot_detail,
+        BoundaryReconciliationReport, FamilyTally, RebindOp, SlotDetail, TransitBucketResolution,
+        build_boundary_fold, build_identity_index, build_rebind, build_reconciliation_report,
+        build_source_interval_index, dropped_source_positions, rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -1703,23 +1688,6 @@ mod tests {
                 "target bucket {slot} cannot tell target- from source-hours weighting"
             );
         }
-    }
-
-    /// Given every `StateFamily`, when it is classified, then the anticipated
-    /// lane is a `Rate`, the transit bucket a `Volume`, and the two
-    /// identity-joined families have no class.
-    #[test]
-    fn quantity_class_covers_every_state_family() {
-        assert_eq!(
-            quantity_class(StateFamily::AnticipatedThermalState),
-            Some(QuantityClass::Rate)
-        );
-        assert_eq!(
-            quantity_class(StateFamily::HydroTransitBucket),
-            Some(QuantityClass::Volume)
-        );
-        assert_eq!(quantity_class(StateFamily::HydroStorage), None);
-        assert_eq!(quantity_class(StateFamily::HydroInflowLag), None);
     }
 
     /// Given a target transit-bucket slot whose arrival interval does not
