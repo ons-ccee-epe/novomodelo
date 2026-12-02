@@ -3034,8 +3034,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 276,
-            "variables.csv must have exactly 276 data rows (one per column across all schemas)"
+            row_count, 280,
+            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
         );
     }
 
@@ -3097,6 +3097,7 @@ mod tests {
                 "cut_selection",
                 "solver_iterations",
                 "retry_histogram",
+                "fixed_delivery",
                 "anticipated_lanes",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
@@ -3159,26 +3160,39 @@ mod tests {
         );
     }
 
-    #[test]
-    fn variables_csv_lists_the_anticipated_lanes_columns() {
+    fn variables_csv_columns_of(label: &str) -> Vec<(String, String)> {
         let tmp = tempfile::tempdir().unwrap();
         write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
 
         let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
         let mut rdr = csv::Reader::from_reader(content.as_bytes());
 
-        let columns: Vec<(String, String)> = rdr
-            .records()
+        rdr.records()
             .map(Result::unwrap)
-            .filter(|row| row.get(0).unwrap() == "anticipated_lanes")
+            .filter(|row| row.get(0).unwrap() == label)
             .map(|row| {
                 (
                     row.get(1).unwrap().to_string(),
                     row.get(2).unwrap().to_string(),
                 )
             })
-            .collect();
+            .collect()
+    }
 
+    #[test]
+    fn variables_csv_lists_the_fixed_delivery_columns() {
+        let expected = [
+            ("thermal_id", "i32"),
+            ("start_date", "date32"),
+            ("end_date", "date32"),
+            ("value_mw", "f64"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("fixed_delivery"), expected);
+    }
+
+    #[test]
+    fn variables_csv_lists_the_anticipated_lanes_columns() {
         let expected = [
             ("scenario_id", "i32"),
             ("stage_id", "i32"),
@@ -3190,7 +3204,7 @@ mod tests {
             ("delivery_end_date", "date32"),
         ]
         .map(|(column, ty)| (column.to_string(), ty.to_string()));
-        assert_eq!(columns, expected);
+        assert_eq!(variables_csv_columns_of("anticipated_lanes"), expected);
     }
 
     #[test]

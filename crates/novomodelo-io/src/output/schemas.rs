@@ -963,7 +963,7 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
     },
     SchemaRegistryEntry {
         name: "fixed_delivery",
-        csv_label: None,
+        csv_label: Some("fixed_delivery"),
         schema_fn: fixed_delivery_schema,
     },
     SchemaRegistryEntry {
