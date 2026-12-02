@@ -24,7 +24,7 @@ use super::travel_time::study_stage_durations;
 use crate::StageIdResolver;
 use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
 
-/// Rule 13: `min_generation_mw <= max_generation_mw` for a thermal.
+/// Requires `min_generation_mw <= max_generation_mw` for a thermal.
 pub(super) fn check_thermal_generation_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for thermal in &data.thermals {
         if thermal.min_generation_mw > thermal.max_generation_mw {
@@ -42,7 +42,7 @@ pub(super) fn check_thermal_generation_bounds(data: &ParsedData, ctx: &mut Valid
     }
 }
 
-/// Rules 14-15: cross-field invariants for anticipated thermal plants.
+/// Cross-field invariants for anticipated thermal plants.
 ///
 /// 1. **Per-plant lead horizon** — `LeadStages` rejects `K == 0` (defence in
 ///    depth; parse-time also rejects it). Both `LeadStages`'s `K > n_stages`
@@ -311,7 +311,7 @@ fn build_thermal_delivery_bounds(
     )
 }
 
-/// Rule 28. Advisory: a `lead_stages`-configured thermal whose active
+/// Advisory: a `lead_stages`-configured thermal whose active
 /// window — decision stage `t` through delivery `t + lead_stages`, `t` ranging
 /// over the plant's commissioning window and the delivery side clamped to the
 /// study horizon — spans a pair of adjacent study stages with differing
@@ -1121,7 +1121,7 @@ fn check_fixed_commitment_within_window(
     }
 }
 
-/// Rule 17. Layer 5a — rejects use of `anticipated_decision(N)` in a generic constraint
+/// Layer 5a — rejects use of `anticipated_decision(N)` in a generic constraint
 /// when thermal `N` does not have `anticipated_config: Some(_)`.
 ///
 /// `anticipated_decision` is an LP column that only exists for plants committed
@@ -1158,7 +1158,7 @@ pub(super) fn check_anticipated_decision_target_is_anticipated(
     }
 }
 
-/// Rule 18. Layer 5a — warns when `thermal_generation(N)` is used in a generic
+/// Layer 5a — warns when `thermal_generation(N)` is used in a generic
 /// constraint and thermal `N` is anticipated.
 ///
 /// `thermal_generation` for an anticipated thermal references the per-block
@@ -1200,13 +1200,13 @@ pub(super) fn warn_thermal_generation_on_anticipated_thermal(
     }
 }
 
-/// Rule 47. Layer 5a — validates the standalone `post_study_stages.json` boundary input,
+/// Layer 5a — validates the standalone `post_study_stages.json` boundary input,
 /// the sole post-horizon surface, against the study calendar.
 ///
 /// Rejects unless:
 /// - (a) the post-study stages are date-contiguous and the first `start_date`
 ///   equals the study horizon end (`study_stages.last().end_date`);
-/// - **Rule 1 (missing bound cell)** — every post-study stage index `j` an
+/// - **V1 (missing bound cell)** — every post-study stage index `j` an
 ///   anticipated thermal's extended lead reaches (from an in-study,
 ///   commissioning-active decision, resolved by `classify_deliveries`) has a
 ///   `PostStudyThermalBound(thermal_id, j)`. A missing cell is rejected, never read
@@ -1240,7 +1240,7 @@ pub(super) fn warn_thermal_generation_on_anticipated_thermal(
 ///   inactive stage stays legitimate.
 ///
 /// Each failure names the offending plant (and the
-/// post-study stage(s), for Rule 1 / V2 / V3 / V5 / for (a)). No rule short-circuits
+/// post-study stage(s), for V1 / V2 / V3 / V5 / for (a)). No rule short-circuits
 /// another; a study without `post_study_stages.json` is validated in
 /// [`check_anticipated_thermals`] (a `lead > horizon` plant with no post-study
 /// stages is a hard reject there). A `past_anticipated_commitments` window
@@ -2315,7 +2315,7 @@ mod tests {
     /// extended lead exceeds `n_stages` but reaches a `carried` (study-decided)
     /// post-study stage with no declared `PostStudyThermalBound` cell, the
     /// horizon guard does not reject it (the plant IS reachable), but
-    /// `check_post_study_stages`'s Rule 1 still reports the missing bound cell:
+    /// `check_post_study_stages`'s V1 still reports the missing bound cell:
     /// exempting a reachable plant from the horizon cap does not mask the
     /// missing-bound defect.
     #[test]
@@ -2710,9 +2710,9 @@ mod tests {
         );
     }
 
-    // ── Rule 1 (missing bound cell) and V2 (fixed post-horizon tiling) ────────
+    // ── V1 (missing bound cell) and V2 (fixed post-horizon tiling) ────────────
 
-    /// Rule 1 failing fixture: an anticipated thermal whose extended lead reaches
+    /// V1 failing fixture: an anticipated thermal whose extended lead reaches
     /// post-study stage 0 with no `PostStudyThermalBound(id, 0)` is rejected,
     /// naming the plant and the stage.
     #[test]
@@ -2750,7 +2750,7 @@ mod tests {
         );
     }
 
-    /// Rule 1 passing sibling: adding the `PostStudyThermalBound(1, 0)` cell makes
+    /// V1 passing sibling: adding the `PostStudyThermalBound(1, 0)` cell makes
     /// the reached delivery valid — no missing-bound-cell rejection.
     #[test]
     fn test_present_post_study_bound_cell_accepted() {

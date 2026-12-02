@@ -17,7 +17,7 @@ use crate::StageIdResolver;
 use crate::config::InflowNonNegativityMethod;
 use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
 
-/// Rule 1: the hydro cascade graph must be acyclic.
+/// The hydro cascade graph must be acyclic.
 pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.hydros.is_empty() {
         return;
@@ -85,7 +85,7 @@ pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationConte
     }
 }
 
-/// Rules 2-5 and 68: `min <= max` for a hydro's storage, turbined, outflow (when
+/// `min <= max` for a hydro's storage, turbined, outflow (when
 /// `Some`), generation, and spillage (when both `Some`) bounds.
 pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
@@ -157,10 +157,10 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
     }
 }
 
-/// Rule 2 at each study stage, on the storage range [`resolve_bounds`] puts in
-/// force: two `hydro_bounds` rows may set a stage's minimum and maximum
-/// separately, and an override may cross the hydro's own opposite bound. A
-/// hydro whose own range is inverted is left to the plant-level check.
+/// [`rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED`] at each study stage, on the storage
+/// range [`resolve_bounds`] puts in force: two `hydro_bounds` rows may set a stage's
+/// minimum and maximum separately, and an override may cross the hydro's own opposite
+/// bound. A hydro whose own range is inverted is left to the plant-level check.
 pub(super) fn check_stage_storage_bounds_inverted(data: &ParsedData, ctx: &mut ValidationContext) {
     let (ids, bounds) = resolve_study_hydro_bounds(data);
     let mut inverted: Vec<(i32, i32, f64, f64)> = Vec::new();
@@ -199,7 +199,7 @@ pub(super) fn check_stage_storage_bounds_inverted(data: &ParsedData, ctx: &mut V
     );
 }
 
-/// Rule 46: rejects a positive `min_diversion_m3s` or `max_diversion_m3s` override
+/// Rejects a positive `min_diversion_m3s` or `max_diversion_m3s` override
 /// on a hydro that declares no `diversion` channel. Without a channel
 /// [`resolve_bounds`] seeds the diversion column
 /// at `[0, 0]`, and an override replaces that seed: a positive floor is infeasible,
@@ -270,8 +270,8 @@ fn check_entry_precedes_exit(
     }
 }
 
-/// Rule 6: `entry_stage_id < exit_stage_id` (when both `Some`), for hydros,
-/// lines, and thermals.
+/// [`rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT`]: `entry_stage_id < exit_stage_id` (when both
+/// `Some`), for hydros, lines, and thermals.
 pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
         check_entry_precedes_exit(
@@ -307,7 +307,7 @@ pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 6 (remaining entity types): extends the `entry < exit` ordering check
+/// Extends the `entry < exit` ordering check ([`rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT`])
 /// in [`check_lifecycle_consistency`] to the entity types it does not cover:
 /// pumping stations, non-controllable sources, and energy contracts. An
 /// unchecked window-bearing entity would pass validation while the others
@@ -350,7 +350,7 @@ pub(super) fn check_lifecycle_consistency_remaining(
     }
 }
 
-/// Rule 7: a filling hydro's `filling.start_stage_id` must be a declared
+/// A filling hydro's `filling.start_stage_id` must be a declared
 /// study stage.
 pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContext) {
     let study_stage_ids: HashSet<i32> = data
@@ -379,7 +379,7 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
     }
 }
 
-/// Rules 7a-7b: enforces the structural guards a filling hydro must satisfy beyond the
+/// Enforces the structural guards a filling hydro must satisfy beyond the
 /// start-stage-validity check in [`check_filling_config`]. Each rejects an
 /// ill-formed combination that would otherwise yield a meaningless or infeasible
 /// `PreFilling`/`Filling`/`Operating` lifecycle, except guard 3, which warns:
@@ -512,11 +512,11 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
     }
 }
 
-/// Rule 53: the `storage` seed of a hydro without a `filling` configuration
+/// The `storage` seed of a hydro without a `filling` configuration
 /// lies in its `[min_storage_hm3, max_storage_hm3]`, within
 /// [`envelope_tolerance`], a late-entry hydro included. Rejected, never
 /// clamped: clamping would change the declared water without a diagnostic. A
-/// hydro with inverted bounds is left to rule 2.
+/// hydro with inverted bounds is left to [`rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED`].
 pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut ValidationContext) {
     let format = data.boundary_format;
     let seed_by_hydro = storage_seed_by_hydro(data);
@@ -545,7 +545,7 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 54: a seed sits in the array that holds its hydro's range check —
+/// A seed sits in the array that holds its hydro's range check —
 /// `filling_storage` for a hydro with a `filling` configuration, `storage` for
 /// one without. Setup reads both arrays into the same storage state, so a seed
 /// in the other array would escape both checks. The current-format reader routes
@@ -590,7 +590,7 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 55 (warning): a `storage` seed lies outside the storage bounds in force
+/// Warning: a `storage` seed lies outside the storage bounds in force
 /// at the end of the hydro's first operating study stage (the `hydro_bounds`
 /// override, else the hydro's own). The seed is kept, so that stage must reach
 /// the bound from its own inflow or release the excess; a minimum it cannot
@@ -702,10 +702,11 @@ fn resolve_study_hydro_bounds(data: &ParsedData) -> (Vec<i32>, ResolvedBounds) {
     (ids, bounds)
 }
 
-/// Rule 57 (warning): a hydro's hard storage floor rises above the floor of the
+/// Warning: a hydro's hard storage floor rises above the floor of the
 /// storage it receives from the previous study stage. Skipped under `penalty`,
 /// whose unbounded inflow slack always covers the rise; a stage receiving the
-/// seed is rule 55's, which warns under every method.
+/// seed belongs to [`rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS`], which
+/// warns under every method.
 pub(super) fn check_rising_hard_storage_floor(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.config.modeling.inflow_non_negativity.method == InflowNonNegativityMethod::Penalty {
         return;
@@ -800,7 +801,7 @@ pub(super) fn check_prefilling_min_outflow_override(
     );
 }
 
-/// Rules 8-10: `hydro_geometry.parquet`'s `volume_hm3` is strictly increasing,
+/// `hydro_geometry.parquet`'s `volume_hm3` is strictly increasing,
 /// and `height_m`/`area_km2` are non-decreasing (within a relative tolerance),
 /// per hydro.
 pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -874,7 +875,7 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 50: hydros with `evaporation_coefficients_mm` require geometry rows in
+/// Hydros with `evaporation_coefficients_mm` require geometry rows in
 /// `hydro_geometry.parquet` (area-volume curve for linearization).
 pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut ValidationContext) {
     let geometry_hydro_ids: HashSet<i32> =
@@ -898,7 +899,7 @@ pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut V
     }
 }
 
-/// Rule 56: each computed-FPHA hydro's geometry volumes cover its storage range.
+/// Each computed-FPHA hydro's geometry volumes cover its storage range.
 pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut ValidationContext) {
     let computed_hydro_ids: HashSet<i32> = data
         .production_models
@@ -946,7 +947,7 @@ pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut Validati
     }
 }
 
-/// Rules 11-12: every (hydro, stage) has at least 1 FPHA plane, and each
+/// Every (hydro, stage) has at least 1 FPHA plane, and each
 /// plane's `gamma_v >= 0` / `gamma_s <= 0`.
 pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.fpha_hyperplanes.is_empty() {
@@ -1019,7 +1020,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
     }
 }
 
-/// Rule 68 (warning): a non-default `tailrace_flow` on a hydro that selects
+/// Warning: a non-default `tailrace_flow` on a hydro that selects
 /// FPHA at no study stage.
 pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
@@ -1054,15 +1055,17 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
     }
 }
 
-/// Rules 39-41, 44: unit group `id` uniqueness within its own plant (rule 39,
+/// Unit group `id` uniqueness within its own plant ([`rules::UNIT_GROUP_DUPLICATE_ID`],
 /// ids are plant-scoped — a `HashSet` rebuilt per hydro, never hoisted above
-/// the loop); per-group turbined/generation bound consistency (rule 40); the
-/// sum of group maxima against the plant's own declared value (rule 41,
+/// the loop); per-group turbined/generation bound consistency
+/// ([`rules::UNIT_GROUP_BOUNDS_INVERTED`]); the sum of group maxima against the
+/// plant's own declared value ([`rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT`],
 /// entity declaration only — a per-stage `hydro_bounds` override is not
 /// checked here); and, in the OPPOSITE direction, the sum of group minima
-/// against the plant's own declared value (rule 44 — the plant's declared
-/// floor must be reachable by summing its groups' own floors, `Σ ≥ declared`,
-/// never `Σ ≤ declared` as rule 41 checks for the ceiling). Per-group
+/// against the plant's own declared value ([`rules::UNIT_GROUP_MINIMA_BELOW_PLANT`] —
+/// the plant's declared floor must be reachable by summing its groups' own
+/// floors, `Σ ≥ declared`, never `Σ ≤ declared` as
+/// [`rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT`] checks for the ceiling). Per-group
 /// turbined bound sign is rejected earlier, at parse time, by
 /// `hydros.rs::validate_unit_groups` — `validate_schema` aborts
 /// all-or-nothing before a negative value ever reaches this Layer-5 check, so
@@ -1158,10 +1161,10 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
             );
         }
 
-        // Rule 44 (flipped direction vs rule 41 above): the plant's declared
+        // Flipped direction vs the maxima check above: the plant's declared
         // MINIMUM is a floor its unit groups must be able to reach, `Σ ≥
         // declared`, so the violation condition is `sum < declared - tolerance`
-        // — the mirror of rule 41's `sum > declared + tolerance` ceiling check.
+        // — the mirror of that check's `sum > declared + tolerance` ceiling.
         let min_turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_turbined_m3s).sum();
         let min_turbined_tolerance = envelope_tolerance(hydro.min_turbined_m3s);
         if min_turbined_sum < hydro.min_turbined_m3s - min_turbined_tolerance {
@@ -1335,13 +1338,15 @@ mod tests {
     // ── Hydro turbine bounds tests ────────────────────────────────────────────
 
     /// min_turbined > max_turbined produces exactly one PLANT-LEVEL InvalidValue
-    /// error. Declares an explicit unit group with bounds that satisfy rules
-    /// 40/41 on their own and carries no `hydro_unit_group_bounds` override row,
-    /// so rule 45 (the only rule that checks the GROUP's own bounds against an
-    /// override) has nothing to inspect and does not fire. Rule 44 (Σ group min
-    /// ≥ plant min) still fires as a mathematical consequence, not a fixture
-    /// bug: rule 41 caps the group's own max at the plant's max (100), rule 40
-    /// caps the group's own min at its own max, so the group's min can never
+    /// error. Declares an explicit unit group with bounds that satisfy
+    /// `UNIT_GROUP_BOUNDS_INVERTED` and `UNIT_GROUP_MAXIMA_EXCEED_PLANT` on their own and
+    /// carries no `hydro_unit_group_bounds` override row, so
+    /// `SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY` (the only rule that checks the GROUP's
+    /// own bounds against an override) has nothing to inspect and does not fire.
+    /// `UNIT_GROUP_MINIMA_BELOW_PLANT` (Σ group min ≥ plant min) still fires as a
+    /// mathematical consequence, not a fixture bug: `UNIT_GROUP_MAXIMA_EXCEED_PLANT` caps
+    /// the group's own max at the plant's max (100), `UNIT_GROUP_BOUNDS_INVERTED` caps
+    /// the group's own min at its own max, so the group's min can never
     /// reach the plant's inconsistent min (500) — both findings are
     /// legitimately true of this deliberately-broken plant.
     #[test]
@@ -1391,7 +1396,7 @@ mod tests {
         assert_eq!(
             group_level.len(),
             1,
-            "rule 44 must also fire — the group's own bounds provably cannot \
+            "UNIT_GROUP_MINIMA_BELOW_PLANT must also fire — the group's own bounds provably cannot \
              reach the plant's inconsistent minimum, got: {:?}",
             turbine_errors
                 .iter()
@@ -2894,7 +2899,7 @@ mod tests {
         );
     }
 
-    /// Empty FPHA slice produces no errors (rules 11-12 are skipped).
+    /// Empty FPHA slice produces no errors (the FPHA checks are skipped).
     #[test]
     fn test_fpha_empty_no_error() {
         let data = make_data(
@@ -3047,7 +3052,7 @@ mod tests {
         assert!(msg.contains("volume"), "must contain 'volume': {msg}");
     }
 
-    /// Empty geometry and FPHA produce no errors from rules 8-12.
+    /// Empty geometry and FPHA produce no errors.
     #[test]
     fn test_empty_geometry_and_fpha_no_false_positives() {
         let data = make_data(
@@ -3067,9 +3072,9 @@ mod tests {
         );
     }
 
-    // ── Unit group rules (39-42) ──────────────────────────────────────────────
+    // ── Unit group rules ──────────────────────────────────────────────────────
 
-    /// Rule 39: hydro 1 declares unit group ids `[4, 4]` (a duplicate) and hydro
+    /// Hydro 1 declares unit group ids `[4, 4]` (a duplicate) and hydro
     /// 2 declares `[4, 9]` (reusing hydro 1's id 4, but locally unique). Exactly
     /// one `DuplicateId` is emitted, naming Hydro 1 and group id 4; no finding
     /// names Hydro 2 — a per-plant `HashSet` accepts the same id recurring on a
@@ -3127,7 +3132,7 @@ mod tests {
         );
     }
 
-    /// Rule 40: one hydro declares three unit groups — group 3 violates only
+    /// One hydro declares three unit groups — group 3 violates only
     /// `min_turbined_m3s <= max_turbined_m3s`, group 5 violates only
     /// `min_generation_mw <= max_generation_mw`, group 13 is consistent on both
     /// columns. Exactly 2 `InvalidValue` findings are emitted (each column
@@ -3203,7 +3208,7 @@ mod tests {
         );
     }
 
-    /// Rule 41: hydro 9 (`max_generation_mw = 7000`, `max_turbined_m3s = 5250`)
+    /// Hydro 9 (`max_generation_mw = 7000`, `max_turbined_m3s = 5250`)
     /// declares two groups whose `max_generation_mw` sums to 8000 (exceeds) and
     /// whose `max_turbined_m3s` sums to exactly 5250 (equals — must be
     /// accepted, since containment is "must not exceed"). Hydro 11 declares no
@@ -3275,7 +3280,7 @@ mod tests {
         );
     }
 
-    /// Rule 44 (the flipped-inequality mirror of rule 41 above): hydro 9
+    /// The flipped-inequality mirror of the maxima test above: hydro 9
     /// (`min_generation_mw = 100`, `min_turbined_m3s = 50`) declares two groups
     /// whose `min_generation_mw` sums to 80 (below — rejected, the floor is
     /// unreachable) and whose `min_turbined_m3s` sums to exactly 50 (equals —

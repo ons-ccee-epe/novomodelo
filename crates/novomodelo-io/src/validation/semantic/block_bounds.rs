@@ -1,8 +1,7 @@
 //! Layer 5a — validation of the bound-override families and the bus deficit
 //! override: block-axis rules for the Parquet families, plus block_id-agnostic
-//! stage-wide envelope rules (e.g. `check_bound_raises_declared_capacity`,
-//! rule 43, and its group-axis mirror
-//! `check_group_bound_raises_declared_capacity`, rule 45).
+//! stage-wide envelope rules (e.g. `check_bound_raises_declared_capacity` and its
+//! group-axis mirror `check_group_bound_raises_declared_capacity`).
 //!
 //! [`resolve_bounds`](crate::resolution::resolve_bounds) resolves each family's
 //! `block_id` through the four-layer bound-precedence law described alongside
@@ -142,11 +141,11 @@ fn block_id_clause(block_id: Option<i32>) -> String {
     }
 }
 
-/// Rule 35: rejects an override row whose `block_id` is negative or outside
-/// `[0, n_blocks)` for the stage it names, across the block-eligible bound
-/// families in the fixed order thermal, hydro, line, pumping, contract, hydro
-/// unit group, generic constraint, then the bus deficit override family. A bus
-/// deficit key carries one row per curve segment and is reported once per
+/// [`rules::SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE`]: rejects an override row whose
+/// `block_id` is negative or outside `[0, n_blocks)` for the stage it names, across the
+/// block-eligible bound families in the fixed order thermal, hydro, line, pumping,
+/// contract, hydro unit group, generic constraint, then the bus deficit override family.
+/// A bus deficit key carries one row per curve segment and is reported once per
 /// `(bus_id, stage_id, block_id)`.
 ///
 /// A row whose `stage_id` is not a study stage is skipped without a finding —
@@ -293,9 +292,9 @@ fn check_row(
     }
 }
 
-/// Rule 49: rejects an override row whose `stage_id` names no declared study
-/// stage, across the thermal, hydro, line, pumping, contract and hydro unit
-/// group bound families and the bus deficit override family. Admission is
+/// [`rules::SEMANTIC_BOUND_ROW_STAGE_UNKNOWN`]: rejects an override row whose `stage_id`
+/// names no declared study stage, across the thermal, hydro, line, pumping, contract and
+/// hydro unit group bound families and the bus deficit override family. Admission is
 /// membership in the declared id set — the same map
 /// [`resolve_bounds`](crate::resolution::resolve_bounds) keys on — never a
 /// `[0, n)` position test: study ids may be gapped or start at 1. NCS is
@@ -420,9 +419,9 @@ fn check_row_stage_range(
     );
 }
 
-/// Rule 36: rejects two bound rows in the same family that set the same column for
-/// the same `(entity_id, stage_id, block_id)` — [`resolve_bounds`] resolves
-/// the second such row over the first (last write wins) with no diagnostic,
+/// [`rules::SEMANTIC_BOUND_ROW_DUPLICATE`]: rejects two bound rows in the same family that
+/// set the same column for the same `(entity_id, stage_id, block_id)` — [`resolve_bounds`]
+/// resolves the second such row over the first (last write wins) with no diagnostic,
 /// so this rule is what makes that collision loud. The key's `block_id` is
 /// `None`-vs-`Some(b)` sensitive: a stage-wide row and a block row sharing an
 /// `(entity, stage)` is designed usage, not a duplicate, and two rows setting
@@ -798,9 +797,9 @@ const INELIGIBLE_HYDRO_COLUMNS: [IneligibleColumn; 4] = [
     },
 ];
 
-/// Rule 37: rejects a `block_id` on a hydro bound column with no per-block
-/// LP variable: [`resolve_bounds`] never reads the column for a block row at
-/// all (`HydroBlockOverride` carries no field for it), so
+/// [`rules::SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN`]: rejects a `block_id` on a hydro
+/// bound column with no per-block LP variable: [`resolve_bounds`] never reads the column
+/// for a block row at all (`HydroBlockOverride` carries no field for it), so
 /// today the value is dropped without a diagnostic; this rule turns that into
 /// a hard error. A row mixing an ineligible column with an eligible one under
 /// the same `block_id` is rejected — one finding per ineligible column
@@ -850,7 +849,7 @@ fn emit_ineligible_column_error(
     );
 }
 
-/// Rule 38: rejects any non-null `block_id` on a `thermal_bounds` row targeting a
+/// Rejects any non-null `block_id` on a `thermal_bounds` row targeting a
 /// thermal with `anticipated_config` set, whatever columns the row carries.
 ///
 /// The anticipated commitment decision is a stage-level column, but
@@ -900,9 +899,9 @@ pub(super) fn check_block_id_on_anticipated_thermal(
     }
 }
 
-/// Rule 43: rejects a `hydro_bounds` row that raises `max_turbined_m3s` or
-/// `max_generation_mw` above the hydro's own declared value, each column
-/// checked independently. A row on an unknown `hydro_id` is skipped — Layer 3
+/// [`rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`]: rejects a `hydro_bounds` row that
+/// raises `max_turbined_m3s` or `max_generation_mw` above the hydro's own declared value,
+/// each column checked independently. A row on an unknown `hydro_id` is skipped — Layer 3
 /// referential validation already owns that rejection. The comparison is
 /// strict `>`, not `>=`: restating a plant's declared maximum on an override
 /// row is legitimate.
@@ -978,11 +977,11 @@ fn emit_raises_declared_capacity_error(
     );
 }
 
-/// Rule 68, the storage mirror of rule 43: rejects a `hydro_bounds` row whose
-/// `max_storage_hm3` exceeds the reservoir's or whose `min_storage_hm3` lies
-/// below the reservoir's dead volume, since the hydro's geometry, production
-/// and evaporation models only cover the reservoir's range. A row on an unknown
-/// `hydro_id` is skipped, as in rule 43.
+/// The storage mirror of [`rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`]: rejects a
+/// `hydro_bounds` row whose `max_storage_hm3` exceeds the reservoir's or whose
+/// `min_storage_hm3` lies below the reservoir's dead volume, since the hydro's geometry,
+/// production and evaporation models only cover the reservoir's range. A row on an
+/// unknown `hydro_id` is skipped, as there.
 pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut ValidationContext) {
     let declared: HashMap<EntityId, &Hydro> = data.hydros.iter().map(|h| (h.id, h)).collect();
 
@@ -1022,10 +1021,10 @@ pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut Va
     }
 }
 
-/// Rule 45: rejects a `hydro_unit_group_bounds` row that raises `max_turbined_m3s` or
-/// `max_generation_mw` above that GROUP's own declared value — not the
-/// plant's — each column checked independently; the group-axis mirror of
-/// [`check_bound_raises_declared_capacity`] (rule 43). A row on an unknown
+/// [`rules::SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY`]: rejects a `hydro_unit_group_bounds`
+/// row that raises `max_turbined_m3s` or `max_generation_mw` above that GROUP's own
+/// declared value — not the plant's — each column checked independently; the group-axis
+/// mirror of [`check_bound_raises_declared_capacity`]. A row on an unknown
 /// `(hydro_id, hydro_unit_group_id)` pair is skipped — Layer 3 referential
 /// validation already owns that rejection. The comparison is strict `>`, not
 /// `>=`: restating a group's declared maximum on an override row is legitimate.
@@ -1377,16 +1376,18 @@ mod tests {
         bound_errors_of_kind(data, ErrorKind::DuplicateId)
     }
 
-    /// Rules 43 and 68 and rule 2's stage-level check are the Layer 5a rules
-    /// emitting `InvalidValue` against a bound parquet; a fixture setting no
+    /// `SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`, `SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE`
+    /// and the stage-level `SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED` check are the Layer 5a
+    /// rules emitting `InvalidValue` against a bound parquet; a fixture setting no
     /// storage bound isolates `check_bound_raises_declared_capacity` from the
     /// other two and from the plant-level `InvalidValue` rules that target
-    /// `system/hydros.json` instead (e.g. rule 3's turbine-bound ordering).
+    /// `system/hydros.json` instead (e.g. `SEMANTIC_HYDRO_TURBINED_BOUNDS_INVERTED`'s
+    /// turbine-bound ordering).
     fn capacity_raise_errors(data: &ParsedData) -> Vec<ValidationEntry> {
         bound_errors_of_kind(data, ErrorKind::InvalidValue)
     }
 
-    /// The rule 68 findings among [`capacity_raise_errors`]'s.
+    /// The `SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE` findings among [`capacity_raise_errors`]'s.
     fn reservoir_range_errors(data: &ParsedData) -> Vec<ValidationEntry> {
         capacity_raise_errors(data)
             .into_iter()
@@ -1395,7 +1396,7 @@ mod tests {
     }
 
     /// The group-family counterpart of [`capacity_raise_errors`]: isolates
-    /// `check_group_bound_raises_declared_capacity` (rule 45) from the
+    /// `check_group_bound_raises_declared_capacity` from the
     /// `BusinessRuleViolation`/`DuplicateId` findings the other group-family
     /// rules raise against the same file.
     fn group_capacity_raise_errors(data: &ParsedData) -> Vec<ValidationEntry> {
@@ -1591,7 +1592,7 @@ mod tests {
         );
     }
 
-    // ── stage-axis rule (check_bound_stage_id_range, rule 49) ────────────────
+    // ── stage-axis rule (check_bound_stage_id_range) ─────────────────────────
 
     #[test]
     fn test_all_six_bound_families_in_horizon_stage_accepted() {
@@ -3180,7 +3181,7 @@ mod tests {
         );
     }
 
-    // ── check_bound_widens_reservoir_range (rule 68) ────────────────────────
+    // ── check_bound_widens_reservoir_range ──────────────────────────────────
 
     /// Hydro 1's reservoir spans [50, 400] and hydro 2's [10, 900], so a
     /// positional `data.hydros[id]` lookup (ids 1-based, positions 0-based)
@@ -3296,7 +3297,7 @@ mod tests {
         assert!(errors.is_empty(), "got: {errors:?}");
     }
 
-    // ── check_group_bound_raises_declared_capacity (rule 45) ────────────────
+    // ── check_group_bound_raises_declared_capacity ──────────────────────────
 
     /// Two hydros; hydro 1 carries two unit groups (2 and 5) whose declared
     /// `max_turbined_m3s`/`max_generation_mw` differ from each other, from
@@ -3304,9 +3305,10 @@ mod tests {
     /// a lookup bug comparing against the wrong group, the sibling group, or
     /// the plant's own declared value instead of the target group's would
     /// pass or fail these tests for the wrong reason. Each hydro's group
-    /// maxima sum to exactly its own declared value so rule 41 never fires
-    /// alongside rule 45 in these fixtures; each hydro's `min_*` is 0 and
-    /// matched by its groups' `min_*`, so rule 44 stays silent too.
+    /// maxima sum to exactly its own declared value so `UNIT_GROUP_MAXIMA_EXCEED_PLANT`
+    /// never fires alongside `SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY` in these fixtures;
+    /// each hydro's `min_*` is 0 and matched by its groups' `min_*`, so
+    /// `UNIT_GROUP_MINIMA_BELOW_PLANT` stays silent too.
     fn two_group_capacity_study() -> Vec<Hydro> {
         vec![
             {

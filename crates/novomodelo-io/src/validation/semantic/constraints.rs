@@ -16,8 +16,9 @@ use super::super::{ValidationContext, rules, rules::ValidationRule, schema::Pars
 use crate::constraints::scenario::{AvailabilityAtom, DataAtom, ScenarioLayer};
 use crate::expression::catalog::variable_call;
 
-/// Rule 20. Layer 5a — rejects per-block variable references that address a column a stage
-/// cannot expose, honoring per-`(constraint, stage)` activation.
+/// Layer 5a — rejects per-block variable references that address a column a stage
+/// cannot expose ([`rules::SEMANTIC_GENERIC_PER_BLOCK_REFERENCE_UNRESOLVABLE`]),
+/// honoring per-`(constraint, stage)` activation.
 ///
 /// `HydroStorageInitial{Some(b)}` references boundary `b` (start of block `b`);
 /// `HydroStorageFinal{Some(b)}` references boundary `b + 1` (end of block `b`); a
@@ -92,7 +93,8 @@ enum EnergyRole {
     Productivity,
 }
 
-/// A computed tag Rule 51 inspects: its role, unit, hydro and JSON tag.
+/// A computed tag [`rules::SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH`] inspects: its role,
+/// unit, hydro and JSON tag.
 #[derive(Debug, Clone, Copy)]
 struct EnergyTag {
     role: EnergyRole,
@@ -161,7 +163,7 @@ fn matching_productivity(unit: EnergyUnit) -> &'static str {
     }
 }
 
-/// Rule 51. Layer 5a — warns when a constraint's stored-energy tags would not
+/// Layer 5a — warns when a constraint's stored-energy tags would not
 /// cancel: a `max_stored_energy*(h)` ceiling beside a same-unit productivity tag
 /// for the same hydro `h` other than the matching one (another scope or
 /// evaluator), or raw and `MWh` tags mixed in one constraint (a factor of
@@ -484,7 +486,7 @@ fn is_stage_amount(variable: &VariableRef) -> bool {
     }
 }
 
-/// Rules 56, 57, 58 and 72. Layer 5a — refuses, beside a stage-volume term, every term that is
+/// Layer 5a — refuses, beside a stage-volume term, every term that is
 /// not a block-free stage amount, every `per_stage_block` parameter a coefficient or bound reads,
 /// directly or through expression parameters, every bounds row that names a `block_id`, and
 /// every read of [`block_varying_data_reads`]. Only the bounds-row refusal depends on the

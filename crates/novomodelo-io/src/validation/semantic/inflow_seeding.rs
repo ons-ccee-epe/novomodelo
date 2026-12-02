@@ -5,7 +5,7 @@
 //! lag chain and the mid-period accumulator, plus the annual-component
 //! monthly-exclusive restriction.
 //!
-//! Its rules are `semantic.5a.29` to `semantic.5a.34a` in [`RULES`](crate::validation::rules::RULES).
+//! Its rules are the `SEMANTIC_INFLOW_SEED_*` entries of [`RULES`](crate::validation::rules::RULES).
 
 use std::collections::HashMap;
 
