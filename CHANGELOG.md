@@ -173,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `novomodelo run` ran on MPI ranks under SLURM.
 - `novomodelo run`'s simulation summary counted every scenario as completed,
   with 0 failed, when some scenario outputs failed to write.
+- `training/dictionaries/variables.csv` left out the columns of
+  `simulation/anticipated_lanes` and `anticipated/fixed_deliveries.parquet`.
 
 ## [0.22.0] - 2026-11-24
 
