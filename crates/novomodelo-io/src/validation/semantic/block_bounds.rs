@@ -86,6 +86,34 @@ const BUS_DEFICIT: FamilyMeta = FamilyMeta {
     file: "constraints/penalty_overrides_bus_deficit.parquet",
 };
 
+const BUS_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Bus",
+    entity_label: "bus_id",
+    row_label: "penalty_overrides_bus",
+    file: "constraints/penalty_overrides_bus.parquet",
+};
+
+const LINE_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Line",
+    entity_label: "line_id",
+    row_label: "penalty_overrides_line",
+    file: "constraints/penalty_overrides_line.parquet",
+};
+
+const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Hydro",
+    entity_label: "hydro_id",
+    row_label: "penalty_overrides_hydro",
+    file: "constraints/penalty_overrides_hydro.parquet",
+};
+
+const NCS_PENALTY: FamilyMeta = FamilyMeta {
+    family: "NonControllableSource",
+    entity_label: "ncs_id",
+    row_label: "penalty_overrides_ncs",
+    file: "constraints/penalty_overrides_ncs.parquet",
+};
+
 /// `", hydro_unit_group_id={g}"` for `Some(g)`, else empty — the extra key
 /// axis a group row's `entity` field carries that the five plant-level
 /// families never set.
@@ -407,7 +435,14 @@ fn check_row_stage_range(
 /// `depth_mw` is a real value there, so a repeated key collides whatever its
 /// depths. A key repeated any number of times is reported once.
 ///
+/// The four stage-level penalty override files have no `block_id` and are keyed
+/// on `(entity_id, stage_id, column)`, the cell [`resolve_penalties`] merges
+/// column by column. A hydro row's symmetric evaporation or withdrawal cost also
+/// sets the two directional costs the row leaves null, so it collides with a
+/// directional cost of another row for the same key.
+///
 /// [`resolve_bounds`]: crate::resolution::resolve_bounds
+/// [`resolve_penalties`]: crate::resolution::resolve_penalties
 pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut ValidationContext) {
     let mut thermal_seen = HashSet::new();
     for row in &data.thermal_bounds {
@@ -539,6 +574,120 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
     }
 
     check_duplicate_bus_deficit_rows(data, ctx);
+    check_duplicate_penalty_override_rows(data, ctx);
+}
+
+fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut ValidationContext) {
+    let mut bus_seen = HashSet::new();
+    for row in &data.penalty_overrides_bus {
+        check_row_columns(
+            &BUS_PENALTY,
+            row.bus_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("excess_cost", row.excess_cost)],
+            &mut bus_seen,
+            ctx,
+        );
+    }
+
+    let mut line_seen = HashSet::new();
+    for row in &data.penalty_overrides_line {
+        check_row_columns(
+            &LINE_PENALTY,
+            row.line_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("exchange_cost", row.exchange_cost)],
+            &mut line_seen,
+            ctx,
+        );
+    }
+
+    let mut hydro_seen = HashSet::new();
+    for row in &data.penalty_overrides_hydro {
+        check_row_columns(
+            &HYDRO_PENALTY,
+            row.hydro_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[
+                ("spillage_cost", row.spillage_cost),
+                ("turbined_cost", row.turbined_cost),
+                ("diversion_cost", row.diversion_cost),
+                (
+                    "storage_violation_below_cost",
+                    row.storage_violation_below_cost,
+                ),
+                (
+                    "filling_target_violation_cost",
+                    row.filling_target_violation_cost,
+                ),
+                (
+                    "turbined_violation_below_cost",
+                    row.turbined_violation_below_cost,
+                ),
+                (
+                    "outflow_violation_below_cost",
+                    row.outflow_violation_below_cost,
+                ),
+                (
+                    "outflow_violation_above_cost",
+                    row.outflow_violation_above_cost,
+                ),
+                (
+                    "generation_violation_below_cost",
+                    row.generation_violation_below_cost,
+                ),
+                ("fpha_violation_cost", row.fpha_violation_cost),
+                ("evaporation_violation_cost", row.evaporation_violation_cost),
+                (
+                    "evaporation_violation_pos_cost",
+                    row.evaporation_violation_pos_cost
+                        .or(row.evaporation_violation_cost),
+                ),
+                (
+                    "evaporation_violation_neg_cost",
+                    row.evaporation_violation_neg_cost
+                        .or(row.evaporation_violation_cost),
+                ),
+                (
+                    "water_withdrawal_violation_cost",
+                    row.water_withdrawal_violation_cost,
+                ),
+                (
+                    "water_withdrawal_violation_pos_cost",
+                    row.water_withdrawal_violation_pos_cost
+                        .or(row.water_withdrawal_violation_cost),
+                ),
+                (
+                    "water_withdrawal_violation_neg_cost",
+                    row.water_withdrawal_violation_neg_cost
+                        .or(row.water_withdrawal_violation_cost),
+                ),
+                ("inflow_nonnegativity_cost", row.inflow_nonnegativity_cost),
+            ],
+            &mut hydro_seen,
+            ctx,
+        );
+    }
+
+    let mut ncs_seen = HashSet::new();
+    for row in &data.penalty_overrides_ncs {
+        check_row_columns(
+            &NCS_PENALTY,
+            row.source_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("curtailment_cost", row.curtailment_cost)],
+            &mut ncs_seen,
+            ctx,
+        );
+    }
 }
 
 fn check_duplicate_bus_deficit_rows(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -981,8 +1130,10 @@ mod tests {
     use super::super::validate_semantic_hydro_thermal;
     use crate::ValidationEntry;
     use crate::constraints::{
-        BusDeficitOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow, HydroBoundsRow,
-        HydroUnitGroupBoundsRow, LineBoundsRow, PumpingBoundsRow, ThermalBoundsRow,
+        BusDeficitOverrideRow, BusPenaltyOverrideRow, ContractBoundsRow,
+        GenericConstraintBoundsRow, HydroBoundsRow, HydroPenaltyOverrideRow,
+        HydroUnitGroupBoundsRow, LineBoundsRow, LinePenaltyOverrideRow, NcsPenaltyOverrideRow,
+        PumpingBoundsRow, ThermalBoundsRow,
     };
     use crate::stages::{PostStudyCalendars, StagesData};
     use crate::test_support::*;
@@ -2229,6 +2380,316 @@ mod tests {
             findings.is_empty(),
             "a stage-wide key and a block key of one (bus, stage) are distinct: {findings:?}"
         );
+    }
+
+    fn bus_penalty_row(id: i32, stage_id: i32, excess_cost: Option<f64>) -> BusPenaltyOverrideRow {
+        BusPenaltyOverrideRow {
+            bus_id: EntityId::from(id),
+            stage_id,
+            excess_cost,
+        }
+    }
+
+    fn line_penalty_row(
+        id: i32,
+        stage_id: i32,
+        exchange_cost: Option<f64>,
+    ) -> LinePenaltyOverrideRow {
+        LinePenaltyOverrideRow {
+            line_id: EntityId::from(id),
+            stage_id,
+            exchange_cost,
+        }
+    }
+
+    fn ncs_penalty_row(
+        id: i32,
+        stage_id: i32,
+        curtailment_cost: Option<f64>,
+    ) -> NcsPenaltyOverrideRow {
+        NcsPenaltyOverrideRow {
+            source_id: EntityId::from(id),
+            stage_id,
+            curtailment_cost,
+        }
+    }
+
+    fn hydro_penalty_row(id: i32, stage_id: i32) -> HydroPenaltyOverrideRow {
+        HydroPenaltyOverrideRow {
+            hydro_id: EntityId::from(id),
+            stage_id,
+            spillage_cost: None,
+            turbined_cost: None,
+            diversion_cost: None,
+            storage_violation_below_cost: None,
+            filling_target_violation_cost: None,
+            turbined_violation_below_cost: None,
+            outflow_violation_below_cost: None,
+            outflow_violation_above_cost: None,
+            generation_violation_below_cost: None,
+            fpha_violation_cost: None,
+            evaporation_violation_cost: None,
+            water_withdrawal_violation_cost: None,
+            water_withdrawal_violation_pos_cost: None,
+            water_withdrawal_violation_neg_cost: None,
+            evaporation_violation_pos_cost: None,
+            evaporation_violation_neg_cost: None,
+            inflow_nonnegativity_cost: None,
+        }
+    }
+
+    fn penalty_data(
+        bus: Vec<BusPenaltyOverrideRow>,
+        line: Vec<LinePenaltyOverrideRow>,
+        hydro: Vec<HydroPenaltyOverrideRow>,
+        ncs: Vec<NcsPenaltyOverrideRow>,
+    ) -> ParsedData {
+        ParsedData {
+            penalty_overrides_bus: bus,
+            penalty_overrides_line: line,
+            penalty_overrides_hydro: hydro,
+            penalty_overrides_ncs: ncs,
+            ..base_parsed_data(two_stage_study_stages(), vec![])
+        }
+    }
+
+    fn hydro_penalty_data(rows: Vec<HydroPenaltyOverrideRow>) -> ParsedData {
+        penalty_data(vec![], vec![], rows, vec![])
+    }
+
+    /// Runs the full Layer 5a dispatch and returns `(file, entity, message)` of
+    /// every `DuplicateId` finding raised against a penalty override parquet other
+    /// than the bus deficit one, in emission order.
+    fn penalty_duplicate_errors(data: &ParsedData) -> Vec<(String, Option<String>, String)> {
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(data, &mut ctx);
+        ctx.errors()
+            .into_iter()
+            .filter(|e| e.kind == ErrorKind::DuplicateId)
+            .map(|e| {
+                (
+                    e.file.to_string_lossy().into_owned(),
+                    e.entity.clone(),
+                    e.message.clone(),
+                )
+            })
+            .filter(|(file, _, _)| {
+                file.starts_with("constraints/penalty_overrides_") && !file.contains("bus_deficit")
+            })
+            .collect()
+    }
+
+    fn penalty_finding(
+        file: &str,
+        entity: &str,
+        message: &str,
+    ) -> (String, Option<String>, String) {
+        (
+            format!("constraints/{file}.parquet"),
+            Some(entity.to_owned()),
+            message.to_owned(),
+        )
+    }
+
+    #[test]
+    fn test_penalty_override_same_column_duplicate_rejected_in_each_file() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 0, Some(20.0)),
+            ],
+            vec![
+                line_penalty_row(2, 1, Some(1.0)),
+                line_penalty_row(2, 1, Some(2.0)),
+            ],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    diversion_cost: Some(5.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(2.0),
+                    turbined_cost: Some(7.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+            ],
+            vec![
+                ncs_penalty_row(4, 1, Some(100.0)),
+                ncs_penalty_row(4, 1, Some(200.0)),
+            ],
+        );
+
+        assert_eq!(
+            penalty_duplicate_errors(&data),
+            [
+                penalty_finding(
+                    "penalty_overrides_bus",
+                    "bus_id=1, stage_id=0",
+                    "Bus 1: penalty_overrides_bus sets excess_cost twice for stage_id=0, stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_line",
+                    "line_id=2, stage_id=1",
+                    "Line 2: penalty_overrides_line sets exchange_cost twice for stage_id=1, \
+                     stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_hydro",
+                    "hydro_id=3, stage_id=0",
+                    "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, \
+                     stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_ncs",
+                    "ncs_id=4, stage_id=1",
+                    "NonControllableSource 4: penalty_overrides_ncs sets curtailment_cost twice \
+                     for stage_id=1, stage-wide",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_disjoint_columns_of_one_entity_and_stage_accepted() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 0, None),
+            ],
+            vec![line_penalty_row(2, 1, None), line_penalty_row(2, 1, None)],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    diversion_cost: Some(2.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    evaporation_violation_pos_cost: Some(3.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    evaporation_violation_neg_cost: Some(4.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+            ],
+            vec![],
+        );
+
+        let findings = penalty_duplicate_errors(&data);
+        assert!(
+            findings.is_empty(),
+            "rows setting disjoint columns merge, and a null column is not set: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_same_entity_at_another_stage_accepted() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 1, Some(20.0)),
+                bus_penalty_row(2, 0, Some(30.0)),
+            ],
+            vec![
+                line_penalty_row(2, 0, Some(1.0)),
+                line_penalty_row(2, 1, Some(2.0)),
+            ],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(2.0),
+                    ..hydro_penalty_row(3, 1)
+                },
+            ],
+            vec![
+                ncs_penalty_row(4, 0, Some(100.0)),
+                ncs_penalty_row(4, 1, Some(200.0)),
+            ],
+        );
+
+        let findings = penalty_duplicate_errors(&data);
+        assert!(
+            findings.is_empty(),
+            "a repeated entity at another stage is not a duplicate: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_duplicate_refusal_is_independent_of_row_order() {
+        let at_stage_0 = |cost| HydroPenaltyOverrideRow {
+            spillage_cost: Some(cost),
+            ..hydro_penalty_row(3, 0)
+        };
+        let rows = [
+            at_stage_0(1.0),
+            HydroPenaltyOverrideRow {
+                spillage_cost: Some(2.0),
+                ..hydro_penalty_row(3, 1)
+            },
+            at_stage_0(3.0),
+        ];
+        let expected = [penalty_finding(
+            "penalty_overrides_hydro",
+            "hydro_id=3, stage_id=0",
+            "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, stage-wide",
+        )];
+
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let data = hydro_penalty_data(order.iter().map(|&i| rows[i].clone()).collect());
+            assert_eq!(penalty_duplicate_errors(&data), expected, "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn test_penalty_override_symmetric_cost_collides_with_directional_cost_of_another_row() {
+        let symmetric = HydroPenaltyOverrideRow {
+            evaporation_violation_cost: Some(1.0),
+            water_withdrawal_violation_cost: Some(2.0),
+            ..hydro_penalty_row(3, 0)
+        };
+        let directional = HydroPenaltyOverrideRow {
+            evaporation_violation_pos_cost: Some(3.0),
+            water_withdrawal_violation_neg_cost: Some(4.0),
+            ..hydro_penalty_row(3, 0)
+        };
+        let expected = [
+            penalty_finding(
+                "penalty_overrides_hydro",
+                "hydro_id=3, stage_id=0",
+                "Hydro 3: penalty_overrides_hydro sets evaporation_violation_pos_cost twice for \
+                 stage_id=0, stage-wide",
+            ),
+            penalty_finding(
+                "penalty_overrides_hydro",
+                "hydro_id=3, stage_id=0",
+                "Hydro 3: penalty_overrides_hydro sets water_withdrawal_violation_neg_cost twice \
+                 for stage_id=0, stage-wide",
+            ),
+        ];
+
+        for rows in [
+            vec![symmetric.clone(), directional.clone()],
+            vec![directional, symmetric],
+        ] {
+            assert_eq!(
+                penalty_duplicate_errors(&hydro_penalty_data(rows)),
+                expected
+            );
+        }
     }
 
     // ── check_block_id_on_ineligible_column ──────────────────────────────────

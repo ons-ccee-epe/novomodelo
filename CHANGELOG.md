@@ -86,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `bus.deficit_segments` in `penalties.json` refuse a negative `depth_mw`, and
   a `null` `depth_mw` on any segment but the last. Give each segment but the
   last a depth of 0 or more.
+- **BREAKING:** `constraints/penalty_overrides_{bus,line,hydro,ncs}.parquet`
+  refuse two rows of one entity and stage that set the same column; merge the
+  rows or delete the duplicate.
 - A scalar-parameter expression that names an unknown variable is refused
   with the unknown-name message an expression gives, not as an LP variable.
 

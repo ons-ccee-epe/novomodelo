@@ -74,7 +74,8 @@
 //! Deferred validations (not performed here):
 //!
 //! - Entity ID existence in registries — Layer 3.
-//! - Duplicate `(entity_id, stage_id)` pairs — deferred.
+//! - Two rows of one `(entity_id, stage_id)` pair that set the same column — Layer 5,
+//!   `SEMANTIC_BOUND_ROW_DUPLICATE`.
 //! - Semantic cross-validation (e.g., penalty ordering constraints) — deferred.
 
 use arrow::array::{Array, Float64Array};

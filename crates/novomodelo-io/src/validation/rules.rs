@@ -278,7 +278,7 @@ declare_rules! {
         "An override row's block_id is outside its stage's blocks";
     SEMANTIC_BOUND_ROW_DUPLICATE = "semantic.5a.36",
         Semantic, DuplicateId, Error,
-        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block";
+        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block (a file without block_id has none)";
     SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN = "semantic.5a.37",
         Semantic, BusinessRuleViolation, Error,
         "A bound-override row gives a block_id to a column that has no per-block variable";
