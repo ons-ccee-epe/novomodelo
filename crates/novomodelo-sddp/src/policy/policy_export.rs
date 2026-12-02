@@ -40,8 +40,11 @@ fn slot_interval_or_sentinel(stage: Option<&Stage>) -> (i32, i32) {
     stage.map_or(
         (ENTITY_SLOT_DATE_SENTINEL, ENTITY_SLOT_DATE_SENTINEL),
         |s| {
-            let (start, end) = stage_interval(s);
-            (encode_slot_date(start), encode_slot_date(end))
+            let interval = stage_interval(s);
+            (
+                encode_slot_date(interval.start),
+                encode_slot_date(interval.end),
+            )
         },
     )
 }

@@ -29,7 +29,7 @@ use crate::lp::indexer::{
     anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
-use crate::setup::{DeliveryStageDates, ExtendedStageDates, NodeId};
+use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
     SimulationContractResult, SimulationCostResult, SimulationExchangeResult,
@@ -285,7 +285,7 @@ fn compute_anticipated_committed_mw(
 pub(crate) fn extract_anticipated_lanes(
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
-    delivery: &[DeliveryStageDates],
+    delivery: &[StageInterval],
     stage_id: u32,
 ) -> Vec<SimulationAnticipatedLaneResult> {
     let state = spec.state;
@@ -379,8 +379,8 @@ pub(crate) fn extract_transit_buckets(
             lag: lag as u32,
             in_transit_volume_hm3,
             delayed_arrival_hm3,
-            arrival_start_date: arrival.map(|(start, _)| start),
-            arrival_end_date: arrival.map(|(_, end)| end),
+            arrival_start_date: arrival.map(|a| a.start),
+            arrival_end_date: arrival.map(|a| a.end),
         });
     }
     results

@@ -278,10 +278,9 @@ pub(crate) fn unresolved_boundary_requirements(config: &Config) -> BoundaryState
     }
 }
 
-/// The dates of one delivery target stage: `start`/`end` its interval, `end`
-/// exclusive ([`stage_interval`]).
+/// The interval of one stage, `end` exclusive ([`stage_interval`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DeliveryStageDates {
+pub(crate) struct StageInterval {
     pub(crate) start: NaiveDate,
     pub(crate) end: NaiveDate,
 }
@@ -296,15 +295,12 @@ pub(crate) struct DeliveryStageDates {
 /// inside the crate.
 #[derive(Debug, Clone)]
 pub struct ExtendedStageDates {
-    delivery: Vec<DeliveryStageDates>,
-    arrival: Vec<(NaiveDate, NaiveDate)>,
+    delivery: Vec<StageInterval>,
+    arrival: Vec<StageInterval>,
 }
 
 impl ExtendedStageDates {
-    pub(crate) fn new(
-        delivery: Vec<DeliveryStageDates>,
-        arrival: Vec<(NaiveDate, NaiveDate)>,
-    ) -> Self {
+    pub(crate) fn new(delivery: Vec<StageInterval>, arrival: Vec<StageInterval>) -> Self {
         Self { delivery, arrival }
     }
 
@@ -316,11 +312,11 @@ impl ExtendedStageDates {
         Self::new(Vec::new(), Vec::new())
     }
 
-    pub(crate) fn delivery(&self) -> &[DeliveryStageDates] {
+    pub(crate) fn delivery(&self) -> &[StageInterval] {
         &self.delivery
     }
 
-    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<(NaiveDate, NaiveDate)> {
+    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<StageInterval> {
         bucket_arrival(&self.arrival, t, lag)
     }
 }
@@ -1417,10 +1413,13 @@ pub(crate) fn extended_delivery_stages<'a>(
         .collect()
 }
 
-/// The `(start, end)` interval of `stage`; the end is the exclusive `end_date`,
-/// never the last inclusive day. Pinned by `stage_interval_end_is_exclusive`.
-pub(crate) fn stage_interval(stage: &Stage) -> (NaiveDate, NaiveDate) {
-    (stage.start_date, stage.end_date)
+/// The interval of `stage`; the end is the exclusive `end_date`, never the last
+/// inclusive day. Pinned by `stage_interval_end_is_exclusive`.
+pub(crate) fn stage_interval(stage: &Stage) -> StageInterval {
+    StageInterval {
+        start: stage.start_date,
+        end: stage.end_date,
+    }
 }
 
 /// The entry of `extended` (from [`extended_delivery_stages`]) that bucket
@@ -1432,7 +1431,7 @@ pub(crate) fn bucket_arrival<T: Copy>(extended: &[T], t: usize, lag: usize) -> O
     extended.get(t + lag).copied()
 }
 
-/// Extended delivery-stage dates: the [`DeliveryStageDates`] of each delivery
+/// Extended delivery-stage dates: the [`StageInterval`] of each delivery
 /// target stage — the study stages (`id >= 0`) followed by the synthetic
 /// post-study continuation ([`DeliveryCalendar::post_study_stages`]) — indexed
 /// by delivery target `m`. The dating input the `anticipated_lanes` output
@@ -1443,15 +1442,12 @@ pub(crate) fn bucket_arrival<T: Copy>(extended: &[T], t: usize, lag: usize) -> O
 fn build_extended_delivery_dates(
     system: &System,
     calendar: &DeliveryCalendar,
-) -> Vec<DeliveryStageDates> {
+) -> Vec<StageInterval> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
-    let delivery: Vec<DeliveryStageDates> =
+    let delivery: Vec<StageInterval> =
         extended_delivery_stages(&study_stages, calendar.post_study_stages())
-            .iter()
-            .map(|s| {
-                let (start, end) = stage_interval(s);
-                DeliveryStageDates { start, end }
-            })
+            .into_iter()
+            .map(stage_interval)
             .collect();
     debug_assert!(
         delivery.len() >= calendar.n_delivery(),
@@ -1466,7 +1462,7 @@ fn build_extended_delivery_dates(
 /// [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's own
 /// construction — so a deck with no declared water calendar dates over the
 /// unpadded thermal calendar and the runtime padding stays undated.
-fn build_extended_arrival_dates(system: &System) -> Vec<(NaiveDate, NaiveDate)> {
+fn build_extended_arrival_dates(system: &System) -> Vec<StageInterval> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let water = DeliveryCalendar::water_for(system);
     extended_delivery_stages(&study_stages, water.post_study_stages())

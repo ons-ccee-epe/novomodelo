@@ -1,7 +1,7 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, DeliveryStageDates, NodeId, NodePos, PhaseLibraries,
-    PhaseLibraryRefs, ScenarioLibraries, SimulationCountRequest, StudyParams, StudySetup,
+    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, PhaseLibraryRefs,
+    ScenarioLibraries, SimulationCountRequest, StageInterval, StudyParams, StudySetup,
     assert_external_library_widths, bucket_arrival, build_contract_prices_per_stage,
     build_extended_arrival_dates, build_extended_delivery_dates, stage_interval, study_horizon_end,
     validate_par_shape,
@@ -10508,7 +10508,10 @@ fn stage_interval_end_is_exclusive() {
 
     assert_eq!(
         stage_interval(&stage),
-        (test_support::ymd(2024, 7, 1), test_support::ymd(2024, 8, 1))
+        StageInterval {
+            start: test_support::ymd(2024, 7, 1),
+            end: test_support::ymd(2024, 8, 1),
+        }
     );
 }
 
@@ -10544,15 +10547,15 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
     assert_eq!(
         dates,
         [
-            DeliveryStageDates {
+            StageInterval {
                 start: test_support::ymd(2024, 1, 1),
                 end: test_support::ymd(2024, 1, 2),
             },
-            DeliveryStageDates {
+            StageInterval {
                 start: test_support::ymd(2024, 1, 2),
                 end: test_support::ymd(2024, 1, 3),
             },
-            DeliveryStageDates {
+            StageInterval {
                 start: test_support::ymd(2024, 7, 15),
                 end: test_support::ymd(2024, 8, 15),
             },
@@ -10594,6 +10597,13 @@ fn monthly_arrival_system(post_study: Option<PostStudyStages>) -> System {
         .expect("valid system")
 }
 
+fn month_interval(from_month: u32, to_month: u32) -> StageInterval {
+    StageInterval {
+        start: test_support::ymd(2024, from_month, 1),
+        end: test_support::ymd(2024, to_month, 1),
+    }
+}
+
 #[test]
 fn arrival_dates_follow_the_declared_water_calendar() {
     let system = monthly_arrival_system(Some(PostStudyStages {
@@ -10611,9 +10621,9 @@ fn arrival_dates_follow_the_declared_water_calendar() {
     assert_eq!(
         build_extended_arrival_dates(&system),
         [
-            (test_support::ymd(2024, 1, 1), test_support::ymd(2024, 2, 1)),
-            (test_support::ymd(2024, 2, 1), test_support::ymd(2024, 3, 1)),
-            (test_support::ymd(2024, 3, 1), test_support::ymd(2024, 4, 1)),
+            month_interval(1, 2),
+            month_interval(2, 3),
+            month_interval(3, 4)
         ]
     );
 }
@@ -10624,9 +10634,6 @@ fn padded_basis_arrival_dates_use_unpadded_calendar() {
 
     assert_eq!(
         build_extended_arrival_dates(&system),
-        [
-            (test_support::ymd(2024, 1, 1), test_support::ymd(2024, 2, 1)),
-            (test_support::ymd(2024, 2, 1), test_support::ymd(2024, 3, 1)),
-        ]
+        [month_interval(1, 2), month_interval(2, 3)]
     );
 }

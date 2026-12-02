@@ -8,8 +8,7 @@ use novomodelo_core::{
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 
 use super::{
-    DeliveryStageDates, ResolvedStateLayout, build_extended_delivery_dates,
-    resolve_state_and_topology,
+    ResolvedStateLayout, StageInterval, build_extended_delivery_dates, resolve_state_and_topology,
 };
 use crate::bucket_topology::TransitBucketTopology;
 use crate::lp::builder::{FactGroups, encode_time_value_facts};
@@ -142,7 +141,7 @@ struct ThermalFacts {
     time_value: FactGroups,
     n_delivery: usize,
     max_fanout: usize,
-    delivery: Vec<DeliveryStageDates>,
+    delivery: Vec<StageInterval>,
 }
 
 fn thermal_facts(

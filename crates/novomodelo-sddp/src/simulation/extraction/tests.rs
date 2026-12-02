@@ -26,7 +26,7 @@ use crate::lp::indexer::{
     FphaLocal, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
-use crate::setup::{DeliveryStageDates, ExtendedStageDates};
+use crate::setup::{ExtendedStageDates, StageInterval};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
     SimulationInflowLagResult,
@@ -1523,15 +1523,15 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     primal[state.commit_out.start] = 31.0; // ring slot the target lands in (carried)
     primal[geometry.anticipated_decision.start] = 30.0; // decision column (deposited)
     let delivery = [
-        DeliveryStageDates {
+        StageInterval {
             start: test_support::ymd(2024, 1, 1),
             end: test_support::ymd(2024, 2, 1),
         },
-        DeliveryStageDates {
+        StageInterval {
             start: test_support::ymd(2024, 2, 1),
             end: test_support::ymd(2024, 3, 1),
         },
-        DeliveryStageDates {
+        StageInterval {
             start: test_support::ymd(2024, 4, 15),
             end: test_support::ymd(2024, 5, 15),
         },
