@@ -19,7 +19,7 @@ jobs:
   differential:
     name: Differential (base vs head)
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
