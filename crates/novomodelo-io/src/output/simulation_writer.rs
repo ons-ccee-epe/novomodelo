@@ -483,7 +483,7 @@ pub struct GenericActivationWriteRecord {
 }
 
 /// One post-horizon commitment lane result for one declared window, one
-/// terminal scenario — keyed `(thermal_id, delivery_date)`.
+/// terminal scenario — keyed `(thermal_id, delivery_start_date)`.
 #[derive(Debug)]
 pub struct AnticipatedLaneWriteRecord {
     /// Stage index (0-based) — the lane's own in-study decider stage.
@@ -492,8 +492,6 @@ pub struct AnticipatedLaneWriteRecord {
     pub node_id: i32,
     /// Thermal unit entity ID owning this lane.
     pub thermal_id: i32,
-    /// First day of the delivery month (`YYYYMM01`).
-    pub delivery_date: i32,
     /// Deposited decision in MW.
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW.
@@ -2416,7 +2414,6 @@ fn build_anticipated_lanes_batch<'a>(
     let mut stage_id = Int32Builder::with_capacity(n);
     let mut node_id = Int32Builder::with_capacity(n);
     let mut thermal_id = Int32Builder::with_capacity(n);
-    let mut delivery_date = Int32Builder::with_capacity(n);
     let mut deposited_decision_mw = Float64Builder::with_capacity(n);
     let mut carried_committed_mw = Float64Builder::with_capacity(n);
     let mut delivery_start_date = Date32Builder::with_capacity(n);
@@ -2427,7 +2424,6 @@ fn build_anticipated_lanes_batch<'a>(
         stage_id.append_value(r.stage_id as i32);
         node_id.append_value(r.node_id);
         thermal_id.append_value(r.thermal_id);
-        delivery_date.append_value(r.delivery_date);
         deposited_decision_mw.append_value(r.deposited_decision_mw);
         carried_committed_mw.append_value(r.carried_committed_mw);
         delivery_start_date.append_value(date32_days(r.delivery_start_date));
@@ -2441,7 +2437,6 @@ fn build_anticipated_lanes_batch<'a>(
             Arc::new(stage_id.finish()),
             Arc::new(node_id.finish()),
             Arc::new(thermal_id.finish()),
-            Arc::new(delivery_date.finish()),
             Arc::new(deposited_decision_mw.finish()),
             Arc::new(carried_committed_mw.finish()),
             Arc::new(delivery_start_date.finish()),
@@ -4493,7 +4488,6 @@ mod tests {
             stage_id: 2,
             node_id: 4,
             thermal_id: 7,
-            delivery_date: 2024_0401,
             deposited_decision_mw: 55.0,
             carried_committed_mw: 60.0,
             delivery_start_date: date(2024, 4, 15),
@@ -4511,7 +4505,6 @@ mod tests {
                 "stage_id",
                 "node_id",
                 "thermal_id",
-                "delivery_date",
                 "deposited_decision_mw",
                 "carried_committed_mw",
                 "delivery_start_date",
@@ -4533,16 +4526,6 @@ mod tests {
                 .value_as_date(0)
                 .unwrap()
         };
-        let int32 = |name: &str| {
-            batch
-                .column_by_name(name)
-                .unwrap()
-                .as_any()
-                .downcast_ref::<arrow::array::Int32Array>()
-                .unwrap()
-                .value(0)
-        };
-        assert_eq!(int32("delivery_date"), 2024_0401);
         assert_eq!(date_at("delivery_start_date"), date(2024, 4, 15));
         assert_eq!(date_at("delivery_end_date"), date(2024, 5, 15));
     }

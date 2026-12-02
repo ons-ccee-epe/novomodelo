@@ -497,7 +497,7 @@ pub struct SimulationGenericActivationResult {
 /// terminal scenario.
 ///
 /// Corresponds to one row in the `anticipated_lanes` output schema, keyed
-/// `(thermal_id, delivery_date)` — distinct from the per-plant
+/// `(thermal_id, delivery_start_date)` — distinct from the per-plant
 /// [`SimulationThermalResult::anticipated_committed_mw`]/
 /// [`SimulationThermalResult::anticipated_decision_mw`] columns, which stay
 /// unchanged. Emitted once per lane, at the lane's own in-study decider
@@ -510,8 +510,6 @@ pub struct SimulationAnticipatedLaneResult {
     pub stage_id: u32,
     /// Thermal unit entity ID owning this lane.
     pub thermal_id: i32,
-    /// `YYYYMM01` anchor of the lane's resolved post-study delivery stage.
-    pub delivery_date: i32,
     /// Deposited decision in MW, read from the post-horizon decision column.
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW, read from the lane's `commit_out` ring slot.

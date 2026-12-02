@@ -10547,17 +10547,14 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
         dates,
         [
             DeliveryStageDates {
-                anchor: 20_240_101,
                 start: test_support::ymd(2024, 1, 1),
                 end: test_support::ymd(2024, 1, 2),
             },
             DeliveryStageDates {
-                anchor: 20_240_101,
                 start: test_support::ymd(2024, 1, 2),
                 end: test_support::ymd(2024, 1, 3),
             },
             DeliveryStageDates {
-                anchor: 20_240_701,
                 start: test_support::ymd(2024, 7, 15),
                 end: test_support::ymd(2024, 8, 15),
             },

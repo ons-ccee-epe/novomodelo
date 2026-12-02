@@ -278,11 +278,10 @@ pub(crate) fn unresolved_boundary_requirements(config: &Config) -> BoundaryState
     }
 }
 
-/// The dates of one delivery target stage: `anchor` is its `YYYYMM01` month key,
-/// `start`/`end` its interval, `end` exclusive ([`stage_interval`]).
+/// The dates of one delivery target stage: `start`/`end` its interval, `end`
+/// exclusive ([`stage_interval`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DeliveryStageDates {
-    pub(crate) anchor: i32,
     pub(crate) start: NaiveDate,
     pub(crate) end: NaiveDate,
 }
@@ -1388,19 +1387,6 @@ pub(crate) fn resolve_state_and_topology(
     Ok((topology, layout))
 }
 
-/// Canonical absolute delivery/arrival calendar date of a stage `start_date`,
-/// encoded `year * 10000 + month * 100 + day` (`YYYYMMDD`). The day is pinned to
-/// `01` so the anchor stays month-granular — the same calendar month maps to the
-/// same date whether resolved from a weekly or a monthly stage. This is the
-/// `anticipated_lanes` output column's month key, not a reconciliation input.
-/// Pinned by `year_month_day_anchor_same_month_dates_are_equal` and
-/// `year_month_day_anchor_always_normalizes_to_day_01`.
-pub(crate) fn year_month_day_anchor(date: NaiveDate) -> i32 {
-    use chrono::Datelike;
-    // `month()` is 1..=12, so the conversion never fails.
-    date.year() * 10_000 + i32::try_from(date.month()).unwrap_or(1) * 100 + 1
-}
-
 /// The study's boundary date: the last study stage's (`id >= 0`, highest
 /// `id`) exclusive `end_date` — the instant a terminal boundary policy must
 /// price. The sole owner of the last-non-negative-stage lookup; every site
@@ -1464,11 +1450,7 @@ fn build_extended_delivery_dates(
             .iter()
             .map(|s| {
                 let (start, end) = stage_interval(s);
-                DeliveryStageDates {
-                    anchor: year_month_day_anchor(s.start_date),
-                    start,
-                    end,
-                }
+                DeliveryStageDates { start, end }
             })
             .collect();
     debug_assert!(

@@ -789,7 +789,7 @@ mod tests {
     use crate::lp::indexer::{AnticipatedPlants, CutStateProjection, HydroSys, StateSpace};
     use crate::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
-        StageIdx, extended_delivery_stages, year_month_day_anchor,
+        StageIdx, extended_delivery_stages,
     };
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec, ThermalSpec};
     use crate::test_support::{self, anticipated_slot};
@@ -1548,9 +1548,8 @@ mod tests {
     }
 
     /// A stage starting mid-week (2031-11-03, not day-01) must stamp
-    /// `reference_date` at its own day — `year_month_day_anchor` would
-    /// truncate it to `20311101`, colliding it with any sibling stage
-    /// starting earlier in the same month.
+    /// `reference_date` at its own day — truncating it to `20311101` would
+    /// collide it with any sibling stage starting earlier in the same month.
     #[test]
     fn inflow_lag_reference_date_keeps_the_stage_start_day() {
         let stages = vec![make_stage_dated(
@@ -2302,9 +2301,8 @@ mod tests {
     }
 
     /// A non-month-aligned five-week (35-day) delivery stage's interval spans
-    /// its own real 35 days, not the enclosing calendar month —
-    /// `year_month_day_anchor`'s day-01 pin would collapse both endpoints to
-    /// the first of their months instead.
+    /// its own real 35 days, not the enclosing calendar month — pinning both
+    /// endpoints to the first of their months would collapse it.
     #[test]
     fn anticipated_slot_interval_on_a_five_week_stage_spans_thirty_five_days() {
         let system = system_1h_1ant_short_then_five_week_terminal();
@@ -3324,9 +3322,9 @@ mod tests {
     }
 
     /// A weekly stage's exclusive `end_date` (2031-11-10, not month-aligned)
-    /// must stamp `priced_state_date` at its own day — `year_month_day_anchor`
-    /// would truncate it to `20311101`, colliding it with a sibling weekly
-    /// pool ending earlier in the same month.
+    /// must stamp `priced_state_date` at its own day — truncating it to
+    /// `20311101` would collide it with a sibling weekly pool ending earlier in
+    /// the same month.
     #[test]
     fn stage_cuts_payload_priced_state_date_keeps_the_stage_end_day() {
         use super::{BindingCounters, build_stage_cut_records, build_stage_cuts_payloads};
@@ -3353,29 +3351,6 @@ mod tests {
             payloads[0].priced_state_date, 20_311_110,
             "a weekly stage's exclusive end_date must keep its own day, not truncate to day 01"
         );
-    }
-
-    #[test]
-    fn year_month_day_anchor_same_month_dates_are_equal() {
-        let weekly_stage_start = chrono::NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
-        let monthly_stage_start = chrono::NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
-
-        assert_eq!(year_month_day_anchor(weekly_stage_start), 20260901);
-        assert_eq!(year_month_day_anchor(monthly_stage_start), 20260901);
-    }
-
-    #[test]
-    fn year_month_day_anchor_always_normalizes_to_day_01() {
-        let dates = [
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2025, 6, 30).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2027, 2, 28).unwrap(),
-        ];
-
-        for date in dates {
-            assert_eq!(year_month_day_anchor(date) % 100, 1);
-        }
     }
 
     // ── reserve_boundary_inflow_lag_slots ────────────────────────────────────

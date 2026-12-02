@@ -270,7 +270,6 @@ impl IntoWriteRecord for SimulationAnticipatedLaneResult {
             stage_id: s.stage_id,
             node_id,
             thermal_id: s.thermal_id,
-            delivery_date: s.delivery_date,
             deposited_decision_mw: s.deposited_decision_mw,
             carried_committed_mw: s.carried_committed_mw,
             delivery_start_date: s.delivery_start_date,

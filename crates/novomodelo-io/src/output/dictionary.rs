@@ -1266,11 +1266,6 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "anticipated_lanes",
-        "delivery_date",
-        "First day of the delivery month (YYYYMM01)",
-    ),
-    (
-        "anticipated_lanes",
         "deposited_decision_mw",
         "Commitment decision deposited into the lane",
     ),
@@ -4240,7 +4235,6 @@ mod tests {
                 "stage_id",
                 "node_id",
                 "thermal_id",
-                "delivery_date",
                 "delivery_start_date",
                 "delivery_end_date",
             ],

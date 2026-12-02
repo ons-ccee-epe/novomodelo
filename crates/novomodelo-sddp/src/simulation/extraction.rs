@@ -318,7 +318,6 @@ pub(crate) fn extract_anticipated_lanes(
             results.push(SimulationAnticipatedLaneResult {
                 stage_id,
                 thermal_id: spec.entity_counts.thermal_ids[sys_thermal],
-                delivery_date: row.anchor,
                 deposited_decision_mw: view.primal[decision_col],
                 carried_committed_mw: view.primal[carried_col],
                 delivery_start_date: row.start,

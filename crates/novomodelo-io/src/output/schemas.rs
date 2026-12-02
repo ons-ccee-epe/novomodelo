@@ -423,7 +423,6 @@ fn build_anticipated_lanes_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
         Field::new("thermal_id", DataType::Int32, false),
-        Field::new("delivery_date", DataType::Int32, false),
         Field::new("deposited_decision_mw", DataType::Float64, false),
         Field::new("carried_committed_mw", DataType::Float64, false),
         Field::new("delivery_start_date", DataType::Date32, false),
@@ -436,7 +435,7 @@ static ANTICIPATED_LANES_SCHEMA: LazyLock<Arc<Schema>> =
     LazyLock::new(|| Arc::new(build_anticipated_lanes_schema()));
 
 /// Schema of the post-horizon commitment lane results, keyed
-/// `(thermal_id, delivery_date)`.
+/// `(thermal_id, delivery_start_date)`.
 ///
 /// One row per resolved post-study commitment lane per terminal scenario,
 /// written only when the system declares `post_study_stages`.
