@@ -5087,7 +5087,7 @@ fn bug_doc_reproduction_system() -> novomodelo_core::System {
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     minimal_system_with_anticipated_and_commitments(
         &[168.0, 168.0, 168.0, 648.0],
@@ -7047,7 +7047,7 @@ fn resolve_anticipated_commitments_widens_lead_time_plant_lead_to_the_ring_depth
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 648.0],
@@ -8034,7 +8034,7 @@ fn resolve_anticipated_commitments_core_reports_the_extended_delivery_width() {
             },
         ],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8091,7 +8091,7 @@ fn warn_on_boundary_absent_post_study_delivery_fires_once_when_boundary_absent()
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8142,7 +8142,7 @@ fn warn_on_boundary_absent_post_study_delivery_silent_when_boundary_present() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8283,7 +8283,7 @@ fn warn_on_boundary_absent_names_dual_cause_plant_once() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
@@ -10129,9 +10129,9 @@ fn post_study_stage_hours(hours: &[f64]) -> Vec<PostStudyStage> {
         .collect()
 }
 
-/// Hydro 2 declares a 336 h arc into hydro 1. The thermal calendar is
-/// [`SHORT_POST_STUDY_HOURS`], one hour short of it; the water calendar is
-/// `declared_water_hours` when given, else the thermal one.
+/// Hydro 2 declares a 336 h arc into hydro 1. The water calendar is
+/// `declared_water_hours` when given; otherwise the deck carries no post-study
+/// input and the water calendar is the padded study calendar.
 fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
     SystemBuilder::new()
         .buses(vec![builders::make_bus(
@@ -10150,13 +10150,10 @@ fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
             bucket_seed_hydro(2, Some(1), Some(336.0)),
         ])
         .stages(bucket_seed_study_stages(4, 168.0))
-        .post_study_stages(Some(PostStudyStages {
-            thermal_stages: post_study_stage_hours(&SHORT_POST_STUDY_HOURS),
+        .post_study_stages(declared_water_hours.map(|hours| PostStudyStages {
+            thermal_stages: Vec::new(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: declared_water_hours
-                .map_or(WaterBucketStages::FromThermalStages, |hours| {
-                    WaterBucketStages::Declared(post_study_stage_hours(hours))
-                }),
+            water_bucket_stages: WaterBucketStages::Declared(post_study_stage_hours(hours)),
         }))
         .build()
         .expect("valid system")
@@ -10197,10 +10194,11 @@ fn resolve_state_and_topology_accepts_covering_declared_water_calendar() {
 }
 
 #[test]
-fn resolve_state_and_topology_pads_a_short_thermal_water_calendar() {
+fn resolve_state_and_topology_pads_a_deck_without_a_declared_water_calendar() {
     let system = system_with_water_arc(None);
 
-    resolve_water_arc_system(&system).expect("the thermal water calendar is padded, not refused");
+    resolve_water_arc_system(&system)
+        .expect("a deck without a declared water calendar is padded, not refused");
 }
 
 // ── study_horizon_end ───────────────────────────────────────────────────────
@@ -10536,7 +10534,7 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
                 duration_hours: 744.0,
             }],
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }))
         .build()
         .expect("valid system");

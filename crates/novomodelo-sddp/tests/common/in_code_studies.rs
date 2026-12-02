@@ -514,7 +514,7 @@ fn build_mixed_lead_system(reversed: bool) -> novomodelo_core::System {
                 max_mw: 100.0,
             },
         ],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
 
     novomodelo_sddp::test_support::build_with_resolved_tables(
@@ -648,7 +648,7 @@ fn delivery_oracle_post_study(study_end: NaiveDate) -> PostStudyStages {
             min_mw: DELIVERY_ORACLE_POST_STUDY_MIN_MW,
             max_mw: DELIVERY_ORACLE_ANTICIPATED_CAP_MW,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 

@@ -33,7 +33,7 @@
 //!         min_mw: 0.0,
 //!         max_mw: 350.0,
 //!     }],
-//!     water_bucket_stages: WaterBucketStages::FromThermalStages,
+//!     water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
 //! };
 //!
 //! assert_eq!(ps.thermal_stages.len(), 1);
@@ -107,7 +107,7 @@ pub struct PostStudyThermalBound {
 /// input — inert and additive. Both vectors are stored in canonical order:
 /// `thermal_stages` ascending by `start_date`; `thermal_bounds` by
 /// `(thermal_id, post_study_stage_index)` (declaration-order invariance).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PostStudyStages {
     /// Ordered post-horizon thermal calendar stages, ascending by `start_date`.
@@ -120,16 +120,11 @@ pub struct PostStudyStages {
 }
 
 /// Source of the post-horizon water-bucket calendar.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WaterBucketStages {
     /// The water calendar, used exactly: no padding, no fallback.
     Declared(Vec<PostStudyStage>),
-    /// The water calendar is [`PostStudyStages::thermal_stages`]. Only a
-    /// [`System`](crate::System) built in code carries it: the `novomodelo-io`
-    /// readers produce `Declared`, or no [`PostStudyStages`] at all.
-    #[default]
-    FromThermalStages,
 }
 
 /// A travel-time arc the declared water calendar is too short to carry.
@@ -219,7 +214,7 @@ mod tests {
                 min_mw: 0.0,
                 max_mw: 350.0,
             }],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -256,14 +251,6 @@ mod tests {
         };
         assert_eq!(last_day.end_date(), None);
         assert_eq!(unbounded.end_date(), None);
-    }
-
-    #[test]
-    fn test_default_is_empty() {
-        let ps = PostStudyStages::default();
-        assert!(ps.thermal_stages.is_empty());
-        assert!(ps.thermal_bounds.is_empty());
-        assert_eq!(ps.water_bucket_stages, WaterBucketStages::FromThermalStages);
     }
 
     #[cfg(feature = "serde")]

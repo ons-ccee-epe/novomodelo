@@ -444,9 +444,7 @@ mod tests {
         );
         assert_eq!(ps.thermal_stages.len(), 1);
         assert_eq!(ps.thermal_bounds.len(), 1);
-        let WaterBucketStages::Declared(water) = ps.water_bucket_stages else {
-            panic!("expected Declared");
-        };
+        let WaterBucketStages::Declared(water) = ps.water_bucket_stages;
         assert_eq!(
             water.iter().map(|s| s.duration_hours).collect::<Vec<_>>(),
             [720.0, 744.0]

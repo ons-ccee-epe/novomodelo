@@ -9750,7 +9750,16 @@ mod transit_arrival_interval_checkpoint_round_trip {
                 duration_hours: 720.0,
             }],
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(vec![
+                PostStudyStage {
+                    start_date: NaiveDate::from_ymd_opt(2024, 4, 1).unwrap(),
+                    duration_hours: 720.0,
+                },
+                PostStudyStage {
+                    start_date: NaiveDate::from_ymd_opt(2024, 5, 1).unwrap(),
+                    duration_hours: 720.0,
+                },
+            ]),
         };
 
         novomodelo_sddp::test_support::build_with_resolved_tables(

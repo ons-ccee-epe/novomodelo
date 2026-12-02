@@ -3357,7 +3357,7 @@ mod anticipated_objective_tests {
                     },
                 )
                 .collect(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let post_study_stages = post_study_calendar_stages(&post_study.thermal_stages);
         resolve_post_study_artifacts(

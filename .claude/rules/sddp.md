@@ -5400,9 +5400,8 @@ non-monotone-residue one: two buckets of one downstream plant at different lags
 have disjoint arrival intervals (each stamped from its own arrival stage on the
 study stages extended by the water calendar — the declared
 `post_study_water_stages` in `stages.json` (or the `water_bucket_stages` key of
-the deprecated `post_study_stages.json`), or the thermal post-study stages on
-the padded-thermal path, none on a loaded deck; Water calendar paths below) and
-are told apart by that alone; re-introducing
+the deprecated `post_study_stages.json`), or none on the padded-thermal path;
+Water calendar paths below) and are told apart by that alone; re-introducing
 `subindex` into the join would reject a legitimate source whose lag indexing
 differs from the current study's. Under an identical source/current arrival
 interval the overlap is full and the single term's weight is
@@ -5889,9 +5888,9 @@ The bucket state stays a pure function of stage lengths, never of
   deprecated `post_study_stages.json`) is resolved on the study
   stages plus that calendar UNPADDED, and must cover the deepest travel time
   or setup refuses it; a deck declaring no water calendar is resolved on
-  the study stages plus the thermal post-study stages, padded by
-  `extend_for_resolution`, which is reachable only through `resolution_base`'s
-  `WaterDeliveryBasis::PaddedThermal` arm.
+  the study stages alone, padded by `extend_for_resolution`, which is
+  reachable only through `resolution_base`'s `WaterDeliveryBasis::PaddedThermal`
+  arm.
   Either way the base is a list of stage lengths, so the property holds on both
   paths. Pinned by
   `setup::calendar_cross_wire_tests::water_consumers_ignore_the_thermal_calendar`,
@@ -5954,25 +5953,24 @@ by `WaterDeliveryBasis::of` from the core `WaterBucketStages` carried on
   holds the study stages alone, and `resolution_base`'s `PaddedThermal` arm pads
   it with `extend_for_resolution`. That arm is `extend_for_resolution`'s only
   production caller; the pad never exists on the declared path.
-  `WaterBucketStages::FromThermalStages`, the core default, also selects this
-  path, but only a `System` built in code carries it: both readers build every
-  `PostStudyStages` with `Declared`, an empty list when the deck declares no
-  water stage. This path is recorded debt: it exists for decks without
+  Both readers build every `PostStudyStages` with `Declared`, an empty list when
+  the deck declares no water stage, so a deck with a post-study input never
+  reaches this path. This path is recorded debt: it exists for decks without
   a post-study file and is removed together with that case, not on its own.
 
 The basis is passed by value and never stored on `DeliveryCalendar`, which feeds
 the frozen digest. Four invariants hold across the two paths:
 
-- **Pad-free neutrality.** For any water calendar covering the deepest travel
-  time, the declared-unpadded and the padded-thermal bases build a bit-identical
-  `TransitBucketTopology` — `column_order`, `per_stage_mask`, stage weights, the
-  chronological spreads (`stage_reach` included) and `arc_arrival_density` —
-  with and without a loaded boundary: a covering calendar already holds every
-  travel-time window, so the pad is never read. This is what makes the declared
-  path a format change, not a results change, for a deck whose migrated water
-  calendar covers its arcs. A water calendar equal to the thermal one extended
-  with copies of its last stage is such a calendar: it holds the periods the pad
-  reads. Pinned by the
+- **Pad-free neutrality.** A declared water calendar that lists the pad —
+  copies of the last study stage, enough of them to cover the deepest travel
+  time — and the padded-thermal base of the same deck without a post-study
+  calendar build a bit-identical `TransitBucketTopology` — `column_order`,
+  `per_stage_mask`, stage weights, the chronological spreads (`stage_reach`
+  included) and `arc_arrival_density` — with and without a loaded boundary: a
+  covering calendar already holds every travel-time window, so the pad is never
+  read. This is what makes the declared path a format change, not a results
+  change, for a deck migrated from the padded path by declaring that pad. Pinned
+  by the
   `declared_and_padded_bases_agree_on_covering_water_calendars` property test
   and `declared_and_padded_bases_agree_at_equality_coverage`
   (`bucket_topology/neutrality_tests.rs`).
@@ -5985,18 +5983,18 @@ the frozen digest. Four invariants hold across the two paths:
   by `resolve_state_and_topology_refuses_uncovered_declared_water_calendar` and
   `resolve_state_and_topology_accepts_covering_declared_water_calendar`
   (`setup/tests.rs`).
-- **A short thermal water calendar is padded, never refused.** The refusal is
-  scoped to the declared path; applying it to the padded-thermal path rejects
-  decks that path accepts. Pinned by
-  `resolve_state_and_topology_pads_a_short_thermal_water_calendar`.
+- **A deck without a declared water calendar is padded, never refused.** The
+  refusal is scoped to the declared path; applying it to the padded-thermal path
+  rejects decks that path accepts. Pinned by
+  `resolve_state_and_topology_pads_a_deck_without_a_declared_water_calendar`.
 - **Bucket slots are dated from the water calendar, never from the pad.**
   `build_stage_entity_manifest` dates a `HydroTransitBucket` slot's arrival
   interval over the study stages extended by `DeliveryCalendar::water`: the
   declared `post_study_water_stages` (or the deprecated `water_bucket_stages`)
   on the declared path, with or without a loaded
-  boundary; the thermal post-study stages on the padded-thermal path, none on a
-  loaded deck. A slot whose arrival lands past that calendar carries the
-  sentinel, so on a loaded padded-thermal deck every arrival past the study does.
+  boundary; none on the padded-thermal path. A slot whose arrival lands past that
+  calendar carries the sentinel, so on the padded-thermal path every arrival past
+  the study does.
   Anticipated ring slots stay on `DeliveryCalendar::thermal`. Dating a bucket from the thermal
   calendar on the declared path moves every bucket interval a boundary fan-out
   joins on. Pinned by

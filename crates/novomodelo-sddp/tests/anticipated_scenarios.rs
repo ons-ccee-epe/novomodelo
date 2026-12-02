@@ -2706,7 +2706,7 @@ mod faithful_resolution {
         PostStudyStages {
             thermal_stages: stages,
             thermal_bounds: vec![],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 

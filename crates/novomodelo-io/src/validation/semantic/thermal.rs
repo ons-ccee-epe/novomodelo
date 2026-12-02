@@ -1685,7 +1685,7 @@ mod tests {
         PostStudyStages {
             thermal_stages: stages,
             thermal_bounds,
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 

@@ -172,7 +172,7 @@ study. The rule codes for the format checks are owned by
 `crates/novomodelo-io/src/validation/rules.rs` (the `POST_STUDY_*` rules); the
 table is not copied here.
 
-**Deprecated format.** The legacy file set is `initial_conditions.json` and `post_study_stages.json`, with its `thermal_stages` / `water_bucket_stages` / `thermal_bounds` keys; the older `stages` key of `post_study_stages.json` is refused when the file is parsed. The legacy set still loads, and `novomodelo validate` warns and names the new files the values move to. Only a legacy deck can fall back to the padded thermal calendar for the water calendar, and only when it has a travel-time arc and no `post_study_stages.json`; the validator warns on that fallback. In the new format a deck with a travel-time arc and no `post_study_water_stages` is refused. The legacy reader is removed in the first release after `novomodelo-bridge` writes only the new files. Until then a legacy calendar whose `duration_hours` is not a whole number of days still loads; converting such a deck means choosing the whole-day dates by hand. The removal also deletes the padded-thermal fallback and `WaterBucketStages::FromThermalStages`, collapses `InitialConditions` to one storage list, drops the `Legacy` arms of the validator's boundary format, and deletes that generation's unmigrated-input overlays.
+**Deprecated format.** The legacy file set is `initial_conditions.json` and `post_study_stages.json`, with its `thermal_stages` / `water_bucket_stages` / `thermal_bounds` keys; the older `stages` key of `post_study_stages.json` is refused when the file is parsed. The legacy set still loads, and `novomodelo validate` warns and names the new files the values move to. Only a legacy deck can fall back to the padded thermal calendar for the water calendar, and only when it has a travel-time arc and no `post_study_stages.json`; the validator warns on that fallback. In the new format a deck with a travel-time arc and no `post_study_water_stages` is refused. The legacy reader is removed in the first release after `novomodelo-bridge` writes only the new files. Until then a legacy calendar whose `duration_hours` is not a whole number of days still loads; converting such a deck means choosing the whole-day dates by hand. The removal also deletes the padded-thermal fallback, collapses `InitialConditions` to one storage list, drops the `Legacy` arms of the validator's boundary format, and deletes that generation's unmigrated-input overlays.
 
 `.claude/rules/sddp.md` (§ "Water calendar paths") owns the contracts of the two
 paths and the quantity-class rebind weights used when a boundary policy is loaded.
@@ -259,16 +259,14 @@ column_order = [(j, 1), (j, 2), …, (j, L_j)] for each plant j in canonical ord
   `post_study_water_stages`, **unpadded**. If it does not cover the deepest
   travel-time arc, setup refuses the study (`resolve_state_and_topology`) rather
   than extending it.
-- **Padded thermal (no post-study file):** the study calendar followed by the thermal
-  post-study stages, if any, padded with copies of its trailing duration only past
-  what that base already covers (`extend_for_resolution`). A short thermal water
-  calendar is padded, never refused. With no post-study calendar the base is the
-  study-only vector.
+- **Padded thermal (no post-study file):** the study calendar alone, padded with
+  copies of its trailing duration (`extend_for_resolution`). A deck without a
+  declared water calendar is padded, never refused.
 
-For a water calendar that covers every arc the two bases build the same topology.
-Bucket slots of a deck declaring `post_study_water_stages` are dated from it, with or
-without a loaded boundary; padded-thermal slots are dated from the thermal post-study
-stages.
+A declared water calendar that lists the pad builds the same topology as the padded
+base. Bucket slots of a deck declaring `post_study_water_stages` are dated from it,
+with or without a loaded boundary; padded-thermal slots are dated from the study
+calendar alone, so an arrival past the study carries the sentinel.
 
 There is no water analog of the boundary-absent post-study warning of §3.5, by
 design. On an arc deck the water calendar is required and checked at load, so a

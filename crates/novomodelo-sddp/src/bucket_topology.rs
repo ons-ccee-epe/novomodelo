@@ -633,7 +633,7 @@ mod tests {
                 })
                 .collect(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -1255,10 +1255,9 @@ mod tests {
     }
 
     /// Hand-derived against a 72h arc, 3 x 24h study stages, and a declared
-    /// post-study calendar of 2 x 12h stages: at the terminal study stage
+    /// water calendar of 6 x 12h stages: at the terminal study stage
     /// (anchor 2, `h_anchor = 24`), the arrival window `[72, 96)` falls
-    /// entirely past the 2 x 12h post-study calendar (ending at `+24`) and
-    /// the 6 x 12h pad beyond it, landing on pad copies 3 and 4
+    /// entirely on the last two declared stages
     /// (`k_5 = k_6 = 0.5`), so `stage_reach = 6`. The pad-only calendar
     /// (`extend_for_resolution` on the study-only vector) instead replicates
     /// 24h stages, whose window `[72, 96)` lands squarely on a single 24h pad
@@ -1266,7 +1265,7 @@ mod tests {
     /// `padded_thermal_horizon_cap_drops_lag_targeting_past_last_stage` pins for the
     /// same arc with no post-study calendar declared.
     #[test]
-    fn post_study_calendar_replaces_the_synthetic_pad_in_arrival_resolution() {
+    fn declared_water_calendar_replaces_the_synthetic_pad_in_arrival_resolution() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1274,7 +1273,10 @@ mod tests {
         let system_with_post_study = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[12.0, 12.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[12.0; 6]),
+                ..post_study_stages_hours(&[12.0, 12.0])
+            },
         );
         let system_pad_only = build_system(
             vec![downstream, upstream],
@@ -1312,11 +1314,11 @@ mod tests {
         assert_ne!(
             topology.n_buckets(),
             topology_pad_only.n_buckets(),
-            "the real post-study calendar must size differently than the replicated pad"
+            "the declared water calendar must size differently than the replicated pad"
         );
         assert_ne!(
             topology.per_stage_mask[2], topology_pad_only.per_stage_mask[2],
-            "the real post-study calendar must resolve a different terminal mask than the replicated pad"
+            "the declared water calendar must resolve a different terminal mask than the replicated pad"
         );
     }
 
@@ -1344,22 +1346,6 @@ mod tests {
     }
 
     #[test]
-    fn resolution_base_pads_from_thermal_stages() {
-        let system = build_system_with_post_study(
-            vec![hydro(1, None, None), hydro(2, Some(1), Some(300.0))],
-            uniform_stages(3, 24.0),
-            post_study_stages_hours(&[168.0, 168.0]),
-        );
-        let basis = WaterDeliveryBasis::of(&system);
-        let calendar = DeliveryCalendar::water(&system, basis);
-
-        let base = resolution_base(basis, &calendar, 300.0);
-
-        assert!(matches!(base, Cow::Owned(_)));
-        assert_eq!(&*base, extend_for_resolution(calendar.total_hours(), 300.0));
-    }
-
-    #[test]
     fn resolution_base_pads_without_post_study_file() {
         let durations = [24.0, 24.0, 24.0];
         let system = build_system(
@@ -1379,14 +1365,13 @@ mod tests {
     }
 
     #[test]
-    fn post_study_calendar_shorter_than_travel_time_pads() {
+    fn deck_without_post_study_calendar_pads_and_conserves_stage_weights() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
-        let system = build_system_with_post_study(
+        let system = build_system(
             vec![downstream, upstream],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[24.0]),
         );
 
         let basis = WaterDeliveryBasis::of(&system);
@@ -1402,8 +1387,8 @@ mod tests {
             let sum: f64 = k.iter().sum();
             assert!(
                 (sum - 1.0).abs() < 1e-9,
-                "k must conserve to 1.0 even though the declared post-study calendar (24h) is \
-                 shorter than the travel time (72h), got {k:?}"
+                "k must conserve to 1.0 even though the deck declares no post-study calendar \
+                 to cover the travel time (72h), got {k:?}"
             );
         }
     }
@@ -1497,7 +1482,10 @@ mod tests {
     fn extended_calendar_topology_is_declaration_order_invariant() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(48.0));
-        let post_study = post_study_stages_hours(&[12.0, 12.0]);
+        let post_study = PostStudyStages {
+            water_bucket_stages: declared_water_stages(&[12.0; 4]),
+            ..post_study_stages_hours(&[12.0, 12.0])
+        };
 
         let system_a = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
@@ -1521,13 +1509,13 @@ mod tests {
         assert_eq!(topology_a.n_buckets(), topology_b.n_buckets());
     }
 
-    /// A declared post-study calendar whose stage durations exactly match the
-    /// synthetic pad (the last study stage's own duration) leaves
-    /// `extend_for_resolution`'s output unchanged, so every
-    /// [`TransitBucketTopology`] field and all three arc tables must equal
-    /// the same system built with no post-study calendar at all.
+    /// A declared water calendar whose stage durations exactly match the
+    /// synthetic pad (the last study stage's own duration, enough stages to
+    /// cover the arc) leaves `extend_for_resolution`'s output unchanged, so
+    /// every [`TransitBucketTopology`] field and all three arc tables must
+    /// equal the same system built with no post-study calendar at all.
     #[test]
-    fn post_study_calendar_matching_the_pad_is_topology_neutral() {
+    fn declared_water_calendar_matching_the_pad_is_topology_neutral() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1535,7 +1523,10 @@ mod tests {
         let system_with_calendar = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[24.0, 24.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[24.0; 3]),
+                ..post_study_stages_hours(&[])
+            },
         );
         let system_no_calendar = build_system(
             vec![downstream, upstream],
@@ -1590,12 +1581,12 @@ mod tests {
         );
     }
 
-    /// The power check for the neutral test above: a post-study calendar
+    /// The power check for the neutral test above: a declared water calendar
     /// whose duration DIFFERS from the pad must change the resolved
     /// topology, or the neutral comparison would pass on a no-op
     /// implementation.
     #[test]
-    fn post_study_calendar_differing_from_the_pad_changes_the_topology() {
+    fn declared_water_calendar_differing_from_the_pad_changes_the_topology() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1603,7 +1594,10 @@ mod tests {
         let system_with_calendar = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[6.0, 6.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[12.0; 6]),
+                ..post_study_stages_hours(&[])
+            },
         );
         let system_no_calendar = build_system(
             vec![downstream, upstream],
@@ -1635,7 +1629,7 @@ mod tests {
         assert!(
             topology_with_calendar.per_stage_mask != topology_no_calendar.per_stage_mask
                 || topology_with_calendar.column_order != topology_no_calendar.column_order,
-            "a post-study calendar differing from the pad must change per_stage_mask or \
+            "a declared water calendar differing from the pad must change per_stage_mask or \
              column_order, or the neutral test above has no power"
         );
     }

@@ -283,7 +283,7 @@ impl<'a> WaterDeliveryBasis<'a> {
     pub(crate) fn of(system: &'a System) -> Self {
         match system.post_study_stages().map(|p| &p.water_bucket_stages) {
             Some(WaterBucketStages::Declared(w)) => Self::Declared(w),
-            Some(WaterBucketStages::FromThermalStages) | None => Self::PaddedThermal,
+            None => Self::PaddedThermal,
         }
     }
 }
@@ -769,7 +769,7 @@ mod tests {
     /// `n_study`/`n_post`.
     #[test]
     fn delivery_calendar_splits_study_and_post_study_hours() {
-        let system = system_with_post_study(WaterBucketStages::FromThermalStages);
+        let system = system_with_post_study(WaterBucketStages::Declared(Vec::new()));
 
         let calendar = DeliveryCalendar::thermal(&system);
 
@@ -781,14 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn water_calendar_reads_the_declared_list_and_otherwise_the_thermal_stages() {
-        let from_thermal = system_with_post_study(WaterBucketStages::FromThermalStages);
-        assert_eq!(
-            DeliveryCalendar::water(&from_thermal, WaterDeliveryBasis::of(&from_thermal))
-                .post_study_total_hours(),
-            &[720.0, 744.0]
-        );
-
+    fn water_calendar_reads_the_declared_list() {
         let declared = system_with_post_study(WaterBucketStages::Declared(vec![PostStudyStage {
             start_date: ymd(2024, 3, 1),
             duration_hours: 168.0,
@@ -805,19 +798,13 @@ mod tests {
     }
 
     #[test]
-    fn water_delivery_basis_maps_absent_and_from_thermal_stages_to_padded_thermal() {
+    fn water_delivery_basis_maps_absent_to_padded_thermal() {
         let absent = SystemBuilder::new()
             .stages(two_study_stages())
             .build()
             .expect("a system without a post-study carrier must build");
         assert_eq!(
             WaterDeliveryBasis::of(&absent),
-            WaterDeliveryBasis::PaddedThermal
-        );
-
-        let from_thermal = system_with_post_study(WaterBucketStages::FromThermalStages);
-        assert_eq!(
-            WaterDeliveryBasis::of(&from_thermal),
             WaterDeliveryBasis::PaddedThermal
         );
 
@@ -834,7 +821,10 @@ mod tests {
 
     #[test]
     fn padded_thermal_water_calendar_equals_thermal_calendar() {
-        let system = system_with_post_study(WaterBucketStages::FromThermalStages);
+        let system = SystemBuilder::new()
+            .stages(two_study_stages())
+            .build()
+            .expect("a system without a post-study carrier must build");
 
         let water = DeliveryCalendar::water(&system, WaterDeliveryBasis::of(&system));
         let thermal = DeliveryCalendar::thermal(&system);
@@ -1004,7 +994,7 @@ mod post_study_resolution_tests {
                     max_mw: 300.0,
                 },
             ],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -1020,7 +1010,7 @@ mod post_study_resolution_tests {
         let empty = PostStudyStages {
             thermal_stages: Vec::new(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let resolved = resolve_post_study_artifacts(
             Some(&empty),
@@ -1269,7 +1259,7 @@ mod resolve_tests {
                 },
             ],
             thermal_bounds: vec![],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let post_study_durations: Vec<f64> = post_study
             .thermal_stages

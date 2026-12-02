@@ -960,13 +960,14 @@ mod tests {
     /// A single post-study stage starting `start_date`, covering exactly one
     /// post-study delivery target on the anticipated ring.
     fn post_study_stages_from(start_date: chrono::NaiveDate) -> PostStudyStages {
+        let stages = vec![PostStudyStage {
+            start_date,
+            duration_hours: 720.0,
+        }];
         PostStudyStages {
-            thermal_stages: vec![PostStudyStage {
-                start_date,
-                duration_hours: 720.0,
-            }],
+            thermal_stages: stages.clone(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(stages),
         }
     }
 
@@ -1697,16 +1698,17 @@ mod tests {
 
     /// A post-study calendar of consecutive `(year, month)` monthly stages.
     fn post_study_stages_from_months(months: &[(i32, u32)]) -> PostStudyStages {
+        let stages: Vec<PostStudyStage> = months
+            .iter()
+            .map(|&(year, month)| PostStudyStage {
+                start_date: chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap(),
+                duration_hours: 720.0,
+            })
+            .collect();
         PostStudyStages {
-            thermal_stages: months
-                .iter()
-                .map(|&(year, month)| PostStudyStage {
-                    start_date: chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap(),
-                    duration_hours: 720.0,
-                })
-                .collect(),
+            thermal_stages: stages.clone(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(stages),
         }
     }
 
