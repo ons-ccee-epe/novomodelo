@@ -2026,6 +2026,71 @@ mod tests {
         assert_eq!(report.transit_bucket.fan_out, 0);
     }
 
+    /// Given transit-bucket targets reaching every resolution branch — the
+    /// sentinel pad, an in-study arrival, full and partial coverage, no
+    /// overlap, a zero-hour arrival, and a receiver with no live source
+    /// interval with and without priced storage — each sharing its identity
+    /// with a source slot, when `build_rebind` runs, then no transit target
+    /// resolves to `Copy` while the storage target beside them still does.
+    #[test]
+    fn transit_bucket_never_resolves_to_copy_on_any_branch() {
+        let date = |month, day| encode_slot_date(ymd(2026, month, day));
+        let source = vec![
+            transit_bucket_slot_over(1, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(2, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(5, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot(6, 1),
+            storage_slot(6),
+            transit_bucket_slot(7, 1),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(6, 1)),
+        ];
+        let target = vec![
+            transit_bucket_slot(1, 1),
+            transit_bucket_slot_over(2, 1, date(3, 1), date(4, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(6, 1)),
+            transit_bucket_slot_over(5, 1, date(5, 1), date(6, 1)),
+            transit_bucket_slot_over(6, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(7, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(5, 1)),
+            storage_slot(6),
+        ];
+
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+
+        for (slot, op) in target.iter().zip(&rebind) {
+            if slot.family() == Some(StateFamily::HydroTransitBucket) {
+                assert!(
+                    !matches!(op, RebindOp::Copy(_)),
+                    "transit bucket {}/{} resolved to {op:?}",
+                    slot.entity_id,
+                    slot.subindex
+                );
+            }
+        }
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Blend(vec![(2, 1.0)]),
+                RebindOp::Renormalize(vec![(3, 1.0)]),
+                RebindOp::Zero,
+                RebindOp::FillFromStorage(6),
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Copy(6),
+            ],
+            "the fixture must keep reaching every transit resolution branch"
+        );
+
+        let report = report_via_index(&source, &target, &rebind);
+        assert_eq!(report.transit_bucket.copy, 0);
+        assert_eq!(report.storage.copy, 1);
+    }
+
     /// Given a target slot whose `entity_type` is a byte no `StateFamily`
     /// variant defines, when `build_rebind` runs, then it still rejects by identity
     /// via `resolve_by_identity`, naming the target's own position and
