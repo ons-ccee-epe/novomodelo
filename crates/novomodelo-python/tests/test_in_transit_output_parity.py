@@ -23,9 +23,11 @@ Run with (from the repo root):
 
 from __future__ import annotations
 
+import datetime
 import pathlib
 import tempfile
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 # The travel-time fixture is a two-hydro cascade (H0 -> H1) where H0 declares a
@@ -57,9 +59,9 @@ IN_TRANSIT_SCHEMA_FIELDS = {
     "arrival_end_date",
 }
 
-# Start date (YYYYMMDD) of each stage of the fixture's water calendar: the three
-# monthly study stages, then the two post-study water stages.
-WATER_STAGE_STARTS = [20240101, 20240201, 20240301, 20240401, 20240501]
+# Start date of each stage of the fixture's water calendar: the three monthly
+# study stages, then the two post-study water stages.
+WATER_STAGE_STARTS = [datetime.date(2024, month, 1) for month in range(1, 6)]
 
 
 def _in_transit_parquets(output_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -78,11 +80,16 @@ def _assert_in_transit_table_shape(parquet_path: pathlib.Path) -> None:
     non-zero only at the maturing lag (`lag == 1`); every deeper-maturity row must
     carry `0.0`. This holds for any values, so the assertion is value-robust.
     """
-    schema_names = set(pq.read_schema(parquet_path).names)
+    schema = pq.read_schema(parquet_path)
+    schema_names = set(schema.names)
     assert schema_names == IN_TRANSIT_SCHEMA_FIELDS, (
         "in_transit parquet schema must equal exactly the in_transit fields; "
         f"got {sorted(schema_names)}"
     )
+    for column in ("arrival_start_date", "arrival_end_date"):
+        assert schema.field(column).type == pa.date32(), (
+            f"{column} must be a Parquet date; got {schema.field(column).type}"
+        )
 
     # Read the single file directly: scenario_id is both the Hive partition
     # key and an in-file column, so pq.read_table's dataset path would try to

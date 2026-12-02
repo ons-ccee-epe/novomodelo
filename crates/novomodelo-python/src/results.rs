@@ -11,17 +11,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, BooleanArray, Float64Array, Int8Array, Int32Array, Int64Array, StringArray, UInt32Array,
+    Array, BooleanArray, Date32Array, Float64Array, Int8Array, Int32Array, Int64Array, StringArray,
+    UInt32Array,
 };
 use arrow::compute::concat_batches;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
+use chrono::Datelike;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use pyo3::BoundObject;
 use pyo3::exceptions::{PyFileNotFoundError, PyIndexError, PyOSError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PyString};
+use pyo3::types::{PyBool, PyDate, PyDict, PyList, PyString};
 
 use novomodelo_io::{EntitySlot, StateHistory};
 
@@ -708,8 +710,8 @@ pub fn load_stochastic(py: Python<'_>, output_dir: PathBuf) -> PyResult<Stochast
 /// Convert an Arrow column value at row `i` to a Python object based on the array's data type.
 ///
 /// Handles the Arrow types present in simulation output schemas (`Float64`,
-/// `Int32`, `Int64`, `Int8`, `Boolean`); a null cell returns `None` and an
-/// unsupported type falls back to a string placeholder.
+/// `Int32`, `Int64`, `Int8`, `Boolean`, `Date32` as `datetime.date`); a null cell
+/// returns `None` and an unsupported type falls back to a string placeholder.
 fn arrow_value_to_py(py: Python<'_>, col: &dyn Array, i: usize) -> PyResult<Py<PyAny>> {
     if col.is_null(i) {
         return Ok(py.None());
@@ -750,6 +752,23 @@ fn arrow_value_to_py(py: Python<'_>, col: &dyn Array, i: usize) -> PyResult<Py<P
                 .downcast_ref::<BooleanArray>()
                 .ok_or_else(|| PyOSError::new_err("Boolean column downcast failed"))?;
             Ok(PyBool::new(py, arr.value(i)).to_owned().unbind().into())
+        }
+        DataType::Date32 => {
+            let arr = col
+                .as_any()
+                .downcast_ref::<Date32Array>()
+                .ok_or_else(|| PyOSError::new_err("Date32 column downcast failed"))?;
+            let date = arr.value_as_date(i).ok_or_else(|| {
+                PyValueError::new_err(format!("Date32 value {} is out of range", arr.value(i)))
+            })?;
+            Ok(PyDate::new(
+                py,
+                date.year(),
+                u8::try_from(date.month())?,
+                u8::try_from(date.day())?,
+            )?
+            .unbind()
+            .into())
         }
         other => Ok(PyString::new(py, &format!("<unsupported type: {other}>"))
             .unbind()
