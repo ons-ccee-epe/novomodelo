@@ -26,7 +26,8 @@ it did not have. The flat key is the deck's repository-relative path with each
 `/` written `__`.
 
 Each generation patches the deck as the next-newer generation left it.
-`generations.json` owns their order, newest first:
+`Generation::NEWEST_FIRST` in
+`novomodelo_sddp::test_support::unmigrated_inputs` owns their order, newest first:
 
 1. `initial_conditions/`: the files before `boundary_conditions.json` replaced
    `initial_conditions.json`, `stages.json` and `post_study_stages.json`.
@@ -42,8 +43,6 @@ Every consumer goes through
 the newer generations that hold an overlay for the deck, newest first, then the
 requested one, and fails unless the result holds `initial_conditions.json` and no
 `boundary_conditions.json`. `deck_keys` lists the decks a generation covers.
-`scripts/migrate/test_in_repo_migration.py` migrates every overlay and compares
-the result with the committed deck. `tests/parity.rs` runs a deck from a
-`post_study_stages_key/` overlay that only removes `post_study_stages.json`; an
-overlay that writes a `stages` file is read by the migration test alone, because
-the loader refuses that key.
+`tests/parity.rs` runs a deck from a `post_study_stages_key/` overlay that only
+removes `post_study_stages.json`. An overlay restores what the deck held at the
+migration commit, so the overlays are reproducible from git history.

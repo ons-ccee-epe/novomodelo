@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `boundary_conditions.json`, with `post_study_thermal_stages` and
   `post_study_water_stages` in `stages.json`, replaces `initial_conditions.json`
   and `post_study_stages.json`. `novomodelo validate` warns on the old files and
-  a mix is refused; run `python3 scripts/migrate/boundary_conditions.py <case>`.
+  a mix is refused; move their values to the new files as the user docs show.
 - `active_when` in `constraints/generic_constraints.json`: a condition tested
   per stage, block and scenario; where it is false the constraint does not
   hold. It reads only data, compared with `<`, `<=`, `>`, `>=` or `==` and

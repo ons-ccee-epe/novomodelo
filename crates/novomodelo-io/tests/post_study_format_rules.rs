@@ -489,11 +489,7 @@ fn deprecation_warning_table() {
             case.name
         );
         for entry in deprecations {
-            for name in [
-                "thermal_stages",
-                "water_bucket_stages",
-                "scripts/migrate/post_study_stages.py",
-            ] {
+            for name in ["`post_study_water_stages`", "'stages.json'", "padded"] {
                 assert!(
                     entry.message.contains(name),
                     "{}: {}",

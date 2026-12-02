@@ -557,8 +557,9 @@ fn resolve_boundary_source(
             None::<&str>,
             format!(
                 "the case reads its boundary conditions from the deprecated {legacy_files}; \
-                 'boundary_conditions.json' replaces them: convert the case with \
-                 `python3 scripts/migrate/boundary_conditions.py <case>`"
+                 'boundary_conditions.json' replaces them: move each plant's initial and \
+                 post-study values into it, and any post-study calendar to \
+                 `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'"
             ),
         );
         return Some(BoundaryInputSource::Legacy {
@@ -764,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_boundary_file_set_warning_names_the_converter_and_each_legacy_file() {
+    fn legacy_boundary_file_set_warning_names_the_replacement_and_each_legacy_file() {
         for post_study_present in [false, true] {
             let dir = TempDir::new().unwrap();
             make_case_with_required(&dir);
@@ -777,10 +778,8 @@ mod tests {
 
             let message = &ctx.warnings()[0].message;
             assert!(message.contains("'boundary_conditions.json'"), "{message}");
-            assert!(
-                message.contains("scripts/migrate/boundary_conditions.py"),
-                "{message}"
-            );
+            assert!(message.contains("`post_study_water_stages`"), "{message}");
+            assert!(!message.contains("scripts/"), "{message}");
             assert!(message.contains("'initial_conditions.json'"), "{message}");
             assert_eq!(
                 message.contains("post_study_stages.json"),

@@ -26,10 +26,11 @@ pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationCon
                 &rules::POST_STUDY_FILE_MISSING,
                 "post_study_stages.json",
                 None::<String>,
-                "the case declares a travel-time arc without `water_bucket_stages` and runs on the \
-                 legacy post-study format, which is deprecated: declare `thermal_stages` and \
-                 `water_bucket_stages` in post_study_stages.json, or run \
-                 `python3 scripts/migrate/post_study_stages.py <case>`",
+                "the case declares a travel-time arc without a water calendar, so the thermal \
+                 calendar is padded to cover the travel time; this fallback is deprecated and \
+                 'boundary_conditions.json' refuses it: when converting the case, declare \
+                 `post_study_water_stages` in 'stages.json' (the thermal calendar extended with \
+                 copies of its last stage gives the same results)",
             );
         }
         BoundaryFormat::Legacy(PostStudyFormat::Present {

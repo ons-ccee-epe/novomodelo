@@ -2302,14 +2302,14 @@ fn validate_help_lists_the_output_flag() {
         .stdout(predicate::str::contains("<DIR>"));
 }
 
-const POST_STUDY_CONVERTER: &str = "scripts/migrate/post_study_stages.py";
-const BOUNDARY_CONVERTER: &str = "scripts/migrate/boundary_conditions.py";
+const PADDED_WATER_CALENDAR_WARNING: &str = "padded to cover the travel time";
+const LEGACY_BOUNDARY_FILE_SET_WARNING: &str = "'boundary_conditions.json' replaces them";
 
-fn deprecation_lines(output: &std::process::Output, converter: &str) -> Vec<String> {
+fn deprecation_lines(output: &std::process::Output, warning: &str) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .chain(String::from_utf8_lossy(&output.stderr).lines())
-        .filter(|line| line.contains(converter))
+        .filter(|line| line.contains(warning))
         .map(str::to_owned)
         .collect()
 }
@@ -2333,11 +2333,11 @@ fn validate_warns_once_on_arc_deck_without_post_study_file() {
         .unwrap();
 
     assert!(output.status.success(), "{output:?}");
-    let lines = deprecation_lines(&output, POST_STUDY_CONVERTER);
+    let lines = deprecation_lines(&output, PADDED_WATER_CALENDAR_WARNING);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("water_bucket_stages"), "{lines:?}");
-    let converter_lines = deprecation_lines(&output, BOUNDARY_CONVERTER);
-    assert_eq!(converter_lines.len(), 1, "{converter_lines:?}");
+    assert!(lines[0].contains("post_study_water_stages"), "{lines:?}");
+    let file_set_lines = deprecation_lines(&output, LEGACY_BOUNDARY_FILE_SET_WARNING);
+    assert_eq!(file_set_lines.len(), 1, "{file_set_lines:?}");
 }
 
 const LEGACY_ONLY_DECKS: &[&str] = &["crates/novomodelo-sddp/tests/fixtures/travel_time_arc"];
@@ -2347,12 +2347,12 @@ const DECKS_OUTSIDE_THE_COMMITTED_SWEEP: &[&str] = &[
     "tests/slurm/1dtoy-fan",
 ];
 
-fn boundary_converter_warnings(deck: &Path) -> usize {
+fn legacy_boundary_file_set_warnings(deck: &Path) -> usize {
     let (_system, report) = novomodelo_io::validate_case(deck).unwrap();
     report
         .warnings
         .iter()
-        .filter(|warning| warning.message.contains(BOUNDARY_CONVERTER))
+        .filter(|warning| warning.message.contains(LEGACY_BOUNDARY_FILE_SET_WARNING))
         .count()
 }
 
@@ -2368,7 +2368,7 @@ fn only_the_legacy_only_deck_warns_on_its_boundary_file_set() {
     );
     let warned: Vec<&str> = keys
         .iter()
-        .filter(|key| boundary_converter_warnings(&root.join(key)) > 0)
+        .filter(|key| legacy_boundary_file_set_warnings(&root.join(key)) > 0)
         .map(String::as_str)
         .collect();
     assert_eq!(warned, LEGACY_ONLY_DECKS);
@@ -2378,7 +2378,7 @@ fn only_the_legacy_only_deck_warns_on_its_boundary_file_set() {
         let twin = TempDir::new().unwrap();
         copy_dir_recursive(&root.join(&key), twin.path());
         materialize_twin(Generation::InitialConditions, &key, twin.path()).unwrap();
-        assert_eq!(boundary_converter_warnings(twin.path()), 1, "{key}");
+        assert_eq!(legacy_boundary_file_set_warnings(twin.path()), 1, "{key}");
         covered += 1;
     }
     let overlay_dirs = fs::read_dir(root.join(

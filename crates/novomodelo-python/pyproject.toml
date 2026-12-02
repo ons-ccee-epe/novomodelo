@@ -56,7 +56,6 @@ testpaths = ["tests"]
 
 [tool.ty.environment]
 python-version = "3.12"
-extra-paths = ["../../scripts/migrate"]
 
 [tool.ty.src]
 include = ["python", "tests"]
