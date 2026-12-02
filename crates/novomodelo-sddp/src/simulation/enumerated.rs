@@ -218,13 +218,11 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
             },
         ))?;
 
-        let pool_id = node_graph.nodes[node].pool_id;
         let node_id = node_graph.node_ids[node];
         let output_stage_id = params.ctx.study_stage_id(t);
         #[allow(clippy::cast_sign_loss)]
         let stage_id_u32 = output_stage_id as u32;
 
-        let load_spec = params.load_spec.stage(node, pool_id);
         let stats_before = ws.solver.statistics();
         let raw_noise = noise.as_slice();
         let (immediate_cost, result) = solve_simulation_stage(
@@ -232,7 +230,7 @@ fn enumerated_sim_stage_worker<S: SolverInterface + Send>(
             params.ctx,
             params.fcf,
             training_ctx,
-            &load_spec,
+            params.load_spec,
             params.output,
             &SimStageIds {
                 t,
@@ -438,8 +436,8 @@ where
     let lookups = SimLookups::build(
         training_ctx.study_dims,
         inputs.ctx.geometry_per_stage,
-        inputs.output.hydro_cell_index,
-        inputs.output.entity_counts.hydro_ids.len(),
+        inputs.output.extraction.hydro_cell_index,
+        inputs.output.extraction.entity_counts.hydro_ids.len(),
     );
     let load_spec = SimScenarioLoadSpec {
         frozen_templates,
@@ -510,7 +508,9 @@ mod tests {
     use novomodelo_solver::ActiveSolver;
 
     use crate::{
-        cut::CutSet, setup::node_graph::Traversal, simulation::tailrace::SimulationTailrace,
+        cut::CutSet,
+        setup::node_graph::Traversal,
+        simulation::{StageExtraction, tailrace::SimulationTailrace},
         test_support,
     };
 
@@ -553,35 +553,12 @@ mod tests {
         let (result_tx, _result_rx) = std::sync::mpsc::sync_channel(64);
         let output = SimulationOutputSpec {
             result_tx: &result_tx,
-            block_hours_per_stage: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .block_hours_per_stage,
-            entity_counts: &setup.inputs.stage_data.entity_counts,
-            generic_constraint_row_entries: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .generic_constraint_row_entries,
-            hydro_cell_index: &setup.inputs.stage_data.hydro_cell_index,
-            pumping_consumption_mw_per_m3s: &setup.inputs.stage_data.pumping_consumption_mw_per_m3s,
-            contract_prices_per_stage: &setup.inputs.stage_data.contract_prices_per_stage,
-            contract_slots: &setup.inputs.stage_data.contract_slots,
-            diversion_upstream: &setup.inputs.stage_data.stage_templates.diversion_upstream,
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &setup
-                .inputs
-                .stage_data
-                .stage_templates
-                .hydro_productivities_per_stage,
-            energy_conversion: &setup.energy_conversion,
-            hydro_min_storage_hm3: &setup.hydro_min_storage_hm3,
             event_sender: None,
-            extended_stage_dates: &setup.extended_stage_dates,
-            transit_seed_arcs: &setup.transit_seed_arcs,
-            past_defluences: &setup.past_defluences,
-            study_stage_dates: &setup.study_stage_dates,
+            extraction: StageExtraction {
+                tailrace: &SimulationTailrace::default(),
+                ..setup.stage_extraction()
+            },
+            transit_seed: setup.transit_seed_inputs(),
         };
 
         let sampler = crate::simulation::state::build_sim_sampler(
@@ -604,8 +581,8 @@ mod tests {
         let lookups = SimLookups::build(
             training_ctx.study_dims,
             stage_ctx.geometry_per_stage,
-            output.hydro_cell_index,
-            output.entity_counts.hydro_ids.len(),
+            output.extraction.hydro_cell_index,
+            output.extraction.entity_counts.hydro_ids.len(),
         );
         let load_spec = SimScenarioLoadSpec {
             frozen_templates: &frozen_templates,

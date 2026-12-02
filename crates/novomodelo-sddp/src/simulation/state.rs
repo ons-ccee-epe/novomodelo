@@ -460,8 +460,8 @@ fn run_worker_scenarios<S: SolverInterface + Send>(
     let lookups = SimLookups::build(
         params.training_ctx.study_dims,
         params.ctx.geometry_per_stage,
-        params.output.hydro_cell_index,
-        params.output.entity_counts.hydro_ids.len(),
+        params.output.extraction.hydro_cell_index,
+        params.output.extraction.entity_counts.hydro_ids.len(),
     );
 
     for local_idx in start_local..end_local {

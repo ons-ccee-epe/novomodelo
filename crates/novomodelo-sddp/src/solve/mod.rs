@@ -8,9 +8,12 @@
 //!   invariant-enforcement seam would let a driver bypass it.
 //! - `opening_solver` — the frozen-or-lazy dispatch over that solve, so the
 //!   `dynamic` method is a mode of the shared solve and not a separate site.
+//! - `node_solve` — the per-node kernel (model load, prep, solve, stage cost,
+//!   outgoing state) behind grouped model/policy/basis descriptors.
 //! - `partition` — the deterministic static work partition every driver uses
 //!   to split scenarios across workers.
 
+pub(crate) mod node_solve;
 pub(crate) mod opening_solver;
 pub(crate) mod partition;
 pub mod solver_phase;

@@ -26,24 +26,25 @@ use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelI
 use crate::{
     claim_scatter::{ClaimCursor, canonical_scatter},
     context::{SampleDraw, StageContext, TrainingContext},
-    cut::FutureCostFunction,
+    cut::{CutSet, FutureCostFunction},
     dcs::DcsParams,
     error::SddpError,
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodeGraph, NodeId, NodePos, StageIdx, TypedVec},
-    solve::StageOpeningSolver,
+    solve::{
+        StageOpeningSolver,
+        node_solve::{
+            BasisApply, FusedTerminalSlice, StageBasis, StageModel, StageNodeOutputs,
+            StageNodeSolve, StagePolicy, TerminalTheta, solve_stage_node,
+        },
+    },
     solver_stats::SolverStatsDelta,
     training::stage_solve_prep::closing_partial_sum,
     trajectory::TrajectoryRecord,
-    workspace::{BasisStore, CapturedBasis, SolverWorkspace},
+    workspace::{BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace},
 };
 
-use super::{
-    capture_forward_basis,
-    node_solve::{
-        ForwardBasisApply, ForwardNodeSolve, FusedTerminalSlice, solve_forward_node_core,
-    },
-};
+use super::{basis_capture::reserve_forward_capture, capture_forward_basis};
 
 /// One node's forward visit outcome, keyed by canonical node position in the
 /// per-node arena and produced worker-locally in the claim loop.
@@ -68,13 +69,70 @@ struct NodeVisit {
 }
 
 impl NodeVisit {
-    /// A slot whose outgoing state and fused subgradient never grow: both hold at
-    /// most `n_state` entries.
-    fn with_state_capacity(n_state: usize) -> Self {
-        Self {
-            out_state: Vec::with_capacity(n_state),
-            fused: FusedTerminalSlice::with_capacity(n_state),
-            ..Self::default()
+    /// Grows every buffer a worker fills into this slot to its steady size: `n_state` outgoing
+    /// state and subgradient entries, the accumulator lengths of `scratch`, and, when
+    /// `basis_extents` is `Some((cols, rows, cut_rows))`, a captured basis of those extents.
+    /// Growth-only, so a worker never allocates into a slot sized by this.
+    fn reserve(
+        &mut self,
+        n_state: usize,
+        scratch: &ScratchBuffers,
+        basis_extents: Option<(usize, usize, usize)>,
+    ) {
+        self.out_state
+            .reserve_exact(n_state.saturating_sub(self.out_state.len()));
+        self.fused
+            .subgradient
+            .reserve_exact(n_state.saturating_sub(self.fused.subgradient.len()));
+        self.partial_sum.reserve_exact(
+            scratch
+                .lag_accumulator
+                .len()
+                .saturating_sub(self.partial_sum.len()),
+        );
+        self.accum.capture_from(scratch);
+        if let Some((cols, rows, cut_rows)) = basis_extents {
+            reserve_forward_capture(&mut self.basis, cols, rows, cut_rows);
+        }
+    }
+}
+
+/// Sizes every worker's capture slots for stage `t` before its parallel region, on the calling
+/// thread: one slot per unit, since one worker may claim them all, each reserved by
+/// [`NodeVisit::reserve`]. The extents are those this stage's solves capture at, over its units.
+/// The sequential scatter swaps slot bases with the session basis store, handing a slot a basis
+/// sized for another node or none, so the claim order would otherwise decide which worker grows.
+fn reserve_stage_captures<S: SolverInterface>(
+    worker_captures: &mut [Vec<NodeVisit>],
+    workspaces: &[SolverWorkspace<S>],
+    stage_units: &[NodePos],
+    capture_basis: bool,
+    t: StageIdx,
+    params: &EnumeratedParams<'_>,
+) {
+    let n_state = params.training_ctx.state.n_state;
+    let template = params.ctx.template(t);
+    let basis_extents = capture_basis.then(|| {
+        stage_units
+            .iter()
+            .map(|&node| params.frozen[params.training_ctx.node_graph.nodes[node].pool_id].num_rows)
+            .fold(
+                (template.num_cols, 0, 0),
+                |(cols, rows, cut_rows), frozen_rows| {
+                    (
+                        cols,
+                        rows.max(frozen_rows),
+                        cut_rows.max(frozen_rows.saturating_sub(template.num_rows)),
+                    )
+                },
+            )
+    });
+    for (captures, ws) in worker_captures.iter_mut().zip(workspaces) {
+        if captures.len() < stage_units.len() {
+            captures.resize_with(stage_units.len(), NodeVisit::default);
+        }
+        for visit in captures.iter_mut() {
+            visit.reserve(n_state, &ws.scratch, basis_extents);
         }
     }
 }
@@ -203,7 +261,7 @@ pub(crate) struct EnumeratedForwardResult {
 
 /// Solve one node's LP at the incoming state already installed on
 /// `ws.current_state`, warm-started from `stored_basis` (matched by node id, or
-/// applied 1:1 at the terminal stage — `ForwardBasisApply`); leaves
+/// applied 1:1 at the terminal stage — `BasisApply`); leaves
 /// `ws.current_state` holding the outgoing state and returns the raw stage cost
 /// plus the captured basis (frozen path only) and fused terminal-leaf
 /// subgradient.
@@ -258,38 +316,44 @@ fn solve_forward_node<S: SolverInterface + Send>(
     .flatten()
     .map(|p| &training_ctx.cut_state_layouts[node_graph.nodes[p].pool_id]);
 
-    // Reset + reload per solve so the landed vertex cannot depend on which nodes
-    // a worker solved before it (determinism across worker counts); the DCS path
-    // loads the cut-free core the lazy loop appends cuts to.
+    // Reset per solve so the landed vertex cannot depend on which nodes a worker
+    // solved before it (determinism across worker counts).
     ws.solver.reset_solver_state();
-    if params.dcs.is_none() {
-        ws.solver.load_model(&params.frozen[pool_id]);
-    } else {
-        ws.solver.load_model(ctx.template(t));
-    }
 
     let opening_solver = StageOpeningSolver::from_dcs_params(params.dcs);
-    let stage_cost = solve_forward_node_core(
+    let stage_cost = solve_stage_node(
         ws,
         ctx,
         training_ctx,
-        &ForwardNodeSolve {
+        &StageNodeSolve {
             t,
             node,
             scenario_index,
-            iteration: params.iteration,
             raw_noise,
-            pool,
-            stored_basis,
-            opening_solver: &opening_solver,
-            basis_apply: if horizon.is_terminal(t.next().0) {
-                ForwardBasisApply::TerminalOneToOne
-            } else {
-                ForwardBasisApply::SlotReconstruct
+            model: StageModel {
+                frozen: &params.frozen[pool_id],
+            },
+            policy: StagePolicy {
+                pool,
+                cut_set: CutSet::Active,
+                iteration: Some(params.iteration),
+                opening_solver: &opening_solver,
+                terminal_theta: TerminalTheta::PinnedUnlessBoundary,
+            },
+            basis: StageBasis {
+                stored: stored_basis,
+                apply: if horizon.is_terminal(t.next().0) {
+                    BasisApply::TerminalOneToOne
+                } else {
+                    BasisApply::SlotReconstruct
+                },
             },
             fusion_cut_state,
         },
-        Some(fused_out),
+        StageNodeOutputs {
+            fused: Some(fused_out),
+            recording: None,
+        },
     )?;
 
     if opening_solver.captures_basis() {
@@ -397,6 +461,14 @@ where
 
         let cursor = ClaimCursor::new(scratch.stage_units.len());
         let capture_basis = params.dcs.is_none();
+        reserve_stage_captures(
+            &mut scratch.worker_captures,
+            workspaces,
+            &scratch.stage_units,
+            capture_basis,
+            t,
+            params,
+        );
         // Immutable borrows for the parallel region: the previous stage's arena
         // (children read parents), the plan, and the session basis store (warm
         // start read only — captures are written into per-worker slots for a
@@ -562,15 +634,15 @@ where
 /// a reused worker-local capture slot for the caller's sequential, canonical-order
 /// scatter. Returns the count of slots this worker filled (`captures[..count]`).
 /// The capture slots — and every buffer they hold (`out_state`, the accumulator
-/// snapshot, the captured basis) — persist across stages and iterations, so no
-/// allocation occurs after warm-up.
+/// snapshot, the captured basis) — are sized by [`reserve_stage_captures`] before the
+/// region and persist across stages and iterations, so the worker never allocates.
 // RATIONALE: the per-worker claim loop threads disjoint partial borrows of one
 // &mut SolverWorkspace plus the shared claim counter and per-node arena; extracting would
 // pass the whole workspace for no gain or re-introduce the argument count.
 #[allow(clippy::too_many_arguments)]
 fn enumerated_stage_worker<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
-    captures: &mut Vec<NodeVisit>,
+    captures: &mut [NodeVisit],
     stage_stats: &mut [SolverStatsDelta],
     cursor: &ClaimCursor,
     t: StageIdx,
@@ -652,14 +724,8 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             },
         ))?;
 
-        // Reuse the capture slot at `count`, growing only until the widest stage's
-        // frontier is covered; every buffer inside is then reused across stages
-        // and iterations.
-        if captures.len() <= count {
-            captures.push(NodeVisit::with_state_capacity(n_state));
-        }
         let stored = store.get(local_m, node);
-        let stats_before = ws.solver.statistics();
+        ws.solver.statistics_into(&mut ws.forward_stats.before);
         // `noise`/`stored` borrow the worker-local `raw_noise_buf` and the shared
         // read-only basis store, never `ws`, so both coexist with the `&mut ws`
         // solve — no per-solve copy needed (mirrors the sampled driver).
@@ -683,8 +749,10 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             &mut visit.basis,
             &mut visit.fused,
         )?;
-        let delta = SolverStatsDelta::from_snapshots(&stats_before, &ws.solver.statistics());
-        SolverStatsDelta::accumulate_into(&mut stage_stats[t.0], &delta);
+        ws.solver.statistics_into(&mut ws.forward_stats.after);
+        let stats = &mut ws.forward_stats;
+        SolverStatsDelta::from_snapshots_into(&mut stats.delta, &stats.before, &stats.after);
+        SolverStatsDelta::accumulate_into(&mut stage_stats[t.0], &stats.delta);
 
         visit.node = node;
         visit.stage_cost = stage_cost;
