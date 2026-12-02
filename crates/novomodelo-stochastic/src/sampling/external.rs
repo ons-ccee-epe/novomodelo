@@ -190,8 +190,9 @@ impl ExternalScenarioLibrary {
 
 /// Map each study stage's declared `Stage.id` to its 0-based position in
 /// `stages` — the declared-domain-id -> canonical-study-index resolution
-/// novomodelo-io's `StageIdResolver` performs for the σ=0 validator (rule 47),
-/// replicated here because `novomodelo-stochastic` cannot depend on `novomodelo-io`
+/// novomodelo-io's `StageIdResolver` performs for the σ=0 validator
+/// (`SEMANTIC_EXTERNAL_STAGE_UNRESOLVED`), replicated here because
+/// `novomodelo-stochastic` cannot depend on `novomodelo-io`
 /// (`novomodelo-io` depends on `novomodelo-stochastic`). `ExternalScenarioRow`/
 /// `ExternalLoadRow`/`ExternalNcsRow`'s own `stage_id` doc is explicit that
 /// the value is a declared domain id, "not a 0-based index" — every

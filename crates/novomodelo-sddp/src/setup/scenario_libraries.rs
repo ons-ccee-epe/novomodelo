@@ -779,8 +779,9 @@ mod tests {
 
     /// Regression: a gapped/non-0-based External LOAD deck
     /// (declared stage ids `2`/`5`, never `0`/`1`) must resolve through the
-    /// same canonical `stage_id -> index` mapping novomodelo-io's rule-47
-    /// validator uses. A raw `row.stage_id as usize` bound-check (`< n_stages`)
+    /// same canonical `stage_id -> index` mapping novomodelo-io's
+    /// `SEMANTIC_EXTERNAL_STAGE_UNRESOLVED` validator uses. A raw
+    /// `row.stage_id as usize` bound-check (`< n_stages`)
     /// in `rows_per_stage` would silently drop every row of a gapped deck,
     /// since the raw ids (2, 5) both exceed `n_stages` (2).
     #[test]

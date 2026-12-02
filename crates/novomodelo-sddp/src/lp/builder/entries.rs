@@ -5942,8 +5942,9 @@ mod pumping_water_tests {
     }
 
     /// A plant minimum the cells cover — below their sum, equal to it, or above
-    /// it by less than `envelope_tolerance` (the slack rule 44 admits declared
-    /// values with) — builds the same stage LP as a zero plant minimum.
+    /// it by less than `envelope_tolerance` (the slack `UNIT_GROUP_MINIMA_BELOW_PLANT`
+    /// admits declared values with) — builds the same stage LP as a zero plant
+    /// minimum.
     #[test]
     fn test_plant_floor_the_cells_cover_leaves_the_stage_lp_unchanged() {
         let build = |turbined: f64, generation: f64| -> String {
@@ -6887,9 +6888,9 @@ mod pumping_water_tests {
     }
 
     /// A plant maximum the cells fit under — above their summed caps, equal to
-    /// them, or below them by less than `envelope_tolerance` (the slack rule 41
-    /// admits declared values with) — builds the same stage LP as an unbounded
-    /// plant.
+    /// them, or below them by less than `envelope_tolerance` (the slack
+    /// `UNIT_GROUP_MAXIMA_EXCEED_PLANT` admits declared values with) — builds the
+    /// same stage LP as an unbounded plant.
     #[test]
     fn test_plant_cap_the_cells_fit_under_leaves_the_stage_lp_unchanged() {
         let build = |turbined: f64, generation: f64| -> String {

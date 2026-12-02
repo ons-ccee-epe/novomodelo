@@ -204,8 +204,8 @@ pub(crate) fn take_first_error<'a>(
 /// [`SuccessorOutcomes`]; a child is priced against ITS OWN LP, never child 0's.
 pub(crate) struct SuccessorSpec<'a> {
     /// Successor stage index (`t + 1`), where the LPs are solved. Every child of
-    /// the node sits at this one stage (`t -> t+1`, no stage-skipping — validation
-    /// rule 39), so it is node-level, not per-child.
+    /// the node sits at this one stage (`t -> t+1`, no stage-skipping —
+    /// `SEMANTIC_NODE_EDGE_SKIPS_STAGE`), so it is node-level, not per-child.
     pub(crate) successor: StageIdx,
     /// The training iteration the node's cuts are generated at.
     pub(crate) iteration: u64,

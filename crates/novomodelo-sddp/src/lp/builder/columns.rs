@@ -7179,9 +7179,9 @@ mod cell_column_bound_tests {
     /// pair, the two orders coincide, so this divergent-binding pair is the
     /// only fixture that can tell them apart.
     ///
-    /// Plant C's resolved bound is set to EXACTLY its declared value (rule-41
-    /// equality, no override) — the raw group sum (100+10=110, 50+100=150)
-    /// matches it bit-exactly, yet the folded group side (60) still binds
+    /// Plant C's resolved bound is set to EXACTLY its declared value (equality under
+    /// `UNIT_GROUP_MAXIMA_EXCEED_PLANT`, no override) — the raw group sum (100+10=110,
+    /// 50+100=150) matches it bit-exactly, yet the folded group side (60) still binds
     /// under it. This is the sharper counterexample: a same-bus multi-group
     /// plant has one cell, but "one cell" is not "one group" — the group term
     /// of the outer `min` is load-bearing even here, where declared and
@@ -7212,8 +7212,8 @@ mod cell_column_bound_tests {
         let mut fixtures = Fixtures::new(hydros, models, N_STAGES);
         fixtures.set_hydro_bounds(0, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
         fixtures.set_hydro_bounds(1, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
-        // Exactly Plant C's declared (110.0, 150.0): rule 41 and the no-raising
-        // rule both hold at equality, so this is fully valid, un-overridden input.
+        // Exactly Plant C's declared (110.0, 150.0): `UNIT_GROUP_MAXIMA_EXCEED_PLANT` and
+        // the no-raising rule both hold at equality, so this is fully valid, un-overridden input.
         fixtures.set_hydro_bounds(2, STAGE_IDX, hydro_block_bounds(110.0, 150.0));
 
         let ctx = fixtures.make_ctx();

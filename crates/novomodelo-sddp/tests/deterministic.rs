@@ -6024,9 +6024,10 @@ fn d33_converges_to_known_optimum() {
 /// groups keep their own declared envelope at every stage (H0-B0: 30.0 MW /
 /// 42.0 m3/s; H0-B1: 20.0 MW / 28.0 m3/s — declared sum 50.0 MW / 70.0 m3/s,
 /// strictly below the plant's own declared 60.0 MW / 80.0 m3/s, satisfying
-/// rule 41 with slack). A single plant-axis `hydro_bounds.parquet` row LOWERS
-/// the plant's resolved envelope at stage 0 to 28.0 MW / 32.0 m3/s — strictly
-/// between the two groups' declared values — so each cell's closing `min`
+/// `UNIT_GROUP_MAXIMA_EXCEED_PLANT` with slack). A single plant-axis
+/// `hydro_bounds.parquet` row LOWERS the plant's resolved envelope at stage 0 to
+/// 28.0 MW / 32.0 m3/s — strictly between the two groups' declared values —
+/// so each cell's closing `min`
 /// binds on the PLANT term for H0-B0's cell and on the GROUP term for H0-B1's
 /// cell, and the plant cap row holds the two cells' total at 28.0 MW /
 /// 32.0 m3/s. A connecting line carries B1's hydro surplus to B0, which cannot

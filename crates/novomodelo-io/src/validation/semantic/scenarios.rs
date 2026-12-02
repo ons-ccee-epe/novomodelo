@@ -1418,7 +1418,7 @@ mod tests {
     /// the one other $/MWh cost.
     #[test]
     fn test_5b_penalty_ordering_compares_deficit_only_with_generation_violation_cost() {
-        let rule8 = |ctx: &ValidationContext| -> Vec<String> {
+        let deficit_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
@@ -1444,9 +1444,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
         assert!(
-            rule8(&ctx).is_empty(),
+            deficit_ordering_warnings(&ctx).is_empty(),
             "a $/(m3/s.h) cost must not be compared with a deficit cost, got: {:?}",
-            rule8(&ctx)
+            deficit_ordering_warnings(&ctx)
         );
 
         let mut hydro_a = make_hydro_ordered_penalties(3);
@@ -1463,7 +1463,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings = rule8(&ctx);
+        let warnings = deficit_ordering_warnings(&ctx);
         assert_eq!(
             warnings.len(),
             1,
@@ -1484,7 +1484,7 @@ mod tests {
     /// costs, so `generation_violation_below_cost` ($/MWh) is not among them.
     #[test]
     fn test_5b_penalty_ordering_compares_resource_costs_only_with_flow_violation_costs() {
-        let rule9 = |ctx: &ValidationContext| -> Vec<String> {
+        let flow_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
@@ -1508,9 +1508,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
         assert!(
-            rule9(&ctx).is_empty(),
+            flow_ordering_warnings(&ctx).is_empty(),
             "a $/MWh cost must not be compared with a resource cost, got: {:?}",
-            rule9(&ctx)
+            flow_ordering_warnings(&ctx)
         );
 
         let mut hydro = make_hydro_ordered_penalties(4);
@@ -1525,7 +1525,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings = rule9(&ctx);
+        let warnings = flow_ordering_warnings(&ctx);
         assert_eq!(
             warnings.len(),
             1,
@@ -2663,7 +2663,7 @@ mod tests {
     /// `LoadFactorEntry` with a `block_id` not present in the stage's blocks
     /// still produces 1 `SEMANTIC_LOAD_FACTOR_BLOCK_ID` `BusinessRuleViolation` error.
     #[test]
-    fn test_rule17_invalid_block_id_errors() {
+    fn test_load_factor_invalid_block_id_errors() {
         let mut data = make_data_5b(
             vec![],
             make_stages_with_block(0),
@@ -4357,7 +4357,7 @@ mod tests {
     /// `SEMANTIC_INFLOW_STD_ZERO` warning — the external library never runs PAR
     /// generation, so the "deterministic inflow" framing is meaningless.
     #[test]
-    fn rule_12_suppressed_for_external_inflow_scheme() {
+    fn inflow_std_zero_warning_suppressed_for_external_inflow_scheme() {
         let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),
@@ -4391,7 +4391,7 @@ mod tests {
     /// The same `std_m3s == 0.0` row under the default (generated) inflow
     /// scheme still emits the `SEMANTIC_INFLOW_STD_ZERO` warning.
     #[test]
-    fn rule_12_fires_for_generated_inflow_scheme() {
+    fn inflow_std_zero_warning_fires_for_generated_inflow_scheme() {
         let data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),

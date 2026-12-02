@@ -1136,7 +1136,8 @@ pub fn config_with_training_external_inflow() -> Config {
 
 /// Build a `Config` with `training.selection = enumerated` and
 /// `training.scenario_source.inflow.scheme = "external"` — the enumerated
-/// external-openings case rule 36/37 governs.
+/// external-openings case `SEMANTIC_NODE_SCENARIO_ID_DECLARATION` and
+/// `SEMANTIC_NODE_SCENARIO_ID_RANGE` govern.
 #[must_use]
 pub fn config_enumerated_external_inflow() -> Config {
     let json = r#"{

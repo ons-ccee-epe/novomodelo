@@ -8848,7 +8848,7 @@ fn test_contract_price_table_carries_per_block_override() {
     );
 }
 
-// ── G2 (rule 49): external-library width assertion ───────────────────────────
+// ── External-library width assertion ─────────────────────────────────────────
 
 /// Build a `ScenarioLibraries` whose training phase carries `inflow` as its
 /// external inflow library and no other external libraries.

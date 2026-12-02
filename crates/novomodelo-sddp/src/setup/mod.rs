@@ -2342,7 +2342,7 @@ fn build_scenario_libraries(
     Ok(libraries)
 }
 
-/// G2 (rule 49): every standardized external library's `n_entities()` matches its
+/// Every standardized external library's `n_entities()` matches its
 /// `noise_entity_order` block width. Reuses [`noise_entity_order`] — the single
 /// owner of the three-block entity order — rather than re-deriving a class's
 /// entity count a third time; a mismatch is a hard [`SddpError::Validation`]

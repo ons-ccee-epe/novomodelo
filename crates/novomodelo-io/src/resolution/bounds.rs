@@ -756,8 +756,10 @@ fn hydro_base_stage_bounds(hydro: &Hydro) -> HydroStageBounds {
 /// Derive the base block-eligible [`HydroBlockBounds`] from a `Hydro` entity's
 /// fields. `None` on any axis means "unbounded on that side". A hydro without a
 /// diversion channel is seeded `max_diversion_m3s = Some(0.0)`, not `None`: the
-/// diversion column is closed, not unbounded (rule 46 keeps an override from
-/// reopening it).
+/// diversion column is closed, not unbounded ([`SEMANTIC_HYDRO_DIVERSION_WITHOUT_CHANNEL`]
+/// keeps an override from reopening it).
+///
+/// [`SEMANTIC_HYDRO_DIVERSION_WITHOUT_CHANNEL`]: crate::validation::rules::SEMANTIC_HYDRO_DIVERSION_WITHOUT_CHANNEL
 #[inline]
 fn hydro_base_block_bounds(hydro: &Hydro) -> HydroBlockBounds {
     HydroBlockBounds {

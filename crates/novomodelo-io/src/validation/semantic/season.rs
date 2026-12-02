@@ -583,7 +583,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
 
-        let rule27_errors: Vec<_> = ctx
+        let undefined_season_errors: Vec<_> = ctx
             .errors()
             .into_iter()
             .filter(|e| {
@@ -593,7 +593,7 @@ mod tests {
             })
             .collect();
         assert!(
-            rule27_errors.is_empty(),
+            undefined_season_errors.is_empty(),
             "all valid season_ids should produce no SEMANTIC_STAGE_SEASON_UNDEFINED errors; got: {:?}",
             ctx.errors()
         );
@@ -618,7 +618,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
 
-        let rule27_errors: Vec<_> = ctx
+        let undefined_season_errors: Vec<_> = ctx
             .errors()
             .into_iter()
             .filter(|e| {
@@ -628,16 +628,18 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rule27_errors.len(),
+            undefined_season_errors.len(),
             1,
             "expected exactly one SEMANTIC_STAGE_SEASON_UNDEFINED error for stage 5 / season_id 15; got: {:?}",
             ctx.errors()
         );
         // The error message must include the valid range.
         assert!(
-            rule27_errors[0].message.contains("season_definitions"),
+            undefined_season_errors[0]
+                .message
+                .contains("season_definitions"),
             "error message should mention season_definitions; got: {}",
-            rule27_errors[0].message
+            undefined_season_errors[0].message
         );
     }
 
@@ -689,7 +691,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule27_errors: Vec<_> = ctx
+        let undefined_season_errors: Vec<_> = ctx
             .errors()
             .into_iter()
             .filter(|e| {
@@ -698,15 +700,15 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rule27_errors.len(),
+            undefined_season_errors.len(),
             2,
             "expected two SEMANTIC_STAGE_SEASON_UNDEFINED errors (one per offending stage); got: {:?}",
             ctx.errors()
         );
-        let has_stage3 = rule27_errors
+        let has_stage3 = undefined_season_errors
             .iter()
             .any(|e| e.message.contains("stage 3") && e.message.contains("season_id 20"));
-        let has_stage7 = rule27_errors
+        let has_stage7 = undefined_season_errors
             .iter()
             .any(|e| e.message.contains("stage 7") && e.message.contains("season_id 55"));
         assert!(has_stage3, "expected an error for stage 3 / season_id 20");
@@ -796,11 +798,11 @@ mod tests {
                 11,
             ), // 31d
         ];
-        let rule29_errors = duration_errors(make_stages_for_resolution_check(specs));
+        let duration_spread_errors = duration_errors(make_stages_for_resolution_check(specs));
         assert!(
-            rule29_errors.is_empty(),
+            duration_spread_errors.is_empty(),
             "monthly study with 28-31d stages should produce no SEMANTIC_SEASON_DURATION_SPREAD errors; \
-             got: {rule29_errors:?}"
+             got: {duration_spread_errors:?}"
         );
     }
 
@@ -826,13 +828,13 @@ mod tests {
                 0,
             ), // 91d quarterly
         ];
-        let rule29_errors = duration_errors(make_stages_for_resolution_check(specs));
+        let duration_spread_errors = duration_errors(make_stages_for_resolution_check(specs));
         assert_eq!(
-            rule29_errors.len(),
+            duration_spread_errors.len(),
             1,
-            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 0; got: {rule29_errors:?}"
+            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 0; got: {duration_spread_errors:?}"
         );
-        let msg = &rule29_errors[0];
+        let msg = &duration_spread_errors[0];
         assert!(
             msg.contains("season_id 0"),
             "error message must mention season_id 0; got: {msg}"
@@ -955,11 +957,11 @@ mod tests {
             ), // 92d
         ];
         let specs: Vec<_> = monthly.into_iter().chain(quarterly).collect();
-        let rule29_errors = duration_errors(make_stages_for_resolution_check(specs));
+        let duration_spread_errors = duration_errors(make_stages_for_resolution_check(specs));
         assert!(
-            rule29_errors.is_empty(),
+            duration_spread_errors.is_empty(),
             "disjoint monthly (0-11) and quarterly (12-15) season_ids should produce no \
-             SEMANTIC_SEASON_DURATION_SPREAD errors; got: {rule29_errors:?}"
+             SEMANTIC_SEASON_DURATION_SPREAD errors; got: {duration_spread_errors:?}"
         );
     }
 
@@ -984,13 +986,13 @@ mod tests {
                 3,
             ), // 30d monthly
         ];
-        let rule29_errors = duration_errors(make_stages_for_resolution_check(specs));
+        let duration_spread_errors = duration_errors(make_stages_for_resolution_check(specs));
         assert_eq!(
-            rule29_errors.len(),
+            duration_spread_errors.len(),
             1,
-            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 3; got: {rule29_errors:?}"
+            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 3; got: {duration_spread_errors:?}"
         );
-        let msg = &rule29_errors[0];
+        let msg = &duration_spread_errors[0];
         assert!(
             msg.contains("season_id 3"),
             "error message must mention season_id 3; got: {msg}"
@@ -1039,13 +1041,13 @@ mod tests {
             (0, date(2024, 7, 1), date(2024, 10, 1), 12), // 92d quarterly
             (1, date(2024, 1, 1), date(2024, 1, 31), 12), // 30d, mistakenly labeled season_id 12
         ];
-        let rule29_errors = duration_errors_on_map(season_map, specs);
+        let duration_spread_errors = duration_errors_on_map(season_map, specs);
         assert_eq!(
-            rule29_errors.len(),
+            duration_spread_errors.len(),
             1,
-            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 12; got: {rule29_errors:?}"
+            "expected exactly one SEMANTIC_SEASON_DURATION_SPREAD error for season_id 12; got: {duration_spread_errors:?}"
         );
-        let msg = &rule29_errors[0];
+        let msg = &duration_spread_errors[0];
         assert!(
             msg.contains("layers multiple resolution levels"),
             "a multi-resolution season_map must be noted in the message; got: {msg}"
@@ -1251,7 +1253,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1260,9 +1262,9 @@ mod tests {
             })
             .collect();
         assert!(
-            rule28_warnings.is_empty(),
+            no_observation_warnings.is_empty(),
             "all seasons with observations should produce no SEMANTIC_SEASON_WITHOUT_OBSERVATIONS warnings; \
-             got: {rule28_warnings:?}"
+             got: {no_observation_warnings:?}"
         );
     }
 
@@ -1275,12 +1277,15 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| w.message.contains("has no inflow observations"))
             .collect();
-        assert!(rule28_warnings.is_empty(), "{rule28_warnings:?}");
+        assert!(
+            no_observation_warnings.is_empty(),
+            "{no_observation_warnings:?}"
+        );
     }
 
     #[test]
@@ -1296,13 +1301,17 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| w.message.contains("has no inflow observations"))
             .collect();
-        assert_eq!(rule28_warnings.len(), 1, "{rule28_warnings:?}");
-        assert!(rule28_warnings[0].message.contains("season 5"));
+        assert_eq!(
+            no_observation_warnings.len(),
+            1,
+            "{no_observation_warnings:?}"
+        );
+        assert!(no_observation_warnings[0].message.contains("season 5"));
     }
 
     #[test]
@@ -1319,13 +1328,17 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| w.message.contains("has no inflow observations"))
             .collect();
-        assert_eq!(rule28_warnings.len(), 1, "{rule28_warnings:?}");
-        assert!(rule28_warnings[0].message.contains("season 5"));
+        assert_eq!(
+            no_observation_warnings.len(),
+            1,
+            "{no_observation_warnings:?}"
+        );
+        assert!(no_observation_warnings[0].message.contains("season 5"));
     }
 
     /// Given a study where season 5 has zero observations in inflow_history and
@@ -1343,7 +1356,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1352,11 +1365,11 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rule28_warnings.len(),
+            no_observation_warnings.len(),
             1,
-            "expected exactly one SEMANTIC_SEASON_WITHOUT_OBSERVATIONS warning for season 5; got: {rule28_warnings:?}"
+            "expected exactly one SEMANTIC_SEASON_WITHOUT_OBSERVATIONS warning for season 5; got: {no_observation_warnings:?}"
         );
-        let msg = &rule28_warnings[0].message;
+        let msg = &no_observation_warnings[0].message;
         assert!(
             msg.contains("season 5"),
             "warning message must mention season 5; got: {msg}"
@@ -1376,7 +1389,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule28_warnings: Vec<_> = ctx
+        let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1385,9 +1398,9 @@ mod tests {
             })
             .collect();
         assert!(
-            rule28_warnings.is_empty(),
+            no_observation_warnings.is_empty(),
             "External inflow scheme should suppress SEMANTIC_SEASON_WITHOUT_OBSERVATIONS warnings; \
-             got: {rule28_warnings:?}"
+             got: {no_observation_warnings:?}"
         );
     }
 
@@ -1410,7 +1423,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule30_warnings: Vec<_> = ctx
+        let unreferenced_season_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1419,8 +1432,8 @@ mod tests {
             })
             .collect();
         assert!(
-            rule30_warnings.is_empty(),
-            "no gaps should produce no SEMANTIC_SEASON_UNREFERENCED warnings; got: {rule30_warnings:?}"
+            unreferenced_season_warnings.is_empty(),
+            "no gaps should produce no SEMANTIC_SEASON_UNREFERENCED warnings; got: {unreferenced_season_warnings:?}"
         );
     }
 
@@ -1483,7 +1496,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_season_id_consistency(&data, &mut ctx);
 
-        let rule30_warnings: Vec<_> = ctx
+        let unreferenced_season_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1492,11 +1505,11 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rule30_warnings.len(),
+            unreferenced_season_warnings.len(),
             1,
-            "expected exactly one SEMANTIC_SEASON_UNREFERENCED warning for season 3; got: {rule30_warnings:?}"
+            "expected exactly one SEMANTIC_SEASON_UNREFERENCED warning for season 3; got: {unreferenced_season_warnings:?}"
         );
-        let msg = &rule30_warnings[0].message;
+        let msg = &unreferenced_season_warnings[0].message;
         assert!(
             msg.contains("season 3"),
             "warning message must mention season 3; got: {msg}"
@@ -1518,17 +1531,17 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_observation_season_alignment(&data, &mut ctx);
 
-        let rule31_errors: Vec<_> = ctx
+        let alignment_errors: Vec<_> = ctx
             .errors()
             .into_iter()
             .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(
-            rule31_errors.is_empty(),
+            alignment_errors.is_empty(),
             "valid monthly observations should produce no alignment errors; \
-             got: {rule31_errors:?}"
+             got: {alignment_errors:?}"
         );
-        let rule31_warnings: Vec<_> = ctx
+        let finer_history_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1536,9 +1549,9 @@ mod tests {
             })
             .collect();
         assert!(
-            rule31_warnings.is_empty(),
+            finer_history_warnings.is_empty(),
             "valid monthly observations should produce no aggregation warnings; \
-             got: {rule31_warnings:?}"
+             got: {finer_history_warnings:?}"
         );
     }
 
@@ -1594,7 +1607,7 @@ mod tests {
         );
 
         // Must produce exactly one warning stating observations will be aggregated.
-        let rule31_warnings: Vec<_> = ctx
+        let finer_history_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
             .filter(|w| {
@@ -1603,11 +1616,11 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            rule31_warnings.len(),
+            finer_history_warnings.len(),
             1,
-            "expected exactly one SEMANTIC_HISTORY_FINER_THAN_SEASON aggregation warning; got: {rule31_warnings:?}"
+            "expected exactly one SEMANTIC_HISTORY_FINER_THAN_SEASON aggregation warning; got: {finer_history_warnings:?}"
         );
-        let msg = &rule31_warnings[0].message;
+        let msg = &finer_history_warnings[0].message;
         assert!(
             msg.contains("hydro 1"),
             "warning must mention hydro 1; got: {msg}"
@@ -1625,10 +1638,10 @@ mod tests {
             "warning must mention count 2; got: {msg}"
         );
         assert_eq!(
-            rule31_warnings[0].entity,
+            finer_history_warnings[0].entity,
             Some("Hydro 1".to_string()),
             "entity context must be 'Hydro 1'; got: {:?}",
-            rule31_warnings[0].entity
+            finer_history_warnings[0].entity
         );
     }
 
@@ -1924,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn rule_31_counts_weekly_history_by_iso_week_numbering_year() {
+    fn test_observation_alignment_counts_weekly_history_by_iso_week_numbering_year() {
         use novomodelo_core::test_support::weekly_season_map;
 
         let mut stages = make_stages_with_seasons(0, /*with_season_map=*/ false);
