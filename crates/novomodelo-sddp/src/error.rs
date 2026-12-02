@@ -237,7 +237,7 @@ impl SddpError {
             ) => ErrorClass::Solver,
             Self::Communication(_)
             | Self::Simulation(
-                SimulationError::IoError { .. }
+                SimulationError::Communication(_)
                 | SimulationError::ChannelClosed
                 | SimulationError::InvalidConfiguration(_),
             )
@@ -820,9 +820,7 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
-                SimulationError::IoError {
-                    message: "disk full".to_string(),
-                },
+                SimulationError::Communication(CommError::InvalidCommunicator),
                 ErrorClass::Internal,
             ),
             (SimulationError::ChannelClosed, ErrorClass::Internal),

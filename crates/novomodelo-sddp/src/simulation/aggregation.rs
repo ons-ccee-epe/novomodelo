@@ -58,8 +58,8 @@ pub enum SimulationWeighting<'a> {
 ///
 /// # Errors
 ///
-/// Returns `Err(SimulationError::IoError { message })` if any collective
-/// operation (`allgatherv`) fails.
+/// Returns [`SimulationError::Communication`] if any collective operation
+/// (`allgatherv`) fails.
 ///
 /// # Examples
 ///
@@ -113,10 +113,7 @@ pub fn aggregate_simulation<C: Communicator>(
         &mut counts_recv,
         &counts_counts,
         &counts_displs,
-    )
-    .map_err(|e| SimulationError::IoError {
-        message: format!("allgatherv(counts) failed: {e}"),
-    })?;
+    )?;
 
     let (cost_displs, total_gathered) = compute_displs_and_total(&counts_recv);
     let cost_send: Vec<f64> = local_costs.iter().map(|(_, c, _)| *c).collect();
@@ -125,10 +122,7 @@ pub fn aggregate_simulation<C: Communicator>(
         .iter()
         .map(|&c| usize::try_from(c).unwrap_or(usize::MAX))
         .collect();
-    comm.allgatherv(&cost_send, &mut cost_recv, &cost_counts, &cost_displs)
-        .map_err(|e| SimulationError::IoError {
-            message: format!("allgatherv(costs) failed: {e}"),
-        })?;
+    comm.allgatherv(&cost_send, &mut cost_recv, &cost_counts, &cost_displs)?;
 
     debug_assert_eq!(
         total_gathered, config.n_scenarios as usize,

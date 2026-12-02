@@ -3,6 +3,7 @@
 //! [`SimulationError`] is returned by the `fn simulate()` entry point; a
 //! `From<SimulationError> for SddpError` conversion unifies it with `SddpError`.
 
+use novomodelo_comm::CommError;
 use novomodelo_stochastic::StochasticError;
 
 /// Errors that can occur during simulation execution.
@@ -53,13 +54,9 @@ pub enum SimulationError {
         value: f64,
     },
 
-    /// I/O failure during output writing; the simulation cannot continue because
-    /// results would be lost.
-    #[error("I/O error during simulation output: {message}")]
-    IoError {
-        /// Description of the I/O failure.
-        message: String,
-    },
+    /// A collective exchange across ranks failed during simulation aggregation.
+    #[error("collective exchange across ranks failed during simulation aggregation: {0}")]
+    Communication(#[from] CommError),
 
     /// Channel send failure — the receiving end (I/O thread) has dropped
     /// unexpectedly. Indicates a panic or crash in the output writer.
@@ -80,8 +77,18 @@ pub enum SimulationError {
 mod tests {
     use super::SimulationError;
     use crate::SddpError;
+    use novomodelo_comm::CommError;
 
     fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
+
+    fn collective_failure() -> SimulationError {
+        CommError::CollectiveFailed {
+            operation: "allgatherv",
+            mpi_error_code: 1,
+            message: "timed out".to_string(),
+        }
+        .into()
+    }
 
     #[test]
     fn simulation_error_is_send_sync_static() {
@@ -115,12 +122,12 @@ mod tests {
     }
 
     #[test]
-    fn simulation_error_io_error_display() {
-        let err = SimulationError::IoError {
-            message: "disk full".to_string(),
-        };
-        let msg = err.to_string();
-        assert!(msg.contains("disk full"), "{msg}");
+    fn simulation_error_communication_display_names_the_collective_and_the_phase() {
+        let msg = collective_failure().to_string();
+        assert!(msg.contains("across ranks"), "{msg}");
+        assert!(msg.contains("simulation aggregation"), "{msg}");
+        assert!(msg.contains("allgatherv"), "{msg}");
+        assert!(msg.contains("timed out"), "{msg}");
     }
 
     #[test]
@@ -155,9 +162,7 @@ mod tests {
                 location: "the upper bound",
                 value: f64::INFINITY,
             },
-            SimulationError::IoError {
-                message: "disk full".to_string(),
-            },
+            collective_failure(),
             SimulationError::ChannelClosed,
         ];
         for err in &variants {
@@ -186,9 +191,7 @@ mod tests {
                 location: "the active_when condition",
                 value: f64::NAN,
             },
-            SimulationError::IoError {
-                message: "write failed".to_string(),
-            },
+            collective_failure(),
             SimulationError::ChannelClosed,
         ];
 
