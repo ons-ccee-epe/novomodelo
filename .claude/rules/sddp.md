@@ -6205,9 +6205,15 @@ holds the tables: `StudySetup` builds them once from `extended_delivery_stages` 
 `stage_interval` (`build_extended_delivery_dates`, `build_extended_arrival_dates`)
 and reads an arrival through `bucket_arrival`, the helpers
 `build_stage_entity_manifest` dates its slots with. `extract_stage_result` leaves
-the transit-bucket arrival dates `None` and the anticipated lanes empty; the
-simulation pipeline's post-step `extract_sim_stage_result` fills both from those
-tables.
+the transit buckets and the anticipated lanes empty; the simulation pipeline's
+post-step `extract_sim_stage_result` fills both from those tables
+(`extract_transit_buckets`, `extract_anticipated_lanes`).
+
+A date is a `NaiveDate` from `stage_interval` through the simulation result types
+and the write records; only two borders encode it. The policy exporter writes the
+manifest's `YYYYMMDD` slot stamps (`encode_slot_date`), and the Parquet writer
+writes Arrow `Date32` (`date32_days`). A cross-check of an output date against the
+manifest decodes the slot (`decode_slot_date`) and compares dates, never integers.
 
 - **Arrival anchor.** An `in_transit` row `(t, lag)`, `t` the 0-based study
   position of its stage and `lag` the 1-based maturity bucket, is dated by stage
@@ -6226,8 +6232,9 @@ tables.
   runtime padding of `extend_for_resolution` is null.
 - **Anticipated lanes.** `delivery_start_date` and `delivery_end_date` are
   `stage_interval` of delivery target `m`, on the axis described in
-  `### Post-study thermal ids continue the delivery axis`; `delivery_date` keeps
-  its month anchor.
+  `### Post-study thermal ids continue the delivery axis`. The row key is
+  `(thermal_id, delivery_start_date)`; a month-level date is no key, since two
+  stages shorter than a month can share one.
 
 Re-deriving a date in an extractor or writer, with `t + 1 + lag`, an inclusive end,
 a padded calendar or the sentinel passed through as a date, is the
@@ -6243,7 +6250,7 @@ mismatches rows. Pinned by `bucket_arrival_dates_stage_t_plus_lag`,
 `arrival_dates_invariant_to_declaration_order`
 (`crates/novomodelo-sddp/tests/in_transit_arrival_dating.rs`),
 `delivery_dates_match_manifest_ring_slots`, `delivery_dates_pin_mid_month_stage`
-and `delivery_date_keeps_month_anchor`
+and `delivery_dates_pin_month_aligned_stage`
 (`crates/novomodelo-sddp/tests/anticipated_lane_delivery_dating.rs`).
 
 Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
@@ -6252,7 +6259,7 @@ Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
 (`build_stage_entity_manifest`),
 `crates/novomodelo-sddp/src/simulation/pipeline.rs` (`extract_sim_stage_result`),
 `crates/novomodelo-sddp/src/simulation/extraction.rs`
-(`fill_transit_arrival_dates`, `extract_anticipated_lanes`).
+(`extract_transit_buckets`, `extract_anticipated_lanes`).
 
 ### The ring axis: the delivery axis with the fixed post-horizon window excised
 
