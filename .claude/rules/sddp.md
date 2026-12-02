@@ -1776,18 +1776,19 @@ reach the group term, the third strictly inside a single cell:
 - **Cell subsetting.** A two-bus plant's cell sums only its own bus's groups,
   necessarily less than the plant total whenever the other bus's groups are
   nonzero.
-- **Rule 41 slack.** The declaring-plant sum check is `Σ_g g.max_* ≤
-declared`, not `=` — groups summing to less than the declared value satisfy
-  it.
-- **Fold-then-sum vs. raw-sum, on a SINGLE cell.** Rule 41 checks the RAW
-  group sum; `cell_max_turbined` checks the FOLD-then-sum. These can diverge
-  even at rule-41 EQUALITY with no override at all, because "one cell" is not
-  "one group": with ρ = 1, a plant declaring `(110, 150)` and two SAME-BUS
-  groups `(q̄ 100, p̄ 50)` and `(q̄ 10, p̄ 100)` satisfies rule 41 exactly on
-  both columns (100+10=110, 50+100=150), yet the folded group side is
+- **`UNIT_GROUP_MAXIMA_EXCEED_PLANT` slack.** The declaring-plant sum check is
+  `Σ_g g.max_* ≤ declared`, not `=` — groups summing to less than the declared
+  value satisfy it.
+- **Fold-then-sum vs. raw-sum, on a SINGLE cell.**
+  `UNIT_GROUP_MAXIMA_EXCEED_PLANT` checks the RAW group sum;
+  `cell_max_turbined` checks the FOLD-then-sum. These can diverge even at that
+  rule's EQUALITY with no override at all, because "one cell" is not "one
+  group": with ρ = 1, a plant declaring `(110, 150)` and two SAME-BUS groups
+  `(q̄ 100, p̄ 50)` and `(q̄ 10, p̄ 100)` satisfies the rule exactly on both
+  columns (100+10=110, 50+100=150), yet the folded group side is
   `min(100,50) + min(10,100) = 60` against the plant's own
   `min(110, 150) = 110`. The group term binds by 50 m³/s with no override, no
-  cell split, and no rule-41 slack — the same non-distributivity that
+  cell split, and no slack under the rule — the same non-distributivity that
   motivates fold-then-sum over sum-then-fold, surfacing on the OTHER side of
   the `min`.
 
@@ -1796,18 +1797,19 @@ groups** (the implicit single group mirrors the plant's declared value
 exactly, and the fold is monotone in both its inputs) — never merely "one
 cell", which a same-bus multi-group plant also has while still hitting the
 third mechanism above. This is inert on TODAY'S fixtures, not provably inert:
-rule 41 and the no-raising rule both admit `value ≤ declared +
-ENVELOPE_TOLERANCE`, so even a no-declared-groups plant's resolved value may
-sit up to that tolerance above declared — the plant term could tighten by
-that same margin. No shipped fixture exercises this; do not round it up to
-"provably inert."
+`UNIT_GROUP_MAXIMA_EXCEED_PLANT` and the no-raising rule both admit
+`value ≤ declared + ENVELOPE_TOLERANCE`, so even a no-declared-groups plant's
+resolved value may sit up to that tolerance above declared — the plant term
+could tighten by that same margin. No shipped fixture exercises this; do not
+round it up to "provably inert."
 
 Read: `crates/novomodelo-sddp/src/lp/builder/hydro_state.rs` (`cell_max_turbined`,
 `cell_max_generation`), `crates/novomodelo-io/src/validation/semantic/block_bounds.rs`
 (`check_bound_raises_declared_capacity`, the no-raising rule),
-`crates/novomodelo-io/src/validation/semantic/hydro.rs` (rule 41). Pinned by
+`crates/novomodelo-io/src/validation/semantic/hydro.rs`
+(`UNIT_GROUP_MAXIMA_EXCEED_PLANT`). Pinned by
 `test_same_bus_groups_sum_into_one_cell_box`'s third plant (a same-bus pair at
-rule-41 equality, no override), which pins the group term binding, and by
+that rule's equality, no override), which pins the group term binding, and by
 `test_cell_columns_take_their_own_group_box`'s block-2 override, which pins
 the plant term binding.
 
@@ -1920,9 +1922,10 @@ total: each cell is clamped to the plant maximum `P` alone, so `|C|` cells can
 reach `|C|·P` together. `plant_cap_rhs` (`lp/builder/hydro_state.rs`) owns the
 decision: a plant with two or more cells gets one hard `≤ P` row per `MaxCap`
 kind and block, without a slack, where
-`P + envelope_tolerance(P) < Σ_c cap_c` — the tolerance rule 41 admits a declared
-maximum with, so a declared maximum never changes the LP and every study without
-a lowering override builds byte-identical rows. `cap_c` is the largest value the
+`P + envelope_tolerance(P) < Σ_c cap_c` — the tolerance
+`UNIT_GROUP_MAXIMA_EXCEED_PLANT` admits a declared maximum with, so a declared
+maximum never changes the LP and every study without a lowering override builds
+byte-identical rows. `cap_c` is the largest value the
 cell's term on that row can take: `cell_max_turbined` for `Turbined`;
 `ρ · cell_max_turbined` (`ConstantProductivity`) or `cell_max_generation`
 (FPHA) for `Generation`. The kinds are decided independently. The row's LHS is
@@ -1946,7 +1949,8 @@ The wrong-but-compiling alternatives:
 - a cap row with a slack column: a priced slack lets the plant buy its way past
   a capacity that is physical, unlike the floors, which are soft;
 - binding wherever `P < Σ_c cap_c` with no tolerance: a declared maximum at
-  rule 41's tolerance then adds a row and moves every such study's LP;
+  `UNIT_GROUP_MAXIMA_EXCEED_PLANT`'s tolerance then adds a row and moves every
+  such study's LP;
 - summing the raw group maxima for `cap_c` instead of the cell's own column
   bound (the fold and the clamp): the decision then disagrees with what the
   columns can carry, adding a row where the cells already fit under `P` or
@@ -1989,8 +1993,9 @@ The plant's resolved minimum `P` (`hydro_bounds_at_block`: the `hydro_bounds`
 override, else the declared value) is a second floor on the plant's total, and
 the TIGHTER of the two wins. `PlantFloor` owns the decision: `P` binds only
 where `P > Σ_all f_g + envelope_tolerance(P)`, with every declared group of the
-plant in the sum, dead ones included — the sum and the tolerance rule 44 admits
-a declared minimum with (`P_declared ≤ Σ F_declared + tolerance`), so a
+plant in the sum, dead ones included — the sum and the tolerance
+`UNIT_GROUP_MINIMA_BELOW_PLANT` admits a declared minimum with
+(`P_declared ≤ Σ F_declared + tolerance`), so a
 declared minimum never changes the LP and every study without a raising
 override builds byte-identical rows and columns. Where `P` binds it enforces
 `P' = P − Σ_dead f_g`: the dead groups' floors leave both sides, so the test
@@ -2102,7 +2107,8 @@ Read: `crates/novomodelo-sddp/src/lp/builder/hydro_state.rs` (`cell_min_turbined
 `crates/novomodelo-sddp/src/lp/builder/layout.rs` (`identify_plant_floor_hydros`,
 `OperViolationRanges`), `crates/novomodelo-sddp/src/simulation/extraction.rs`
 (`sum_cell_slack`, `hydro_operational_slacks`),
-`crates/novomodelo-io/src/validation/semantic/hydro.rs` (rule 44) and
+`crates/novomodelo-io/src/validation/semantic/hydro.rs`
+(`UNIT_GROUP_MINIMA_BELOW_PLANT`) and
 `crates/novomodelo-io/src/validation/semantic/mod.rs` (`envelope_tolerance`).
 Pinned by `test_min_floor_rhs_is_the_cells_own_group_sum` (mutation-verified
 against the `.min(plant)` clamp, the `max`-fold, the ρ-fold, and `1/|cells|`
