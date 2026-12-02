@@ -897,7 +897,7 @@ mod tests {
     fn test_all_rules_checked_independently() {
         let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
 
-        // Trigger rule 1 violation: hydro 1 missing stage 1.
+        // Trigger `DIMENSIONAL_INFLOW_STATS_COVERAGE`: hydro 1 missing stage 1.
         data.hydros = vec![make_hydro(
             1,
             HydroGenerationModel::ConstantProductivity,
@@ -906,7 +906,7 @@ mod tests {
         )];
         data.inflow_seasonal_stats = vec![inflow_stats_row(1, 0)]; // missing stage 1
 
-        // Trigger rule 2 violation: bus 1 missing stage 1.
+        // Trigger `DIMENSIONAL_LOAD_STATS_COVERAGE`: bus 1 missing stage 1.
         data.buses = vec![make_bus(1)];
         data.load_seasonal_stats = vec![load_stats_row(1, 0)]; // missing stage 1
 
@@ -916,7 +916,7 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.len() >= 2,
-            "expected at least 2 errors (rules 1 and 2), got {}: {:?}",
+            "expected at least 2 errors (inflow and load coverage), got {}: {:?}",
             errors.len(),
             errors
         );

@@ -418,8 +418,9 @@ impl StochasticContext {
 /// Map each study stage's declared `Stage.id` to its 0-based position in
 /// `study_stages` — the declared-domain-id -> canonical-study-index
 /// resolution `novomodelo-io`'s `StageIdResolver` performs for the σ=0 validator
-/// (rule 47), replicated here because `novomodelo-stochastic` cannot depend on
-/// `novomodelo-io` (`novomodelo-io` depends on `novomodelo-stochastic`).
+/// (`SEMANTIC_EXTERNAL_STAGE_UNRESOLVED`), replicated here because
+/// `novomodelo-stochastic` cannot depend on `novomodelo-io` (`novomodelo-io`
+/// depends on `novomodelo-stochastic`).
 /// `ExternalScenarioRow`/`ExternalLoadRow`/`ExternalNcsRow::stage_id` is
 /// documented as a declared domain id, "not a 0-based index" — every
 /// External-row consumer below resolves through this map, never casts
@@ -2154,8 +2155,8 @@ mod tests {
 
     /// Regression: a GAPPED (non-0-based) declared study-stage id must
     /// resolve to its canonical position — the same resolution novomodelo-io's
-    /// rule-47 validator performs — never be treated as already being that
-    /// position. Study stages are declared `2, 5` (not `0, 1`); read as
+    /// `SEMANTIC_EXTERNAL_STAGE_UNRESOLVED` validator performs — never be treated
+    /// as already being that position. Study stages are declared `2, 5` (not `0, 1`); read as
     /// `stage_idx = declared_id`, the id always exceeds `n_stages` here,
     /// so the AR(0)/load overrides would silently never fire and the
     /// (deliberately disagreeing) seasonal stats would survive untouched.

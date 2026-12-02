@@ -145,7 +145,7 @@ fn post_study_stages(v: f64) -> PostStudyStages {
             min_mw: v,
             max_mw: v,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 

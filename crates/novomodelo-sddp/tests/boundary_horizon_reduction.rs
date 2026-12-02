@@ -170,7 +170,7 @@ fn truncated_post_study_stages() -> PostStudyStages {
                 max_mw: 100.0,
             },
         ],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(vec![stage(2), stage(3)]),
     }
 }
 

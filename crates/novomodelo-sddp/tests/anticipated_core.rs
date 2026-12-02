@@ -5921,7 +5921,7 @@ mod anticipated_ring_axis_regressions {
         PostStudyStages {
             thermal_stages: stages,
             thermal_bounds,
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -6065,7 +6065,7 @@ mod anticipated_ring_axis_regressions {
                 duration_hours: CLOSURE_POST_DUR,
             }],
             thermal_bounds: vec![],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         novomodelo_sddp::test_support::build_with_resolved_tables(
             || {
@@ -6322,7 +6322,7 @@ mod anticipated_ring_axis_regressions {
                 },
             ],
             thermal_bounds: vec![],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         novomodelo_sddp::test_support::build_with_resolved_tables(
             || {

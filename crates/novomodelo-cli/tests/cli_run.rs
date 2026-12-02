@@ -9,11 +9,13 @@
     clippy::float_cmp
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use arrow::array::{Array, BooleanArray, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{
+    Array, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, StringArray,
+};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_io::scenarios::parse_inflow_annual_component;
@@ -1384,6 +1386,50 @@ fn run_produces_deterministic_end_block_and_metadata() {
     );
 }
 
+// ── Replay simulation selection ───────────────────────────────────────────────
+
+#[test]
+fn replay_selection_simulates_each_external_scenario_once() {
+    let case = TempDir::new().unwrap();
+    copy_dir_recursive(
+        &case_dir("deterministic/d28-decomp-weekly-monthly"),
+        case.path(),
+    );
+    rewrite_json(&case.path().join("config.json"), |config| {
+        config["simulation"]["selection"] = serde_json::json!({ "method": "replay" });
+    });
+    let (_, library) = read_parquet(case.path(), "scenarios/external_inflow_scenarios.parquet");
+    let library_size = library
+        .iter()
+        .flat_map(|batch| {
+            column::<Int32Array>(batch, "scenario_id")
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<BTreeSet<i32>>()
+        .len();
+    let out = TempDir::new().unwrap();
+
+    run_case(case.path(), out.path());
+
+    let metadata: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(out.path().join("simulation/metadata.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        metadata["scenarios"],
+        serde_json::json!({ "total": library_size, "completed": library_size, "failed": 0 })
+    );
+    assert_eq!(
+        fs::read_dir(out.path().join("simulation/costs"))
+            .unwrap()
+            .count(),
+        library_size
+    );
+    assert_empty_file(&out.path().join("simulation/_SUCCESS"));
+}
+
 // ── Stored basis that does not fit, at simulation-only load ──────────────────
 
 /// `examples/1dtoy`'s two thermals plus a third on the same bus: adds LP
@@ -2213,6 +2259,15 @@ fn int32_column<'a>(batch: &'a RecordBatch, name: &str) -> &'a Int32Array {
         .as_any()
         .downcast_ref::<Int32Array>()
         .unwrap_or_else(|| panic!("{name} must be Int32Array"))
+}
+
+fn date32_column<'a>(batch: &'a RecordBatch, name: &str) -> &'a Date32Array {
+    batch
+        .column_by_name(name)
+        .unwrap_or_else(|| panic!("missing column {name}"))
+        .as_any()
+        .downcast_ref::<Date32Array>()
+        .unwrap_or_else(|| panic!("{name} must be Date32Array"))
 }
 
 fn nullable(column: &Int32Array, row: usize) -> Option<i32> {
@@ -3177,7 +3232,7 @@ fn in_transit_agree(migrated: &[u8], legacy: &[u8], legacy_water_stages: usize) 
             return migrated.column_by_name(name) == legacy.column_by_name(name);
         }
         let (migrated_dates, legacy_dates) =
-            (int32_column(&migrated, name), int32_column(&legacy, name));
+            (date32_column(&migrated, name), date32_column(&legacy, name));
         (0..legacy_dates.len()).all(|row| {
             let same = match (migrated_dates.is_valid(row), legacy_dates.is_valid(row)) {
                 (true, true) => migrated_dates.value(row) == legacy_dates.value(row),

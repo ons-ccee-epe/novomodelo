@@ -48,6 +48,8 @@ thiserror = "2"
 tracing = "0.1"
 flatbuffers = "25"
 gethostname = "1.1.0"
+# Not called directly: it switches the parquet reader's LZ4 decoding of user files to lz4_flex's safe decoder.
+lz4_flex = { version = "0.14", default-features = false, features = ["safe-decode"] }
 
 [dev-dependencies]
 novomodelo-core = { version = "0.22.0", path = "../novomodelo-core", features = ["test-support"] }

@@ -53,8 +53,8 @@ pub(super) fn evaporation_target(coefficient: &LinearizedEvaporation, storage_hm
 }
 
 /// `(min, max)` of [`evaporation_target`] over `[low_hm3, high_hm3]`. The slope's
-/// sign orders the two endpoints, and the area can fall within the validation
-/// tolerance of rules 8-10, so the extreme sits at either one.
+/// sign orders the two endpoints, and the area can fall within the tolerance the
+/// `GEOMETRY_*` monotonicity rules admit, so the extreme sits at either one.
 #[must_use]
 pub(super) fn evaporation_target_range(
     coefficient: &LinearizedEvaporation,
@@ -547,8 +547,9 @@ impl MinFloor {
 /// One plant's `MinFloor` at one block, split into what its cell rows and its
 /// residual row enforce. The plant's resolved minimum binds only where it
 /// exceeds the full declared sum of its groups' floors, those without capacity
-/// included, by more than [`envelope_tolerance`] — the tolerance rule 44 admits
-/// a declared minimum with, so a declared minimum never changes the LP — and
+/// included, by more than [`envelope_tolerance`] — the tolerance
+/// `UNIT_GROUP_MINIMA_BELOW_PLANT` admits a declared minimum with, so a
+/// declared minimum never changes the LP — and
 /// then enforces the minimum less the floors of the groups without capacity: a
 /// group without capacity contributes no cell floor. A single-cell plant folds
 /// the binding minimum into its one cell row; a multi-cell plant gets a
@@ -678,9 +679,9 @@ impl MaxCap {
 
 /// RHS of plant `h`'s `kind` cap row: the plant's resolved maximum where it is
 /// below its cells' summed caps by more than [`envelope_tolerance`] — the
-/// tolerance rule 41 admits declared maxima with, so a declared maximum never
-/// changes the LP. `None` for a single-cell plant, whose column bound already
-/// clamps to the plant maximum.
+/// tolerance `UNIT_GROUP_MAXIMA_EXCEED_PLANT` admits declared maxima with, so a
+/// declared maximum never changes the LP. `None` for a single-cell plant, whose
+/// column bound already clamps to the plant maximum.
 pub(super) fn plant_cap_rhs(
     kind: MaxCap,
     hydro: &Hydro,

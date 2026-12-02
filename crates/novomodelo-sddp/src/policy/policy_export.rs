@@ -34,11 +34,18 @@ use crate::training::training::CheckpointBasisStore;
 use crate::workspace::CapturedBasis;
 
 /// The manifest's `(interval_start, interval_end)` pair for a resolved delivery
-/// `stage`: [`stage_interval`], or the sentinel pair when there is none.
+/// `stage`: [`stage_interval`] under [`encode_slot_date`], or the sentinel pair
+/// when there is none.
 fn slot_interval_or_sentinel(stage: Option<&Stage>) -> (i32, i32) {
     stage.map_or(
         (ENTITY_SLOT_DATE_SENTINEL, ENTITY_SLOT_DATE_SENTINEL),
-        stage_interval,
+        |s| {
+            let interval = stage_interval(s);
+            (
+                encode_slot_date(interval.start),
+                encode_slot_date(interval.end),
+            )
+        },
     )
 }
 
@@ -785,7 +792,7 @@ mod tests {
     use crate::lp::indexer::{AnticipatedPlants, CutStateProjection, HydroSys, StateSpace};
     use crate::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
-        StageIdx, extended_delivery_stages, year_month_day_anchor,
+        StageIdx, extended_delivery_stages,
     };
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec, ThermalSpec};
     use crate::test_support::{self, anticipated_slot};
@@ -956,13 +963,14 @@ mod tests {
     /// A single post-study stage starting `start_date`, covering exactly one
     /// post-study delivery target on the anticipated ring.
     fn post_study_stages_from(start_date: chrono::NaiveDate) -> PostStudyStages {
+        let stages = vec![PostStudyStage {
+            start_date,
+            duration_hours: 720.0,
+        }];
         PostStudyStages {
-            thermal_stages: vec![PostStudyStage {
-                start_date,
-                duration_hours: 720.0,
-            }],
+            thermal_stages: stages.clone(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(stages),
         }
     }
 
@@ -1544,9 +1552,8 @@ mod tests {
     }
 
     /// A stage starting mid-week (2031-11-03, not day-01) must stamp
-    /// `reference_date` at its own day — `year_month_day_anchor` would
-    /// truncate it to `20311101`, colliding it with any sibling stage
-    /// starting earlier in the same month.
+    /// `reference_date` at its own day — truncating it to `20311101` would
+    /// collide it with any sibling stage starting earlier in the same month.
     #[test]
     fn inflow_lag_reference_date_keeps_the_stage_start_day() {
         let stages = vec![make_stage_dated(
@@ -1694,16 +1701,17 @@ mod tests {
 
     /// A post-study calendar of consecutive `(year, month)` monthly stages.
     fn post_study_stages_from_months(months: &[(i32, u32)]) -> PostStudyStages {
+        let stages: Vec<PostStudyStage> = months
+            .iter()
+            .map(|&(year, month)| PostStudyStage {
+                start_date: chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap(),
+                duration_hours: 720.0,
+            })
+            .collect();
         PostStudyStages {
-            thermal_stages: months
-                .iter()
-                .map(|&(year, month)| PostStudyStage {
-                    start_date: chrono::NaiveDate::from_ymd_opt(year, month, 1).unwrap(),
-                    duration_hours: 720.0,
-                })
-                .collect(),
+            thermal_stages: stages.clone(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(stages),
         }
     }
 
@@ -2298,9 +2306,8 @@ mod tests {
     }
 
     /// A non-month-aligned five-week (35-day) delivery stage's interval spans
-    /// its own real 35 days, not the enclosing calendar month —
-    /// `year_month_day_anchor`'s day-01 pin would collapse both endpoints to
-    /// the first of their months instead.
+    /// its own real 35 days, not the enclosing calendar month — pinning both
+    /// endpoints to the first of their months would collapse it.
     #[test]
     fn anticipated_slot_interval_on_a_five_week_stage_spans_thirty_five_days() {
         let system = system_1h_1ant_short_then_five_week_terminal();
@@ -3320,9 +3327,9 @@ mod tests {
     }
 
     /// A weekly stage's exclusive `end_date` (2031-11-10, not month-aligned)
-    /// must stamp `priced_state_date` at its own day — `year_month_day_anchor`
-    /// would truncate it to `20311101`, colliding it with a sibling weekly
-    /// pool ending earlier in the same month.
+    /// must stamp `priced_state_date` at its own day — truncating it to
+    /// `20311101` would collide it with a sibling weekly pool ending earlier in
+    /// the same month.
     #[test]
     fn stage_cuts_payload_priced_state_date_keeps_the_stage_end_day() {
         use super::{BindingCounters, build_stage_cut_records, build_stage_cuts_payloads};
@@ -3349,29 +3356,6 @@ mod tests {
             payloads[0].priced_state_date, 20_311_110,
             "a weekly stage's exclusive end_date must keep its own day, not truncate to day 01"
         );
-    }
-
-    #[test]
-    fn year_month_day_anchor_same_month_dates_are_equal() {
-        let weekly_stage_start = chrono::NaiveDate::from_ymd_opt(2026, 9, 5).unwrap();
-        let monthly_stage_start = chrono::NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
-
-        assert_eq!(year_month_day_anchor(weekly_stage_start), 20260901);
-        assert_eq!(year_month_day_anchor(monthly_stage_start), 20260901);
-    }
-
-    #[test]
-    fn year_month_day_anchor_always_normalizes_to_day_01() {
-        let dates = [
-            chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2025, 6, 30).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(),
-            chrono::NaiveDate::from_ymd_opt(2027, 2, 28).unwrap(),
-        ];
-
-        for date in dates {
-            assert_eq!(year_month_day_anchor(date) % 100, 1);
-        }
     }
 
     // ── reserve_boundary_inflow_lag_slots ────────────────────────────────────

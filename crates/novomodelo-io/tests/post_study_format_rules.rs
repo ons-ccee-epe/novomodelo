@@ -205,9 +205,7 @@ fn post_study_file_format_table() {
                     .unwrap_or_else(|| panic!("{}: carrier missing", case.name));
                 assert_eq!(ps.thermal_stages.len(), thermal_stages, "{}", case.name);
                 assert_eq!(ps.thermal_bounds.len(), thermal_bounds, "{}", case.name);
-                let WaterBucketStages::Declared(stages) = &ps.water_bucket_stages else {
-                    panic!("{}: unexpected water carrier", case.name);
-                };
+                let WaterBucketStages::Declared(stages) = &ps.water_bucket_stages;
                 assert_eq!(stages.len(), water_stages, "{}", case.name);
             }
             Expected::Rejected { message } => {
@@ -489,11 +487,7 @@ fn deprecation_warning_table() {
             case.name
         );
         for entry in deprecations {
-            for name in [
-                "thermal_stages",
-                "water_bucket_stages",
-                "scripts/migrate/post_study_stages.py",
-            ] {
+            for name in ["`post_study_water_stages`", "'stages.json'", "padded"] {
                 assert!(
                     entry.message.contains(name),
                     "{}: {}",

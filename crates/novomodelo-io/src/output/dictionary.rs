@@ -792,12 +792,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "in_transit",
         "arrival_start_date",
-        "Start date of the stage where in_transit_volume_hm3 arrives (YYYYMMDD); may fall after the study end; null past the post-study water calendar",
+        "Start date of the stage where in_transit_volume_hm3 arrives; may fall after the study end; null past the post-study water calendar",
     ),
     (
         "in_transit",
         "arrival_end_date",
-        "End date of that stage (YYYYMMDD, exclusive; null past the post-study water calendar)",
+        "End date of that stage (exclusive; null past the post-study water calendar)",
     ),
     (
         "transit_seed",
@@ -1266,11 +1266,6 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "anticipated_lanes",
-        "delivery_date",
-        "First day of the delivery month (YYYYMM01)",
-    ),
-    (
-        "anticipated_lanes",
         "deposited_decision_mw",
         "Commitment decision deposited into the lane",
     ),
@@ -1282,12 +1277,12 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "anticipated_lanes",
         "delivery_start_date",
-        "Start date of the delivery stage (YYYYMMDD)",
+        "Start date of the delivery stage",
     ),
     (
         "anticipated_lanes",
         "delivery_end_date",
-        "End date of the delivery stage (YYYYMMDD, exclusive)",
+        "End date of the delivery stage (exclusive)",
     ),
     ("generic_constraint_rows", "stage_id", "Study stage id"),
     (
@@ -3039,8 +3034,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 268,
-            "variables.csv must have exactly 268 data rows (one per column across all schemas)"
+            row_count, 280,
+            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
         );
     }
 
@@ -3102,6 +3097,8 @@ mod tests {
                 "cut_selection",
                 "solver_iterations",
                 "retry_histogram",
+                "fixed_delivery",
+                "anticipated_lanes",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
              input under system/, scenarios/ or constraints/"
@@ -3161,6 +3158,53 @@ mod tests {
             headers.contains(&"nullable".to_string()),
             "header must contain 'nullable'"
         );
+    }
+
+    fn variables_csv_columns_of(label: &str) -> Vec<(String, String)> {
+        let tmp = tempfile::tempdir().unwrap();
+        write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
+
+        let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
+        let mut rdr = csv::Reader::from_reader(content.as_bytes());
+
+        rdr.records()
+            .map(Result::unwrap)
+            .filter(|row| row.get(0).unwrap() == label)
+            .map(|row| {
+                (
+                    row.get(1).unwrap().to_string(),
+                    row.get(2).unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn variables_csv_lists_the_fixed_delivery_columns() {
+        let expected = [
+            ("thermal_id", "i32"),
+            ("start_date", "date32"),
+            ("end_date", "date32"),
+            ("value_mw", "f64"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("fixed_delivery"), expected);
+    }
+
+    #[test]
+    fn variables_csv_lists_the_anticipated_lanes_columns() {
+        let expected = [
+            ("scenario_id", "i32"),
+            ("stage_id", "i32"),
+            ("node_id", "i32"),
+            ("thermal_id", "i32"),
+            ("deposited_decision_mw", "f64"),
+            ("carried_committed_mw", "f64"),
+            ("delivery_start_date", "date32"),
+            ("delivery_end_date", "date32"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("anticipated_lanes"), expected);
     }
 
     #[test]
@@ -4240,7 +4284,6 @@ mod tests {
                 "stage_id",
                 "node_id",
                 "thermal_id",
-                "delivery_date",
                 "delivery_start_date",
                 "delivery_end_date",
             ],

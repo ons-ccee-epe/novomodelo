@@ -1026,14 +1026,16 @@ mod tests {
     }
 
     #[test]
-    fn from_simulation_error_io_maps_to_internal() {
-        let sim_err = SimulationError::IoError {
-            message: "disk full".to_string(),
-        };
+    fn from_simulation_error_aggregation_collective_failure_maps_to_internal() {
+        let sim_err = SimulationError::Communication(CommError::CollectiveFailed {
+            operation: "allgatherv",
+            mpi_error_code: 1,
+            message: "timed out".to_string(),
+        });
         let cli_err = CliError::from(sim_err);
         assert!(
             matches!(cli_err, CliError::Internal { .. }),
-            "SimulationError::IoError must map to CliError::Internal, got: {cli_err:?}"
+            "SimulationError::Communication must map to CliError::Internal, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 4);
     }

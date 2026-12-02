@@ -458,7 +458,14 @@ fn run_post_study_stages() -> PostStudyStages {
             min_mw: 0.0,
             max_mw: 100.0,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(
+            (0..2)
+                .map(|k| PostStudyStage {
+                    start_date: run_study_end() + Duration::days(30 * k),
+                    duration_hours: RUN_POST_STUDY_HOURS,
+                })
+                .collect(),
+        ),
     }
 }
 

@@ -2,15 +2,16 @@
 //!
 //! Referential integrity is discharged in Layer 3 (`check_pumping_references`);
 //! this module covers two invariants: a station must move water between two
-//! *distinct* reservoirs (rule 19), and it may be active only at stages where both
-//! endpoint hydros are `Operating` (rule 52).
+//! *distinct* reservoirs ([`rules::SEMANTIC_PUMPING_SAME_ENDPOINTS`]), and it may be
+//! active only at stages where both endpoint hydros are `Operating`
+//! ([`rules::SEMANTIC_PUMPING_ENDPOINT_NOT_OPERATING`]).
 
 use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
 use novomodelo_core::{Hydro, PumpingStation};
 
 use super::super::{ValidationContext, rules, schema::ParsedData};
 
-/// Rule 19: rejects pumping stations whose source and destination hydros are identical.
+/// Rejects pumping stations whose source and destination hydros are identical.
 ///
 /// A `source_hydro_id == destination_hydro_id` station passes referential
 /// validation (the ID resolves) yet models a degenerate self-transfer: a
@@ -33,7 +34,7 @@ pub(super) fn check_pumping_semantics(data: &ParsedData, ctx: &mut ValidationCon
     }
 }
 
-/// Rule 52: rejects a pumping station that is active at a study stage where its
+/// Rejects a pumping station that is active at a study stage where its
 /// source or destination hydro is not `Operating`.
 ///
 /// An active pumping column writes `±τ` onto both endpoints' water-balance rows,

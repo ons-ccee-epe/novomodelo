@@ -110,7 +110,8 @@ consume. Probability mass and the discount factor are validated and applied
 independently.
 
 A **per-edge** — hence potentially per-node — rate is **rejected under `nodes[]`**
-by `check_edge_discount_override_under_nodes` (rule 42). The cumulative discount
+by `check_edge_discount_override_under_nodes`
+(`SEMANTIC_EDGE_DISCOUNT_OVERRIDE_UNDER_NODES`). The cumulative discount
 factor is baked into each stage's template objective coefficients, so a per-edge
 rate would force per-node templates. The edge spelling stays legal in the chain
 dialect, where every edge from a stage shares one factor.
@@ -131,8 +132,8 @@ difference is exactly where discounting lives.
   `Σ ≈ 1` per source (`normalize_out_edge_probabilities`), discounting is carried
   as an **explicit per-stage rate** (`cumulative_discount_factors`), and a
   trajectory _terminates at a leaf_ — a node with no out-edges at the final stage,
-  with a mid-horizon leaf rejected by rule 38 — never through a probability
-  deficit.
+  with a mid-horizon leaf rejected by `SEMANTIC_NODE_GRAPH_MALFORMED` — never
+  through a probability deficit.
 
 The two coincide for a finite horizon. An SDDP.jl graph that encodes a discount as
 an out-arc probability deficit must therefore be **translated** — normalize the
@@ -216,7 +217,7 @@ them and none is to be added:
 - **A node's realization is defined by its own pointer.** A node's `scenario_id`
   fixes its realization directly; there is no descendant-agreement or trunk
   constancy to enforce across a shared trunk. The only pointer rule is the
-  per-class bound (rule 37).
+  per-class bound (`SEMANTIC_NODE_SCENARIO_ID_RANGE`).
 - **Output identity is the node id.** Per-node outputs and the simulation summary
   key on the node id, so injectivity across realizations is automatic rather than
   validated.
@@ -228,7 +229,7 @@ them and none is to be added:
   sibling successors that share a realization pointer — loads without error. No
   admissibility predicate and no duplicate-pointer or degenerate-branching
   rejection exists; a structurally recombinable signature draws a warning
-  (rule 40), not a rejection. `check_node_graph`'s structural rules
+  (`SEMANTIC_NODE_RECOMBINABLE_SUBTREES`), not a rejection. `check_node_graph`'s structural rules
   (well-formedness, every edge `t → t+1`, the pointer bound) are the whole gate.
 
 Retired rule ids in the novomodelo-io validation rule table

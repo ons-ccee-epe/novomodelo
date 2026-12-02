@@ -511,21 +511,27 @@ fn hours_between(later: NaiveDate, earlier: NaiveDate) -> f64 {
 /// Convert a post-study calendar segment (a `PostStudyStage` slice) into
 /// [`Stage`]s a [`StageCalendar`] can resolve against.
 ///
-/// `end_date = start_date + round(duration_hours / 24)` days — the whole-day
-/// rounding the `novomodelo-io` semantic validator applies when it builds the same
+/// Each `end_date` is [`PostStudyStage::end_date`], the conversion the
+/// `novomodelo-io` semantic validator also applies when it builds the same
 /// segment, so this resolver and that validator agree on exactly which
 /// post-study stage a window covers. Only `start_date`/`end_date`/`blocks` are
 /// load-bearing (the fields [`StageCalendar`] reads); the rest are inert
 /// placeholders.
+///
+/// # Panics
+///
+/// Panics if a stage's end date overflows the calendar, which that validator
+/// rejects.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)] // a validated finite positive duration yields a small non-negative day count
+#[allow(clippy::expect_used)]
 pub fn post_study_calendar_stages(stages: &[PostStudyStage]) -> Vec<Stage> {
     stages
         .iter()
         .enumerate()
         .map(|(index, stage)| {
-            let days = (stage.duration_hours / 24.0).round() as i64;
-            let end_date = stage.start_date + TimeDelta::days(days);
+            let end_date = stage
+                .end_date()
+                .expect("a validated post-study stage ends inside the calendar");
             Stage {
                 index,
                 id: i32::try_from(index).unwrap_or(i32::MAX),
@@ -1293,8 +1299,7 @@ mod tests {
         );
 
         // A duration that is not an exact day multiple (700h = 29.1(6) days)
-        // rounds to the nearest whole day, mirroring the `novomodelo-io` validator's
-        // own `post_study_end_date` convention.
+        // rounds to the nearest whole day.
         let odd = vec![PostStudyStage {
             start_date: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
             duration_hours: 700.0,

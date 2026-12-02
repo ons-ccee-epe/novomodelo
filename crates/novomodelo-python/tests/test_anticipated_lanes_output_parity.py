@@ -30,11 +30,13 @@ Run with (from the repo root):
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import pathlib
 import shutil
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from _novomodelo_cli import run_cli
@@ -56,13 +58,12 @@ NO_POST_STUDY_CASE = _REPO_ROOT / "examples" / "1dtoy"
 # `test_anticipated_output_parity.py`'s `stage_id`/`block_id`/`thermal_id` key.
 _LANE_VALUE_COLUMNS = (
     "thermal_id",
-    "delivery_date",
     "deposited_decision_mw",
     "carried_committed_mw",
     "delivery_start_date",
     "delivery_end_date",
 )
-_SORT_FIELDS = ("stage_id", "node_id", "thermal_id", "delivery_date")
+_SORT_FIELDS = ("stage_id", "node_id", "thermal_id", "delivery_start_date")
 
 
 def _lanes_parquets(output_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -126,8 +127,8 @@ def test_cli_python_anticipated_lanes_row_parity(
 
     Runs the post-study case through both the compiled `novomodelo` CLI (`novomodelo run
     --output`) and `novomodelo.run.run`, reads both anticipated_lanes parquets,
-    sorts each by `_SORT_FIELDS`, and asserts `thermal_id`, `delivery_date`,
-    `deposited_decision_mw`, and `carried_committed_mw` are element-wise equal.
+    sorts each by `_SORT_FIELDS`, and asserts `thermal_id`, `deposited_decision_mw`,
+    `carried_committed_mw`, and the delivery dates are element-wise equal.
     If the CLI and Python paths diverge between the LP solve and the Parquet
     write, this fails.
     """
@@ -165,6 +166,15 @@ def test_cli_python_anticipated_lanes_row_parity(
         assert column in py_schema, (
             f"Python anticipated_lanes schema must carry {column}; got {sorted(py_schema)}"
         )
+    for parquet in (cli_parquets[0], py_parquets[0]):
+        schema = pq.read_schema(parquet)
+        assert "delivery_date" not in schema.names, (
+            "the delivery month key was replaced by delivery_start_date"
+        )
+        for column in ("delivery_start_date", "delivery_end_date"):
+            assert schema.field(column).type == pa.date32(), (
+                f"{column} must be a Parquet date; got {schema.field(column).type}"
+            )
 
     cli_rows = _read_lane_rows(cli_parquets[0])
     py_rows = _read_lane_rows(py_parquets[0])
@@ -177,6 +187,11 @@ def test_cli_python_anticipated_lanes_row_parity(
     assert len(cli_rows) > 0, (
         "the post-study case must produce at least one anticipated_lanes row"
     )
+
+    # The case's single post-study delivery stage is July 2024.
+    assert {
+        (row["delivery_start_date"], row["delivery_end_date"]) for row in cli_rows
+    } == {(datetime.date(2024, 7, 1), datetime.date(2024, 8, 1))}
 
     mismatches = [
         f"  row {idx} col {column}: CLI={cli[column]!r} PY={py[column]!r}"

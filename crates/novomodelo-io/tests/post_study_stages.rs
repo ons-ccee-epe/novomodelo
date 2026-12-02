@@ -1,7 +1,7 @@
 //! Integration tests for the standalone `post_study_stages.json` boundary input,
 //! the sole post-horizon surface: the `System` flow (present → `Some`, absent →
 //! `None`, additive), the semantic rejection paths (contiguity, first-start,
-//! Rule 1 missing bound cell, the fixed post-horizon coverage rules (V2/V3/V5),
+//! V1 missing bound cell, the fixed post-horizon coverage rules (V2/V3/V5),
 //! lead-exceeds-horizon), and declaration-order invariance — all through the
 //! public `novomodelo_io::load_case` pipeline. Post-study deliveries are driven by
 //! an anticipated thermal whose `LeadTime` reaches the post-study calendar, not
@@ -291,7 +291,7 @@ fn test_lead_exceeds_horizon_without_post_study_rejected() {
     );
 }
 
-// ── lead reaches a post-study stage with no bound cell → Err (Rule 1) ──────
+// ── lead reaches a post-study stage with no bound cell → Err (V1) ──────────
 
 #[test]
 fn test_missing_post_study_bound_cell_rejected() {
@@ -584,7 +584,7 @@ fn test_untiled_fixed_post_horizon_stage_rejected() {
 /// (class-4 empty) needs no post-horizon window at all — the leading study
 /// window is enough. Mirrors `test_valid_covered_delivery_loads`'s fixture
 /// deliberately: this test's subject is that V2 stays silent when it has
-/// nothing to require, not the Rule 1 pairing that test already covers.
+/// nothing to require, not the V1 pairing that test already covers.
 #[test]
 fn test_empty_class_four_set_requires_no_post_horizon_window() {
     let dir = TempDir::new().unwrap();
@@ -640,7 +640,7 @@ fn test_commissioning_inactive_post_study_stage_requires_no_window() {
     assert!(system.post_study_stages().is_some());
 }
 
-/// Rule 1's missing-bound-cell rejection (post-study stage 3, carried) and
+/// V1's missing-bound-cell rejection (post-study stage 3, carried) and
 /// V2's tiling rejection (post-study stage 2, class-4) fire independently on
 /// the same deck — neither short-circuits the other.
 #[test]
@@ -938,7 +938,7 @@ const V5_MARKER: &str = "is not in service for this stage";
 /// An `exit_stage_id` of 1 decommissions the plant exactly at the study
 /// horizon end, so all three declared post-study stages are
 /// commissioning-inactive for it (`fixed_post_study`/`carried`/`beyond_reach`
-/// all stay empty — no Rule 1/V2/V3 co-firing). A single post-horizon
+/// all stay empty — no V1/V2/V3 co-firing). A single post-horizon
 /// window of `value_mw = 120.0` spans all three, so V5 rejects each index.
 #[test]
 fn test_nonzero_fixed_commitment_outside_commissioning_window_rejected() {

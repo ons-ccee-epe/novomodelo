@@ -10,10 +10,11 @@ use crate::deficit_curve::{CurveLocation, check_deficit_curve, indices_cover_cur
 
 const FILE: &str = "constraints/penalty_overrides_bus_deficit.parquet";
 
-/// Rule 74: rejects an override key `(bus_id, stage_id, block_id)` whose distinct
+/// Rejects an override key `(bus_id, stage_id, block_id)` whose distinct
 /// `segment_index` values are not exactly `0..n`, `n` being the segment count of
-/// the bus's base curve. A repeated index is rule 36's, and a key of an undeclared
-/// bus is skipped — referential validation owns it.
+/// the bus's base curve. A repeated index is refused by
+/// [`rules::SEMANTIC_BOUND_ROW_DUPLICATE`], and a key of an undeclared bus is
+/// skipped — referential validation owns it.
 pub(super) fn check_override_key_completeness(data: &ParsedData, ctx: &mut ValidationContext) {
     for (bus, first, rows) in override_keys(data) {
         let n = bus.deficit_segments.len();
@@ -41,9 +42,11 @@ pub(super) fn check_override_key_completeness(data: &ParsedData, ctx: &mut Valid
     }
 }
 
-/// Rule 75: pairs a complete, duplicate-free override key's depths with the
+/// Pairs a complete, duplicate-free override key's depths with the
 /// bus's base costs and rejects the curve when it breaks a deficit-curve rule.
-/// Keys refused by rules 36 and 74 are skipped, as are keys of an undeclared bus.
+/// Keys refused by [`rules::SEMANTIC_BOUND_ROW_DUPLICATE`] and
+/// [`rules::SEMANTIC_BUS_DEFICIT_OVERRIDE_INCOMPLETE`] are skipped, as are keys of an
+/// undeclared bus.
 pub(super) fn check_override_curves(data: &ParsedData, ctx: &mut ValidationContext) {
     for (bus, first, rows) in override_keys(data) {
         let n = bus.deficit_segments.len();

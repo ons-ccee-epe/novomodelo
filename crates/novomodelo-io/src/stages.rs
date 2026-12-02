@@ -1067,13 +1067,15 @@ fn normalize_weights(weights: &mut [f64]) -> Result<(), WeightSumError> {
 ///
 /// Runs once, after the semantic layer has rejected gross probability-sum errors, so
 /// it only polishes an already-near-unit vector to exact unit and rejects the residual
-/// zero/non-finite sum a tolerance gate cannot (rule 2: a `NaN` sum passes
-/// `|s − 1| ≤ ε`).
+/// zero/non-finite sum a tolerance gate cannot ([`SEMANTIC_TRANSITION_PROBABILITY_SUM`]:
+/// a `NaN` sum passes `|s − 1| ≤ ε`).
 ///
 /// # Errors
 ///
 /// [`LoadError::SchemaError`] naming the source node whose out-edge sum is zero or
 /// non-finite.
+///
+/// [`SEMANTIC_TRANSITION_PROBABILITY_SUM`]: crate::validation::rules::SEMANTIC_TRANSITION_PROBABILITY_SUM
 pub(crate) fn normalize_out_edge_probabilities(
     graph: &mut HorizonGraph,
     path: &Path,
@@ -1356,8 +1358,10 @@ fn resolve_or_validate_season_id(
 /// (delegated to `resolution_level_of`, since that arm's computation is
 /// year-independent already). An unresolvable `season_id` falls back to the
 /// widest plausible span (31d) so a dangling id never masquerades as a
-/// sub-period stage — the cross-reference check (rule 27) rejects dangling
-/// ids independently.
+/// sub-period stage — the cross-reference check ([`SEMANTIC_STAGE_SEASON_UNDEFINED`])
+/// rejects dangling ids independently.
+///
+/// [`SEMANTIC_STAGE_SEASON_UNDEFINED`]: crate::validation::rules::SEMANTIC_STAGE_SEASON_UNDEFINED
 fn period_width_days(season_map: &SeasonMap, season_id: usize, year: i32) -> i64 {
     match season_map.cycle_type {
         SeasonCycleType::Weekly => 7,

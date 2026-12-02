@@ -423,13 +423,12 @@ pub struct SimulationTransitBucketResult {
     /// this stage — the incoming lag-1 bucket `b_1^in`. Non-zero only at
     /// `lag == 1` (deeper maturities deliver in later stages).
     pub delayed_arrival_hm3: f64,
-    /// First day of stage `t + lag`, `YYYYMMDD`: where `in_transit_volume_hm3`
-    /// (not `delayed_arrival_hm3`) arrives. `None` past the water calendar.
-    /// Filled by the simulation pipeline; `extract_stage_result` leaves it `None`.
-    pub arrival_start_date: Option<i32>,
-    /// Day after the arrival stage's last, `YYYYMMDD` (end exclusive); `None`
-    /// exactly when `arrival_start_date` is.
-    pub arrival_end_date: Option<i32>,
+    /// First day of stage `t + lag`: where `in_transit_volume_hm3` (not
+    /// `delayed_arrival_hm3`) arrives. `None` past the water calendar.
+    pub arrival_start_date: Option<NaiveDate>,
+    /// Day after the arrival stage's last (end exclusive); `None` exactly when
+    /// `arrival_start_date` is.
+    pub arrival_end_date: Option<NaiveDate>,
 }
 
 /// One rolling-seed release window for a declared travel-time arc's upstream
@@ -498,7 +497,7 @@ pub struct SimulationGenericActivationResult {
 /// terminal scenario.
 ///
 /// Corresponds to one row in the `anticipated_lanes` output schema, keyed
-/// `(thermal_id, delivery_date)` — distinct from the per-plant
+/// `(thermal_id, delivery_start_date)` — distinct from the per-plant
 /// [`SimulationThermalResult::anticipated_committed_mw`]/
 /// [`SimulationThermalResult::anticipated_decision_mw`] columns, which stay
 /// unchanged. Emitted once per lane, at the lane's own in-study decider
@@ -511,16 +510,14 @@ pub struct SimulationAnticipatedLaneResult {
     pub stage_id: u32,
     /// Thermal unit entity ID owning this lane.
     pub thermal_id: i32,
-    /// `YYYYMM01` anchor of the lane's resolved post-study delivery stage.
-    pub delivery_date: i32,
     /// Deposited decision in MW, read from the post-horizon decision column.
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW, read from the lane's `commit_out` ring slot.
     pub carried_committed_mw: f64,
-    /// First day of the delivery stage, `YYYYMMDD`.
-    pub delivery_start_date: i32,
-    /// Day after the delivery stage's last, `YYYYMMDD` (end exclusive).
-    pub delivery_end_date: i32,
+    /// First day of the delivery stage.
+    pub delivery_start_date: NaiveDate,
+    /// Day after the delivery stage's last (end exclusive).
+    pub delivery_end_date: NaiveDate,
 }
 
 /// All simulation results for a single stage within one scenario.

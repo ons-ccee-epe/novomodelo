@@ -1,7 +1,7 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, DeliveryStageDates, NodeId, NodePos, PhaseLibraries,
-    PhaseLibraryRefs, ScenarioLibraries, SimulationCountRequest, StudyParams, StudySetup,
+    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, PhaseLibraryRefs,
+    ScenarioLibraries, SimulationCountRequest, StageInterval, StudyParams, StudySetup,
     assert_external_library_widths, bucket_arrival, build_contract_prices_per_stage,
     build_extended_arrival_dates, build_extended_delivery_dates, stage_interval, study_horizon_end,
     validate_par_shape,
@@ -5087,7 +5087,7 @@ fn bug_doc_reproduction_system() -> novomodelo_core::System {
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     minimal_system_with_anticipated_and_commitments(
         &[168.0, 168.0, 168.0, 648.0],
@@ -7047,7 +7047,7 @@ fn resolve_anticipated_commitments_widens_lead_time_plant_lead_to_the_ring_depth
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 648.0],
@@ -8034,7 +8034,7 @@ fn resolve_anticipated_commitments_core_reports_the_extended_delivery_width() {
             },
         ],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8091,7 +8091,7 @@ fn warn_on_boundary_absent_post_study_delivery_fires_once_when_boundary_absent()
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8142,7 +8142,7 @@ fn warn_on_boundary_absent_post_study_delivery_silent_when_boundary_present() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
@@ -8283,7 +8283,7 @@ fn warn_on_boundary_absent_names_dual_cause_plant_once() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
@@ -8848,7 +8848,7 @@ fn test_contract_price_table_carries_per_block_override() {
     );
 }
 
-// ── G2 (rule 49): external-library width assertion ───────────────────────────
+// ── External-library width assertion ─────────────────────────────────────────
 
 /// Build a `ScenarioLibraries` whose training phase carries `inflow` as its
 /// external inflow library and no other external libraries.
@@ -10129,9 +10129,9 @@ fn post_study_stage_hours(hours: &[f64]) -> Vec<PostStudyStage> {
         .collect()
 }
 
-/// Hydro 2 declares a 336 h arc into hydro 1. The thermal calendar is
-/// [`SHORT_POST_STUDY_HOURS`], one hour short of it; the water calendar is
-/// `declared_water_hours` when given, else the thermal one.
+/// Hydro 2 declares a 336 h arc into hydro 1. The water calendar is
+/// `declared_water_hours` when given; otherwise the deck carries no post-study
+/// input and the water calendar is the padded study calendar.
 fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
     SystemBuilder::new()
         .buses(vec![builders::make_bus(
@@ -10150,13 +10150,10 @@ fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
             bucket_seed_hydro(2, Some(1), Some(336.0)),
         ])
         .stages(bucket_seed_study_stages(4, 168.0))
-        .post_study_stages(Some(PostStudyStages {
-            thermal_stages: post_study_stage_hours(&SHORT_POST_STUDY_HOURS),
+        .post_study_stages(declared_water_hours.map(|hours| PostStudyStages {
+            thermal_stages: Vec::new(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: declared_water_hours
-                .map_or(WaterBucketStages::FromThermalStages, |hours| {
-                    WaterBucketStages::Declared(post_study_stage_hours(hours))
-                }),
+            water_bucket_stages: WaterBucketStages::Declared(post_study_stage_hours(hours)),
         }))
         .build()
         .expect("valid system")
@@ -10197,10 +10194,11 @@ fn resolve_state_and_topology_accepts_covering_declared_water_calendar() {
 }
 
 #[test]
-fn resolve_state_and_topology_pads_a_short_thermal_water_calendar() {
+fn resolve_state_and_topology_pads_a_deck_without_a_declared_water_calendar() {
     let system = system_with_water_arc(None);
 
-    resolve_water_arc_system(&system).expect("the thermal water calendar is padded, not refused");
+    resolve_water_arc_system(&system)
+        .expect("a deck without a declared water calendar is padded, not refused");
 }
 
 // ── study_horizon_end ───────────────────────────────────────────────────────
@@ -10508,7 +10506,13 @@ fn stage_interval_end_is_exclusive() {
         },
     );
 
-    assert_eq!(stage_interval(&stage), (20_240_701, 20_240_801));
+    assert_eq!(
+        stage_interval(&stage),
+        StageInterval {
+            start: test_support::ymd(2024, 7, 1),
+            end: test_support::ymd(2024, 8, 1),
+        }
+    );
 }
 
 #[test]
@@ -10533,7 +10537,7 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
                 duration_hours: 744.0,
             }],
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }))
         .build()
         .expect("valid system");
@@ -10543,20 +10547,17 @@ fn extended_delivery_dates_carry_exact_stage_interval() {
     assert_eq!(
         dates,
         [
-            DeliveryStageDates {
-                anchor: 20_240_101,
-                start: 20_240_101,
-                end: 20_240_102,
+            StageInterval {
+                start: test_support::ymd(2024, 1, 1),
+                end: test_support::ymd(2024, 1, 2),
             },
-            DeliveryStageDates {
-                anchor: 20_240_101,
-                start: 20_240_102,
-                end: 20_240_103,
+            StageInterval {
+                start: test_support::ymd(2024, 1, 2),
+                end: test_support::ymd(2024, 1, 3),
             },
-            DeliveryStageDates {
-                anchor: 20_240_701,
-                start: 20_240_715,
-                end: 20_240_815,
+            StageInterval {
+                start: test_support::ymd(2024, 7, 15),
+                end: test_support::ymd(2024, 8, 15),
             },
         ]
     );
@@ -10596,6 +10597,13 @@ fn monthly_arrival_system(post_study: Option<PostStudyStages>) -> System {
         .expect("valid system")
 }
 
+fn month_interval(from_month: u32, to_month: u32) -> StageInterval {
+    StageInterval {
+        start: test_support::ymd(2024, from_month, 1),
+        end: test_support::ymd(2024, to_month, 1),
+    }
+}
+
 #[test]
 fn arrival_dates_follow_the_declared_water_calendar() {
     let system = monthly_arrival_system(Some(PostStudyStages {
@@ -10613,9 +10621,9 @@ fn arrival_dates_follow_the_declared_water_calendar() {
     assert_eq!(
         build_extended_arrival_dates(&system),
         [
-            (20_240_101, 20_240_201),
-            (20_240_201, 20_240_301),
-            (20_240_301, 20_240_401)
+            month_interval(1, 2),
+            month_interval(2, 3),
+            month_interval(3, 4)
         ]
     );
 }
@@ -10626,6 +10634,6 @@ fn padded_basis_arrival_dates_use_unpadded_calendar() {
 
     assert_eq!(
         build_extended_arrival_dates(&system),
-        [(20_240_101, 20_240_201), (20_240_201, 20_240_301)]
+        [month_interval(1, 2), month_interval(2, 3)]
     );
 }

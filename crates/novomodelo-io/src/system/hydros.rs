@@ -50,7 +50,7 @@
 //! 7. `unit_groups` is required and must contain at least one group — an
 //!    absent key, an explicit `null`, and an empty array are all rejected.
 //! 8. Each declared group's `min_turbined_m3s >= 0` and `max_turbined_m3s >= 0`
-//!    (mirrors rule 4 at the plant level).
+//!    (mirrors item 4 at the plant level).
 //!
 //! Cross-reference validation (`downstream_id`, `diversion.downstream_id`,
 //! `unit_groups[].bus_id`) is deferred to Layer 3.
@@ -572,9 +572,12 @@ fn validate_raw_hydros(raw: &RawHydroFile, path: &Path) -> Result<(), LoadError>
     Ok(())
 }
 
-/// Per-group bound signs mirror `validate_generation`'s plant-level rule 4 — a
-/// negative group maximum would otherwise cancel a sibling group's excess in
-/// the rule-41 envelope sum (see `check_hydro_unit_groups`).
+/// Per-group bound signs mirror `validate_generation`'s plant-level turbined-bound
+/// signs — a negative group maximum would otherwise cancel a sibling group's
+/// excess in the [`UNIT_GROUP_MAXIMA_EXCEED_PLANT`] envelope sum (see
+/// `check_hydro_unit_groups`).
+///
+/// [`UNIT_GROUP_MAXIMA_EXCEED_PLANT`]: crate::validation::rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT
 fn validate_unit_groups(
     unit_groups: Option<&[RawUnitGroup]>,
     hydro_index: usize,
@@ -3130,7 +3133,7 @@ mod tests {
     /// `parse_hydros` returns `Err(LoadError::SchemaError)` naming
     /// `hydros[0].unit_groups[0].max_turbined_m3s`. This is the guard that
     /// closes the envelope hole: a negative group maximum would otherwise
-    /// cancel a sibling group's excess in the rule-41 sum.
+    /// cancel a sibling group's excess in the `UNIT_GROUP_MAXIMA_EXCEED_PLANT` sum.
     #[test]
     fn test_unit_group_negative_max_turbined_is_rejected() {
         let json = r#"{

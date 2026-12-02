@@ -9,12 +9,14 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use chrono::NaiveDate;
 use novomodelo_io::Config;
 use novomodelo_io::StateFamily;
+use novomodelo_io::decode_slot_date;
 use novomodelo_io::output::policy::{ENTITY_SLOT_DATE_SENTINEL, EntitySlot};
 use novomodelo_sddp::simulation::types::SimulationTransitBucketResult;
-use novomodelo_sddp::test_support::stage_entity_manifests;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, materialize_twin};
+use novomodelo_sddp::test_support::{stage_entity_manifests, ymd};
 use tempfile::TempDir;
 
 use common::permute::permute_case;
@@ -22,7 +24,7 @@ use common::{copy_toy_case, fresh_system_and_setup_with, run_simulation};
 
 const TRAVEL_TIME_ARC: &str = "crates/novomodelo-sddp/tests/fixtures/travel_time_arc";
 
-type Dates = (Option<i32>, Option<i32>);
+type Dates = (Option<NaiveDate>, Option<NaiveDate>);
 type Manifests = Vec<(i32, Vec<EntitySlot>)>;
 type Rows = Vec<(u32, SimulationTransitBucketResult)>;
 
@@ -48,7 +50,12 @@ fn dates(row: &SimulationTransitBucketResult) -> Dates {
 }
 
 fn slot_dates(slot: &EntitySlot) -> Dates {
-    let dated = |date: i32| (date != ENTITY_SLOT_DATE_SENTINEL).then_some(date);
+    let dated = |date: i32| {
+        (date != ENTITY_SLOT_DATE_SENTINEL).then(|| {
+            decode_slot_date(date)
+                .unwrap_or_else(|| panic!("manifest slot date {date} does not decode"))
+        })
+    };
     (dated(slot.interval_start), dated(slot.interval_end))
 }
 
@@ -172,7 +179,7 @@ fn arrival_dates_null_past_padded_water_calendar() {
         rows.iter().any(|(_, row)| dates(row) == (None, None)),
         "no row past the padded water calendar"
     );
-    assert_dates_at(&rows, 0, 1, (Some(20_240_201), Some(20_240_301)));
+    assert_dates_at(&rows, 0, 1, (Some(ymd(2024, 2, 1)), Some(ymd(2024, 3, 1))));
     for (scenario, row) in &rows {
         if row.stage_id + row.lag >= 3 {
             assert_eq!(
@@ -190,9 +197,9 @@ fn arrival_dates_null_past_padded_water_calendar() {
 fn arrival_dates_pin_hand_computed_intervals() {
     let dir = declared_calendar_case();
     let (_, rows) = run_case(dir.path(), drop_boundary);
-    assert_dates_at(&rows, 0, 1, (Some(20_240_201), Some(20_240_301)));
-    assert_dates_at(&rows, 0, 2, (Some(20_240_301), Some(20_240_401)));
-    assert_dates_at(&rows, 5, 2, (Some(20_240_801), Some(20_240_901)));
+    assert_dates_at(&rows, 0, 1, (Some(ymd(2024, 2, 1)), Some(ymd(2024, 3, 1))));
+    assert_dates_at(&rows, 0, 2, (Some(ymd(2024, 3, 1)), Some(ymd(2024, 4, 1))));
+    assert_dates_at(&rows, 5, 2, (Some(ymd(2024, 8, 1)), Some(ymd(2024, 9, 1))));
 }
 
 #[test]

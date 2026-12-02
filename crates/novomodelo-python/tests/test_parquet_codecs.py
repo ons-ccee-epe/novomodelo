@@ -135,3 +135,7 @@ def test_brotli_results_are_refused_when_the_first_batch_is_read(
         novomodelo.results.load_convergence_arrow(recompressed)
     with pytest.raises(OSError, match=BROTLI_REFUSAL):
         novomodelo.results.load_simulation(recompressed)
+    with pytest.raises(OSError, match=BROTLI_REFUSAL):
+        novomodelo.results.load_simulation_arrow(recompressed)
+    with pytest.raises(OSError, match=BROTLI_REFUSAL):
+        novomodelo.results.load_simulation_arrow(recompressed, entity_type="costs")

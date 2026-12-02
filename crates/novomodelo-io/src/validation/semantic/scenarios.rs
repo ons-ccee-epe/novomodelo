@@ -19,17 +19,18 @@ use crate::{LoadError, StageIdResolver};
 use super::super::{ValidationContext, rules, schema::ParsedData};
 use super::envelope_tolerance;
 
-// ── Rules 8-10: Penalty ordering ──────────────────────────────────────────────
+// ── Penalty ordering ──────────────────────────────────────────────────────────
 
-/// Rules 8-10: checks the penalty hierarchy ordering across all hydros and buses.
+/// Checks the penalty hierarchy ordering across all hydros and buses.
 ///
 /// Only costs that share a unit are compared. Deficit and
 /// `generation_violation_below_cost` are $/`MWh`; the flow-violation and resource
 /// costs are $/(m³/s·h). A $/hm³ storage cost or a $/(m³/s·h) flow cost is never
 /// compared with a $/`MWh` cost, because the conversion needs plant productivity,
-/// which this layer does not have; that is why rules 6 and 7 are retired. Rule 9
-/// reads the directional evaporation and withdrawal costs because those are the
-/// ones the LP prices; the symmetric pair is only their fallback.
+/// which this layer does not have; that is why `semantic.5b.6` and `semantic.5b.7` are
+/// retired. [`rules::SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE`] reads the
+/// directional evaporation and withdrawal costs because those are the ones the LP
+/// prices; the symmetric pair is only their fallback.
 ///
 /// Emits one warning per violated ordering check, aggregating
 /// all violating entities into a single warning with the count and worst-case ID.
@@ -147,9 +148,9 @@ fn max_bus_deficit_cost(data: &ParsedData) -> f64 {
         .max(0.0)
 }
 
-// ── Rule 53: FPHA price dominance ─────────────────────────────────────────────
+// ── FPHA price dominance ──────────────────────────────────────────────────────
 
-/// Rule 53: warns when an FPHA hydro's `fpha_violation_cost` is at or below
+/// Warns when an FPHA hydro's `fpha_violation_cost` is at or below
 /// `max(deficit_segment_costs) + generation_violation_below_cost` (all $/`MWh`),
 /// both prices resolved per stage through [`resolve_penalties`] so the stage
 /// override tier counts.
@@ -256,9 +257,9 @@ pub(super) fn check_fpha_price_dominance(data: &ParsedData, ctx: &mut Validation
     );
 }
 
-// ── Rule 55: precomputed FPHA planes at zero flow ─────────────────────────────
+// ── Precomputed FPHA planes at zero flow ──────────────────────────────────────
 
-/// Rule 55: evaluates each precomputed FPHA plane the LP reads at a study stage at
+/// Evaluates each precomputed FPHA plane the LP reads at a study stage at
 /// `(v_min, q = 0, s = 0)`, with `v_min` the lower bound of the stage's fitting
 /// window ([`FphaColumnLayout::resolve_fitting_window`]) and κ on γ₀ only, as the
 /// LP scales it. One warning per hydro with a plane below 0 MW there names its
@@ -384,9 +385,9 @@ fn compress_stage_ids(ids: &BTreeSet<i32>) -> String {
         .join(", ")
 }
 
-// ── Rule 11: FPHA penalty rule ─────────────────────────────────────────────────
+// ── FPHA penalty rule ──────────────────────────────────────────────────────────
 
-/// Rule 11: checks that FPHA hydros have `turbined_cost >= 0`.
+/// Checks that FPHA hydros have `turbined_cost >= 0`.
 ///
 /// A zero cost is valid for constant-head plants (e.g., `gamma_v = 0`) where the
 /// LP has no incentive to spill rather than turbine. Negative values are rejected
@@ -412,11 +413,11 @@ pub(super) fn check_fpha_penalty_rule(data: &ParsedData, ctx: &mut ValidationCon
     }
 }
 
-// ── Rule 12: Scenario model rules ───────────────────────────────────────────
+// ── Scenario model rules ────────────────────────────────────────────────────
 
-/// Rule 12: validates inflow model standard deviation.
+/// Validates inflow model standard deviation.
 pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationContext) {
-    // Rule 12: the parser rejects std_m3s < 0; this layer only warns on == 0.0
+    // The parser rejects std_m3s < 0; this layer only warns on == 0.0
     // (valid but unusual deterministic inflow) -- suppressed when every applicable
     // scenario source resolves inflow to the External scheme, which never runs PAR
     // generation and for which the warning is meaningless.
@@ -442,8 +443,8 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
 /// Resolves whether every scenario source that reads `inflow_seasonal_stats.parquet`
 /// (training, and simulation when it declares its own `scenario_source`) uses the
 /// `External` inflow scheme -- the same config source [`check_external_scheme_has_files`]
-/// reads. A config-read failure keeps rule 12 live, since Layer 2 already guarantees
-/// these reads succeed in practice.
+/// reads. A config-read failure keeps [`rules::SEMANTIC_INFLOW_STD_ZERO`] live, since
+/// Layer 2 already guarantees these reads succeed in practice.
 fn inflow_scheme_is_external_everywhere(data: &ParsedData) -> bool {
     let Ok(training) = data
         .config
@@ -468,9 +469,9 @@ fn inflow_scheme_is_external_everywhere(data: &ParsedData) -> bool {
     true
 }
 
-// ── Rule 35: Hard stationarity gate on user-supplied AR coefficients ─────────
+// ── Hard stationarity gate on user-supplied AR coefficients ──────────────────
 
-/// Rule 35: gates user-supplied `inflow_ar_coefficients.parquet` rows for stationarity
+/// Gates user-supplied `inflow_ar_coefficients.parquet` rows for stationarity
 /// via the periodic-ACF closure (`novomodelo_stochastic::par::closure`).
 ///
 /// Runs only when `data.inflow_ar_coefficients` is non-empty -- the
@@ -629,7 +630,7 @@ fn describe_par_rejection(hydro_id: i32, rejection: &ClosureRejection) -> String
 
 // ── External scheme requires external scenario files ─────────────────────────
 
-/// Rule 44a: validates that when a class uses the `External` sampling scheme, the
+/// Validates that when a class uses the `External` sampling scheme, the
 /// corresponding external scenario file data is non-empty.
 pub(super) fn check_external_scheme_has_files(data: &ParsedData, ctx: &mut ValidationContext) {
     // validate_config resolves both sources at load, so these reads cannot fail here.
@@ -695,7 +696,7 @@ pub(super) fn check_external_scheme_has_files(data: &ParsedData, ctx: &mut Valid
     }
 }
 
-// ── Rules 45-48: External-library coherence ──────────────────────────────────
+// ── External-library coherence ───────────────────────────────────────────────
 
 /// Per-class extract of a slot-occupying external scenario file: the raw cell
 /// values (keyed by resolved study index, `scenario_id`, and entity id), the
@@ -713,11 +714,13 @@ struct ClassExternal {
     raw_c: Vec<usize>,
 }
 
-/// Rules 45-48: external-library coherence across the slot-occupying external
+/// External-library coherence across the slot-occupying external
 /// classes of the training scenario source — the shared per-stage raw
-/// column-count vector `raw_c(t)` (rule 45), the exact `scenario_id` set
-/// per (class, stage) (rule 46), out-of-range `stage_id` rejection (rule
-/// 47) and the prefix-coherence warning (rule 48). Rules 45-47
+/// column-count vector `raw_c(t)` ([`rules::SEMANTIC_EXTERNAL_COLUMN_COUNT_DISAGREEMENT`]),
+/// the exact `scenario_id` set per (class, stage)
+/// ([`rules::SEMANTIC_EXTERNAL_SCENARIO_ID_SET`]), out-of-range `stage_id` rejection
+/// ([`rules::SEMANTIC_EXTERNAL_STAGE_UNRESOLVED`]) and the prefix-coherence warning
+/// ([`rules::SEMANTIC_EXTERNAL_PREFIX_INCOHERENT`]). The first three
 /// fire for every study; the prefix-coherence warning only when `nodes[]` is
 /// declared. Reads raw parsed values only — the standardized-library width
 /// assertion runs at study setup, where the standardized libraries exist.
@@ -794,8 +797,9 @@ pub(super) fn check_external_library_coherence(data: &ParsedData, ctx: &mut Vali
     }
 }
 
-/// Extract one external class, running A2 (`stage_id` resolution, rule 47) and
-/// A1 (exact `scenario_id` set, rule 46) as it builds the [`ClassExternal`].
+/// Extract one external class, running A2 (`stage_id` resolution,
+/// [`rules::SEMANTIC_EXTERNAL_STAGE_UNRESOLVED`]) and A1 (exact `scenario_id` set,
+/// [`rules::SEMANTIC_EXTERNAL_SCENARIO_ID_SET`]) as it builds the [`ClassExternal`].
 ///
 /// `populate_values`: when `false` (no declared `nodes[]`), the returned
 /// [`ClassExternal::cells`] carries no values -- only [`check_prefix_coherence`]
@@ -818,7 +822,7 @@ fn extract_class(
     let mut entity_scen: HashMap<(usize, i32), BTreeSet<i32>> = HashMap::new();
 
     for (i, (entity_id, stage_id, scenario_id, value)) in rows.enumerate() {
-        // A2 (rule 47): an out-of-range stage_id is rejected through the shared
+        // A2: an out-of-range stage_id is rejected through the shared
         // StageIdResolver constructor, never silently dropped.
         let Some(stage_idx) = resolver.resolve(stage_id) else {
             emit_resolver_error(
@@ -867,7 +871,7 @@ fn extract_class(
         }
         let stage_id = resolver.id_at(t).unwrap_or_default();
         let c_i32 = i32::try_from(c).unwrap_or(i32::MAX);
-        // A1 (rule 46): every entity present at this stage must carry exactly the
+        // A1: every entity present at this stage must carry exactly the
         // scenario_id set {0..raw_c-1} — a set check, not a bound check, so a
         // 1-based deck (which is in-bounds below raw_c but shifted) is rejected.
         for &e in &entities {
@@ -924,7 +928,7 @@ fn emit_resolver_error(ctx: &mut ValidationContext, err: LoadError) {
     }
 }
 
-/// P-B1 (rule 45): all slot-occupying external classes must agree on the
+/// P-B1: all slot-occupying external classes must agree on the
 /// per-stage raw column-count vector `raw_c(t)`; a disagreement is a hard error
 /// naming both classes, the stage and both counts — with or without `nodes[]`.
 /// No element-wise-minimum reconciliation: a truncated scenario set is a wrong
@@ -957,7 +961,7 @@ fn check_raw_c_agreement(
     }
 }
 
-/// Prefix-coherence warning (rule 48): for every edge `n → m` and every
+/// Prefix-coherence warning: for every edge `n → m` and every
 /// slot-occupying external class, the raw cells of columns `scenario_id(n)`
 /// and `scenario_id(m)` must agree bitwise at every stage `s <= t(n)` — the
 /// shared prefix along the root path. Disagreement warns (never rejects), naming
@@ -1051,12 +1055,12 @@ impl PrefixWalk {
     }
 }
 
-// ── Rule 17: Load factor consistency ──────────────────────────────────────────
+// ── Load factor consistency ───────────────────────────────────────────────────
 
 /// Validates cross-file consistency between `load_factors.json` and
 /// `load_seasonal_stats.parquet`.
 ///
-/// Rule 17: For every `LoadFactorEntry`, each `block_factors[j].block_id` must
+/// For every `LoadFactorEntry`, each `block_factors[j].block_id` must
 /// match a `Block.index` in the corresponding stage's `blocks` array.
 ///
 /// Silently skips when `data.load_factors` is empty.
@@ -1100,7 +1104,7 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
     }
 }
 
-// ── Rules 19-21: Estimation prerequisites ─────────────────────────────────────
+// ── Estimation prerequisites ──────────────────────────────────────────────────
 
 /// Validates prerequisites for the history-based PAR(p) estimation path.
 ///
@@ -1108,14 +1112,14 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
 /// `inflow_seasonal_stats.parquet` is absent — i.e., when the estimation path
 /// will be triggered (same condition used by the estimation pipeline).
 ///
-/// Rule 19: `season_definitions` must be present in `stages.json` so that
+/// `season_definitions` must be present in `stages.json` so that
 /// observations can be grouped by season.
 ///
-/// Rule 20: Each `(hydro_id, season_id)` group must have at least
+/// Each `(hydro_id, season_id)` group must have at least
 /// `config.estimation.min_observations_per_season` of the samples estimation fits
 /// from ([`estimation_samples`]).
 ///
-/// Rule 21: Every hydro in the system must have at least one observation in
+/// Every hydro in the system must have at least one observation in
 /// `inflow_history.parquet`; missing hydros cannot be estimated.
 pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut ValidationContext) {
     if !super::season::estimation_active(data) {
@@ -1153,8 +1157,8 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         );
     }
 
-    // Skipped when season_map is None: Rule 19 already errored, and running here
-    // would cascade a confusing second diagnostic.
+    // Skipped when season_map is None: the missing `season_definitions` error already
+    // fired, and running here would cascade a confusing second diagnostic.
     if let Some(season_map) = &data.stages.policy_graph.season_map {
         let min_obs = data.config.estimation.min_observations_per_season as usize;
 
@@ -1233,7 +1237,7 @@ pub(super) fn check_estimation_history_years(data: &ParsedData, ctx: &mut Valida
 /// infrastructure-genericity rule; this is redundancy-with-purpose, not drift.
 const M3S_TO_HM3: f64 = 3_600.0 / 1_000_000.0;
 
-/// Rule 33: checks that each filling hydro's minimum accumulation schedule can reach its
+/// Checks that each filling hydro's minimum accumulation schedule can reach its
 /// dead volume before the entry stage:
 ///
 /// ```text
@@ -1380,7 +1384,7 @@ mod tests {
         }
     }
 
-    // ── Rules 8-10: Penalty ordering ──────────────────────────────────────────
+    // ── Penalty ordering ──────────────────────────────────────────────────────
 
     /// A $/hm³ storage cost is never compared with a $/MWh deficit cost.
     #[test]
@@ -1414,7 +1418,7 @@ mod tests {
     /// the one other $/MWh cost.
     #[test]
     fn test_5b_penalty_ordering_compares_deficit_only_with_generation_violation_cost() {
-        let rule8 = |ctx: &ValidationContext| -> Vec<String> {
+        let deficit_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
@@ -1440,9 +1444,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
         assert!(
-            rule8(&ctx).is_empty(),
+            deficit_ordering_warnings(&ctx).is_empty(),
             "a $/(m3/s.h) cost must not be compared with a deficit cost, got: {:?}",
-            rule8(&ctx)
+            deficit_ordering_warnings(&ctx)
         );
 
         let mut hydro_a = make_hydro_ordered_penalties(3);
@@ -1459,11 +1463,11 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings = rule8(&ctx);
+        let warnings = deficit_ordering_warnings(&ctx);
         assert_eq!(
             warnings.len(),
             1,
-            "exactly one rule-8 warning: {warnings:?}"
+            "exactly one SEMANTIC_PENALTY_DEFICIT_NOT_ABOVE_GENERATION_VIOLATION warning: {warnings:?}"
         );
         let msg = &warnings[0];
         for expected in [
@@ -1480,7 +1484,7 @@ mod tests {
     /// costs, so `generation_violation_below_cost` ($/MWh) is not among them.
     #[test]
     fn test_5b_penalty_ordering_compares_resource_costs_only_with_flow_violation_costs() {
-        let rule9 = |ctx: &ValidationContext| -> Vec<String> {
+        let flow_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
@@ -1504,9 +1508,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
         assert!(
-            rule9(&ctx).is_empty(),
+            flow_ordering_warnings(&ctx).is_empty(),
             "a $/MWh cost must not be compared with a resource cost, got: {:?}",
-            rule9(&ctx)
+            flow_ordering_warnings(&ctx)
         );
 
         let mut hydro = make_hydro_ordered_penalties(4);
@@ -1521,11 +1525,11 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let warnings = rule9(&ctx);
+        let warnings = flow_ordering_warnings(&ctx);
         assert_eq!(
             warnings.len(),
             1,
-            "exactly one rule-9 warning: {warnings:?}"
+            "exactly one SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE warning: {warnings:?}"
         );
         let msg = &warnings[0];
         for expected in [
@@ -1562,7 +1566,11 @@ mod tests {
                     .starts_with("Penalty ordering violation: min(resource_costs)")
             })
             .collect();
-        assert_eq!(warnings.len(), 1, "exactly one rule-10 warning");
+        assert_eq!(
+            warnings.len(),
+            1,
+            "exactly one SEMANTIC_PENALTY_RESOURCE_COST_NOT_POSITIVE warning"
+        );
         assert!(
             warnings[0]
                 .message
@@ -1641,7 +1649,7 @@ mod tests {
         );
     }
 
-    // ── Rule 11: FPHA penalty rule ────────────────────────────────────────────
+    // ── FPHA penalty rule ─────────────────────────────────────────────────────
 
     /// Hydro 3 with Fpha model, `turbined_cost = -0.01` produces a
     /// `BusinessRuleViolation` error with "Hydro 3" and "turbined_cost".
@@ -1767,7 +1775,7 @@ mod tests {
         );
     }
 
-    // ── Rule 53: FPHA price dominance ─────────────────────────────────────────
+    // ── FPHA price dominance ──────────────────────────────────────────────────
 
     const FPHA_PRICE_PREFIX: &str = "FPHA price ordering violation:";
 
@@ -1977,7 +1985,7 @@ mod tests {
         assert_eq!(given, reversed);
     }
 
-    // ── Rule 55: precomputed FPHA planes at zero flow ─────────────────────────
+    // ── Precomputed FPHA planes at zero flow ──────────────────────────────────
 
     const ZERO_TURBINING_PREFIX: &str = "FPHA plane below zero at zero turbining:";
 
@@ -2305,7 +2313,7 @@ mod tests {
         assert_eq!(capable.len(), 1, "exactly one warning: {capable:?}");
     }
 
-    // ── Rule 12: Inflow std_m3s = 0.0 warning ────────────────────────────────
+    // ── Inflow std_m3s = 0.0 warning ─────────────────────────────────────────
 
     /// `std_m3s = 0.0` produces a `ModelQuality` warning (deterministic inflow).
     #[test]
@@ -2342,7 +2350,7 @@ mod tests {
         );
     }
 
-    // ── Rule 35: PAR stationarity gate ────────────────────────────────────────
+    // ── PAR stationarity gate ─────────────────────────────────────────────────
 
     /// Build a `SeasonMap` with exactly `n` seasons, ids `0..n`.
     fn season_map_n(n: usize) -> SeasonMap {
@@ -2650,12 +2658,12 @@ mod tests {
         );
     }
 
-    // ── Rule 17: Load factor consistency ──────────────────────────────────────
+    // ── Load factor consistency ───────────────────────────────────────────────
 
     /// `LoadFactorEntry` with a `block_id` not present in the stage's blocks
-    /// still produces 1 rule-17 `BusinessRuleViolation` error.
+    /// still produces 1 `SEMANTIC_LOAD_FACTOR_BLOCK_ID` `BusinessRuleViolation` error.
     #[test]
-    fn test_rule17_invalid_block_id_errors() {
+    fn test_load_factor_invalid_block_id_errors() {
         let mut data = make_data_5b(
             vec![],
             make_stages_with_block(0),
@@ -2778,7 +2786,7 @@ mod tests {
         );
     }
 
-    // ── Estimation prerequisites (Rules 19-21) ────────────────────────────────
+    // ── Estimation prerequisites ──────────────────────────────────────────────
 
     /// Given `inflow_history` present, `inflow_seasonal_stats` absent, and
     /// `stages.json` WITHOUT `season_definitions`, validation produces a
@@ -3059,7 +3067,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
 
-        // Should produce a season_definitions error (Rule 19).
+        // Should produce a season_definitions error.
         let estimation_errors: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -3193,7 +3201,7 @@ mod tests {
         );
     }
 
-    // ── Rule 33: Filling-schedule sufficiency ─────────────────────────────────
+    // ── Filling-schedule sufficiency ──────────────────────────────────────────
 
     /// Build a `StagesData` whose stages have ids `ids`, each carrying a single
     /// block of `duration_hours`. The ζ for every stage is therefore
@@ -3453,7 +3461,7 @@ mod tests {
         );
     }
 
-    // ── Rules 45-48: External-library coherence ───────────────────────────────
+    // ── External-library coherence ────────────────────────────────────────────
 
     /// Build `ParsedData` with the given study stage ids and external classes,
     /// wired for the training external scheme of each supplied non-empty vector.
@@ -3504,7 +3512,7 @@ mod tests {
         ctx.errors().iter().map(|e| e.message.clone()).collect()
     }
 
-    // ── A1: exact scenario_id set (rule 46) ───────────────────────────────────
+    // ── A1: exact scenario_id set ─────────────────────────────────────────────
 
     /// A 1-based deck (`{1, 2}`) is rejected — the case that loads today,
     /// aliases stage `t+1`'s realization 0, and zero-fills realization 0.
@@ -3613,7 +3621,7 @@ mod tests {
         );
     }
 
-    // ── A2: out-of-range stage_id (rule 47) ───────────────────────────────────
+    // ── A2: out-of-range stage_id ─────────────────────────────────────────────
 
     /// Reuses the shared error shape ("resolves to no declared study
     /// stage") for the inflow file.
@@ -3673,7 +3681,7 @@ mod tests {
         );
     }
 
-    // ── P-B1: cross-class raw_c agreement (rule 45) ───────────────────────────
+    // ── P-B1: cross-class raw_c agreement ─────────────────────────────────────
 
     /// inflow (`raw_c = 2`) and load (`raw_c = 3`) disagree on the per-stage raw
     /// column count on a chain (no `nodes[]`) — rejected, naming both classes and
@@ -3767,7 +3775,7 @@ mod tests {
         );
     }
 
-    // ── Prefix-coherence warning (rule 48) ────────────────────────────────────
+    // ── Prefix-coherence warning ──────────────────────────────────────────────
 
     /// Two stages, one hydro, columns 0 and 1. Edge `0 -> 2` points at columns 0
     /// and 1; a disagreeing shared-prefix cell (stage 0) warns and the run
@@ -4343,13 +4351,13 @@ mod tests {
         );
     }
 
-    // ── Rule 12: External scheme suppresses the deterministic-inflow warning ─────
+    // ── External scheme suppresses the deterministic-inflow warning ──────────────
 
-    /// An External inflow class with `std_m3s == 0.0` does not emit rule 12's
-    /// warning — the external library never runs PAR generation, so the
-    /// "deterministic inflow" framing is meaningless.
+    /// An External inflow class with `std_m3s == 0.0` does not emit the
+    /// `SEMANTIC_INFLOW_STD_ZERO` warning — the external library never runs PAR
+    /// generation, so the "deterministic inflow" framing is meaningless.
     #[test]
-    fn rule_12_suppressed_for_external_inflow_scheme() {
+    fn inflow_std_zero_warning_suppressed_for_external_inflow_scheme() {
         let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),
@@ -4375,15 +4383,15 @@ mod tests {
             !ctx.warnings()
                 .iter()
                 .any(|w| w.message.contains("deterministic inflow")),
-            "rule 12 must be suppressed for an External inflow class: {:?}",
+            "SEMANTIC_INFLOW_STD_ZERO must be suppressed for an External inflow class: {:?}",
             ctx.warnings()
         );
     }
 
     /// The same `std_m3s == 0.0` row under the default (generated) inflow
-    /// scheme still emits rule 12's warning.
+    /// scheme still emits the `SEMANTIC_INFLOW_STD_ZERO` warning.
     #[test]
-    fn rule_12_fires_for_generated_inflow_scheme() {
+    fn inflow_std_zero_warning_fires_for_generated_inflow_scheme() {
         let data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),
@@ -4403,13 +4411,13 @@ mod tests {
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
                     && w.message.contains("deterministic inflow")),
-            "rule 12 must still fire for a generated class: {:?}",
+            "SEMANTIC_INFLOW_STD_ZERO must still fire for a generated class: {:?}",
             ctx.warnings()
         );
     }
 
     /// A valid generated-only study (no external rows, positive σ everywhere)
-    /// produces no error and no rule 12 warning.
+    /// produces no error and no `SEMANTIC_INFLOW_STD_ZERO` warning.
     #[test]
     fn generated_only_study_with_positive_sigma_has_no_findings() {
         let data = make_data_5b(

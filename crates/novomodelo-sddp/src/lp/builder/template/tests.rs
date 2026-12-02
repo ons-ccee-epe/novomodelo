@@ -2149,7 +2149,7 @@ fn two_post_study_stages() -> PostStudyStages {
             },
         ],
         thermal_bounds: vec![],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 
@@ -2464,7 +2464,7 @@ fn build_post_study_resolved_for(
         PostStudyStages {
             thermal_stages: three_post_study_stages(),
             thermal_bounds,
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         },
     );
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);

@@ -1,6 +1,6 @@
 //! `anticipated_lanes` delivery dates equal the policy manifest's
 //! `AnticipatedThermalState` ring-slot dates row by row, and a post-study stage
-//! starting mid-month pins the exact-date columns the month anchor cannot carry.
+//! starting mid-month pins its exact dates.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -9,11 +9,12 @@ mod common;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use novomodelo_io::StateFamily;
+use chrono::NaiveDate;
 use novomodelo_io::config::SimulationSelection;
 use novomodelo_io::output::policy::{ENTITY_SLOT_DATE_SENTINEL, EntitySlot};
+use novomodelo_io::{StateFamily, decode_slot_date};
 use novomodelo_sddp::simulation::types::SimulationAnticipatedLaneResult;
-use novomodelo_sddp::test_support::stage_entity_manifests;
+use novomodelo_sddp::test_support::{stage_entity_manifests, ymd};
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -50,7 +51,11 @@ fn run_lanes(dir: &Path) -> (Manifests, Rows) {
     (manifests, rows)
 }
 
-fn ring_slot_dates(manifests: &Manifests, stage_id: i32) -> BTreeSet<(i32, i32, i32)> {
+fn slot_date(date: i32) -> NaiveDate {
+    decode_slot_date(date).unwrap_or_else(|| panic!("manifest slot date {date} does not decode"))
+}
+
+fn ring_slot_dates(manifests: &Manifests, stage_id: i32) -> BTreeSet<(i32, NaiveDate, NaiveDate)> {
     manifests
         .iter()
         .filter(|(id, _)| *id == stage_id)
@@ -59,7 +64,13 @@ fn ring_slot_dates(manifests: &Manifests, stage_id: i32) -> BTreeSet<(i32, i32, 
             slot.family() == Some(StateFamily::AnticipatedThermalState)
                 && slot.interval_start != ENTITY_SLOT_DATE_SENTINEL
         })
-        .map(|slot| (slot.entity_id, slot.interval_start, slot.interval_end))
+        .map(|slot| {
+            (
+                slot.entity_id,
+                slot_date(slot.interval_start),
+                slot_date(slot.interval_end),
+            )
+        })
         .collect()
 }
 
@@ -97,12 +108,8 @@ fn delivery_dates_pin_mid_month_stage() {
     assert!(!rows.is_empty(), "no anticipated_lanes rows");
     for (scenario, row) in &rows {
         assert_eq!(
-            (
-                row.delivery_date,
-                row.delivery_start_date,
-                row.delivery_end_date
-            ),
-            (20_240_601, 20_240_616, 20_240_701),
+            (row.delivery_start_date, row.delivery_end_date),
+            (ymd(2024, 6, 16), ymd(2024, 7, 1)),
             "scenario {scenario} stage {} thermal {}",
             row.stage_id,
             row.thermal_id,
@@ -111,18 +118,14 @@ fn delivery_dates_pin_mid_month_stage() {
 }
 
 #[test]
-fn delivery_date_keeps_month_anchor() {
+fn delivery_dates_pin_month_aligned_stage() {
     let dir = d55_copy();
     let (_, rows) = run_lanes(dir.path());
     assert!(!rows.is_empty(), "no anticipated_lanes rows");
     for (scenario, row) in &rows {
         assert_eq!(
-            (
-                row.delivery_date,
-                row.delivery_start_date,
-                row.delivery_end_date
-            ),
-            (20_240_701, 20_240_701, 20_240_801),
+            (row.delivery_start_date, row.delivery_end_date),
+            (ymd(2024, 7, 1), ymd(2024, 8, 1)),
             "scenario {scenario} stage {} thermal {}",
             row.stage_id,
             row.thermal_id,

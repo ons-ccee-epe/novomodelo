@@ -276,24 +276,20 @@ fn resolve_target_slot(
     match slot.family() {
         Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
         Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
-        Some(family @ (StateFamily::HydroTransitBucket | StateFamily::AnticipatedThermalState)) => {
-            match quantity_class(family) {
-                Some(class) => {
-                    let on_source_miss = match family {
-                        StateFamily::HydroTransitBucket => receiver_storage_fill(slot, by_identity),
-                        _ => RebindOp::Zero,
-                    };
-                    resolve_by_interval_overlap(
-                        slot,
-                        boundary_date,
-                        source_index,
-                        class,
-                        on_source_miss,
-                    )
-                }
-                None => resolve_by_identity(i, slot, by_identity),
-            }
-        }
+        Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Volume,
+            receiver_storage_fill(slot, by_identity),
+        ),
+        Some(StateFamily::AnticipatedThermalState) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Rate,
+            RebindOp::Zero,
+        ),
         None => resolve_by_identity(i, slot, by_identity),
     }
 }
@@ -308,16 +304,6 @@ pub(crate) enum QuantityClass {
     /// A held quantity (hm3): the target's coefficient is the hours-average
     /// of the source values it overlaps, weighted `overlap / H_target`.
     Volume,
-}
-
-/// The [`QuantityClass`] of a dated forward family; `None` for a family that
-/// never joins by interval.
-fn quantity_class(family: StateFamily) -> Option<QuantityClass> {
-    match family {
-        StateFamily::AnticipatedThermalState => Some(QuantityClass::Rate),
-        StateFamily::HydroTransitBucket => Some(QuantityClass::Volume),
-        StateFamily::HydroStorage | StateFamily::HydroInflowLag => None,
-    }
 }
 
 /// `HydroStorage` resolution, by `(entity_type, entity_id)` identity. Through
@@ -646,7 +632,8 @@ pub struct FamilyTally {
     pub straddling: usize,
     /// Target slots resolved by [`RebindOp::FillFromStorage`].
     pub filled_from_storage: usize,
-    /// Target-only [`RebindOp::Zero`] slots (excludes a sentinel-anticipated pad).
+    /// Target-only [`RebindOp::Zero`] slots, excluding a sentinel-dated anticipated or
+    /// transit-bucket pad.
     pub default_zero: usize,
     /// This family's source positions no op references.
     pub dropped_source: usize,
@@ -1070,10 +1057,9 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, QuantityClass, RebindOp, SlotDetail,
-        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
-        build_reconciliation_report, build_source_interval_index, dropped_source_positions,
-        quantity_class, rebind_cut, slot_detail,
+        BoundaryReconciliationReport, FamilyTally, RebindOp, SlotDetail, TransitBucketResolution,
+        build_boundary_fold, build_identity_index, build_rebind, build_reconciliation_report,
+        build_source_interval_index, dropped_source_positions, rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -1705,23 +1691,6 @@ mod tests {
         }
     }
 
-    /// Given every `StateFamily`, when it is classified, then the anticipated
-    /// lane is a `Rate`, the transit bucket a `Volume`, and the two
-    /// identity-joined families have no class.
-    #[test]
-    fn quantity_class_covers_every_state_family() {
-        assert_eq!(
-            quantity_class(StateFamily::AnticipatedThermalState),
-            Some(QuantityClass::Rate)
-        );
-        assert_eq!(
-            quantity_class(StateFamily::HydroTransitBucket),
-            Some(QuantityClass::Volume)
-        );
-        assert_eq!(quantity_class(StateFamily::HydroStorage), None);
-        assert_eq!(quantity_class(StateFamily::HydroInflowLag), None);
-    }
-
     /// Given a target transit-bucket slot whose arrival interval does not
     /// overlap the source's, and a source that prices the receiver's storage,
     /// when `build_rebind` runs, then it resolves to `Zero` — the source has
@@ -2024,6 +1993,71 @@ mod tests {
         );
         assert_eq!(report.transit_bucket.copy, 0);
         assert_eq!(report.transit_bucket.fan_out, 0);
+    }
+
+    /// Given transit-bucket targets reaching every resolution branch — the
+    /// sentinel pad, an in-study arrival, full and partial coverage, no
+    /// overlap, a zero-hour arrival, and a receiver with no live source
+    /// interval with and without priced storage — each sharing its identity
+    /// with a source slot, when `build_rebind` runs, then no transit target
+    /// resolves to `Copy` while the storage target beside them still does.
+    #[test]
+    fn transit_bucket_never_resolves_to_copy_on_any_branch() {
+        let date = |month, day| encode_slot_date(ymd(2026, month, day));
+        let source = vec![
+            transit_bucket_slot_over(1, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(2, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(5, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot(6, 1),
+            storage_slot(6),
+            transit_bucket_slot(7, 1),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(6, 1)),
+        ];
+        let target = vec![
+            transit_bucket_slot(1, 1),
+            transit_bucket_slot_over(2, 1, date(3, 1), date(4, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(6, 1)),
+            transit_bucket_slot_over(5, 1, date(5, 1), date(6, 1)),
+            transit_bucket_slot_over(6, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(7, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(5, 1)),
+            storage_slot(6),
+        ];
+
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+
+        for (slot, op) in target.iter().zip(&rebind) {
+            if slot.family() == Some(StateFamily::HydroTransitBucket) {
+                assert!(
+                    !matches!(op, RebindOp::Copy(_)),
+                    "transit bucket {}/{} resolved to {op:?}",
+                    slot.entity_id,
+                    slot.subindex
+                );
+            }
+        }
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Blend(vec![(2, 1.0)]),
+                RebindOp::Renormalize(vec![(3, 1.0)]),
+                RebindOp::Zero,
+                RebindOp::FillFromStorage(6),
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Copy(6),
+            ],
+            "the fixture must keep reaching every transit resolution branch"
+        );
+
+        let report = report_via_index(&source, &target, &rebind);
+        assert_eq!(report.transit_bucket.copy, 0);
+        assert_eq!(report.storage.copy, 1);
     }
 
     /// Given a target slot whose `entity_type` is a byte no `StateFamily`

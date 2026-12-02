@@ -41,7 +41,6 @@ use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
 };
-use novomodelo_io::output::policy::encode_slot_date;
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
 use novomodelo_stochastic::DerivedSeed;
@@ -279,32 +278,29 @@ pub(crate) fn unresolved_boundary_requirements(config: &Config) -> BoundaryState
     }
 }
 
-/// The dates of one delivery target stage: `anchor` is its `YYYYMM01` month key,
-/// `start`/`end` its exact `YYYYMMDD` interval, `end` exclusive
-/// ([`stage_interval`]).
+/// The interval of one stage, `end` exclusive ([`stage_interval`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DeliveryStageDates {
-    pub(crate) anchor: i32,
-    pub(crate) start: i32,
-    pub(crate) end: i32,
+pub(crate) struct StageInterval {
+    pub(crate) start: NaiveDate,
+    pub(crate) end: NaiveDate,
 }
 
 /// Study-level dates of the extended calendar (study stages then the synthetic
 /// post-study continuation), read by the simulation output post-steps.
 ///
-/// `delivery[m]` holds the dates of delivery target stage `m`, matching the
-/// policy manifest's `delivery_anchor_at` walk over the same extended calendar.
-/// `arrival[m]` is the `YYYYMMDD` interval of water-calendar stage `m`, the dating
-/// the manifest gives its `HydroTransitBucket` slots. Tables with dates are built
+/// `delivery[m]` holds the dates of delivery target stage `m`, over the same
+/// extended calendar the policy manifest dates its commitment-hold slots against.
+/// `arrival[m]` is the interval of water-calendar stage `m`, the dating the
+/// manifest gives its `HydroTransitBucket` slots. Tables with dates are built
 /// inside the crate.
 #[derive(Debug, Clone)]
 pub struct ExtendedStageDates {
-    delivery: Vec<DeliveryStageDates>,
-    arrival: Vec<(i32, i32)>,
+    delivery: Vec<StageInterval>,
+    arrival: Vec<StageInterval>,
 }
 
 impl ExtendedStageDates {
-    pub(crate) fn new(delivery: Vec<DeliveryStageDates>, arrival: Vec<(i32, i32)>) -> Self {
+    pub(crate) fn new(delivery: Vec<StageInterval>, arrival: Vec<StageInterval>) -> Self {
         Self { delivery, arrival }
     }
 
@@ -316,11 +312,11 @@ impl ExtendedStageDates {
         Self::new(Vec::new(), Vec::new())
     }
 
-    pub(crate) fn delivery(&self) -> &[DeliveryStageDates] {
+    pub(crate) fn delivery(&self) -> &[StageInterval] {
         &self.delivery
     }
 
-    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<(i32, i32)> {
+    pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<StageInterval> {
         bucket_arrival(&self.arrival, t, lag)
     }
 }
@@ -1387,19 +1383,6 @@ pub(crate) fn resolve_state_and_topology(
     Ok((topology, layout))
 }
 
-/// Canonical absolute delivery/arrival calendar date of a stage `start_date`,
-/// encoded `year * 10000 + month * 100 + day` (`YYYYMMDD`). The day is pinned to
-/// `01` so the anchor stays month-granular — the same calendar month maps to the
-/// same date whether resolved from a weekly or a monthly stage. This is the
-/// `anticipated_lanes` output column's month key, not a reconciliation input.
-/// Pinned by `year_month_day_anchor_same_month_dates_are_equal` and
-/// `year_month_day_anchor_always_normalizes_to_day_01`.
-pub(crate) fn year_month_day_anchor(date: NaiveDate) -> i32 {
-    use chrono::Datelike;
-    // `month()` is 1..=12, so the conversion never fails.
-    date.year() * 10_000 + i32::try_from(date.month()).unwrap_or(1) * 100 + 1
-}
-
 /// The study's boundary date: the last study stage's (`id >= 0`, highest
 /// `id`) exclusive `end_date` — the instant a terminal boundary policy must
 /// price. The sole owner of the last-non-negative-stage lookup; every site
@@ -1430,14 +1413,13 @@ pub(crate) fn extended_delivery_stages<'a>(
         .collect()
 }
 
-/// The `YYYYMMDD` `(start, end)` interval of `stage` ([`encode_slot_date`]);
-/// the end is the exclusive `end_date`, never the last inclusive day. Pinned by
-/// `stage_interval_end_is_exclusive`.
-pub(crate) fn stage_interval(stage: &Stage) -> (i32, i32) {
-    (
-        encode_slot_date(stage.start_date),
-        encode_slot_date(stage.end_date),
-    )
+/// The interval of `stage`; the end is the exclusive `end_date`, never the last
+/// inclusive day. Pinned by `stage_interval_end_is_exclusive`.
+pub(crate) fn stage_interval(stage: &Stage) -> StageInterval {
+    StageInterval {
+        start: stage.start_date,
+        end: stage.end_date,
+    }
 }
 
 /// The entry of `extended` (from [`extended_delivery_stages`]) that bucket
@@ -1449,30 +1431,23 @@ pub(crate) fn bucket_arrival<T: Copy>(extended: &[T], t: usize, lag: usize) -> O
     extended.get(t + lag).copied()
 }
 
-/// Extended delivery-stage dates: the [`DeliveryStageDates`] of each delivery
+/// Extended delivery-stage dates: the [`StageInterval`] of each delivery
 /// target stage — the study stages (`id >= 0`) followed by the synthetic
 /// post-study continuation ([`DeliveryCalendar::post_study_stages`]) — indexed
 /// by delivery target `m`. The dating input the `anticipated_lanes` output
-/// extractor reads for a post-study-targeted decision (`delivery[m]`),
-/// matching the policy manifest's `delivery_anchor_at` walk over the same
-/// extended calendar. Study-only, byte-identical to a study-stages walk, when
-/// no post-study stage is declared.
+/// extractor reads for a post-study-targeted decision (`delivery[m]`), over the
+/// same extended calendar the policy manifest dates its slots against.
+/// Study-only, byte-identical to a study-stages walk, when no post-study stage
+/// is declared.
 fn build_extended_delivery_dates(
     system: &System,
     calendar: &DeliveryCalendar,
-) -> Vec<DeliveryStageDates> {
+) -> Vec<StageInterval> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
-    let delivery: Vec<DeliveryStageDates> =
+    let delivery: Vec<StageInterval> =
         extended_delivery_stages(&study_stages, calendar.post_study_stages())
-            .iter()
-            .map(|s| {
-                let (start, end) = stage_interval(s);
-                DeliveryStageDates {
-                    anchor: year_month_day_anchor(s.start_date),
-                    start,
-                    end,
-                }
-            })
+            .into_iter()
+            .map(stage_interval)
             .collect();
     debug_assert!(
         delivery.len() >= calendar.n_delivery(),
@@ -1483,11 +1458,11 @@ fn build_extended_delivery_dates(
     delivery
 }
 
-/// The `YYYYMMDD` interval of each water-calendar stage — the study stages
-/// followed by [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's
-/// own construction — so a deck with no declared water calendar dates over the
+/// The interval of each water-calendar stage — the study stages followed by
+/// [`DeliveryCalendar::water_for`]'s post-study stages, the manifest's own
+/// construction — so a deck with no declared water calendar dates over the
 /// unpadded thermal calendar and the runtime padding stays undated.
-fn build_extended_arrival_dates(system: &System) -> Vec<(i32, i32)> {
+fn build_extended_arrival_dates(system: &System) -> Vec<StageInterval> {
     let study_stages: Vec<&Stage> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let water = DeliveryCalendar::water_for(system);
     extended_delivery_stages(&study_stages, water.post_study_stages())
@@ -2367,7 +2342,7 @@ fn build_scenario_libraries(
     Ok(libraries)
 }
 
-/// G2 (rule 49): every standardized external library's `n_entities()` matches its
+/// Every standardized external library's `n_entities()` matches its
 /// `noise_entity_order` block width. Reuses [`noise_entity_order`] — the single
 /// owner of the three-block entity order — rather than re-deriving a class's
 /// entity count a third time; a mismatch is a hard [`SddpError::Validation`]

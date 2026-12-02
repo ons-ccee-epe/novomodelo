@@ -107,6 +107,7 @@ pub enum SimulationRowSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[non_exhaustive]
 pub enum SimulationSelection {
     /// Sampled scenarios: draw `num_scenarios` trajectories.
     Sampled {
@@ -129,6 +130,7 @@ pub enum SimulationSelection {
 /// downstream from the policy graph or the scenario libraries, which config
 /// load does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum NumScenariosResolution {
     /// `num_scenarios` sampled simulation trajectories.
     Sampled(u32),

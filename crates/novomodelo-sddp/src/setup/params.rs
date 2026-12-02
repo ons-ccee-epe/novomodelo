@@ -202,7 +202,8 @@ impl StudyParams {
     ///
     /// - [`SddpError::Validation`] if cut selection config is invalid, or a
     ///   `bound_stalling` rule has `iterations` of 0 or a negative or
-    ///   non-finite `tolerance`.
+    ///   non-finite `tolerance`, or `simulation.selection` resolves to a
+    ///   scenario-count mode this build does not support.
     /// - [`SddpError::Io`] if `policy.checkpointing` is enabled without an
     ///   interval of at least 1.
     pub fn from_config(
@@ -284,17 +285,7 @@ impl StudyParams {
             mode: stopping_mode,
         };
 
-        let (n_scenarios, simulation_count) = if config.simulation.enabled {
-            // Neither the node graph nor the scenario libraries exist yet; 0 is a
-            // placeholder `from_broadcast_params` overwrites once they do.
-            match config.resolve_num_scenarios() {
-                NumScenariosResolution::Sampled(n) => (n, SimulationCountRequest::Sampled),
-                NumScenariosResolution::Enumerated => (0, SimulationCountRequest::Enumerated),
-                NumScenariosResolution::Replay => (0, SimulationCountRequest::Replay),
-            }
-        } else {
-            (0, SimulationCountRequest::Sampled)
-        };
+        let (n_scenarios, simulation_count) = simulation_count_request(config)?;
 
         let simulation_cut_set = match config.simulation.cut_set {
             SimulationRowSet::All => CutSet::All,
@@ -380,6 +371,23 @@ impl StudyParams {
             scalar_parameters,
             generic_scenario,
         })
+    }
+}
+
+fn simulation_count_request(config: &Config) -> Result<(u32, SimulationCountRequest), SddpError> {
+    if !config.simulation.enabled {
+        return Ok((0, SimulationCountRequest::Sampled));
+    }
+    // Neither the node graph nor the scenario libraries exist yet; 0 is a
+    // placeholder `from_broadcast_params` overwrites once they do.
+    match config.resolve_num_scenarios() {
+        NumScenariosResolution::Sampled(n) => Ok((n, SimulationCountRequest::Sampled)),
+        NumScenariosResolution::Enumerated => Ok((0, SimulationCountRequest::Enumerated)),
+        NumScenariosResolution::Replay => Ok((0, SimulationCountRequest::Replay)),
+        _ => Err(SddpError::Validation(
+            "simulation.selection resolves to a scenario-count mode this build does not support"
+                .to_string(),
+        )),
     }
 }
 

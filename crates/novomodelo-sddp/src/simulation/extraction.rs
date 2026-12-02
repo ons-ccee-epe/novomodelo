@@ -29,7 +29,7 @@ use crate::lp::indexer::{
     anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
-use crate::setup::{DeliveryStageDates, ExtendedStageDates, NodeId};
+use crate::setup::{ExtendedStageDates, NodeId, StageInterval};
 use crate::simulation::types::{
     ScenarioCategoryCosts, SimulationAnticipatedLaneResult, SimulationBusResult,
     SimulationContractResult, SimulationCostResult, SimulationExchangeResult,
@@ -273,7 +273,7 @@ fn compute_anticipated_committed_mw(
 /// deposit row pins the two equal at the decider stage. `delivery` is the
 /// extended delivery-stage dates indexed by delivery target `m` (study stages
 /// then the post-study continuation), the same calendar the policy manifest
-/// dates ring slots against via `delivery_anchor_at`. `thermal_id`
+/// dates ring slots against. `thermal_id`
 /// resolves anticipated-local `local` through
 /// [`StudyDimensions::anticipated_plants`] into the system thermals, the
 /// canonical anticipated order the ring and manifest share.
@@ -285,7 +285,7 @@ fn compute_anticipated_committed_mw(
 pub(crate) fn extract_anticipated_lanes(
     view: &SolutionView<'_>,
     spec: &StageExtractionSpec<'_>,
-    delivery: &[DeliveryStageDates],
+    delivery: &[StageInterval],
     stage_id: u32,
 ) -> Vec<SimulationAnticipatedLaneResult> {
     let state = spec.state;
@@ -318,7 +318,6 @@ pub(crate) fn extract_anticipated_lanes(
             results.push(SimulationAnticipatedLaneResult {
                 stage_id,
                 thermal_id: spec.entity_counts.thermal_ids[sys_thermal],
-                delivery_date: row.anchor,
                 deposited_decision_mw: view.primal[decision_col],
                 carried_committed_mw: view.primal[carried_col],
                 delivery_start_date: row.start,
@@ -380,8 +379,8 @@ pub(crate) fn extract_transit_buckets(
             lag: lag as u32,
             in_transit_volume_hm3,
             delayed_arrival_hm3,
-            arrival_start_date: arrival.map(|(start, _)| start),
-            arrival_end_date: arrival.map(|(_, end)| end),
+            arrival_start_date: arrival.map(|a| a.start),
+            arrival_end_date: arrival.map(|a| a.end),
         });
     }
     results

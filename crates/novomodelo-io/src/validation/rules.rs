@@ -278,7 +278,7 @@ declare_rules! {
         "An override row's block_id is outside its stage's blocks";
     SEMANTIC_BOUND_ROW_DUPLICATE = "semantic.5a.36",
         Semantic, DuplicateId, Error,
-        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block";
+        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block (a file without block_id has none)";
     SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN = "semantic.5a.37",
         Semantic, BusinessRuleViolation, Error,
         "A bound-override row gives a block_id to a column that has no per-block variable";
@@ -341,7 +341,7 @@ declare_rules! {
         "A generic_constraint_bounds.parquet row gives a block_id to a constraint with a stage-volume term";
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ = "semantic.5a.72",
         Semantic, BusinessRuleViolation, Error,
-        "A generic constraint with a stage-volume term reads hydro_availability or a bus_load_value without a block";
+        "A generic constraint with a stage-volume term reads hydro_availability, or a bus_load_value without a block";
     POST_STUDY_FILE_MISSING = "semantic.5a.59",
         Semantic, ModelQuality, Warning,
         "A deck declaring a travel-time arc has no post_study_stages.json";
@@ -380,7 +380,7 @@ declare_rules! {
         "stages.json declares a post_study_* list while the case uses the deprecated initial_conditions.json file set";
     SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED = "semantic.5a.73",
         Semantic, ModelQuality, Warning,
-        "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro's filling starts or after it leaves operation, where it has no effect";
+        "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro enters operation or starts filling, or after it leaves operation, where it has no effect";
     SEMANTIC_BUS_DEFICIT_OVERRIDE_INCOMPLETE = "semantic.5a.74",
         Semantic, BusinessRuleViolation, Error,
         "A bus deficit override key does not list each of the bus's deficit segment indices exactly once";

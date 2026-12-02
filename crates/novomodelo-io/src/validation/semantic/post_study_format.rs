@@ -9,14 +9,16 @@ use super::super::{
 use super::post_study_calendar::build_post_study_calendar;
 use crate::legacy::post_study_stages::PostStudyFormat;
 
-/// Rule `semantic.5a.59`: a deck with a travel-time arc and no file. Rule `semantic.5a.63`: a
-/// file declaring only one of `thermal_stages` and `thermal_bounds`. Rules `semantic.5a.61` and
-/// `semantic.5a.62`: a file, or `stages.json` in the current boundary format, that omits the
-/// water calendar, or declares one too short, on a deck with a travel-time arc. Rules
-/// `semantic.5a.64` and `semantic.5a.65`: a water calendar on a deck with no travel-time arc, or
-/// a thermal calendar on a deck with no anticipated thermal. Rule `semantic.5a.71`: a
-/// `post_study_*` list in `stages.json` beside the deprecated `initial_conditions.json` file
-/// set, which ignores it.
+/// [`rules::POST_STUDY_FILE_MISSING`]: a deck with a travel-time arc and no file.
+/// [`rules::POST_STUDY_THERMAL_PAIR_INCOMPLETE`]: a file declaring only one of
+/// `thermal_stages` and `thermal_bounds`. [`rules::POST_STUDY_WATER_CALENDAR_MISSING`] and
+/// [`rules::POST_STUDY_WATER_CALENDAR_SHORT`]: a file, or `stages.json` in the current
+/// boundary format, that omits the water calendar, or declares one too short, on a deck
+/// with a travel-time arc. [`rules::POST_STUDY_WATER_CALENDAR_UNUSED`] and
+/// [`rules::POST_STUDY_THERMAL_CALENDAR_UNUSED`]: a water calendar on a deck with no
+/// travel-time arc, or a thermal calendar on a deck with no anticipated thermal.
+/// [`rules::POST_STUDY_CALENDARS_WITH_LEGACY_FILES`]: a `post_study_*` list in
+/// `stages.json` beside the deprecated `initial_conditions.json` file set, which ignores it.
 pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationContext) {
     match data.boundary_format {
         BoundaryFormat::Legacy(PostStudyFormat::Absent)
@@ -26,10 +28,11 @@ pub(super) fn check_post_study_format(data: &ParsedData, ctx: &mut ValidationCon
                 &rules::POST_STUDY_FILE_MISSING,
                 "post_study_stages.json",
                 None::<String>,
-                "the case declares a travel-time arc without `water_bucket_stages` and runs on the \
-                 legacy post-study format, which is deprecated: declare `thermal_stages` and \
-                 `water_bucket_stages` in post_study_stages.json, or run \
-                 `python3 scripts/migrate/post_study_stages.py <case>`",
+                "the case declares a travel-time arc without a water calendar, so the thermal \
+                 calendar is padded to cover the travel time; this fallback is deprecated and \
+                 'boundary_conditions.json' refuses it: when converting the case, declare \
+                 `post_study_water_stages` in 'stages.json' (the thermal calendar extended with \
+                 copies of its last stage gives the same results)",
             );
         }
         BoundaryFormat::Legacy(PostStudyFormat::Present {
