@@ -9,7 +9,7 @@
     clippy::float_cmp
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1384,6 +1384,50 @@ fn run_produces_deterministic_end_block_and_metadata() {
         Some(400),
         "simulation metadata .solve_stats.total_lp_solves must be 400"
     );
+}
+
+// ── Replay simulation selection ───────────────────────────────────────────────
+
+#[test]
+fn replay_selection_simulates_each_external_scenario_once() {
+    let case = TempDir::new().unwrap();
+    copy_dir_recursive(
+        &case_dir("deterministic/d28-decomp-weekly-monthly"),
+        case.path(),
+    );
+    rewrite_json(&case.path().join("config.json"), |config| {
+        config["simulation"]["selection"] = serde_json::json!({ "method": "replay" });
+    });
+    let (_, library) = read_parquet(case.path(), "scenarios/external_inflow_scenarios.parquet");
+    let library_size = library
+        .iter()
+        .flat_map(|batch| {
+            column::<Int32Array>(batch, "scenario_id")
+                .values()
+                .iter()
+                .copied()
+        })
+        .collect::<BTreeSet<i32>>()
+        .len();
+    let out = TempDir::new().unwrap();
+
+    run_case(case.path(), out.path());
+
+    let metadata: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(out.path().join("simulation/metadata.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        metadata["scenarios"],
+        serde_json::json!({ "total": library_size, "completed": library_size, "failed": 0 })
+    );
+    assert_eq!(
+        fs::read_dir(out.path().join("simulation/costs"))
+            .unwrap()
+            .count(),
+        library_size
+    );
+    assert_empty_file(&out.path().join("simulation/_SUCCESS"));
 }
 
 // ── Stored basis that does not fit, at simulation-only load ──────────────────

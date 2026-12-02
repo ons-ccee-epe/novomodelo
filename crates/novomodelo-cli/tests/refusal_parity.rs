@@ -143,6 +143,24 @@ const ROWS: &[ParityRow] = &[
         fragment: "takes one row per stage with a null block_id",
     },
     ParityRow {
+        name: "stage_volume_constraint_reading_hydro_availability",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_hydro_availability,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`hydro_availability(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
+        name: "stage_volume_constraint_reading_a_bus_load_without_a_block",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_a_bus_load_without_a_block,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`bus_load_value(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
         name: "input_parquet_with_a_misspelled_column",
         base_case: "1dtoy",
         mutate: misspelled_hydro_bounds_column,
@@ -604,6 +622,14 @@ fn stage_volume_constraint_with_a_block_bounds_row(case: &Path) {
     write_volume_bounds_with_a_block_row(
         &case.join("constraints/generic_constraint_bounds.parquet"),
     );
+}
+
+fn stage_volume_constraint_reading_hydro_availability(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= hydro_availability(0)");
+}
+
+fn stage_volume_constraint_reading_a_bus_load_without_a_block(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= bus_load_value(0)");
 }
 
 fn misspelled_hydro_bounds_column(case: &Path) {
