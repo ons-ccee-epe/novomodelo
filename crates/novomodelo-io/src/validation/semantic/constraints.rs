@@ -343,7 +343,6 @@ fn validate_block_ref(
     }
 }
 
-/// The block a decision term names; an availability term is data, not a decision.
 fn decision_block(variable: &VariableRef) -> Option<usize> {
     match *variable {
         VariableRef::HydroTurbined { block_id, .. }

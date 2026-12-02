@@ -23,8 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   joined by `&` and `|`; a condition reading an LP variable is refused.
 - `constraints/generic_constraints.json` expressions read scenario data:
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
-  for a bus with no load or a block its stage lacks. A constraint with a
-  stage-volume term must name the block `k`.
+  for a bus with no load or a block its stage lacks, or scaling an LP variable.
+  A constraint with a stage-volume term must name the block `k`.
 - `if(cond, a, b)` in `constraints/generic_constraints.json` expressions picks
   by a data-only condition; its branches may differ only in constants and data.
 - A bound or `active_when` side of `constraints/generic_constraints.json` that
@@ -104,8 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`:
   one row per resolved constraint row, LP term and data value it reads. Move
   readers of the old file to the new ones.
-- `novomodelo run` on several MPI ranks refuses to start when the ranks build
-  different models of the case, naming the first that differs.
+- `novomodelo run` on several MPI ranks now also refuses to start when the ranks
+  build different hydro, NCS or stage LP models or historical inflow libraries,
+  naming the first that differs.
 
 ### Fixed
 
@@ -137,10 +138,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `novomodelo validate` and `run` refuse a `computed` FPHA plant, or silently
   dropped the backwater of the plant upstream. Such a dip is now accepted.
   Results change for the plants upstream of it.
-- `min_outflow_m3s` was charged as violation cost at the stages before a
-  plant's filling starts or after it leaves operation. `novomodelo validate`
-  warns about a value set there in `constraints/hydro_bounds.parquet`.
-  Results change for studies with such a plant.
+- `min_outflow_m3s` was charged as violation cost at the stages before a plant
+  enters operation or starts filling, or after it leaves operation.
+  `novomodelo validate` warns about such a value in
+  `constraints/hydro_bounds.parquet`. Results change for such studies.
 
 #### Policy
 

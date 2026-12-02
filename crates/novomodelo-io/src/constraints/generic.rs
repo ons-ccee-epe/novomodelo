@@ -123,7 +123,9 @@ struct RawConstraint {
     /// Besides numbers and `@parameters` it may read scenario data: `bus_load_value(n)` is the
     /// load of bus `n` in the scenario being solved, `bus_load_value(n, k)` that load at block
     /// `k`, and the load of several buses is their written sum, e.g.
-    /// `bus_load_value(0) + bus_load_value(1)`. It may choose a value with `if(cond, a, b)`:
+    /// `bus_load_value(0) + bus_load_value(1)`. A load scales no LP variable, and a constraint
+    /// with a stage-volume term reads it only at a named block `k`.
+    /// It may choose a value with `if(cond, a, b)`:
     /// `cond` reads data only, as `active_when` does, and the branches may differ only in
     /// constants and data: each LP variable takes the same coefficient in both.
     /// An optional inline relational operator (`<=`, `>=`, `==`) moves every variable term to
@@ -137,8 +139,8 @@ struct RawConstraint {
     /// `constraints/hydro_unit_group_bounds.parquet`, where it resolves one, and the group's
     /// declared maximum elsewhere. The value is 0 at a stage where the plant does not operate.
     /// The term reads the capacity of the row's block; `hydro_availability(h, k)` reads that of
-    /// block `k`. It is data, as a load is, except that it scales no LP variable and a condition
-    /// does not read it.
+    /// block `k`. Like a load, it scales no LP variable; unlike a load, neither a condition nor a
+    /// constraint with a stage-volume term reads it.
     expression: String,
 
     /// Optional condition under which the constraint holds, tested per stage, block and scenario;

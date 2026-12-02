@@ -793,8 +793,8 @@ pub(super) fn check_prefilling_min_outflow_override(
         "constraints/hydro_bounds.parquet",
         None::<String>,
         format!(
-            "A minimum outflow has no effect before a hydro's filling starts or after it \
-             leaves operation, at {} (hydro, stage) pair(s): {pairs}",
+            "A minimum outflow has no effect before a hydro enters operation or starts \
+             filling, or after it leaves operation, at {} (hydro, stage) pair(s): {pairs}",
             ignored.len()
         ),
     );
@@ -4001,9 +4001,9 @@ mod tests {
             min_outflow_row(1, 2, None, 20.0),
         ];
         let expected = vec![
-            "A minimum outflow has no effect before a hydro's filling starts or after it \
-             leaves operation, at 2 (hydro, stage) pair(s): Hydro 1 at stage 0 (20), \
-             Hydro 1 at stage 1 (20)"
+            "A minimum outflow has no effect before a hydro enters operation or starts \
+             filling, or after it leaves operation, at 2 (hydro, stage) pair(s): \
+             Hydro 1 at stage 0 (20), Hydro 1 at stage 1 (20)"
                 .to_string(),
         ];
         let forward = prefilling_min_outflow_warnings(vec![hydro.clone()], rows.clone());
