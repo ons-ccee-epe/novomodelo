@@ -149,8 +149,6 @@ pub(crate) struct ForwardWorkerParams<'a> {
 
 /// Return bundle from [`run_forward_worker`].
 pub(crate) struct ForwardWorkerResult {
-    /// Per-scenario trajectory costs for the local worker partition.
-    pub trajectory_costs: Vec<f64>,
     /// Number of LP solves performed by this worker.
     pub local_solves: u64,
     /// Per-stage solver-stats accumulators for this worker.
@@ -729,13 +727,12 @@ impl ForwardPassState {
 
         let mut lp_solves = 0u64;
         self.worker_stage_stats.clear();
-        for result in worker_results {
+        for (ws, result) in inputs.workspaces.iter().zip(worker_results) {
             let ForwardWorkerResult {
-                trajectory_costs: worker_costs,
                 local_solves: w_solves,
                 per_stage_stats: worker_stage_stats,
             } = result?;
-            scenario_costs.extend(worker_costs);
+            scenario_costs.extend_from_slice(&ws.scratch.trajectory_costs_buf);
             lp_solves += w_solves;
             for (dst, src) in self.stage_stats.iter_mut().zip(&worker_stage_stats) {
                 SolverStatsDelta::accumulate_into(dst, src);
@@ -820,7 +817,8 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
         trial_lag_chains.resize_with(n_local, AccumSnapshot::default);
     }
 
-    let local_solve_count_before = ws.solver.statistics().solve_count;
+    ws.solver.statistics_into(&mut ws.forward_stats.before);
+    let local_solve_count_before = ws.forward_stats.before.solve_count;
     #[allow(clippy::cast_possible_truncation)]
     let total_scenarios_u32 = params.total_forward_passes as u32;
 
@@ -845,18 +843,10 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
             // worker solved before it (determinism across thread/rank counts).
             // No-op for HiGHS; for CLP recreates the model (`Clp_loadProblem`
             // leaves rim/pricing state stale). Must precede the per-scenario load
-            // so the fresh CLP handle is the one repopulated — both the frozen
-            // `load_model` below and the DCS-path load in `run_forward_stage`.
+            // so the fresh CLP handle is the one repopulated — the load
+            // `run_forward_stage` makes through `solve_stage_node`.
             ws.solver.reset_solver_state();
 
-            // Reload model per scenario to ensure deterministic LP state across
-            // thread assignments. The frozen all-cuts template is loaded here for
-            // the frozen path; on the DCS path `run_forward_stage` instead loads
-            // the cut-free base template (loading frozen would double-append the
-            // embedded cut rows), so the frozen load is skipped.
-            if params.dcs.is_none() {
-                ws.solver.load_model(&params.frozen[pool_id]);
-            }
             ws.current_state.clear();
             // Each trajectory's incoming state is its OWN previous-stage record —
             // a per-trajectory walk needs no parent-node lookup: every edge is
@@ -932,11 +922,12 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                 iteration: params.iteration,
                 raw_noise,
                 basis_row_capacity: params.frozen[pool_id].num_rows,
+                frozen: &params.frozen[pool_id],
                 pool: &params.fcf.pools[pool_id],
                 dcs: params.dcs,
                 node,
             };
-            let stats_before_stage = ws.solver.statistics();
+            ws.solver.statistics_into(&mut ws.forward_stats.before);
             let stage_cost = run_forward_stage(
                 ws,
                 basis_slice,
@@ -946,9 +937,10 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                 worker_records,
             )?;
             trial_lag_chains[local_m].capture_from(&ws.scratch);
-            let stage_delta =
-                SolverStatsDelta::from_snapshots(&stats_before_stage, &ws.solver.statistics());
-            SolverStatsDelta::accumulate_into(&mut per_stage_stats[t.0], &stage_delta);
+            ws.solver.statistics_into(&mut ws.forward_stats.after);
+            let stats = &mut ws.forward_stats;
+            SolverStatsDelta::from_snapshots_into(&mut stats.delta, &stats.before, &stats.after);
+            SolverStatsDelta::accumulate_into(&mut per_stage_stats[t.0], &stats.delta);
             ws.scratch.trajectory_costs_buf[local_m] += cum_d * stage_cost;
 
             // Advance this trajectory to the node it will visit at t + 1
@@ -964,16 +956,14 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
     ws.scratch.current_node_buf = current_node_buf;
     ws.scratch.trial_lag_chains = trial_lag_chains;
 
-    let local_solves = ws.solver.statistics().solve_count - local_solve_count_before;
+    ws.solver.statistics_into(&mut ws.forward_stats.after);
+    let local_solves = ws.forward_stats.after.solve_count - local_solve_count_before;
     ws.worker_timing_buf.forward_wall_ms += worker_wall_start.elapsed().as_secs_f64() * 1_000.0;
     // Fold the forward-region lazy-scoring delta into the timing buffer (ms),
     // mirroring the `forward_wall_ms` fold above. Zero on the frozen path.
     ws.worker_timing_buf.scoring_ms +=
         (ws.backward_accum.dcs_solve.scoring_time_seconds - scoring_seconds_before) * 1_000.0;
     Ok(ForwardWorkerResult {
-        // `mem::take` both buffers out of ws; post_process_worker_results returns
-        // them so the allocations persist across training iterations.
-        trajectory_costs: std::mem::take(&mut ws.scratch.trajectory_costs_buf),
         local_solves,
         per_stage_stats: std::mem::take(per_stage_stats),
     })
@@ -1015,7 +1005,10 @@ mod tests {
         },
         training::session::rank_distribution::RankDistribution,
         trajectory::TrajectoryRecord,
-        workspace::{BackwardAccumulators, BasisStore, ScratchBuffers, SolverWorkspace},
+        workspace::{
+            BackwardAccumulators, BasisStore, ScratchBuffers, SolverWorkspace,
+            workspace::ForwardStatsScratch,
+        },
     };
 
     // ── Minimal mock solver ────────────────────────────────────────────────
@@ -1134,6 +1127,7 @@ mod tests {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         }
     }
@@ -1627,7 +1621,7 @@ mod tests {
             .map(|_| SolverStatsDelta::default())
             .collect();
 
-        let result = run_forward_worker(
+        run_forward_worker(
             &mut ws,
             &mut records,
             &mut basis_slice,
@@ -1637,7 +1631,7 @@ mod tests {
         .expect("run_forward_worker must not error");
 
         assert_eq!(
-            result.trajectory_costs.len(),
+            ws.scratch.trajectory_costs_buf.len(),
             fx.n_scenarios,
             "worker 0 owns all scenarios when n_workers=1; expected {} costs",
             fx.n_scenarios

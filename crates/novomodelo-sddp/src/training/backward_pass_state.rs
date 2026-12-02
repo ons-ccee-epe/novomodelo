@@ -2419,6 +2419,7 @@ mod tests {
         trajectory::TrajectoryRecord,
         workspace::{
             BackwardAccumulators, BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace,
+            workspace::ForwardStatsScratch,
         },
     };
 
@@ -2648,6 +2649,7 @@ mod tests {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
+            forward_stats: ForwardStatsScratch::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         }]
     }

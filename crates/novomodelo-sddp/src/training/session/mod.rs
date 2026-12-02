@@ -979,6 +979,29 @@ where
         }
     }
 
+    /// Runs this rank's forward pass, with no collective.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub(crate) fn run_forward_pass_local(
+        &mut self,
+        iteration: u64,
+    ) -> Result<ForwardResult, SddpError> {
+        let mut inputs = ForwardPassInputs::from_session_fields(
+            &mut self.fwd_pool,
+            &mut self.basis_store,
+            self.stage_ctx,
+            &mut self.scratch,
+            self.fcf,
+            self.training_ctx,
+            &self.ranks,
+            &self.runtime,
+            iteration,
+        );
+        self.fwd_state.run(&mut inputs)
+    }
+
     /// Run the forward pass and forward synchronisation for one iteration.
     pub(crate) fn run_forward_phase(
         &mut self,
@@ -991,28 +1014,17 @@ where
                 .map(|w| w.solver.statistics()),
         );
 
-        // Borrow fwd_state alone so the remaining fields can be passed without a
-        // whole-struct borrow conflict.
-        let fwd = &mut self.fwd_state;
-        let mut inputs = ForwardPassInputs::from_session_fields(
-            &mut self.fwd_pool,
-            &mut self.basis_store,
-            self.stage_ctx,
-            &mut self.scratch,
-            self.fcf,
-            self.training_ctx,
-            &self.ranks,
-            &self.runtime,
-            iteration,
-        );
         // Reconcile the rank-local forward result before the forward phase's first
         // collective (the stage-stats allreduce and sync_forward's allgatherv): a
         // solve failure on any rank makes every rank return Err here and break
         // toward a coordinated finalize, so no rank enters those collectives while a
         // peer has skipped them.
-        let forward_local = fwd.run(&mut inputs);
-        let forward_result =
-            reconcile_result(forward_local, self.comm, &mut fwd.reconcile_scratch)?;
+        let forward_local = self.run_forward_pass_local(iteration);
+        let forward_result = reconcile_result(
+            forward_local,
+            self.comm,
+            &mut self.fwd_state.reconcile_scratch,
+        )?;
 
         let fwd_solve_time_ms = {
             let fwd_stats_after = aggregate_solver_statistics(
@@ -4029,6 +4041,19 @@ mod tests {
                 format!("worker {w} stats_after_buf histogram"),
                 vec_allocation(&accum.stats_after_buf.retry_level_histogram),
             );
+            let forward = &ws.forward_stats;
+            record(
+                format!("worker {w} forward_stats before histogram"),
+                vec_allocation(&forward.before.retry_level_histogram),
+            );
+            record(
+                format!("worker {w} forward_stats after histogram"),
+                vec_allocation(&forward.after.retry_level_histogram),
+            );
+            record(
+                format!("worker {w} forward_stats delta histogram"),
+                vec_allocation(&forward.delta.retry_level_histogram),
+            );
         }
         let state = &session.bwd_state;
         record(
@@ -4126,6 +4151,53 @@ mod tests {
                 "{backward_scheduler:?}: no statistics histogram holds capacity, so the snapshots compare nothing"
             );
         }
+    }
+
+    #[test]
+    fn a_warm_forward_phase_reuses_its_solver_statistics_buffers() {
+        let mut setup = dual_folding_setup(LagFold::Unfolded, 2, 4);
+        let stage_ctx = setup.inputs.stage_ctx();
+        let training_ctx = setup.inputs.training_ctx();
+        let n_stages = training_ctx.horizon.num_stages();
+        let mut config = make_config(setup.loop_params.forward_passes, 4, 4, n_stages);
+        config.loop_config.n_fwd_threads = 2;
+        let mut solver = ActiveSolver::new().unwrap();
+        let mut session = TrainingSession::new(
+            &mut solver,
+            config,
+            &mut setup.fcf,
+            &stage_ctx,
+            &training_ctx,
+            &StubComm,
+            ActiveSolver::new,
+            Vec::new(),
+            SolverProfiles::default(),
+        )
+        .unwrap();
+        session.prime_frozen_templates();
+        let _ = session.run_iteration(1).unwrap();
+
+        let before = statistics_buffer_allocations(&session);
+        let _ = session.run_forward_phase(2).unwrap();
+        let after = statistics_buffer_allocations(&session);
+
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "the forward phase changed the number of statistics buffers"
+        );
+        if let Some(((name, was), (_, now))) = before.iter().zip(&after).find(|(b, a)| b.1 != a.1) {
+            panic!("the forward phase moved {name} from {was:?} to {now:?}");
+        }
+        assert!(
+            !cfg!(feature = "highs")
+                || before
+                    .iter()
+                    .any(|(name, (_, capacity))| name.contains("forward_stats")
+                        && name.ends_with("histogram")
+                        && *capacity > 0),
+            "no forward statistics histogram holds capacity, so the snapshots compare nothing"
+        );
     }
 
     #[test]

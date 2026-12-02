@@ -21,7 +21,9 @@ pub use extraction::{
     EntityCounts, SolutionView, StageExtractionSpec, accumulate_category_costs, assign_scenarios,
     extract_stage_result,
 };
-pub use pipeline::{SimulationOutputSpec, SimulationRunResult, simulate};
+pub use pipeline::{
+    SimulationOutputSpec, SimulationRunResult, StageExtraction, TransitSeedInputs, simulate,
+};
 pub use tailrace::SimulationTailrace;
 pub use types::{
     ScenarioCategoryCosts, SimulationBusResult, SimulationContractResult, SimulationCostResult,

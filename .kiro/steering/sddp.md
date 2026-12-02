@@ -127,7 +127,7 @@ Read: `lp/indexer/cut_state_projection.rs` (`dot_trial_state`,
 `global_state_index`), `training/backward/replicated.rs`,
 `training/backward/successor_cut.rs` (`aggregate_successor_cut`),
 `cut/chain_rule.rs` (`per_opening_cut_into`, `aggregate_first_cut_into`),
-`training/forward/node_solve.rs`. Pinned by
+`solve/node_solve.rs` (`solve_stage_node`). Pinned by
 `dot_trial_state_gathers_reduced_projection_not_positional` (the gather picks
 the anticipated dimension past the dropped lag block) and
 `dot_trial_state_all_enabled_matches_positional_zip` (byte-neutral for the
@@ -2492,8 +2492,8 @@ from the wrong factorization. The interior hot path is untouched —
 `reconstruct_basis` remains its sole entry, reached through `run_stage_solve`.
 Read: `solve/stage_solve.rs` (`run_stage_solve_terminal_static`,
 `filtered_stored_basis`, `terminal_basis_shape_matches`, and `run_stage_solve`
-for the interior path), `training/forward/node_solve.rs`
-(`solve_forward_node_core`, the one call site of `run_stage_solve_terminal_static`),
+for the interior path), `solve/node_solve.rs`
+(`solve_stage_node`, the one call site of `run_stage_solve_terminal_static`),
 `training/forward/enumerated.rs` (`solve_forward_node`'s `is_terminal` gate).
 Pinned by
 `run_stage_solve_terminal_static_applies_basis_1to1_without_reconstruct_basis`
@@ -4134,8 +4134,9 @@ solves lazily: `run_backward_node_replicated` loads the frozen template of each
 successor it solves and reads state duals only, and nothing in
 `run_enumerated_backward` reaches `sync_stage_metadata`, the only caller of
 `CutPool::record_binding`, so no binding activity is recorded. The enumerated
-forward does have a lazy branch (`solve_forward_node_core`): it seeds its resident set
-through `build_initial_resident_set` from a window over each cut's
+forward does have a lazy branch, the lazy mode of the kernel it shares with the
+simulation (`solve_stage_node`, selected by `StageOpeningSolver::Lazy`): it seeds
+its resident set through `build_initial_resident_set` from a window over each cut's
 `last_active_iter`, and under enumerated traversal that clock never advances past
 the cut's generating iteration. Admitting the pairing is the wrong-but-compiling
 alternative — it would run the lazy branch on a seed window whose activity clock
@@ -4146,8 +4147,8 @@ forwards, are admitted — the reject discriminates on the `Dynamic` variant, no
 any strategy being present.
 
 Read: `setup/mod.rs` (`admission_gate`,
-`reject_dynamic_cut_selection_under_enumerated`), `training/forward/node_solve.rs`
-(`solve_forward_node_core`), `cut/dcs.rs` (`build_initial_resident_set`),
+`reject_dynamic_cut_selection_under_enumerated`), `solve/node_solve.rs`
+(`solve_stage_node`), `cut/dcs.rs` (`build_initial_resident_set`),
 `training/backward_pass_state.rs` (`run_enumerated_backward`,
 `sync_stage_metadata`), `training/backward/replicated.rs`
 (`run_backward_node_replicated`). Pinned by
@@ -4370,10 +4371,11 @@ to `[0, 0]` (forward) or leaves the terminal pool empty with `θ`'s `0.0` lower
 bound driving it to `0` (simulation), so the fix is byte-neutral there.
 
 Read: `cut/pool.rs` (`CutPool::has_prefix_cuts`, the flag's only formula),
-`training/forward/node_solve.rs` (`solve_forward_node_core`), `simulation/pipeline.rs`
-(`extract_sim_stage_result`, flag read from the stage's pool in
-`solve_simulation_stage`). Do NOT change `evaluate_lower_bound`
-(`training/lower_bound.rs`) — it is correct — and do NOT fold `θ` into the
+`solve/node_solve.rs` (`solve_stage_node`, which reads the flag from the stage's
+pool for the forward and the simulation alike), `simulation/pipeline.rs`
+(`extract_sim_stage_result`, which takes it as `include_terminal_theta`). Do NOT
+change `evaluate_lower_bound` (`training/lower_bound.rs`) — it is correct — and
+do NOT fold `θ` into the
 per-stage `compute_cost_result` breakdown (`simulation/extraction.rs`), which
 reports `immediate_cost`/`future_cost` separately by design. Pinned by
 `terminal_boundary_fcf_training_gap_is_consistent`,
@@ -4436,7 +4438,7 @@ Generated fan is never fused and solves every leaf every iteration), all in
 `tests/branching_value_oracle.rs`.
 
 On a pool with lag slots the fused slice runs the chain rule from the leaf's
-own pool to the parent pool by global dimension. `solve_forward_node_core`
+own pool to the parent pool by global dimension. `solve_stage_node`
 makes one `extract_opening_cut` call per fused leaf. Its `DualExtractionSpec`
 carries the parent pool's projection as `extracted`, the cut rows starting at
 the leaf template's row count, and `read_cut_duals` set when the leaf's own
@@ -4460,7 +4462,7 @@ takes the slot ranges from the leaf pool, which is wider:
 `per_opening_coefficients_into` then indexes past the parent-sized coefficients or state
 duals and panics, in a debug build at the state-dual length check when the
 columned slots differ.
-Read: `training/forward/node_solve.rs` (`solve_forward_node_core`),
+Read: `solve/node_solve.rs` (`solve_stage_node`),
 `training/backward/duals_extraction.rs` (`extract_opening_cut`,
 `ChainRuleStageInputs`), `lp/indexer/cut_state_projection.rs`
 (`ChainRuleSlots::compose`), `cut/chain_rule.rs` (`per_opening_coefficients_into`).

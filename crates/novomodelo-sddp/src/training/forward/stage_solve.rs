@@ -7,17 +7,21 @@ use novomodelo_solver::SolverInterface;
 
 use crate::{
     context::{StageContext, TrainingContext},
+    cut::CutSet,
     error::SddpError,
-    solve::StageOpeningSolver,
+    solve::{
+        StageOpeningSolver,
+        node_solve::{
+            BasisApply, StageBasis, StageModel, StageNodeOutputs, StageNodeSolve, StagePolicy,
+            TerminalTheta, solve_stage_node,
+        },
+    },
     training::stage_solve_prep::closing_partial_sum,
     trajectory::TrajectoryRecord,
     workspace::{BasisStoreSliceMut, SolverWorkspace},
 };
 
-use super::{
-    StageKey, capture_forward_basis,
-    node_solve::{ForwardBasisApply, ForwardNodeSolve, solve_forward_node_core},
-};
+use super::{StageKey, capture_forward_basis};
 
 /// Execute the stage-level LP solve for one (scenario, stage) pair.
 ///
@@ -42,6 +46,7 @@ pub(crate) fn run_forward_stage<S: SolverInterface + Send>(
         iteration,
         raw_noise,
         basis_row_capacity,
+        frozen,
         pool,
         dcs,
         node,
@@ -56,38 +61,41 @@ pub(crate) fn run_forward_stage<S: SolverInterface + Send>(
         rec.partial_sum.extend_from_slice(partial_sum);
     }
 
-    // DCS path: load the cut-free base template here (the caller skips its frozen
-    // load). Loading the frozen template instead would make the lazy loop's fresh
-    // CutRowMap double-append the embedded cut rows.
-    if dcs.is_some() {
-        ws.solver.load_model(template);
-    }
-
     let opening_solver = StageOpeningSolver::from_dcs_params(dcs);
-    let stage_cost = solve_forward_node_core(
+    let stage_cost = solve_stage_node(
         ws,
         ctx,
         training_ctx,
-        &ForwardNodeSolve {
+        &StageNodeSolve {
             t,
             node,
             scenario_index: m,
-            iteration,
             raw_noise,
-            pool,
-            // Warm-start basis keyed by NODE, matching the backward pass and the
-            // store's node axis; keying by stage would alias sibling nodes that
-            // share a stage, forcing every branching warm-start cold.
-            stored_basis: if opening_solver.captures_basis() {
-                basis_slice.get_mut(m, node).as_ref()
-            } else {
-                None
+            model: StageModel { frozen },
+            policy: StagePolicy {
+                pool,
+                cut_set: CutSet::Active,
+                iteration: Some(iteration),
+                opening_solver: &opening_solver,
+                terminal_theta: TerminalTheta::PinnedUnlessBoundary,
             },
-            opening_solver: &opening_solver,
-            basis_apply: ForwardBasisApply::SlotReconstruct,
+            basis: StageBasis {
+                // Warm-start basis keyed by NODE, matching the backward pass and the
+                // store's node axis; keying by stage would alias sibling nodes that
+                // share a stage, forcing every branching warm-start cold.
+                stored: if opening_solver.captures_basis() {
+                    basis_slice.get_mut(m, node).as_ref()
+                } else {
+                    None
+                },
+                apply: BasisApply::SlotReconstruct,
+            },
             fusion_cut_state: None,
         },
-        None,
+        StageNodeOutputs {
+            fused: None,
+            recording: None,
+        },
     )
     .inspect_err(|e| {
         // Invalidate the stored basis on Infeasible so the next warm-start

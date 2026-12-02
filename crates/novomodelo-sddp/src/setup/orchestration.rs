@@ -14,8 +14,8 @@ use crate::{
     config::{CutManagementConfig, EventConfig, LoopConfig, TrainingConfig},
     error::SddpError,
     simulation::{
-        SimulationOutputSpec, error::SimulationError, pipeline::SimulationRunResult,
-        types::SimulationScenarioResult,
+        SimulationOutputSpec, StageExtraction, TransitSeedInputs, error::SimulationError,
+        pipeline::SimulationRunResult, types::SimulationScenarioResult,
     },
     solve::solver_phase::SolverProfiles,
     training::{TrainingOutcome, TrainingResult},
@@ -222,31 +222,9 @@ impl StudySetup {
 
         let output = SimulationOutputSpec {
             result_tx,
-            block_hours_per_stage: &self.inputs.stage_data.stage_templates.block_hours_per_stage,
-            entity_counts: &self.inputs.stage_data.entity_counts,
-            generic_constraint_row_entries: &self
-                .inputs
-                .stage_data
-                .stage_templates
-                .generic_constraint_row_entries,
-            hydro_cell_index: &self.inputs.stage_data.hydro_cell_index,
-            pumping_consumption_mw_per_m3s: &self.inputs.stage_data.pumping_consumption_mw_per_m3s,
-            contract_prices_per_stage: &self.inputs.stage_data.contract_prices_per_stage,
-            contract_slots: &self.inputs.stage_data.contract_slots,
-            diversion_upstream: &self.inputs.stage_data.stage_templates.diversion_upstream,
-            tailrace: &self.simulation_tailrace,
-            hydro_productivities_per_stage: &self
-                .inputs
-                .stage_data
-                .stage_templates
-                .hydro_productivities_per_stage,
-            energy_conversion: &self.energy_conversion,
-            hydro_min_storage_hm3: &self.hydro_min_storage_hm3,
             event_sender,
-            extended_stage_dates: &self.extended_stage_dates,
-            transit_seed_arcs: &self.transit_seed_arcs,
-            past_defluences: &self.past_defluences,
-            study_stage_dates: &self.study_stage_dates,
+            extraction: self.stage_extraction(),
+            transit_seed: self.transit_seed_inputs(),
         };
 
         run_simulation(&mut SimulationInputs {
@@ -268,6 +246,44 @@ impl StudySetup {
                 }
             },
         })
+    }
+
+    /// The study-level inputs per-stage result extraction reads.
+    #[must_use]
+    pub fn stage_extraction(&self) -> StageExtraction<'_> {
+        StageExtraction {
+            block_hours_per_stage: &self.inputs.stage_data.stage_templates.block_hours_per_stage,
+            entity_counts: &self.inputs.stage_data.entity_counts,
+            generic_constraint_row_entries: &self
+                .inputs
+                .stage_data
+                .stage_templates
+                .generic_constraint_row_entries,
+            hydro_cell_index: &self.inputs.stage_data.hydro_cell_index,
+            pumping_consumption_mw_per_m3s: &self.inputs.stage_data.pumping_consumption_mw_per_m3s,
+            contract_prices_per_stage: &self.inputs.stage_data.contract_prices_per_stage,
+            contract_slots: &self.inputs.stage_data.contract_slots,
+            diversion_upstream: &self.inputs.stage_data.stage_templates.diversion_upstream,
+            tailrace: &self.simulation_tailrace,
+            hydro_productivities_per_stage: &self
+                .inputs
+                .stage_data
+                .stage_templates
+                .hydro_productivities_per_stage,
+            energy_conversion: &self.energy_conversion,
+            hydro_min_storage_hm3: &self.hydro_min_storage_hm3,
+            extended_stage_dates: &self.extended_stage_dates,
+        }
+    }
+
+    /// The study-level inputs the per-scenario rolling-seed emitter reads.
+    #[must_use]
+    pub fn transit_seed_inputs(&self) -> TransitSeedInputs<'_> {
+        TransitSeedInputs {
+            study_stage_dates: &self.study_stage_dates,
+            transit_seed_arcs: &self.transit_seed_arcs,
+            past_defluences: &self.past_defluences,
+        }
     }
 
     /// Convert [`TrainingResult`] and events into training output.

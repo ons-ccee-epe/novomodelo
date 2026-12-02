@@ -10,6 +10,8 @@
 //! per-call parameter bundles (`ForwardPassBatch`, `StageKey`), and the thin
 //! `run_forward_pass` shim that delegates to `ForwardPassState::run`.
 
+use novomodelo_solver::StageTemplate;
+
 use crate::{
     cut::pool::CutPool,
     dcs::DcsParams,
@@ -30,14 +32,13 @@ use crate::{
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_core::TrainingEvent;
 #[cfg(any(test, feature = "test-support"))]
-use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
+use novomodelo_solver::{ActiveProfile, SolverInterface};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::mpsc::Sender;
 
 mod basis_capture;
 mod delta_cut_batch;
 mod enumerated;
-mod node_solve;
 mod sampler;
 mod stage_solve;
 mod stats_aggregation;
@@ -149,6 +150,9 @@ pub(crate) struct StageKey<'a> {
     /// Total LP row count, equal to `frozen[t].num_rows` (the frozen template
     /// absorbs all active cut rows as structural rows); sizes basis storage.
     pub(crate) basis_row_capacity: usize,
+    /// All-cuts template the frozen path solves; the `dcs` path loads the cut-free
+    /// base instead.
+    pub(crate) frozen: &'a StageTemplate,
     /// Cut pool for stage `t`.
     pub(crate) pool: &'a CutPool,
     /// Parameters of the `dynamic` method, `Some` only when it is configured AND

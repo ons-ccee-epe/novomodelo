@@ -1395,7 +1395,7 @@ pub(crate) fn extract_stage_result_with_lookups(
         // `StageExtractionSpec` does not carry.
         generic_activation: Vec::new(),
         // Filled by the `extract_sim_stage_result` post-steps: the dates they need live
-        // in `SimulationOutputSpec::extended_stage_dates`, outside `StageExtractionSpec`.
+        // in `StageExtraction::extended_stage_dates`, outside `StageExtractionSpec`.
         transit_buckets: Vec::new(),
         anticipated_lanes: Vec::new(),
     }
