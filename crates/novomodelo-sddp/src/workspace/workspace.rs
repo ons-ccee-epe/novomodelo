@@ -896,10 +896,8 @@ pub struct ScratchBuffers {
     /// row status in O(1). Pre-filled with `None` to `initial_pool_capacity`.
     pub(crate) recon_slot_lookup: Vec<Option<u32>>,
 
-    /// Per-worker forward-pass trajectory-cost accumulator, taken via
-    /// `std::mem::take` at the worker boundary. Named `..._buf` (not
-    /// `trajectory_costs`) to avoid collision with the identically-named field on
-    /// `ForwardWorkerResult`.
+    /// Per-worker forward-pass trajectory-cost accumulator. Never moved out of
+    /// the workspace: the merge on the calling thread reads it in place.
     pub(crate) trajectory_costs_buf: Vec<f64>,
 
     /// Per-worker raw-noise scratch for the forward-pass sampler and simulation
@@ -928,6 +926,29 @@ pub struct ScratchBuffers {
     /// Per-solve bound scratch of the generic rows of `StageGeometry::per_solve_rows`, sized
     /// once from the longest stage list so `evaluate_bounds` never allocates on the hot path.
     pub(crate) generic: RowBoundScratch,
+}
+
+/// Per-solve statistics snapshots and delta the forward worker bodies reuse in
+/// place, so a solve allocates no histogram.
+#[derive(Default)]
+pub(crate) struct ForwardStatsScratch {
+    pub(crate) before: SolverStatistics,
+    pub(crate) after: SolverStatistics,
+    pub(crate) delta: SolverStatsDelta,
+}
+
+impl ForwardStatsScratch {
+    pub(crate) fn reserve_histograms(&mut self, histogram_len: usize) {
+        self.before
+            .retry_level_histogram
+            .reserve_exact(histogram_len);
+        self.after
+            .retry_level_histogram
+            .reserve_exact(histogram_len);
+        self.delta
+            .retry_level_histogram
+            .reserve_exact(histogram_len);
+    }
 }
 
 /// All per-thread mutable resources required for one LP solve sequence.
@@ -967,6 +988,7 @@ pub struct SolverWorkspace<S: SolverInterface> {
     /// Empty on simulation-only workspaces (`max_openings = 0`), which the
     /// backward pass never touches.
     pub(crate) backward_accum: BackwardAccumulators,
+    pub(crate) forward_stats: ForwardStatsScratch,
 
     /// Zero-allocation timing payload for [`novomodelo_core::TrainingEvent::WorkerTiming`],
     /// accumulated in the parallel region and moved into the event payload after
@@ -1003,8 +1025,10 @@ impl<S: SolverInterface> SolverWorkspace<S> {
             training_ctx.state.hydro_count,
             training_ctx.state.max_par_order,
         );
-        backward_accum
-            .reserve_statistics_histograms(solver.statistics().retry_level_histogram.len());
+        let histogram_len = solver.statistics().retry_level_histogram.len();
+        backward_accum.reserve_statistics_histograms(histogram_len);
+        let mut forward_stats = ForwardStatsScratch::default();
+        forward_stats.reserve_histograms(histogram_len);
         Self {
             rank,
             worker_id,
@@ -1015,6 +1039,7 @@ impl<S: SolverInterface> SolverWorkspace<S> {
             scratch_basis: Basis::new(0, 0),
             basis_reconstructions: 0,
             backward_accum,
+            forward_stats,
             worker_timing_buf: WorkerPhaseTimings::default(),
         }
     }

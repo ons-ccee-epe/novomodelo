@@ -5,6 +5,7 @@ use novomodelo_solver::{BasisStatus, SolverInterface, StageTemplate};
 use crate::cut::pool::CutPool;
 use crate::setup::NodeId;
 use crate::workspace::CapturedBasis;
+use crate::workspace::workspace::reserve_to;
 
 /// Populate `CapturedBasis` metadata after a stage solve.
 ///
@@ -38,6 +39,20 @@ pub(crate) fn write_capture_metadata(
         .basis
         .row_status
         .resize(base_row_count + cut_row_count, BasisStatus::Basic);
+}
+
+/// Grows `slot` (creating it when empty) to hold a capture of `cols` columns, `rows` rows and
+/// `cut_rows` cut-row slots without reallocating; never shrinks.
+pub(super) fn reserve_forward_capture(
+    slot: &mut Option<CapturedBasis>,
+    cols: usize,
+    rows: usize,
+    cut_rows: usize,
+) {
+    let captured =
+        slot.get_or_insert_with(|| CapturedBasis::new(cols, rows, 0, cut_rows, NodeId(0)));
+    reserve_to(&mut captured.basis.col_status, cols);
+    captured.reserve_cut_rows(rows, cut_rows);
 }
 
 /// Captures the solver's current basis into `slot`, reusing its buffer when

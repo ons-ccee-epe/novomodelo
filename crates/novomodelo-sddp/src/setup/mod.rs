@@ -170,13 +170,13 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Threaded into [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    /// Threaded into [`StageExtraction`](crate::simulation::StageExtraction).
     pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
     /// from the bucket topology's arc list ([`build_transit_seed_arcs`]).
     /// Threaded into
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec) so
+    /// [`TransitSeedInputs`](crate::simulation::TransitSeedInputs) so
     /// the rolling-seed emitter never re-derives it from `System`. Empty when
     /// the study declares no travel-time arc.
     pub(crate) transit_seed_arcs: Vec<TransitSeedArc>,
@@ -188,7 +188,7 @@ pub struct StudySetup {
 
     /// `study_stage_dates[t] = (stage.start_date, stage.end_date)` per study
     /// stage index, parallel to `inputs.study_stage_ids`. Threaded into
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec) so the
+    /// [`TransitSeedInputs`](crate::simulation::TransitSeedInputs) so the
     /// rolling-seed emitter's per-stage windows never re-derive the calendar.
     pub(crate) study_stage_dates: Vec<(NaiveDate, NaiveDate)>,
 
@@ -255,7 +255,7 @@ pub struct StudySetup {
     pub(crate) hydro_min_storage_hm3: Vec<f64>,
 
     /// Production functions and lateral terms threaded into the simulation's
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    /// [`StageExtraction`](crate::simulation::StageExtraction).
     pub(crate) simulation_tailrace: SimulationTailrace,
 
     /// The bases and trial states of a loaded checkpoint, set by

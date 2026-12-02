@@ -1847,6 +1847,7 @@ fn infeasible_lazy_stage_solve_log(setup: &StudySetup) -> String {
         iteration: 0,
         raw_noise: &raw_noise,
         basis_row_capacity: ctx.templates[0].num_rows,
+        frozen: &ctx.templates[0],
         pool: &setup.fcf.pools[graph.nodes[root].pool_id],
         dcs: Some(DcsParams {
             candidate_recency: None,

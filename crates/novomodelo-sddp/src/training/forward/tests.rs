@@ -39,7 +39,10 @@ use crate::{
     setup::{NodeId, NodePos},
     test_support::{self, StageContextFixture, equipment_free_geometry, permissive_state_boxes},
     trajectory::TrajectoryRecord,
-    workspace::{BackwardAccumulators, BasisStore, ScratchBuffers, SolverWorkspace},
+    workspace::{
+        BackwardAccumulators, BasisStore, ScratchBuffers, SolverWorkspace,
+        workspace::ForwardStatsScratch,
+    },
 };
 
 // ── Mock solver ──────────────────────────────────────────────────────────
@@ -509,6 +512,7 @@ fn single_workspace(solver: MockSolver, state: &StateSpace) -> SolverWorkspace<M
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
 }
@@ -2471,6 +2475,7 @@ fn forward_pass_load_noise_positive_realization() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
 
@@ -2583,6 +2588,7 @@ fn forward_pass_load_noise_clamped_to_zero() {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
 
@@ -3128,7 +3134,7 @@ fn build_delta_cut_row_batch_into_skips_warm_start_slots() {
 mod dcs_forward {
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_io::config::InflowResidualDistribution;
-    use novomodelo_solver::{ActiveSolver, SolverInterface, StageTemplate};
+    use novomodelo_solver::{ActiveSolver, StageTemplate};
 
     use super::super::{StageKey, run_forward_stage};
     use crate::context::TrainingContext;
@@ -3304,9 +3310,7 @@ mod dcs_forward {
     /// Run one forward stage (stage 0 of a 2-stage horizon, so theta is not
     /// terminal-zeroed) with the given `dcs` option and `frozen` template,
     /// returning `(stage_cost, advanced_state, scoring_time_seconds)`. The
-    /// cut-free base is `ctx.templates[0]`; on the frozen path the
-    /// caller-equivalent `load_model(frozen)` is performed here (mirroring
-    /// `run_forward_worker`).
+    /// cut-free base is `ctx.templates[0]`.
     ///
     /// The production `run_forward_worker` filter is reproduced verbatim:
     /// `dcs.filter(|p| p.is_active(iteration))`. When `iteration <
@@ -3383,12 +3387,6 @@ mod dcs_forward {
             dcs: None,
         };
 
-        // Frozen path: mirror run_forward_worker's per-scenario frozen load.
-        // DCS path: run_forward_stage loads the cut-free base itself.
-        if dcs.is_none() {
-            ws.solver.load_model(frozen);
-        }
-
         let mut records = vec![TrajectoryRecord::default()];
         let raw_noise = vec![0.0; stochastic.dim()];
         let key = StageKey {
@@ -3398,6 +3396,7 @@ mod dcs_forward {
             iteration,
             raw_noise: &raw_noise,
             basis_row_capacity: frozen.num_rows,
+            frozen,
             pool: &fcf.pools[0],
             dcs,
             node: NodePos(0),
@@ -3562,7 +3561,7 @@ mod dcs_forward {
 mod transit_bucket_copy_gap {
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_io::config::InflowResidualDistribution;
-    use novomodelo_solver::{LpSolution, SolverInterface, StageTemplate};
+    use novomodelo_solver::{LpSolution, StageTemplate};
     use novomodelo_stochastic::evaluate_par_conditional_mean_batch;
 
     use super::super::{StageKey, run_forward_stage};
@@ -3736,8 +3735,6 @@ mod transit_bucket_copy_gap {
             dcs: None,
         };
 
-        ws.solver.load_model(&template);
-
         let mut basis_store = BasisStore::new(1, 1);
         let mut records = vec![TrajectoryRecord::default()];
         let key = StageKey {
@@ -3747,6 +3744,7 @@ mod transit_bucket_copy_gap {
             iteration: 1,
             raw_noise: &[0.0],
             basis_row_capacity: template.num_rows,
+            frozen: &template,
             pool: &fcf.pools[0],
             dcs: None,
             node: NodePos(0),

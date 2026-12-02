@@ -104,6 +104,7 @@ use crate::training::backward::{
     ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, by_node_block_count,
     extract_opening_cut, fill_external_opening_noise, resolve_block_size,
 };
+use crate::training::forward::ForwardResult;
 use crate::training::session::TrainingSession;
 use crate::training::stage_solve_prep::{
     PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
@@ -2170,6 +2171,15 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
     /// Propagates the pass's [`SddpError`].
     pub fn run_forward_phase(&mut self, iteration: u64) -> Result<(), SddpError> {
         self.session.run_forward_phase(iteration).map(|_| ())
+    }
+
+    /// Runs the rank-local forward pass alone, without synchronisation.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub fn run_forward_pass_only(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
+        self.session.run_forward_pass_local(iteration)
     }
 
     /// Runs the backward pass and its cut synchronisation.
