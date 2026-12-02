@@ -40,7 +40,7 @@
 //! assert_eq!(ps.thermal_bounds[0].thermal_id, EntityId(86));
 //! ```
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeDelta};
 
 use crate::EntityId;
 use crate::Hydro;
@@ -59,6 +59,19 @@ pub struct PostStudyStage {
     pub start_date: NaiveDate,
     /// Stage duration in hours; must be finite and positive.
     pub duration_hours: f64,
+}
+
+impl PostStudyStage {
+    /// Exclusive end date: `start_date` advanced by `duration_hours` rounded to
+    /// the nearest whole day, while `duration_hours` itself stays unrounded.
+    /// `None` when the end date overflows the calendar.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // saturating; `TimeDelta::try_days` refuses an out-of-range count
+    pub fn end_date(&self) -> Option<NaiveDate> {
+        let days = (self.duration_hours / 24.0).round() as i64;
+        self.start_date
+            .checked_add_signed(TimeDelta::try_days(days)?)
+    }
 }
 
 /// Cost and generation bounds for one `(thermal, post-study stage)` cell.
@@ -217,6 +230,32 @@ mod tests {
         assert_eq!(ps.thermal_bounds.len(), 1);
         assert_eq!(ps.thermal_bounds[0].post_study_stage_index, 0);
         assert_eq!(ps.clone(), ps);
+    }
+
+    #[test]
+    fn end_date_rounds_the_duration_to_the_nearest_whole_day() {
+        let stage = |duration_hours| PostStudyStage {
+            start_date: date(2026, 11, 1),
+            duration_hours,
+        };
+        assert_eq!(stage(720.0).end_date(), Some(date(2026, 12, 1)));
+        assert_eq!(stage(730.0).end_date(), Some(date(2026, 12, 1)));
+        assert_eq!(stage(732.0).end_date(), Some(date(2026, 12, 2)));
+        assert_eq!(stage(11.0).end_date(), Some(date(2026, 11, 1)));
+    }
+
+    #[test]
+    fn end_date_is_none_when_it_overflows_the_calendar() {
+        let last_day = PostStudyStage {
+            start_date: NaiveDate::MAX,
+            duration_hours: 24.0,
+        };
+        let unbounded = PostStudyStage {
+            start_date: date(2026, 11, 1),
+            duration_hours: 1e300,
+        };
+        assert_eq!(last_day.end_date(), None);
+        assert_eq!(unbounded.end_date(), None);
     }
 
     #[test]

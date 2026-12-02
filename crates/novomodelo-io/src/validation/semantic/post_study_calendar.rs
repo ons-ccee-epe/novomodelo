@@ -1,6 +1,6 @@
 //! Layer 5a — post-study calendar well-formedness, shared by every post-study calendar key.
 
-use chrono::{NaiveDate, TimeDelta};
+use chrono::NaiveDate;
 use novomodelo_core::PostStudyStage;
 use novomodelo_core::temporal::{
     Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig,
@@ -9,8 +9,8 @@ use novomodelo_core::temporal::{
 use super::super::{ValidationContext, rules};
 use crate::validation::schema::BoundaryFormat;
 
-/// Build a post-study calendar as `Stage`s (each `end_date` = `start_date`
-/// advanced by `duration_hours` rounded to whole days — the whole-day alignment
+/// Build a post-study calendar as `Stage`s (each `end_date` is
+/// [`PostStudyStage::end_date`] — the whole-day alignment
 /// [`StageCalendar`](novomodelo_stochastic::season_cast::StageCalendar) coverage
 /// needs, mirroring the pre-study duration→days round in `travel_time`),
 /// enforcing invariant (a). `format` names the file of every diagnostic and `key`,
@@ -29,7 +29,7 @@ pub(super) fn build_post_study_calendar(
     let mut well_formed = true;
 
     for (i, stage) in stages.iter().enumerate() {
-        match post_study_end_date(stage.start_date, stage.duration_hours) {
+        match stage.end_date() {
             Some(end_date) if end_date > stage.start_date => {
                 calendar_stages.push(make_calendar_stage(
                     i,
@@ -102,14 +102,6 @@ pub(super) fn build_post_study_calendar(
     }
 
     (calendar_stages, well_formed)
-}
-
-/// Post-study stage end date: `start_date` advanced by `duration_hours` rounded
-/// to whole days. `None` only on calendar overflow.
-#[allow(clippy::cast_possible_truncation)] // a validated finite positive duration yields a small non-negative day count
-fn post_study_end_date(start_date: NaiveDate, duration_hours: f64) -> Option<NaiveDate> {
-    let days = (duration_hours / 24.0).round() as i64;
-    start_date.checked_add_signed(TimeDelta::days(days))
 }
 
 /// Synthesize a `Stage` carrying only the fields
