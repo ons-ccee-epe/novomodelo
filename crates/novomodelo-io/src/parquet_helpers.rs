@@ -238,8 +238,9 @@ mod tests {
     use crate::test_support::{write_json, write_parquet, write_parquet_batches};
     use arrow::datatypes::{Field, Schema};
     use parquet::arrow::ArrowWriter;
-    use parquet::basic::{Compression, GzipLevel, ZstdLevel};
+    use parquet::basic::{BrotliLevel, Compression, GzipLevel, ZstdLevel};
     use parquet::file::properties::WriterProperties;
+    use std::panic::AssertUnwindSafe;
     use std::sync::Arc;
     use tempfile::NamedTempFile;
 
@@ -605,6 +606,45 @@ mod tests {
                     "{compression:?} must read the rows of the uncompressed file"
                 );
             }
+        }
+    }
+
+    /// The parquet writer panics, rather than errs, on a codec compiled out.
+    fn compiles_in(compression: Compression) -> bool {
+        let batch = codec_fixture_batch();
+        let properties = WriterProperties::builder()
+            .set_compression(compression)
+            .build();
+        std::panic::catch_unwind(AssertUnwindSafe(|| {
+            ArrowWriter::try_new(Vec::new(), batch.schema(), Some(properties))
+                .and_then(|mut writer| writer.write(&batch).and_then(|()| writer.close()))
+                .is_ok()
+        }))
+        .unwrap_or(false)
+    }
+
+    #[test]
+    fn every_codec_compiled_in_is_listed_as_an_input_codec() {
+        let listed: Vec<Compression> = INPUT_PARQUET_CODECS
+            .iter()
+            .copied()
+            .flat_map(parquet_compressions)
+            .collect();
+        for compression in [
+            Compression::SNAPPY,
+            Compression::GZIP(GzipLevel::default()),
+            Compression::LZO,
+            Compression::BROTLI(BrotliLevel::default()),
+            Compression::LZ4,
+            Compression::ZSTD(ZstdLevel::default()),
+            Compression::LZ4_RAW,
+        ] {
+            assert_eq!(
+                compiles_in(compression),
+                listed.contains(&compression),
+                "{compression:?} must be in INPUT_PARQUET_CODECS exactly when the parquet crate \
+                 compiles it in"
+            );
         }
     }
 }
