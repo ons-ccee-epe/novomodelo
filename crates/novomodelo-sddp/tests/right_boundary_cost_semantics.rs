@@ -162,6 +162,7 @@ fn config() -> novomodelo_io::config::Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: InflowNonNegativityMethod::Penalty,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             // Unscaled: the analytical assertions compare `template.objective`

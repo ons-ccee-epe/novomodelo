@@ -8475,6 +8475,7 @@ mod chronological_telescoping {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -9176,6 +9177,7 @@ mod season_descriptor_checkpoint_round_trip {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -9485,6 +9487,7 @@ mod boundary_season_gate_round_trip {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -9787,6 +9790,7 @@ mod transit_arrival_interval_checkpoint_round_trip {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -10132,6 +10136,7 @@ mod chronological_attribution {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -11822,6 +11827,7 @@ mod enumerated_external {
             io_channel_capacity: 0,
             policy_path: String::new(),
             inflow_method: InflowNonNegativityMethod::None,
+            inflow_truncation_level: novomodelo_io::config::InflowTruncationLevel::Incremental,
             inflow_residual: InflowResidualDistribution::Normal,
             cut_selection: None,
             cut_activity_tolerance: 0.0,
@@ -13233,6 +13239,7 @@ mod enumerated_cvar_gap {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),

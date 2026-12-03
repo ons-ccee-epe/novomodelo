@@ -6,8 +6,8 @@ use novomodelo_core::ScalarParameter;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, ForwardPassesResolution,
-    InflowResidualDistribution, NumScenariosResolution, PhaseSolverProfileConfig, SimulationRowSet,
-    StoppingRuleConfig,
+    InflowResidualDistribution, InflowTruncationLevel, NumScenariosResolution,
+    PhaseSolverProfileConfig, SimulationRowSet, StoppingRuleConfig,
 };
 use novomodelo_io::constraints::ScenarioLayer;
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,9 @@ pub struct StudyParams {
     pub policy_path: String,
     /// Inflow non-negativity enforcement method.
     pub inflow_method: InflowNonNegativityMethod,
+    /// Inflow the truncation methods keep non-negative
+    /// (`modeling.inflow_non_negativity.truncation_level`).
+    pub inflow_truncation_level: InflowTruncationLevel,
     /// Inflow residual distribution (`modeling.inflow_residual.distribution`).
     pub inflow_residual: InflowResidualDistribution,
     /// Optional cut selection strategy (None means cut selection is disabled).
@@ -294,6 +297,7 @@ impl StudyParams {
         let policy_path = config.policy.path.clone();
 
         let inflow_method = InflowNonNegativityMethod::from(&config.modeling.inflow_non_negativity);
+        let inflow_truncation_level = config.modeling.inflow_non_negativity.truncation_level;
         let inflow_residual = config.modeling.inflow_residual.distribution;
 
         let cut_selection = parse_cut_selection_config(&config.training.cut_selection)
@@ -353,6 +357,7 @@ impl StudyParams {
             io_channel_capacity: config.simulation.io_channel_capacity,
             policy_path,
             inflow_method,
+            inflow_truncation_level,
             inflow_residual,
             cut_selection,
             cut_activity_tolerance,
@@ -417,6 +422,7 @@ mod tests {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,

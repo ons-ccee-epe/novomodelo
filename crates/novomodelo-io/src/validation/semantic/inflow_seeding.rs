@@ -15,7 +15,7 @@ use novomodelo_stochastic::season_cast::season_period_window;
 use novomodelo_stochastic::{DerivedInflowSeeds, derive_inflow_seeds};
 
 use super::super::{ValidationContext, rules, schema::ParsedData};
-use crate::config::InflowNonNegativityMethod;
+use crate::config::{InflowNonNegativityConfig, InflowNonNegativityMethod, InflowTruncationLevel};
 
 pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationContext) {
     warn_unresolvable_first_stage_season(data, ctx);
@@ -45,7 +45,7 @@ pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationCon
 /// incremental inflow, a sign-flipped series is not, and only the magnitude
 /// separates them.
 fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationContext) {
-    let treatment = negative_inflow_treatment(data.config.modeling.inflow_non_negativity.method);
+    let treatment = negative_inflow_treatment(&data.config.modeling.inflow_non_negativity);
     let format = data.boundary_format;
     let mut report = |negatives: Vec<(i32, f64)>, file: &str, field: &str| {
         let Some((worst_hydro, worst_value)) =
@@ -87,8 +87,18 @@ fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationConte
     );
 }
 
-fn negative_inflow_treatment(method: InflowNonNegativityMethod) -> &'static str {
-    match method {
+fn negative_inflow_treatment(config: &InflowNonNegativityConfig) -> &'static str {
+    let natural = config.truncation_level == InflowTruncationLevel::Natural;
+    match config.method {
+        InflowNonNegativityMethod::Truncation if natural => {
+            "`truncation` keeps a negative inflow its upstream plants' inflow covers and \
+             lifts the rest to zero at no cost"
+        }
+        InflowNonNegativityMethod::TruncationWithPenalty if natural => {
+            "`truncation_with_penalty` keeps a negative inflow its upstream plants' inflow \
+             covers and lets the LP lift the rest up to zero at \
+             penalties.json hydro.inflow_nonnegativity_cost"
+        }
         InflowNonNegativityMethod::None => {
             "`none` adds no water to a negative inflow, so a stage may become infeasible"
         }
@@ -1037,6 +1047,39 @@ mod tests {
                 && w.message.contains("hydro 1")),
             "expected the observation warning to name its own worst offender, got: {warnings:?}"
         );
+    }
+
+    #[test]
+    fn test_negative_realized_inflow_warning_states_the_natural_truncation_level() {
+        let cases = [
+            (
+                InflowNonNegativityMethod::Truncation,
+                "`truncation` keeps a negative inflow its upstream plants' inflow covers",
+            ),
+            (
+                InflowNonNegativityMethod::TruncationWithPenalty,
+                "`truncation_with_penalty` keeps a negative inflow its upstream plants' inflow covers",
+            ),
+            (
+                InflowNonNegativityMethod::Penalty,
+                "`penalty` lets the LP add water to a negative inflow",
+            ),
+        ];
+        for (method, expected) in cases {
+            let mut data = negative_inflow_data();
+            data.config.modeling.inflow_non_negativity.method = method;
+            data.config.modeling.inflow_non_negativity.truncation_level =
+                InflowTruncationLevel::Natural;
+
+            let mut ctx = ValidationContext::new();
+            report_negative_realized_inflows(&data, &mut ctx);
+
+            let warnings = ctx.warnings();
+            assert!(
+                warnings.iter().all(|w| w.message.contains(expected)),
+                "{method:?} must state its natural-level treatment, got: {warnings:?}"
+            );
+        }
     }
 
     #[test]

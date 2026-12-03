@@ -86,6 +86,7 @@ fn study_dims_for(method: InflowNonNegativityMethod) -> StudyDimensions {
         inflow_method: method,
         anticipated_plants: AnticipatedPlants::default(),
         downstream_par_order: 0,
+        natural_inflow_cascade: Box::default(),
     }
 }
 
