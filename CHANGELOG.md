@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applies: the boundary date and the reconciliation report. Its
   `transit_bucket_mapping` lists each in-transit bucket's source buckets and
   weights; `novomodelo validate --json` reports the same mapping.
+- `exports.forward_passes` in `config.json` writes the forward passes of the
+  training iterations it selects (`last`, `every` or `list`) to
+  `training/forward_passes/`, in the layout of `simulation/`. It is refused when
+  `training.enabled` is false; a failed write stops the run.
 
 ### Changed
 
