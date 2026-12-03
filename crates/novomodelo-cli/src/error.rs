@@ -13,6 +13,7 @@ use novomodelo_sddp::SddpError;
 use novomodelo_sddp::SddpError::BasisShapeMismatch;
 use novomodelo_sddp::SddpError::CheckpointWrite;
 use novomodelo_sddp::SddpError::Communication;
+use novomodelo_sddp::SddpError::ForwardPassExport;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
 use novomodelo_sddp::SddpError::LpIndexOverflow;
@@ -340,7 +341,8 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
             | NonFiniteGenericConstraint { .. }
-            | UnresolvedGenericCapacity { .. }) => other.to_string(),
+            | UnresolvedGenericCapacity { .. }
+            | ForwardPassExport(_)) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -387,6 +389,7 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 mod tests {
     use super::*;
     use novomodelo_comm::CommError;
+    use novomodelo_sddp::ForwardPassExportError;
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
     use std::collections::BTreeSet;
@@ -967,6 +970,24 @@ mod tests {
             "SddpError::Simulation must map to CliError::Internal, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 4);
+    }
+
+    #[test]
+    fn from_sddp_error_forward_pass_export_maps_to_internal() {
+        let sddp_err = ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+            iteration: 3,
+            forward_pass: 1,
+        });
+        let cli_err = CliError::from(sddp_err);
+        assert!(
+            matches!(cli_err, CliError::Internal { .. }),
+            "SddpError::ForwardPassExport must map to CliError::Internal, got: {cli_err:?}"
+        );
+        assert_eq!(cli_err.exit_code(), 4);
+        let CliError::Internal { message } = cli_err else {
+            unreachable!("checked above")
+        };
+        assert!(message.contains("forward-pass export"), "{message}");
     }
 
     #[test]

@@ -454,6 +454,7 @@ mod tests {
     };
     use novomodelo_comm::CommError;
     use novomodelo_io::{LoadError, OutputError};
+    use novomodelo_sddp::ForwardPassExportError;
     use novomodelo_sddp::SddpError;
     use novomodelo_sddp::SimulationError;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
@@ -666,6 +667,14 @@ mod tests {
                     encoded: 1,
                     expected: 2,
                 },
+                "training error",
+                &SOLVER_ERROR,
+            ),
+            (
+                SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                    iteration: 3,
+                    forward_pass: 1,
+                }),
                 "training error",
                 &SOLVER_ERROR,
             ),

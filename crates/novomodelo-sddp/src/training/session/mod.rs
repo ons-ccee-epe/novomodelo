@@ -39,7 +39,7 @@ use crate::{
     cut::row::build_cut_row_batch_into,
     cut_selection::CutActivityUpdates,
     cut_sync::CutSyncBuffers,
-    forward::{ForwardBound, ForwardResult, SyncResult, sync_forward},
+    forward::{ForwardBound, ForwardRecorder, ForwardResult, SyncResult, sync_forward},
     forward_pass_state::{ForwardPassInputs, ForwardPassState},
     lower_bound::{LbEvalScratchBundle, evaluate_lower_bound, lb_root_pool},
     policy::orchestration::CheckpointState,
@@ -47,6 +47,7 @@ use crate::{
     risk_measure::{RiskMeasure, uniform_effective_measure},
     setup::NodeGraph,
     setup::node_graph::{NodePos, StageIdx, Traversal, enumerated_requires_state_exchange},
+    simulation::pipeline::{StageExtraction, TransitSeedInputs},
     solver_stats::{
         SOLVER_STATS_DELTA_SCALAR_FIELDS, SolverStatsDelta, SolverStatsLogEntry,
         aggregate_solver_statistics, pack_delta_scalars, unpack_delta_scalars,
@@ -125,6 +126,19 @@ pub(crate) enum IterationOutcome {
     Shutdown,
 }
 
+/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
+/// when the estimator in use takes no such input.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct ForwardObservation {
+    /// This rank's per-pass trajectory costs.
+    pub scenario_costs: Vec<f64>,
+    /// The path weights of an enumerated traversal under the risk-neutral bound.
+    pub path_weights: Vec<f64>,
+    /// The per-path per-stage costs of the nested-risk bound, path-major.
+    pub stage_costs: Vec<f64>,
+}
+
 // ---------------------------------------------------------------------------
 // TrainingSession
 // ---------------------------------------------------------------------------
@@ -145,6 +159,7 @@ pub(crate) struct TrainingSession<'a, S: SolverInterface + Send, C: Communicator
 
     // ── Runtime handles (per-invocation hooks; set once in new) ───────────
     runtime: RuntimeHandles,
+    forward_recorder: Option<(ForwardRecorder, StageExtraction<'a>, TransitSeedInputs<'a>)>,
 
     // ── Rank math (constant for the run) ──────────────────────────────────
     ranks: RankDistribution,
@@ -425,6 +440,7 @@ where
             comm,
             config,
             runtime,
+            forward_recorder: None,
             ranks,
             fwd_pool,
             sizing,
@@ -473,6 +489,16 @@ where
         session.seed_basis_store(&loaded);
         session.prime_frozen_templates();
         Ok(session)
+    }
+
+    /// Records the sampled forward passes of the iterations `recorder` lists.
+    pub(crate) fn attach_forward_recorder(
+        &mut self,
+        recorder: ForwardRecorder,
+        extraction: StageExtraction<'a>,
+        transit_seed: TransitSeedInputs<'a>,
+    ) {
+        self.forward_recorder = Some((recorder, extraction, transit_seed));
     }
 
     /// Runs every iteration of the range and finalizes the session.
@@ -688,7 +714,7 @@ where
     /// # Errors
     ///
     /// Propagates the [`lb_root_pool`] error.
-    fn prepare_next_iteration(&mut self) -> Result<(), SddpError> {
+    pub(crate) fn prepare_next_iteration(&mut self) -> Result<(), SddpError> {
         grow_pools_for_next_iteration(
             self.fcf,
             u64::from(self.config.loop_config.forward_passes),
@@ -988,6 +1014,12 @@ where
         &mut self,
         iteration: u64,
     ) -> Result<ForwardResult, SddpError> {
+        let recording =
+            self.forward_recorder
+                .as_ref()
+                .and_then(|(recorder, extraction, transit_seed)| {
+                    recorder.recording(iteration, extraction, transit_seed)
+                });
         let mut inputs = ForwardPassInputs::from_session_fields(
             &mut self.fwd_pool,
             &mut self.basis_store,
@@ -999,6 +1031,7 @@ where
             &self.runtime,
             iteration,
         );
+        inputs.recording = recording;
         self.fwd_state.run(&mut inputs)
     }
 
@@ -1006,6 +1039,33 @@ where
     pub(crate) fn run_forward_phase(
         &mut self,
         iteration: u64,
+    ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
+        self.run_forward_phase_observing(
+            iteration,
+            #[cfg(any(test, feature = "test-support"))]
+            None,
+        )
+    }
+
+    /// Runs [`Self::run_forward_phase`] and returns what its upper-bound estimator was handed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the phase's [`SddpError`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn run_forward_phase_observed(
+        &mut self,
+        iteration: u64,
+    ) -> Result<ForwardObservation, SddpError> {
+        let mut observation = ForwardObservation::default();
+        self.run_forward_phase_observing(iteration, Some(&mut observation))
+            .map(|_| observation)
+    }
+
+    fn run_forward_phase_observing(
+        &mut self,
+        iteration: u64,
+        #[cfg(any(test, feature = "test-support"))] observation: Option<&mut ForwardObservation>,
     ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
         let fwd_stats_before = aggregate_solver_statistics(
             self.fwd_pool
@@ -1112,6 +1172,19 @@ where
         );
 
         let sync_result = self.sync_forward_bound(&forward_result)?;
+
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(observation) = observation {
+            observation
+                .scenario_costs
+                .clone_from(&forward_result.scenario_costs);
+            observation
+                .path_weights
+                .clone_from(&self.scratch.ub_path_weights);
+            observation
+                .stage_costs
+                .clone_from(&self.scratch.ub_stage_costs);
+        }
 
         emit(
             self.runtime.event_sender(),

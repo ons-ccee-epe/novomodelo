@@ -232,6 +232,53 @@ impl ClassSampler<'_> {
         (hash as usize) % n_scenarios
     }
 
+    fn historical_window(req: &ClassSampleRequest, n_windows: usize, draw: LibraryDraw) -> usize {
+        match draw {
+            LibraryDraw::Hashed => Self::select_historical_window(req, n_windows),
+            LibraryDraw::ScenarioIndex => req.scenario as usize % n_windows,
+        }
+    }
+
+    fn external_scenario(req: &ClassSampleRequest, n_scenarios: usize, draw: LibraryDraw) -> usize {
+        req.pinned_scenario.unwrap_or_else(|| match draw {
+            LibraryDraw::Hashed => Self::select_external_scenario(req, n_scenarios),
+            LibraryDraw::ScenarioIndex => req.scenario as usize % n_scenarios,
+        })
+    }
+
+    /// The source member [`fill`](Self::fill) reads for `req`: the opening index
+    /// under `InSample`, the window under `Historical`, the library column under
+    /// `External`. `None` for `OutOfSample` and for an empty `InSample` class.
+    ///
+    /// # Panics
+    ///
+    /// On the requests `fill` panics on before copying: an `InSample` node range
+    /// outside the stage's openings, or an empty library.
+    #[must_use]
+    pub fn draw(&self, req: &ClassSampleRequest) -> Option<usize> {
+        match self {
+            ClassSampler::InSample { len: 0, .. } | ClassSampler::OutOfSample { .. } => None,
+            ClassSampler::InSample {
+                tree, base_seed, ..
+            } => Some(insample::select_opening(
+                tree,
+                *base_seed,
+                req.iteration,
+                req.scenario,
+                req.stage,
+                req.stage_idx,
+                req.node_opening_offset,
+                req.node_opening_len,
+            )),
+            ClassSampler::Historical { library, draw } => {
+                Some(Self::historical_window(req, library.n_windows(), *draw))
+            }
+            ClassSampler::External { library, draw } => {
+                Some(Self::external_scenario(req, library.n_scenarios(), *draw))
+            }
+        }
+    }
+
     /// No-op for every variant — reserved for future per-class initial-state
     /// injection.
     ///
@@ -361,21 +408,13 @@ impl ClassSampler<'_> {
             }
 
             ClassSampler::Historical { library, draw } => {
-                let window_idx = match draw {
-                    LibraryDraw::Hashed => Self::select_historical_window(req, library.n_windows()),
-                    LibraryDraw::ScenarioIndex => req.scenario as usize % library.n_windows(),
-                };
+                let window_idx = Self::historical_window(req, library.n_windows(), *draw);
                 output.copy_from_slice(library.eta_slice(window_idx, req.stage_idx));
                 Ok(())
             }
 
             ClassSampler::External { library, draw } => {
-                let scenario_idx = req.pinned_scenario.unwrap_or_else(|| match draw {
-                    LibraryDraw::Hashed => {
-                        Self::select_external_scenario(req, library.n_scenarios())
-                    }
-                    LibraryDraw::ScenarioIndex => req.scenario as usize % library.n_scenarios(),
-                });
+                let scenario_idx = Self::external_scenario(req, library.n_scenarios(), *draw);
                 output.copy_from_slice(library.eta_slice(req.stage_idx, scenario_idx));
                 Ok(())
             }
@@ -1413,6 +1452,154 @@ mod tests {
             [0.0, 100.0, 200.0],
             "ScenarioIndex must read each of the three windows once"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // draw tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn in_sample_draw_names_the_opening_fill_copies() {
+        let tree = uniform_tree(3, 6, 5);
+        let sampler = ClassSampler::InSample {
+            tree: tree.view(),
+            base_seed: 42,
+            offset: 2,
+            len: 3,
+        };
+
+        for (node_opening_offset, node_opening_len) in [(0, 6), (2, 3)] {
+            for scenario in 0..8_u32 {
+                for stage_idx in 0..3_usize {
+                    let req = ClassSampleRequest {
+                        iteration: 3,
+                        scenario,
+                        stage: u32::try_from(stage_idx).unwrap(),
+                        stage_idx,
+                        node_opening_offset,
+                        node_opening_len,
+                        ..base_req()
+                    };
+                    let opening = sampler.draw(&req).unwrap();
+                    assert!(
+                        (node_opening_offset..node_opening_offset + node_opening_len)
+                            .contains(&opening),
+                        "opening {opening} escaped the node range"
+                    );
+                    let mut out = vec![0.0f64; 3];
+                    sampler
+                        .fill(&req, &ClassNoiseTables::default(), &mut out)
+                        .unwrap();
+                    assert_eq!(
+                        out.as_slice(),
+                        &tree.opening(stage_idx, opening)[2..5],
+                        "scenario {scenario}, stage_idx {stage_idx}, node range \
+                         {node_opening_offset}+{node_opening_len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn draw_is_none_without_a_member_index() {
+        let out_of_sample = ClassSampler::OutOfSample {
+            forward_seed: 7,
+            dim: 3,
+            noise_methods: vec![NoiseMethod::Saa].into_boxed_slice(),
+        };
+        assert_eq!(out_of_sample.draw(&base_req()), None);
+
+        // A node range past the single opening would trip the range assert of a
+        // non-empty class; an empty class never reaches it.
+        let tree = uniform_tree(1, 1, 5);
+        let empty = ClassSampler::InSample {
+            tree: tree.view(),
+            base_seed: 42,
+            offset: 0,
+            len: 0,
+        };
+        let req = ClassSampleRequest {
+            node_opening_offset: 2,
+            node_opening_len: 1,
+            ..base_req()
+        };
+        assert_eq!(empty.draw(&req), None);
+    }
+
+    #[test]
+    fn historical_draw_names_the_window_fill_copies() {
+        let lib = make_historical_library();
+
+        for draw in [LibraryDraw::Hashed, LibraryDraw::ScenarioIndex] {
+            let sampler = ClassSampler::Historical {
+                library: &lib,
+                draw,
+            };
+            for scenario in 0..8_u32 {
+                for stage_idx in 0..4_usize {
+                    let req = ClassSampleRequest {
+                        iteration: 3,
+                        scenario,
+                        stage_idx,
+                        ..base_req()
+                    };
+                    let window = sampler.draw(&req).unwrap();
+                    let mut out = vec![0.0f64; 2];
+                    sampler
+                        .fill(&req, &ClassNoiseTables::default(), &mut out)
+                        .unwrap();
+                    assert_eq!(
+                        out.as_slice(),
+                        lib.eta_slice(window, stage_idx),
+                        "{draw:?}: scenario {scenario}, stage_idx {stage_idx}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn external_draw_names_the_column_fill_copies() {
+        let lib = make_external_library();
+
+        for draw in [LibraryDraw::Hashed, LibraryDraw::ScenarioIndex] {
+            let sampler = ClassSampler::External {
+                library: &lib,
+                draw,
+            };
+            for pinned_scenario in [None, Some(23)] {
+                for scenario in 0..8_u32 {
+                    for stage_idx in 0..4_usize {
+                        let req = ClassSampleRequest {
+                            iteration: 3,
+                            scenario,
+                            stage_idx,
+                            pinned_scenario,
+                            ..base_req()
+                        };
+                        let column = sampler.draw(&req).unwrap();
+                        if pinned_scenario.is_some() {
+                            assert_eq!(
+                                Some(column),
+                                pinned_scenario,
+                                "{draw:?} must honour the pin"
+                            );
+                        }
+                        let mut out = vec![0.0f64; 3];
+                        sampler
+                            .fill(&req, &ClassNoiseTables::default(), &mut out)
+                            .unwrap();
+                        assert_eq!(
+                            out.as_slice(),
+                            lib.eta_slice(stage_idx, column),
+                            "{draw:?}, pin {pinned_scenario:?}: scenario {scenario}, \
+                             stage_idx {stage_idx}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------

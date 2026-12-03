@@ -63,6 +63,7 @@ use crate::cut::chain_rule::ChainRuleScratch;
 use crate::cut::pool::CutPool;
 use crate::cut::row::fill_cut_rows;
 use crate::error::SddpError;
+use crate::forward::ForwardRecorder;
 use crate::horizon_mode::HorizonMode;
 use crate::hydro_models::{
     EvaporationModel, EvaporationModelSet, FphaPlane, PrepareHydroModelsResult, ProductionModelSet,
@@ -123,10 +124,12 @@ pub mod constraint_row_facts;
 pub mod decks;
 pub mod expander;
 pub mod solve_sites;
+pub mod stage_node_probe;
 pub mod table_resolution;
 pub mod template_structure;
 pub mod unmigrated_inputs;
 
+pub use crate::training::session::ForwardObservation;
 pub use table_resolution::{build_with_resolved_tables, resolved_tables};
 
 pub(crate) mod ctx_fixture;
@@ -2173,6 +2176,19 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
         self.session.run_forward_phase(iteration).map(|_| ())
     }
 
+    /// Runs the forward pass and its synchronisation, returning what the upper-bound estimator was
+    /// handed.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub fn run_forward_phase_observed(
+        &mut self,
+        iteration: u64,
+    ) -> Result<ForwardObservation, SddpError> {
+        self.session.run_forward_phase_observed(iteration)
+    }
+
     /// Runs the rank-local forward pass alone, without synchronisation.
     ///
     /// # Errors
@@ -2191,6 +2207,17 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
         self.session.run_backward_phase(iteration).map(|_| ())
     }
 
+    /// Runs the cut management, template refreeze and pool growth that close an iteration after its
+    /// backward phase, so the next forward phase reads the cuts it added.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the growth's [`SddpError`].
+    pub fn finish_iteration(&mut self, iteration: u64) -> Result<(), SddpError> {
+        self.session.run_cut_management(iteration);
+        self.session.prepare_next_iteration()
+    }
+
     /// Frozen pins so far that found no slab and recomputed their brackets.
     #[must_use]
     pub fn slab_misses(&self) -> u64 {
@@ -2202,6 +2229,11 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
     pub fn frozen_rows_past_root(&self) -> usize {
         self.session.frozen_rows_past_root()
     }
+}
+
+/// Makes `setup`'s trainings record the sampled forward passes `recorder` lists.
+pub fn attach_forward_recorder(setup: &mut StudySetup, recorder: ForwardRecorder) {
+    setup.forward_recorder = Some(recorder);
 }
 
 /// Runs `f` on a [`BackwardPhaseProbe`] over a fresh training session of `setup` on one rank, with

@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use novomodelo_core::{TrainingEvent, WorkerTimingPhase};
 use novomodelo_solver::{SolverInterface, StageTemplate};
-use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
+use novomodelo_stochastic::{ClassDraws, ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 use crate::{
@@ -31,11 +31,15 @@ use crate::{
     error::SddpError,
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodeGraph, NodeId, NodePos, StageIdx, TypedVec},
+    simulation::{
+        pipeline::{SimLookups, SimStageIds},
+        types::SimulationStageResult,
+    },
     solve::{
         StageOpeningSolver,
         node_solve::{
             BasisApply, FusedTerminalSlice, StageBasis, StageModel, StageNodeOutputs,
-            StageNodeSolve, StagePolicy, TerminalTheta, solve_stage_node,
+            StageNodeSolve, StagePolicy, StageRecording, TerminalTheta, solve_stage_node,
         },
     },
     solver_stats::SolverStatsDelta,
@@ -44,7 +48,7 @@ use crate::{
     workspace::{BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace},
 };
 
-use super::{basis_capture::reserve_forward_capture, capture_forward_basis};
+use super::{ForwardRecording, basis_capture::reserve_forward_capture, capture_forward_basis};
 
 /// One node's forward visit outcome, keyed by canonical node position in the
 /// per-node arena and produced worker-locally in the claim loop.
@@ -66,6 +70,9 @@ struct NodeVisit {
     basis: Option<CapturedBasis>,
     /// Populated only for an eligible External terminal leaf; see [`FusedTerminalSlice`].
     fused: FusedTerminalSlice,
+    /// The stage result and the sampler's draw of this visit; `Some` only while the iteration is recorded.
+    result: Option<SimulationStageResult>,
+    draws: Option<ClassDraws>,
 }
 
 impl NodeVisit {
@@ -250,6 +257,7 @@ pub(crate) struct EnumeratedParams<'a> {
     pub noise_tables: &'a ForwardNoiseTables,
     pub dcs: Option<DcsParams>,
     pub event_sender: Option<&'a Sender<TrainingEvent>>,
+    pub recording: Option<ForwardRecording<'a>>,
 }
 
 /// Aggregate return of the enumerated forward driver.
@@ -283,8 +291,8 @@ pub(crate) struct EnumeratedForwardResult {
 ///
 /// Propagates `SddpError::Infeasible`/`SddpError::Solver` from the LP solve.
 // RATIONALE: disjoint partial borrows of the solver workspace, the shared run
-// params and the per-node outputs (`basis_out`, `fused_out`); grouping them would
-// only re-bundle the same borrows.
+// params and the per-node outputs (`basis_out`, `fused_out`, `recording`); grouping
+// them would only re-bundle the same borrows.
 #[allow(clippy::too_many_arguments)]
 fn solve_forward_node<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
@@ -297,6 +305,7 @@ fn solve_forward_node<S: SolverInterface + Send>(
     stored_basis: Option<&CapturedBasis>,
     basis_out: &mut Option<CapturedBasis>,
     fused_out: &mut FusedTerminalSlice,
+    recording: Option<StageRecording<'_>>,
 ) -> Result<f64, SddpError> {
     let training_ctx = params.training_ctx;
     let ctx = params.ctx;
@@ -352,7 +361,7 @@ fn solve_forward_node<S: SolverInterface + Send>(
         },
         StageNodeOutputs {
             fused: Some(fused_out),
-            recording: None,
+            recording,
         },
     )?;
 
@@ -446,6 +455,15 @@ where
         }
     }
 
+    let lookups = params.recording.map(|recording| {
+        SimLookups::build(
+            params.training_ctx.study_dims,
+            params.ctx.geometry_per_stage,
+            recording.extraction.hydro_cell_index,
+            recording.extraction.entity_counts.hydro_ids.len(),
+        )
+    });
+
     let mut lp_solves = 0u64;
     for t in (0..num_stages).map(StageIdx) {
         // Units: the nodes at stage `t` on this rank's paths, canonical order.
@@ -479,6 +497,7 @@ where
         let stage_units = &scratch.stage_units;
         let parent = &plan.parent;
         let store: &BasisStore = basis_store;
+        let lookups = lookups.as_ref();
 
         let worker_counts: Vec<Result<usize, SddpError>> = workspaces
             .par_iter_mut()
@@ -499,6 +518,7 @@ where
                     solved,
                     m_rep,
                     store,
+                    lookups,
                 );
                 ws.worker_timing_buf.forward_wall_ms +=
                     worker_start.elapsed().as_secs_f64() * 1_000.0;
@@ -523,6 +543,7 @@ where
             // The basis-store role of `m_rep`: the row `BasisStore::get_mut`
             // swaps this node's freshly captured basis into.
             let basis_scenario = scratch.m_rep[node];
+            let result = scratch.worker_captures[w][i].result.take();
             {
                 let src = &scratch.worker_captures[w][i];
                 let dst = &mut scratch.arena[node];
@@ -540,6 +561,8 @@ where
                 dst.fused
                     .subgradient
                     .extend_from_slice(&src.fused.subgradient);
+                dst.result = result;
+                dst.draws = src.draws;
             }
             scratch.solved[node] = true;
             if capture_basis {
@@ -596,6 +619,19 @@ where
             }
         }
         scenario_costs.push(cost);
+        if let Some(recording) = params.recording {
+            #[allow(clippy::cast_possible_truncation)]
+            let forward_pass = m as u32;
+            send_path(
+                recording,
+                params.iteration,
+                forward_pass,
+                plan.paths.weight[m],
+                cost,
+                &seq,
+                &scratch.arena,
+            )?;
+        }
     }
 
     // Single-rank pins the dedup factor: solving every node once totals
@@ -629,6 +665,38 @@ where
     })
 }
 
+/// Sends path `forward_pass` through `recording`: the stage results and draws of the nodes it
+/// visits, in stage order, assembled with the path's cost.
+fn send_path(
+    recording: ForwardRecording<'_>,
+    iteration: u64,
+    forward_pass: u32,
+    probability: f64,
+    total_cost: f64,
+    nodes: &[NodePos],
+    arena: &TypedVec<NodePos, NodeVisit>,
+) -> Result<(), SddpError> {
+    let mut draws = Vec::with_capacity(nodes.len());
+    let mut stages = Vec::with_capacity(nodes.len());
+    for &node in nodes {
+        draws.extend(arena[node].draws);
+        stages.extend(arena[node].result.clone());
+    }
+    debug_assert_eq!(
+        stages.len(),
+        nodes.len(),
+        "every visited node of a recorded path holds a stage result"
+    );
+    recording.send_pass(
+        iteration,
+        forward_pass,
+        Some(probability),
+        total_cost,
+        draws,
+        stages,
+    )
+}
+
 /// One worker's claim loop over a stage's node units. Claims units from the
 /// shared atomic counter in any order; each solved node's outcome is written into
 /// a reused worker-local capture slot for the caller's sequential, canonical-order
@@ -653,6 +721,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
     solved: &TypedVec<NodePos, bool>,
     m_rep: &TypedVec<NodePos, usize>,
     store: &BasisStore,
+    lookups: Option<&SimLookups>,
 ) -> Result<usize, SddpError> {
     let node_graph = params.training_ctx.node_graph;
     let state_space = params.training_ctx.state;
@@ -666,6 +735,8 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
 
     #[allow(clippy::cast_possible_truncation)]
     let total_scenarios_u32 = params.total_forward_passes as u32;
+
+    let recorded = params.recording.zip(lookups);
 
     let mut count = 0usize;
     while let Some(u) = cursor.claim() {
@@ -710,7 +781,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             );
         }
 
-        let noise = params.sampler.sample(params.ctx.sample_request(
+        let request = params.ctx.sample_request(
             node_graph,
             t,
             node,
@@ -722,7 +793,11 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
                 noise_buf: &mut raw_noise_buf,
                 corr_scratch: &mut corr_scratch,
             },
-        ))?;
+        );
+        let visit = &mut captures[count];
+        visit.draws = recorded.map(|_| params.sampler.draws(&request));
+        visit.result = None;
+        let noise = params.sampler.sample(request)?;
 
         let stored = store.get(local_m, node);
         ws.solver.statistics_into(&mut ws.forward_stats.before);
@@ -730,13 +805,34 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
         // read-only basis store, never `ws`, so both coexist with the `&mut ws`
         // solve — no per-solve copy needed (mirrors the sampled driver).
         let raw_noise = noise.as_slice();
-        let visit = &mut captures[count];
         let lag_point =
             params.training_ctx.cut_state_layouts[node_graph.nodes[node].pool_id].lag_point();
         visit.partial_sum.clear();
         if let Some(partial_sum) = closing_partial_sum(lag_point, &ws.scratch.lag_accumulator) {
             visit.partial_sum.extend_from_slice(partial_sum);
         }
+        let ids = recorded.map(|_| {
+            #[expect(
+                clippy::cast_sign_loss,
+                reason = "declared study stage ids are non-negative"
+            )]
+            let stage_id_u32 = params.ctx.study_stage_id(t) as u32;
+            SimStageIds {
+                t,
+                stage_id_u32,
+                scenario_id: s32,
+                node,
+                node_id: node_graph.node_ids[node],
+            }
+        });
+        let recording = recorded
+            .zip(ids.as_ref())
+            .map(|((rec, lookups), ids)| StageRecording {
+                extraction: rec.extraction,
+                lookups,
+                ids,
+                out: &mut visit.result,
+            });
         let stage_cost = solve_forward_node(
             ws,
             params,
@@ -748,6 +844,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             stored,
             &mut visit.basis,
             &mut visit.fused,
+            recording,
         )?;
         ws.solver.statistics_into(&mut ws.forward_stats.after);
         let stats = &mut ws.forward_stats;
@@ -902,6 +999,7 @@ mod tests {
             noise_tables: &noise_tables,
             dcs,
             event_sender,
+            recording: None,
         };
 
         run_enumerated_forward(plan, scratch, workspaces, basis_store, records, &params)
