@@ -18,16 +18,12 @@ use novomodelo_sddp::test_support::{
     ForwardObservation, attach_forward_recorder, with_backward_phase_probe,
 };
 use novomodelo_sddp::{RiskMeasure, StudySetup};
-use serde_json::json;
-use tempfile::TempDir;
 
+use common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
 use common::{StubComm, fresh_setup_with};
 
-const FOUR_REE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/4ree");
 const ITERATIONS: u32 = 3;
 const FORWARD_PASSES: u32 = 4;
-const BRANCH_WEIGHTS: [f64; 2] = [0.4, 0.6];
-const BRANCHING_STAGES: u32 = 2;
 const THREADS: usize = 2;
 const CHANNEL_CAPACITY: usize = 2;
 const CVAR_ALPHA: f64 = 0.5;
@@ -90,49 +86,6 @@ fn train_observing(mut setup: StudySetup) -> Observed {
     }
 }
 
-fn branching_deck(case: &str) -> TempDir {
-    let deck = TempDir::new().unwrap();
-    common::copy_toy_case(Path::new(case), deck.path());
-    common::edit_json(&deck.path().join("stages.json"), |stages| {
-        let stage_count = stages["stages"].as_array().unwrap().len();
-        let mut nodes = vec![json!({"id": 0, "stage_id": 0})];
-        let mut transitions = Vec::new();
-        let mut frontier = vec![0];
-        for stage in 1..stage_count {
-            let branches: &[f64] = if stage <= BRANCHING_STAGES as usize {
-                &BRANCH_WEIGHTS
-            } else {
-                &[1.0]
-            };
-            let mut next_frontier = Vec::new();
-            for &parent in &frontier {
-                for &probability in branches {
-                    let id = nodes.len();
-                    nodes.push(json!({"id": id, "stage_id": stage}));
-                    transitions.push(
-                        json!({"source_id": parent, "target_id": id, "probability": probability}),
-                    );
-                    next_frontier.push(id);
-                }
-            }
-            frontier = next_frontier;
-        }
-        stages["policy_graph"]["nodes"] = json!(nodes);
-        stages["policy_graph"]["transitions"] = json!(transitions);
-        for stage in stages["stages"].as_array_mut().unwrap() {
-            stage["num_openings"] = json!(1);
-        }
-    });
-    deck
-}
-
-/// derived: the first `BRANCHING_STAGES` stages after the root each split every node in
-/// `BRANCH_WEIGHTS.len()`, and the rest of the horizon is a chain, so the enumerated forward walks
-/// `BRANCH_WEIGHTS.len()` to the power of `BRANCHING_STAGES` paths.
-fn tree_paths() -> usize {
-    BRANCH_WEIGHTS.len().pow(BRANCHING_STAGES)
-}
-
 fn enumerated_observed(risk: Option<RiskMeasure>) -> Observed {
     let deck = branching_deck(FOUR_REE);
     let mut setup = adjusted_setup(deck.path(), |config| {
@@ -182,7 +135,7 @@ fn statistical_bound_input_equals_recorded_totals() {
 #[test]
 fn exact_bound_input_equals_recorded_totals() {
     let observed = enumerated_observed(None);
-    let paths = tree_paths();
+    let paths = tree_paths() as usize;
 
     assert_eq!(observed.observations.len(), ITERATIONS as usize);
     for (index, observation) in observed.observations.iter().enumerate() {
@@ -226,7 +179,7 @@ fn nested_risk_bound_input_equals_recorded_stage_costs() {
         alpha: CVAR_ALPHA,
         lambda: CVAR_LAMBDA,
     }));
-    let paths = tree_paths();
+    let paths = tree_paths() as usize;
     let num_stages = observed.num_stages;
 
     assert_eq!(observed.observations.len(), ITERATIONS as usize);

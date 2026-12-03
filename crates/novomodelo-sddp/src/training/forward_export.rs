@@ -5,6 +5,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use novomodelo_comm::{Communicator, per_rank_counts, prefix_displs};
@@ -53,12 +55,52 @@ pub(crate) struct RecordedIdentity {
     pub(crate) passes: Vec<RecordedPass>,
 }
 
+/// Copies each record the drain receives before it is written, so a failed write still leaves
+/// it; has no field without `test-support`.
+#[derive(Clone, Default)]
+pub(crate) struct DrainTee {
+    #[cfg(any(test, feature = "test-support"))]
+    records: Option<Arc<Mutex<Vec<ForwardPassRecord>>>>,
+}
+
+impl DrainTee {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn start(&mut self) -> Arc<Mutex<Vec<ForwardPassRecord>>> {
+        let records = Arc::default();
+        self.records = Some(Arc::clone(&records));
+        records
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    fn observe(&self, record: &ForwardPassRecord) {
+        if let Some(records) = &self.records {
+            records
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(ForwardPassRecord {
+                    iteration: record.iteration,
+                    forward_pass: record.forward_pass,
+                    probability: record.probability,
+                    draws: record.draws.clone(),
+                    result: record.result.clone(),
+                });
+        }
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    #[inline]
+    // Rationale: the test-support `observe` reads `self`; both builds keep one call signature.
+    #[allow(clippy::unused_self)]
+    fn observe(&self, _record: &ForwardPassRecord) {}
+}
+
 /// The schedule of recorded iterations and the sink their passes are written through.
 #[derive(Clone)]
 pub(crate) struct ForwardPassExport {
     iterations: RecordedIterations,
     output_dir: PathBuf,
     sink: Arc<ForwardPassFamilySink>,
+    pub(crate) tee: DrainTee,
 }
 
 impl fmt::Debug for ForwardPassExport {
@@ -76,6 +118,7 @@ impl ForwardPassExport {
             iterations,
             output_dir: output_dir.to_path_buf(),
             sink: Arc::new(ForwardPassFamilySink::new(output_dir, system)),
+            tee: DrainTee::default(),
         }
     }
 
@@ -102,9 +145,10 @@ impl ForwardPassExport {
         let iteration_u32 = partition_of(iteration)?;
         let (tx, rx) = sync_channel(FORWARD_PASS_EXPORT_CHANNEL_CAPACITY);
         let sink = Arc::clone(&self.sink);
+        let tee = self.tee.clone();
         let handle = thread::Builder::new()
             .name("forward-pass-export".into())
-            .spawn(move || drain(rx, &sink, iteration, iteration_u32))
+            .spawn(move || drain(rx, &sink, &tee, iteration, iteration_u32))
             .map_err(|err| ForwardPassExportError::WriteFailed {
                 iteration,
                 source: OutputError::io(&self.output_dir, err),
@@ -129,11 +173,13 @@ fn partition_of(iteration: u64) -> Result<u32, ForwardPassExportError> {
 fn drain(
     rx: Receiver<ForwardPassRecord>,
     sink: &ForwardPassFamilySink,
+    tee: &DrainTee,
     iteration: u64,
     iteration_u32: u32,
 ) -> Result<Vec<RecordedPass>, SddpError> {
     let mut passes = Vec::new();
     for record in rx {
+        tee.observe(&record);
         let ForwardPassRecord {
             forward_pass,
             probability,
@@ -216,7 +262,9 @@ pub(crate) fn exported_iterations(iterations: &RecordedIterations) -> ExportedIt
 ///
 /// # Errors
 ///
-/// The [`gather_identity`] error on the rank that met it;
+/// The [`gather_identity`] error: the same [`ForwardPassExportError::WriteFailed`] on every
+/// rank when some rank's identity block is poisoned, before any table is written, or
+/// [`SddpError::Communication`] on the rank whose gather failed;
 /// [`ForwardPassExportError::WriteFailed`] on rank 0 when a write or removal fails, and the
 /// peer failure from [`reconcile_error_flag`] on every other rank.
 pub(crate) fn commit_iteration<C: Communicator>(
@@ -228,12 +276,14 @@ pub(crate) fn commit_iteration<C: Communicator>(
     comm: &C,
     reconcile_scratch: &mut [i32; 1],
 ) -> Result<(), SddpError> {
-    debug_assert!(
-        progress.pending.is_some(),
-        "a recorded iteration commits the identity its drain joined"
-    );
-    let local = progress.pending.take().unwrap_or_default();
-    let gathered = gather_identity(&local, num_stages, total_passes, comm, &mut progress.gather)?;
+    let gathered = gather_identity(
+        progress.pending.take().as_ref(),
+        iteration,
+        num_stages,
+        total_passes,
+        comm,
+        &mut progress.gather,
+    )?;
 
     progress.committed.push(iteration);
     let dropped: Vec<u64> = progress
@@ -341,15 +391,164 @@ fn prune_to_resume_point(
     Ok(kept)
 }
 
+const BLOCK_HEADER: usize = 4;
 const PASS_FIELDS: usize = 4;
 const STAGE_FIELDS: usize = 5;
 const ABSENT_DRAW: f64 = -1.0;
 
 /// Values per pass on the identity wire: `[forward_pass, has_probability, probability, cost]`,
-/// then `[stage_id, node_id, inflow, load, ncs]` per stage, an absent draw as `-1.0`.
-/// [`encode_identity`] and [`decode_identity`] are the only owners of this layout.
+/// then `[stage_id, node_id, inflow, load, ncs]` per stage, an absent draw as `-1.0`. Each
+/// rank's block opens with the `BLOCK_HEADER` values of its [`BlockStatus`] and then holds its
+/// passes, or zeros when the status is poisoned. [`encode_identity`] and [`decode_identity`]
+/// are the only owners of this layout.
 fn identity_stride(num_stages: usize) -> usize {
     PASS_FIELDS + STAGE_FIELDS * num_stages
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawClass {
+    Inflow,
+    Load,
+    Ncs,
+}
+
+impl DrawClass {
+    fn code(self) -> f64 {
+        match self {
+            Self::Inflow => 0.0,
+            Self::Load => 1.0,
+            Self::Ncs => 2.0,
+        }
+    }
+
+    fn from_code(code: f64) -> Self {
+        match exact_u32(code) {
+            0 => Self::Inflow,
+            1 => Self::Load,
+            _ => Self::Ncs,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Inflow => "inflow",
+            Self::Load => "load",
+            Self::Ncs => "ncs",
+        }
+    }
+}
+
+/// Whether a rank's identity block holds its passes, and what poisoned it otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockStatus {
+    Valid,
+    DrawOverflow {
+        forward_pass: u32,
+        stage_id: u32,
+        class: DrawClass,
+    },
+    LayoutMismatch {
+        local: u32,
+        expected: u32,
+        stage_count: bool,
+    },
+    Missing {
+        expected: u32,
+    },
+}
+
+impl BlockStatus {
+    fn header(self) -> [f64; BLOCK_HEADER] {
+        match self {
+            Self::Valid => [0.0; BLOCK_HEADER],
+            Self::DrawOverflow {
+                forward_pass,
+                stage_id,
+                class,
+            } => [
+                1.0,
+                f64::from(forward_pass),
+                f64::from(stage_id),
+                class.code(),
+            ],
+            Self::LayoutMismatch {
+                local,
+                expected,
+                stage_count,
+            } => [
+                2.0,
+                f64::from(local),
+                f64::from(expected),
+                f64::from(u8::from(stage_count)),
+            ],
+            Self::Missing { expected } => [3.0, 0.0, f64::from(expected), 0.0],
+        }
+    }
+
+    fn from_header(header: &[f64]) -> Self {
+        match exact_u32(header[0]) {
+            0 => Self::Valid,
+            1 => Self::DrawOverflow {
+                forward_pass: exact_u32(header[1]),
+                stage_id: exact_u32(header[2]),
+                class: DrawClass::from_code(header[3]),
+            },
+            2 => Self::LayoutMismatch {
+                local: exact_u32(header[1]),
+                expected: exact_u32(header[2]),
+                stage_count: header[3] > 0.0,
+            },
+            status => {
+                debug_assert_eq!(status, 3, "unknown identity block status");
+                Self::Missing {
+                    expected: exact_u32(header[2]),
+                }
+            }
+        }
+    }
+
+    fn failure(self, rank: usize, iteration: u64) -> Option<SddpError> {
+        let detail = match self {
+            Self::Valid => return None,
+            Self::DrawOverflow {
+                forward_pass,
+                stage_id,
+                class,
+            } => format!(
+                "forward pass {forward_pass}, stage {stage_id}: {} draw exceeds the u32 maximum",
+                class.name()
+            ),
+            Self::LayoutMismatch {
+                local,
+                expected,
+                stage_count: false,
+            } => format!("{local} recorded passes where the gather expects {expected}"),
+            Self::LayoutMismatch {
+                local,
+                expected,
+                stage_count: true,
+            } => format!(
+                "a recorded pass visits another stage count than the study's ({local} passes, \
+                 {expected} expected)"
+            ),
+            Self::Missing { expected } => {
+                format!("no recorded identity for its {expected} passes")
+            }
+        };
+        Some(SddpError::ForwardPassExport(
+            ForwardPassExportError::WriteFailed {
+                iteration,
+                source: OutputError::serialization(
+                    "forward_passes",
+                    format!("rank {rank}: {detail}"),
+                ),
+            },
+        ))
+    }
+}
+
+fn wire_count(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
 }
 
 /// Reused buffers of [`gather_identity`].
@@ -371,39 +570,42 @@ pub(crate) struct GatheredIdentity {
 /// Gathers every rank's identity rows across ranks in the canonical contiguous rank blocks of
 /// [`per_rank_counts`]; rank 0 returns them decoded, every other rank `None`.
 ///
-/// Every rank must call it for the same iteration, whatever its local pass count.
+/// Every rank must call it for the same iteration, whatever its local pass count; every rank
+/// enters the collective exactly once, its identity missing or unencodable included.
 ///
 /// # Errors
 ///
-/// [`SddpError::Validation`] if a draw index does not fit `u32`, before the collective;
+/// [`ForwardPassExportError::WriteFailed`] at `iteration` on every rank, built from the
+/// lowest-ranked poisoned block, when some rank's identity is missing, holds another pass or
+/// stage count than the gather expects, or holds a draw index that does not fit `u32`;
 /// [`SddpError::Communication`] if the gather fails on this rank.
 pub(crate) fn gather_identity<C: Communicator>(
-    local: &RecordedIdentity,
+    local: Option<&RecordedIdentity>,
+    iteration: u64,
     num_stages: usize,
     total_passes: usize,
     comm: &C,
     scratch: &mut IdentityGatherScratch,
 ) -> Result<Option<GatheredIdentity>, SddpError> {
-    debug_assert!(
-        local
-            .passes
-            .iter()
-            .all(|pass| pass.stages.len() == num_stages),
-        "every recorded pass must visit {num_stages} stages"
-    );
     let stride = identity_stride(num_stages);
-    encode_identity(local, &mut scratch.send)?;
-
+    let rank_passes = per_rank_counts(total_passes, comm.size());
     scratch.counts.clear();
     scratch.counts.extend(
-        per_rank_counts(total_passes, comm.size())
-            .into_iter()
-            .map(|count| count * stride),
+        rank_passes
+            .iter()
+            .map(|&count| BLOCK_HEADER + count * stride),
     );
     scratch.displs.clear();
     scratch.displs.extend(prefix_displs(&scratch.counts));
     scratch.gathered.clear();
-    scratch.gathered.resize(total_passes * stride, 0.0);
+    scratch.gathered.resize(scratch.counts.iter().sum(), 0.0);
+
+    encode_identity(
+        local,
+        num_stages,
+        rank_passes[comm.rank()],
+        &mut scratch.send,
+    );
     debug_assert_eq!(scratch.send.len(), scratch.counts[comm.rank()]);
 
     comm.allgatherv(
@@ -413,11 +615,80 @@ pub(crate) fn gather_identity<C: Communicator>(
         &scratch.displs,
     )?;
 
-    Ok((comm.rank() == 0).then(|| decode_identity(&scratch.gathered, num_stages)))
+    if let Some(failure) = scratch
+        .displs
+        .iter()
+        .enumerate()
+        .find_map(|(rank, &displ)| {
+            BlockStatus::from_header(&scratch.gathered[displ..displ + BLOCK_HEADER])
+                .failure(rank, iteration)
+        })
+    {
+        return Err(failure);
+    }
+    Ok((comm.rank() == 0).then(|| {
+        decode_identity(
+            &scratch.gathered,
+            &scratch.counts,
+            &scratch.displs,
+            num_stages,
+        )
+    }))
 }
 
-fn encode_identity(local: &RecordedIdentity, send: &mut Vec<f64>) -> Result<(), SddpError> {
+/// Writes this rank's block of `BLOCK_HEADER + expected_passes * identity_stride(num_stages)`
+/// values: every rank writes a full block, poisoned or not, so no peer waits in the gather.
+fn encode_identity(
+    local: Option<&RecordedIdentity>,
+    num_stages: usize,
+    expected_passes: usize,
+    send: &mut Vec<f64>,
+) {
     send.clear();
+    send.extend([0.0; BLOCK_HEADER]);
+    let status = match local {
+        None => BlockStatus::Missing {
+            expected: wire_count(expected_passes),
+        },
+        Some(local) => match layout_status(local, num_stages, expected_passes) {
+            BlockStatus::Valid => encode_passes(local, send),
+            mismatch => mismatch,
+        },
+    };
+    if status != BlockStatus::Valid {
+        send.truncate(BLOCK_HEADER);
+        send.resize(
+            BLOCK_HEADER + expected_passes * identity_stride(num_stages),
+            0.0,
+        );
+    }
+    send[..BLOCK_HEADER].copy_from_slice(&status.header());
+}
+
+fn layout_status(
+    local: &RecordedIdentity,
+    num_stages: usize,
+    expected_passes: usize,
+) -> BlockStatus {
+    let mismatch = |stage_count| BlockStatus::LayoutMismatch {
+        local: wire_count(local.passes.len()),
+        expected: wire_count(expected_passes),
+        stage_count,
+    };
+    if local.passes.len() != expected_passes {
+        mismatch(false)
+    } else if local
+        .passes
+        .iter()
+        .any(|pass| pass.stages.len() != num_stages)
+    {
+        mismatch(true)
+    } else {
+        BlockStatus::Valid
+    }
+}
+
+fn encode_passes(local: &RecordedIdentity, send: &mut Vec<f64>) -> BlockStatus {
     for pass in &local.passes {
         send.extend([
             f64::from(pass.forward_pass),
@@ -426,65 +697,79 @@ fn encode_identity(local: &RecordedIdentity, send: &mut Vec<f64>) -> Result<(), 
             pass.cost,
         ]);
         for stage in &pass.stages {
-            let draw = |class: &str, draw: Option<usize>| {
-                encode_draw(class, draw, pass.forward_pass, stage.stage_id)
-            };
-            send.extend([
-                f64::from(stage.stage_id),
-                f64::from(stage.node_id),
-                draw("inflow", stage.draws.inflow)?,
-                draw("load", stage.draws.load)?,
-                draw("ncs", stage.draws.ncs)?,
-            ]);
+            match encode_draws(&stage.draws) {
+                Ok([inflow, load, ncs]) => send.extend([
+                    f64::from(stage.stage_id),
+                    f64::from(stage.node_id),
+                    inflow,
+                    load,
+                    ncs,
+                ]),
+                Err(class) => {
+                    return BlockStatus::DrawOverflow {
+                        forward_pass: pass.forward_pass,
+                        stage_id: stage.stage_id,
+                        class,
+                    };
+                }
+            }
         }
     }
-    Ok(())
+    BlockStatus::Valid
 }
 
-fn encode_draw(
-    class: &str,
-    draw: Option<usize>,
-    forward_pass: u32,
-    stage_id: u32,
-) -> Result<f64, SddpError> {
-    let Some(draw) = draw else {
-        return Ok(ABSENT_DRAW);
-    };
-    u32::try_from(draw).map(f64::from).map_err(|_| {
-        SddpError::Validation(format!(
-            "forward pass {forward_pass}, stage {stage_id}: {class} draw {draw} exceeds the u32 \
-             maximum {}",
-            u32::MAX
-        ))
-    })
+fn encode_draws(draws: &ClassDraws) -> Result<[f64; 3], DrawClass> {
+    Ok([
+        encode_draw(DrawClass::Inflow, draws.inflow)?,
+        encode_draw(DrawClass::Load, draws.load)?,
+        encode_draw(DrawClass::Ncs, draws.ncs)?,
+    ])
 }
 
-fn decode_identity(gathered: &[f64], num_stages: usize) -> GatheredIdentity {
+fn encode_draw(class: DrawClass, draw: Option<usize>) -> Result<f64, DrawClass> {
+    match draw {
+        None => Ok(ABSENT_DRAW),
+        Some(draw) => u32::try_from(draw).map(f64::from).map_err(|_| class),
+    }
+}
+
+fn decode_identity(
+    gathered: &[f64],
+    counts: &[usize],
+    displs: &[usize],
+    num_stages: usize,
+) -> GatheredIdentity {
     let stride = identity_stride(num_stages);
-    debug_assert_eq!(gathered.len() % stride, 0);
-    let num_passes = gathered.len() / stride;
+    let num_passes: usize = counts
+        .iter()
+        .map(|count| (count - BLOCK_HEADER) / stride)
+        .sum();
     let mut paths = Vec::with_capacity(num_passes * num_stages);
     let mut summary = Vec::with_capacity(num_passes);
-    for pass in gathered.chunks_exact(stride) {
-        let (header, stages) = pass.split_at(PASS_FIELDS);
-        let forward_pass = exact_u32(header[0]);
-        summary.push(ForwardPassSummaryRow {
-            forward_pass,
-            probability: (header[1] > 0.0).then_some(header[2]),
-            discounted_immediate_cost: header[3],
-        });
-        paths.extend(
-            stages
-                .chunks_exact(STAGE_FIELDS)
-                .map(|stage| ForwardPassPathRow {
-                    forward_pass,
-                    stage_id: exact_u32(stage[0]),
-                    node_id: exact_i32(stage[1]),
-                    inflow_draw_id: decode_draw(stage[2]),
-                    load_draw_id: decode_draw(stage[3]),
-                    ncs_draw_id: decode_draw(stage[4]),
-                }),
-        );
+    for (&count, &displ) in counts.iter().zip(displs) {
+        let block = &gathered[displ + BLOCK_HEADER..displ + count];
+        debug_assert_eq!(block.len() % stride, 0);
+        for pass in block.chunks_exact(stride) {
+            let (header, stages) = pass.split_at(PASS_FIELDS);
+            let forward_pass = exact_u32(header[0]);
+            summary.push(ForwardPassSummaryRow {
+                forward_pass,
+                probability: (header[1] > 0.0).then_some(header[2]),
+                discounted_immediate_cost: header[3],
+            });
+            paths.extend(
+                stages
+                    .chunks_exact(STAGE_FIELDS)
+                    .map(|stage| ForwardPassPathRow {
+                        forward_pass,
+                        stage_id: exact_u32(stage[0]),
+                        node_id: exact_i32(stage[1]),
+                        inflow_draw_id: decode_draw(stage[2]),
+                        load_draw_id: decode_draw(stage[3]),
+                        ncs_draw_id: decode_draw(stage[4]),
+                    }),
+            );
+        }
     }
     GatheredIdentity { paths, summary }
 }
@@ -521,7 +806,9 @@ mod tests {
     use std::any::Any;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novomodelo_comm::{CommData, CommError, Communicator, LocalBackend, ReduceOp};
+    use novomodelo_comm::{
+        CommData, CommError, Communicator, LocalBackend, ReduceOp, per_rank_counts,
+    };
     use novomodelo_io::output::{ExportedIterations, ForwardPassPathRow, ForwardPassSummaryRow};
 
     use super::{
@@ -679,6 +966,39 @@ mod tests {
     }
 
     #[test]
+    fn drain_tees_each_record_before_writing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut export = export_over(tmp.path());
+        let tee = export.tee.start();
+        let (tx, drain) = export.spawn_drain(ITERATION).unwrap();
+        let sent = [1, 0];
+        for forward_pass in sent {
+            tx.send(record(forward_pass)).unwrap();
+        }
+        drop(tx);
+
+        drain.join().unwrap();
+
+        let held = tee.lock().unwrap();
+        assert_eq!(held.len(), sent.len());
+        for (teed, forward_pass) in held.iter().zip(sent) {
+            let fresh = record(forward_pass);
+            assert_eq!(teed.iteration, fresh.iteration);
+            assert_eq!(teed.forward_pass, fresh.forward_pass);
+            assert_eq!(teed.probability, fresh.probability);
+            assert_eq!(teed.draws, fresh.draws);
+            assert_eq!(teed.result, fresh.result);
+            assert!(
+                tmp.path()
+                    .join(format!(
+                        "training/forward_passes/costs/iteration=0003/forward_pass={forward_pass:04}/data.parquet"
+                    ))
+                    .exists()
+            );
+        }
+    }
+
+    #[test]
     fn write_failure_closes_the_channel_and_joins_to_write_failed() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("training"), b"not a directory").unwrap();
@@ -759,7 +1079,7 @@ mod tests {
         };
         let mut scratch = IdentityGatherScratch::default();
 
-        let gathered = gather_identity(&local, 2, 2, &LocalBackend, &mut scratch)
+        let gathered = gather_identity(Some(&local), ITERATION, 2, 2, &LocalBackend, &mut scratch)
             .unwrap()
             .expect("rank 0 decodes the gather");
 
@@ -885,16 +1205,12 @@ mod tests {
         let rank_1 = RecordedIdentity {
             passes: vec![two_stage_pass(2, Some(0.5), 12.0)],
         };
-        let mut global = Vec::new();
-        let mut block = Vec::new();
-        for identity in [&rank_0, &rank_1] {
-            encode_identity(identity, &mut block).unwrap();
-            global.extend_from_slice(&block);
-        }
+        let global = global_buffer([Some(&rank_0), Some(&rank_1)], num_stages, 3);
 
         let root = TwoRankGather::at_rank(0, global.clone());
         let gathered = gather_identity(
-            &rank_0,
+            Some(&rank_0),
+            ITERATION,
             num_stages,
             3,
             &root,
@@ -904,7 +1220,8 @@ mod tests {
         .expect("rank 0 decodes the gather");
         let peer = TwoRankGather::at_rank(1, global);
         let on_peer = gather_identity(
-            &rank_1,
+            Some(&rank_1),
+            ITERATION,
             num_stages,
             3,
             &peer,
@@ -943,18 +1260,104 @@ mod tests {
         );
     }
 
+    fn global_buffer(
+        ranks: [Option<&RecordedIdentity>; 2],
+        num_stages: usize,
+        total_passes: usize,
+    ) -> Vec<f64> {
+        let mut global = Vec::new();
+        let mut block = Vec::new();
+        for (identity, expected) in ranks.into_iter().zip(per_rank_counts(total_passes, 2)) {
+            encode_identity(identity, num_stages, expected, &mut block);
+            global.extend_from_slice(&block);
+        }
+        global
+    }
+
+    const POISONED_ITERATION: u64 = 7;
+
+    fn poisoned_on_both_ranks(
+        ranks: [Option<&RecordedIdentity>; 2],
+        num_stages: usize,
+        total_passes: usize,
+    ) -> String {
+        let global = global_buffer(ranks, num_stages, total_passes);
+        let errors: Vec<SddpError> = ranks
+            .into_iter()
+            .enumerate()
+            .map(|(rank, local)| {
+                let comm = TwoRankGather::at_rank(rank, global.clone());
+                let outcome = gather_identity(
+                    local,
+                    POISONED_ITERATION,
+                    num_stages,
+                    total_passes,
+                    &comm,
+                    &mut IdentityGatherScratch::default(),
+                );
+                assert_eq!(comm.calls.load(Ordering::Relaxed), 1);
+                outcome.expect_err("a poisoned block fails every rank")
+            })
+            .collect();
+        for error in &errors {
+            assert!(matches!(
+                error,
+                SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                    iteration: POISONED_ITERATION,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(format!("{:?}", errors[0]), format!("{:?}", errors[1]));
+        format!("{:?}", errors[0])
+    }
+
     #[test]
-    fn oversized_draw_is_refused() {
-        let mut pass = two_stage_pass(0, None, 1.0);
-        pass.stages[1].draws.load = Some(usize::MAX);
-        let local = RecordedIdentity { passes: vec![pass] };
-        let comm = TwoRankGather::at_rank(0, Vec::new());
+    fn oversized_draw_poisons_every_rank_after_one_collective() {
+        let mut overflowing = two_stage_pass(0, None, 1.0);
+        overflowing.stages[1].draws.load = Some(usize::MAX);
+        let rank_0 = RecordedIdentity {
+            passes: vec![overflowing, two_stage_pass(1, None, 2.0)],
+        };
+        let rank_1 = RecordedIdentity {
+            passes: vec![two_stage_pass(2, None, 3.0)],
+        };
 
-        let refused = gather_identity(&local, 2, 2, &comm, &mut IdentityGatherScratch::default());
+        let message = poisoned_on_both_ranks([Some(&rank_0), Some(&rank_1)], 2, 3);
 
+        assert!(message.contains("rank 0"), "{message}");
+        assert!(message.contains("forward pass 0, stage 1"), "{message}");
+        assert!(message.contains("load draw"), "{message}");
+        assert!(!message.contains(&usize::MAX.to_string()), "{message}");
+    }
+
+    #[test]
+    fn missing_identity_poisons_every_rank_after_one_collective() {
+        let rank_0 = RecordedIdentity {
+            passes: vec![two_stage_pass(0, None, 1.0), two_stage_pass(1, None, 2.0)],
+        };
+
+        let message = poisoned_on_both_ranks([Some(&rank_0), None], 2, 3);
+
+        assert!(message.contains("rank 1"), "{message}");
+        assert!(message.contains("no recorded identity"), "{message}");
+    }
+
+    #[test]
+    fn pass_count_mismatch_poisons_every_rank_after_one_collective() {
+        let rank_0 = RecordedIdentity {
+            passes: vec![two_stage_pass(0, None, 1.0)],
+        };
+        let rank_1 = RecordedIdentity {
+            passes: vec![two_stage_pass(2, None, 3.0)],
+        };
+
+        let message = poisoned_on_both_ranks([Some(&rank_0), Some(&rank_1)], 2, 3);
+
+        assert!(message.contains("rank 0"), "{message}");
         assert!(
-            matches!(refused, Err(SddpError::Validation(ref msg)) if msg.contains("load draw"))
+            message.contains("1 recorded passes where the gather expects 2"),
+            "{message}"
         );
-        assert_eq!(comm.calls.load(Ordering::Relaxed), 0);
     }
 }
