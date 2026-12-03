@@ -5,16 +5,20 @@
 //! - `entities.csv` — one row per entity with id, name, bus, and system columns
 //! - `variables.csv` — one row per column across all output Parquet schemas
 //! - `bounds.parquet` — per-entity, per-stage bound values
+//!
+//! [`write_forward_pass_dictionary`] writes `forward_passes.csv` beside them,
+//! documenting only the columns the forward-pass export adds.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use arrow::array::{Float64Builder, Int8Builder, Int32Builder, RecordBatch};
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use novomodelo_core::System;
 
-use crate::output::atomic::{write_bytes_atomic, write_parquet_atomic};
+use crate::output::atomic::{ensure_parent_dir, write_bytes_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
+use crate::output::file_registry::OUTPUT_FILES;
 use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema};
 #[cfg(test)]
 use crate::output::schemas::{hydro_bus_generation_schema, hydros_schema};
@@ -225,25 +229,89 @@ fn write_variables_csv(path: &Path) -> Result<(), OutputError> {
     let file_path = path.join("variables.csv");
     let mut wtr = csv::Writer::from_writer(Vec::new());
 
-    wtr.write_record(["file", "column", "type", "unit", "description", "nullable"])
-        .map_err(|e| OutputError::io(&file_path, std::io::Error::other(e)))?;
+    write_column_header(&mut wtr, &file_path)?;
 
     for (label, entry) in &variables_csv_schemas() {
         for field in (entry.schema_fn)().fields() {
-            let type_str = arrow_type_str(field.data_type());
-            let unit = unit_for(entry.name, field.name());
-            let description = description_for(entry.name, field.name());
-            let nullable = if field.is_nullable() { "true" } else { "false" };
+            write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
+        }
+    }
 
-            wtr.write_record([
-                *label,
-                field.name().as_str(),
-                type_str,
-                unit,
-                description,
-                nullable,
-            ])
-            .map_err(|e| OutputError::io(&file_path, std::io::Error::other(e)))?;
+    finish_csv_atomic(wtr, &file_path)
+}
+
+fn write_column_header(
+    wtr: &mut csv::Writer<Vec<u8>>,
+    file_path: &Path,
+) -> Result<(), OutputError> {
+    wtr.write_record(["file", "column", "type", "unit", "description", "nullable"])
+        .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+}
+
+fn write_field_row(
+    wtr: &mut csv::Writer<Vec<u8>>,
+    label: &str,
+    schema_name: &str,
+    field: &Field,
+    file_path: &Path,
+) -> Result<(), OutputError> {
+    let nullable = if field.is_nullable() { "true" } else { "false" };
+    wtr.write_record([
+        label,
+        field.name().as_str(),
+        arrow_type_str(field.data_type()),
+        unit_for(schema_name, field.name()),
+        description_for(schema_name, field.name()),
+        nullable,
+    ])
+    .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+}
+
+// ─── forward_passes.csv ──────────────────────────────────────────────────────
+
+const FORWARD_PASS_EXPORT_PREFIX: &str = "training/forward_passes/";
+
+fn schema_entry(name: &str) -> Option<&'static SchemaRegistryEntry> {
+    OUTPUT_SCHEMAS.iter().find(|entry| entry.name == name)
+}
+
+/// Every forward-pass export dataset in registry order, labelled by its path
+/// below `training/`.
+fn forward_pass_dictionary_schemas() -> Vec<(&'static str, &'static SchemaRegistryEntry)> {
+    OUTPUT_FILES
+        .iter()
+        .filter(|file| file.path.starts_with(FORWARD_PASS_EXPORT_PREFIX))
+        .filter_map(|file| {
+            let label = file.path.strip_prefix("training/")?;
+            schema_entry(file.schema).map(|entry| (label, entry))
+        })
+        .collect()
+}
+
+/// Write `forward_passes.csv` to `dictionaries_dir` (created if missing): the
+/// `variables.csv` layout, one row per column a forward-pass export dataset
+/// adds to the schema it takes metadata from. Every other column is already
+/// documented in `variables.csv` under the source schema's label.
+///
+/// # Errors
+///
+/// [`OutputError::IoError`] for directory creation or file write failures.
+pub fn write_forward_pass_dictionary(dictionaries_dir: &Path) -> Result<(), OutputError> {
+    let file_path = dictionaries_dir.join("forward_passes.csv");
+    ensure_parent_dir(&file_path)?;
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    write_column_header(&mut wtr, &file_path)?;
+
+    for (label, entry) in &forward_pass_dictionary_schemas() {
+        let source = schema_entry(metadata_schema(entry)).map(|source| (source.schema_fn)());
+        for field in (entry.schema_fn)().fields() {
+            if source
+                .as_ref()
+                .is_some_and(|source| source.field_with_name(field.name()).is_ok())
+            {
+                continue;
+            }
+            write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
         }
     }
 
@@ -320,10 +388,7 @@ fn metadata_schema(entry: &SchemaRegistryEntry) -> &'static str {
 /// The names a column's unit and description are looked up under: `schema`
 /// itself, then the schema its registry row takes metadata from.
 fn metadata_lookup_names(schema: &str) -> [&str; 2] {
-    let inherited: &str = OUTPUT_SCHEMAS
-        .iter()
-        .find(|entry| entry.name == schema)
-        .map_or(schema, |entry| metadata_schema(entry));
+    let inherited: &str = schema_entry(schema).map_or(schema, |entry| metadata_schema(entry));
     [schema, inherited]
 }
 
@@ -3221,6 +3286,109 @@ mod tests {
             Some("true".to_string()),
             "costs.block_id must have nullable=true"
         );
+    }
+
+    // ── forward_passes.csv ────────────────────────────────────────────────────
+
+    fn read_forward_pass_dictionary() -> (Vec<String>, Vec<csv::StringRecord>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("training").join("dictionaries");
+        write_forward_pass_dictionary(&dir).expect("write_forward_pass_dictionary must succeed");
+        let content = std::fs::read_to_string(dir.join("forward_passes.csv")).unwrap();
+        let mut rdr = csv::Reader::from_reader(content.as_bytes());
+        let headers = rdr.headers().unwrap().iter().map(String::from).collect();
+        let rows = rdr.records().map(Result::unwrap).collect();
+        (headers, rows)
+    }
+
+    #[test]
+    fn forward_pass_dictionary_lists_only_export_columns() {
+        let (headers, rows) = read_forward_pass_dictionary();
+        assert_eq!(
+            headers,
+            ["file", "column", "type", "unit", "description", "nullable"]
+        );
+
+        let mut expected_rows = 0;
+        let mut datasets = 0;
+        for file in OUTPUT_FILES
+            .iter()
+            .filter(|file| file.path.starts_with("training/forward_passes/"))
+        {
+            datasets += 1;
+            let entry = schema_entry(file.schema).expect("every file row names a schema");
+            let source = (schema_entry(metadata_schema(entry))
+                .expect("every metadata source is a schema")
+                .schema_fn)();
+            let export = (entry.schema_fn)();
+            let label = file.path.strip_prefix("training/").unwrap();
+            let added: Vec<&str> = export
+                .fields()
+                .iter()
+                .map(|field| field.name().as_str())
+                .filter(|name| source.field_with_name(name).is_err())
+                .collect();
+            let listed: Vec<&str> = rows
+                .iter()
+                .filter(|row| &row[0] == label)
+                .map(|row| row.get(1).unwrap())
+                .collect();
+            assert_eq!(
+                listed, added,
+                "{label}: rows must be its export-only columns"
+            );
+            expected_rows += added.len();
+        }
+        assert_eq!(datasets, 17, "the export has 17 datasets");
+        assert_eq!(rows.len(), expected_rows);
+
+        let paths: Vec<&str> = rows
+            .iter()
+            .filter(|row| &row[0] == "forward_passes/paths")
+            .map(|row| row.get(1).unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "iteration",
+                "forward_pass",
+                "inflow_draw_id",
+                "load_draw_id",
+                "ncs_draw_id"
+            ]
+        );
+        assert!(
+            rows.iter()
+                .any(|row| &row[0] == "forward_passes/violations/generic"),
+            "labels keep the dataset's sub-path below training/"
+        );
+    }
+
+    #[test]
+    fn forward_pass_dictionary_rows_have_descriptions() {
+        let (_, rows) = read_forward_pass_dictionary();
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert!(
+                !row[4].is_empty(),
+                "{}.{} must carry a description",
+                &row[0],
+                &row[1]
+            );
+            if &row[1] == "iteration" {
+                assert_eq!((&row[2], &row[5]), ("i32", "false"), "{}", &row[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn forward_pass_dictionary_is_byte_stable() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_forward_pass_dictionary(tmp.path()).unwrap();
+        let first = std::fs::read(tmp.path().join("forward_passes.csv")).unwrap();
+        write_forward_pass_dictionary(tmp.path()).unwrap();
+        let second = std::fs::read(tmp.path().join("forward_passes.csv")).unwrap();
+        assert_eq!(first, second);
     }
 
     // ── bounds.parquet ────────────────────────────────────────────────────────

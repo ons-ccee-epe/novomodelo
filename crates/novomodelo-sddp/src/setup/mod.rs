@@ -66,6 +66,7 @@ use crate::simulation::{SimulationConfig, SimulationTailrace};
 use crate::solve::solver_phase::{Phase, validate_phase_solver_config};
 use crate::stochastic::noise_key::build_noise_key_table;
 use crate::training::StorageGrid;
+use crate::training::forward_export::ForwardPassExport;
 mod accessors;
 mod lag_points;
 pub(crate) mod lp_build_inputs;
@@ -227,6 +228,10 @@ pub struct StudySetup {
 
     /// Where [`StudySetup::train`] sends the sampled forward passes it records.
     pub(crate) forward_recorder: Option<ForwardRecorder>,
+
+    /// Set by [`StudySetup::enable_forward_pass_export`]; every [`StudySetup::train`] call
+    /// writes the forward passes of the iterations it selects.
+    pub(crate) forward_pass_export: Option<ForwardPassExport>,
 
     /// Resolved backward-pass solver profile (`training.solver.backward`, layered
     /// over the current per-phase constant — see
@@ -585,6 +590,7 @@ impl StudySetup {
             },
             periodic_checkpoint: None,
             forward_recorder: None,
+            forward_pass_export: None,
             backward_profile,
             forward_profile,
             backward_scheduler: config.backward_scheduler,
