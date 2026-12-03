@@ -9,7 +9,7 @@ use novomodelo_io::Config;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::config::{
     BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, InflowResidualDistribution,
-    PhaseSolverProfileConfig,
+    IterationSelection, PhaseSolverProfileConfig,
 };
 use novomodelo_sddp::{
     BoundaryStateRequirements, CutSelectionStrategy, InflowNonNegativityMethod, StoppingMode,
@@ -82,6 +82,44 @@ impl From<BroadcastBackwardScheduler> for BackwardScheduler {
     }
 }
 
+/// Postcard-serializable iteration selection. Mirrors [`IterationSelection`],
+/// whose internally-tagged serde representation postcard (non-self-describing)
+/// refuses to deserialize (`WontImplement`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum BroadcastIterationSelection {
+    Last { count: u32 },
+    Every { interval_iterations: u32 },
+    List { values: Vec<u32> },
+}
+
+impl From<IterationSelection> for BroadcastIterationSelection {
+    fn from(value: IterationSelection) -> Self {
+        match value {
+            IterationSelection::Last { count } => Self::Last { count },
+            IterationSelection::Every {
+                interval_iterations,
+            } => Self::Every {
+                interval_iterations,
+            },
+            IterationSelection::List { values } => Self::List { values },
+        }
+    }
+}
+
+impl From<BroadcastIterationSelection> for IterationSelection {
+    fn from(value: BroadcastIterationSelection) -> Self {
+        match value {
+            BroadcastIterationSelection::Last { count } => Self::Last { count },
+            BroadcastIterationSelection::Every {
+                interval_iterations,
+            } => Self::Every {
+                interval_iterations,
+            },
+            BroadcastIterationSelection::List { values } => Self::List { values },
+        }
+    }
+}
+
 /// Configuration snapshot broadcast from rank 0 to all ranks.
 // Rationale (struct_excessive_bools): each bool is an independent config
 // flag `StudyParams::from_config` resolves from a DIFFERENT `Config` section
@@ -120,6 +158,8 @@ pub(crate) struct BroadcastConfig {
     pub(crate) export_states: bool,
     /// `policy.checkpointing`'s resolved schedule; every rank evaluates it.
     pub(crate) checkpoint_schedule: Option<CheckpointSchedule>,
+    /// `exports.forward_passes.iterations`, unresolved; every rank rebuilds the same selection.
+    pub(crate) forward_pass_iterations: Option<BroadcastIterationSelection>,
     /// `training.cut_selection.max_active_per_stage`; `None` means no cap. Described on
     /// [`max_active_per_stage`](novomodelo_io::config::RowSelectionConfig::max_active_per_stage).
     pub(crate) budget: Option<u32>,
@@ -213,6 +253,7 @@ impl BroadcastConfig {
             policy_mode: config.policy.mode,
             export_states: config.exports.states,
             checkpoint_schedule: params.checkpoint_schedule,
+            forward_pass_iterations: params.forward_pass_iterations.map(Into::into),
             budget: params.budget,
             training_source,
             simulation_source,
@@ -458,6 +499,7 @@ where
 mod tests {
     use super::{BroadcastNodeGraph, BroadcastOpeningTree, BroadcastStoppingRule, broadcast_value};
     use crate::error::CliError;
+    use novomodelo_io::config::IterationSelection;
     use novomodelo_sddp::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
         StageIdx,
@@ -929,6 +971,75 @@ mod tests {
         let decoded: BroadcastConfig =
             postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
         assert_eq!(decoded.checkpoint_schedule, expected);
+    }
+
+    #[test]
+    fn broadcast_config_carries_the_forward_pass_selection() {
+        use super::{BroadcastConfig, BroadcastIterationSelection};
+
+        let json = r#"{
+            "training": {
+                "stopping_rules": [{ "type": "iteration_limit", "limit": 10 }]
+            },
+            "exports": {
+                "forward_passes": { "iterations": { "method": "list", "values": [2, 5] } }
+            }
+        }"#;
+        let config: novomodelo_io::Config = serde_json::from_str(json).unwrap();
+        let original = BroadcastConfig::from_config(&config).unwrap();
+        let expected = Some(BroadcastIterationSelection::List { values: vec![2, 5] });
+        assert_eq!(original.forward_pass_iterations, expected);
+
+        let bytes = postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+        let decoded: BroadcastConfig =
+            postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+        assert_eq!(decoded.forward_pass_iterations, expected);
+        assert_eq!(
+            decoded
+                .forward_pass_iterations
+                .map(IterationSelection::from),
+            Some(IterationSelection::List { values: vec![2, 5] })
+        );
+    }
+
+    #[test]
+    fn broadcast_config_carries_an_absent_forward_pass_selection() {
+        use super::BroadcastConfig;
+
+        let json = r#"{
+            "training": {
+                "stopping_rules": [{ "type": "iteration_limit", "limit": 10 }]
+            }
+        }"#;
+        let config: novomodelo_io::Config = serde_json::from_str(json).unwrap();
+        let original = BroadcastConfig::from_config(&config).unwrap();
+        assert_eq!(original.forward_pass_iterations, None);
+
+        let bytes = postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+        let decoded: BroadcastConfig =
+            postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+        assert_eq!(decoded.forward_pass_iterations, None);
+    }
+
+    #[test]
+    fn iteration_selection_survives_the_broadcast_mirror_and_postcard() {
+        use super::BroadcastIterationSelection;
+
+        for selection in [
+            IterationSelection::Last { count: 3 },
+            IterationSelection::Every {
+                interval_iterations: 4,
+            },
+            IterationSelection::List { values: vec![2, 5] },
+        ] {
+            let mirrored = BroadcastIterationSelection::from(selection.clone());
+            let bytes =
+                postcard::to_allocvec(&mirrored).expect("postcard serialization must succeed");
+            let decoded: BroadcastIterationSelection =
+                postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+            assert_eq!(decoded, mirrored);
+            assert_eq!(IterationSelection::from(decoded), selection);
+        }
     }
 
     #[test]

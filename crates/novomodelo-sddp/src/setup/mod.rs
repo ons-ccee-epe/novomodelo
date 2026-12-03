@@ -54,7 +54,7 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
-use crate::forward::ForwardRecorder;
+use crate::forward::{ForwardRecorder, RecordedIterations};
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -539,6 +539,11 @@ impl StudySetup {
         let simulation_tailrace =
             SimulationTailrace::build(&hydro_models.production, system.hydros());
 
+        let forward_pass_iterations = config
+            .forward_pass_iterations
+            .as_ref()
+            .map(|selection| RecordedIterations::resolve(selection, &loop_params.stopping_rules));
+
         Ok(Self {
             inputs: SolveInputs {
                 stage_data,
@@ -572,6 +577,7 @@ impl StudySetup {
             events: EventParams {
                 export_states: config.export_states,
                 checkpoint_schedule: config.checkpoint_schedule,
+                forward_pass_iterations,
             },
             periodic_checkpoint: None,
             forward_recorder: None,
