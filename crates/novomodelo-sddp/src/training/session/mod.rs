@@ -53,6 +53,9 @@ use crate::{
         aggregate_solver_statistics, pack_delta_scalars, unpack_delta_scalars,
     },
     state_exchange::ExchangeBuffers,
+    training::forward_export::{
+        ExportProgress, ForwardPassExport, commit_iteration, prepare_export_tree,
+    },
     training::storage_grid::GridTrials,
     training::training::{CheckpointBasisStore, LoadedPolicy, gather_basis_store, global_scenario},
     training::{TrainingOutcome, TrainingResult, broadcast_basis_cache},
@@ -159,7 +162,10 @@ pub(crate) struct TrainingSession<'a, S: SolverInterface + Send, C: Communicator
 
     // ── Runtime handles (per-invocation hooks; set once in new) ───────────
     runtime: RuntimeHandles,
-    forward_recorder: Option<(ForwardRecorder, StageExtraction<'a>, TransitSeedInputs<'a>)>,
+    recording_inputs: Option<(StageExtraction<'a>, TransitSeedInputs<'a>)>,
+    forward_recorder: Option<ForwardRecorder>,
+    forward_export: Option<ForwardPassExport>,
+    export_progress: ExportProgress,
 
     // ── Rank math (constant for the run) ──────────────────────────────────
     ranks: RankDistribution,
@@ -440,7 +446,10 @@ where
             comm,
             config,
             runtime,
+            recording_inputs: None,
             forward_recorder: None,
+            forward_export: None,
+            export_progress: ExportProgress::default(),
             ranks,
             fwd_pool,
             sizing,
@@ -498,7 +507,21 @@ where
         extraction: StageExtraction<'a>,
         transit_seed: TransitSeedInputs<'a>,
     ) {
-        self.forward_recorder = Some((recorder, extraction, transit_seed));
+        debug_assert!(self.forward_export.is_none());
+        self.recording_inputs = Some((extraction, transit_seed));
+        self.forward_recorder = Some(recorder);
+    }
+
+    /// Writes the forward passes of the iterations `export` lists.
+    pub(crate) fn attach_forward_export(
+        &mut self,
+        export: ForwardPassExport,
+        extraction: StageExtraction<'a>,
+        transit_seed: TransitSeedInputs<'a>,
+    ) {
+        debug_assert!(self.forward_recorder.is_none());
+        self.recording_inputs = Some((extraction, transit_seed));
+        self.forward_export = Some(export);
     }
 
     /// Runs every iteration of the range and finalizes the session.
@@ -508,6 +531,17 @@ where
     /// Returns what [`Self::finalize`] returns. An iteration error is carried in the returned
     /// outcome by [`Self::finalize_with_error`].
     pub(crate) fn run_to_completion(mut self) -> Result<TrainingOutcome, SddpError> {
+        if let Some(export) = &self.forward_export
+            && let Err(e) = prepare_export_tree(
+                export,
+                &mut self.export_progress,
+                self.config.loop_config.start_iteration,
+                self.comm,
+                &mut self.fwd_state.reconcile_scratch,
+            )
+        {
+            return Ok(self.finalize_with_error(e));
+        }
         for iteration in self.iteration_range() {
             match self.run_iteration(iteration) {
                 Ok(IterationOutcome::Continue) => {}
@@ -1014,12 +1048,13 @@ where
         &mut self,
         iteration: u64,
     ) -> Result<ForwardResult, SddpError> {
-        let recording =
-            self.forward_recorder
-                .as_ref()
-                .and_then(|(recorder, extraction, transit_seed)| {
-                    recorder.recording(iteration, extraction, transit_seed)
-                });
+        let recording = self
+            .forward_recorder
+            .as_ref()
+            .zip(self.recording_inputs.as_ref())
+            .and_then(|(recorder, (extraction, transit_seed))| {
+                recorder.recording(iteration, extraction, transit_seed)
+            });
         let mut inputs = ForwardPassInputs::from_session_fields(
             &mut self.fwd_pool,
             &mut self.basis_store,
@@ -1033,6 +1068,26 @@ where
         );
         inputs.recording = recording;
         self.fwd_state.run(&mut inputs)
+    }
+
+    /// Runs the local forward pass, writing its passes through a drain that is joined before
+    /// it returns.
+    fn run_forward_pass_exporting(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
+        let Some(export) = self
+            .forward_export
+            .as_ref()
+            .filter(|export| export.iterations().records(iteration))
+        else {
+            return self.run_forward_pass_local(iteration);
+        };
+        let iterations = export.iterations().clone();
+        let (tx, drain) = export.spawn_drain(iteration)?;
+        self.forward_recorder = Some(ForwardRecorder::new(iterations, tx));
+        let pass = self.run_forward_pass_local(iteration);
+        self.forward_recorder = None;
+        // Joined before the caller's reconcile, which agrees a writer failure across ranks.
+        self.export_progress.pending = Some(drain.join()?);
+        pass
     }
 
     /// Run the forward pass and forward synchronisation for one iteration.
@@ -1079,7 +1134,7 @@ where
         // solve failure on any rank makes every rank return Err here and break
         // toward a coordinated finalize, so no rank enters those collectives while a
         // peer has skipped them.
-        let forward_local = self.run_forward_pass_local(iteration);
+        let forward_local = self.run_forward_pass_exporting(iteration);
         let forward_result = reconcile_result(
             forward_local,
             self.comm,
@@ -1172,6 +1227,22 @@ where
         );
 
         let sync_result = self.sync_forward_bound(&forward_result)?;
+
+        if let Some(export) = self
+            .forward_export
+            .as_ref()
+            .filter(|export| export.iterations().records(iteration))
+        {
+            commit_iteration(
+                export,
+                &mut self.export_progress,
+                iteration,
+                self.training_ctx.horizon.num_stages(),
+                self.ranks.num_total_forward_passes,
+                self.comm,
+                &mut self.fwd_state.reconcile_scratch,
+            )?;
+        }
 
         #[cfg(any(test, feature = "test-support"))]
         if let Some(observation) = observation {

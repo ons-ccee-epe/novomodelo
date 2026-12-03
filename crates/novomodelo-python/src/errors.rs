@@ -10,9 +10,10 @@
 //! the raising paths. It accepts a concrete [`ErrorSource`] enum (never a
 //! `Box<dyn Trait>`) so the match is exhaustive: a newly added `LoadError` /
 //! `OutputError` variant fails the build, surfacing the need to map it. The
-//! `SddpError` match keeps explicit `Infeasible`/`Simulation` arms and a
-//! `CheckpointWrite` arm raising its `OutputError`'s class. Every other
-//! `SddpError`, and every `FullFcfLoadError`, takes its class from
+//! `SddpError` match keeps explicit arms for `Infeasible` and `Simulation`,
+//! and for `CheckpointWrite` and the forward-pass export write failure, which
+//! raise their `OutputError`'s class. Every other `SddpError`, and every
+//! `FullFcfLoadError`, takes its class from
 //! [`novomodelo_sddp::ErrorClass`] through `exception_for_class`, the classification
 //! `novomodelo run` derives its exit code from.
 //!
@@ -26,7 +27,7 @@ use pyo3::types::{PyTuple, PyType};
 
 use novomodelo_io::{LoadError, OutputError};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
-use novomodelo_sddp::{ErrorClass, SddpError};
+use novomodelo_sddp::{ErrorClass, ForwardPassExportError, SddpError};
 
 pyo3::create_exception!(
     errors,
@@ -236,6 +237,9 @@ fn convert_error_with(py: Python<'_>, source: ErrorSource<'_>) -> PyErr {
             } => solver_error_infeasible(py, &message, *stage, *iteration, *scenario),
             SddpError::Simulation(_) => new_leaf_err(py, &SIMULATION_ERROR, &message),
             SddpError::CheckpointWrite { source, .. } => output_error(py, source, &message),
+            SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                source, ..
+            }) => output_error(py, source, &format!("{message}: {source}")),
             other => exception_for_class(py, other.class(), &message),
         },
         ErrorSource::PolicyLoad(err) => {
@@ -594,6 +598,55 @@ mod tests {
                 assert_leaf(py, &err, leaf);
                 let rendered: String = err.value(py).str().unwrap().extract().unwrap();
                 assert_eq!(rendered, message);
+            }
+        });
+    }
+
+    #[test]
+    fn convert_error_forward_pass_export_write_raises_its_output_error_class() {
+        Python::initialize();
+        Python::attach(|py| {
+            let path = "out/training/forward_passes/costs.parquet";
+            let io = |kind| OutputError::IoError {
+                path: std::path::PathBuf::from(path),
+                source: std::io::Error::from(kind),
+            };
+            let serialization = OutputError::SerializationError {
+                entity: "forward_pass_paths".to_string(),
+                message: "buffer too large".to_string(),
+            };
+            for (source, leaf, fragment) in [
+                (
+                    io(std::io::ErrorKind::PermissionDenied),
+                    Some(&CASE_IO_ERROR),
+                    path,
+                ),
+                (io(std::io::ErrorKind::NotFound), None, path),
+                (serialization, Some(&OUTPUT_ERROR), "buffer too large"),
+            ] {
+                let detail = source.to_string();
+                let error = SddpError::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                    iteration: 7,
+                    source,
+                });
+                let message = format!("training failed after 7 iterations: {error}");
+                let err = convert_error_with(
+                    py,
+                    ErrorSource::Sddp {
+                        error: &error,
+                        message: message.clone(),
+                    },
+                );
+                match leaf {
+                    Some(leaf) => assert_leaf(py, &err, leaf),
+                    None => assert!(
+                        err.is_instance_of::<pyo3::exceptions::PyFileNotFoundError>(py),
+                        "{err:?}"
+                    ),
+                }
+                let rendered: String = err.value(py).str().unwrap().extract().unwrap();
+                assert_eq!(rendered, format!("{message}: {detail}"));
+                assert!(rendered.contains(fragment), "{rendered}");
             }
         });
     }

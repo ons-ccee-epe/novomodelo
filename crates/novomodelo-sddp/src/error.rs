@@ -192,6 +192,16 @@ pub enum ForwardPassExportError {
         /// The forward pass whose record could not be sent.
         forward_pass: u32,
     },
+
+    /// A recorded forward pass could not be written.
+    #[error("forward-pass export write failed at iteration {iteration}")]
+    WriteFailed {
+        /// The iteration whose export failed.
+        iteration: u64,
+        /// The underlying write failure.
+        #[source]
+        source: OutputError,
+    },
 }
 
 fn describe_writer(software: Option<&str>, version: &str) -> String {
@@ -242,13 +252,21 @@ impl SddpError {
             | Self::CheckpointWrite {
                 source: OutputError::ForeignEntry { .. },
                 ..
-            } => ErrorClass::InvalidInput,
+            }
+            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                source: OutputError::ForeignEntry { .. },
+                ..
+            }) => ErrorClass::InvalidInput,
             Self::PolicySoftwareMismatch { .. } => ErrorClass::IncompatiblePolicy,
             Self::Io(LoadError::IoError { .. })
             | Self::CheckpointWrite {
                 source: OutputError::IoError { .. },
                 ..
-            } => ErrorClass::Io,
+            }
+            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed {
+                source: OutputError::IoError { .. },
+                ..
+            }) => ErrorClass::Io,
             Self::Infeasible { .. }
             | Self::Solver(_)
             | Self::Simulation(
@@ -263,14 +281,23 @@ impl SddpError {
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::UnresolvedGenericCapacity { .. }
-            | Self::ForwardPassExport(ForwardPassExportError::ReceiverClosed { .. })
             | Self::CheckpointWrite {
                 source:
                     OutputError::SerializationError { .. }
                     | OutputError::SchemaError { .. }
                     | OutputError::ManifestError { .. },
                 ..
-            } => ErrorClass::Internal,
+            }
+            | Self::ForwardPassExport(
+                ForwardPassExportError::ReceiverClosed { .. }
+                | ForwardPassExportError::WriteFailed {
+                    source:
+                        OutputError::SerializationError { .. }
+                        | OutputError::SchemaError { .. }
+                        | OutputError::ManifestError { .. },
+                    ..
+                },
+            ) => ErrorClass::Internal,
         }
     }
 }
@@ -883,6 +910,40 @@ mod tests {
         )];
         for (err, class) in table {
             let err = SddpError::from(err);
+            assert_eq!(err.class(), class, "{err}");
+        }
+    }
+
+    #[test]
+    fn forward_pass_export_write_failures_take_the_class_of_their_source() {
+        let table = [
+            (
+                OutputError::IoError {
+                    path: PathBuf::from("out/training/forward_passes"),
+                    source: std::io::Error::other("no space left on device"),
+                },
+                ErrorClass::Io,
+            ),
+            (
+                OutputError::ForeignEntry {
+                    dir: PathBuf::from("out/training/forward_passes"),
+                    entry: PathBuf::from("out/training/forward_passes/notes.txt"),
+                },
+                ErrorClass::InvalidInput,
+            ),
+            (
+                OutputError::SerializationError {
+                    entity: "forward_passes".to_string(),
+                    message: "iteration exceeds the column maximum".to_string(),
+                },
+                ErrorClass::Internal,
+            ),
+        ];
+        for (source, class) in table {
+            let err = SddpError::from(ForwardPassExportError::WriteFailed {
+                iteration: 3,
+                source,
+            });
             assert_eq!(err.class(), class, "{err}");
         }
     }

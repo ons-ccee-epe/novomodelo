@@ -173,22 +173,24 @@ impl StudySetup {
             std::mem::take(&mut self.loaded),
             solver_profiles,
         )?;
-        if let Some(recorder) = self.forward_recorder.clone() {
-            session.attach_forward_recorder(
-                recorder,
-                stage_extraction_of(
-                    &self.inputs,
-                    &self.simulation_tailrace,
-                    &self.energy_conversion,
-                    &self.hydro_min_storage_hm3,
-                    &self.extended_stage_dates,
-                ),
-                transit_seed_inputs_of(
-                    &self.study_stage_dates,
-                    &self.transit_seed_arcs,
-                    &self.past_defluences,
-                ),
+        if self.forward_recorder.is_some() || self.forward_pass_export.is_some() {
+            let extraction = stage_extraction_of(
+                &self.inputs,
+                &self.simulation_tailrace,
+                &self.energy_conversion,
+                &self.hydro_min_storage_hm3,
+                &self.extended_stage_dates,
             );
+            let transit_seed = transit_seed_inputs_of(
+                &self.study_stage_dates,
+                &self.transit_seed_arcs,
+                &self.past_defluences,
+            );
+            if let Some(recorder) = self.forward_recorder.clone() {
+                session.attach_forward_recorder(recorder, extraction, transit_seed);
+            } else if let Some(export) = self.forward_pass_export.clone() {
+                session.attach_forward_export(export, extraction, transit_seed);
+            }
         }
         run(session)
     }

@@ -21,7 +21,7 @@ use crate::{
     indexer::StateSpace,
     policy::orchestration::{CheckpointLayout, CheckpointParams, PeriodicCheckpoint},
     simulation::SimulationConfig,
-    training::LoadedPolicy,
+    training::{LoadedPolicy, forward_export::ForwardPassExport},
 };
 
 use super::StudySetup;
@@ -100,6 +100,22 @@ impl StudySetup {
             schedule,
             output_dir.join(&self.policy_path),
             layout,
+        ));
+    }
+
+    /// Have every later [`Self::train`] write the forward passes of the iterations
+    /// `exports.forward_passes` selects under `output_dir`; does nothing when it is off.
+    ///
+    /// Call it on every rank: each rank evaluates the selection and writes the passes it
+    /// solves. `system` is passed explicitly because [`StudySetup`] does not own it.
+    pub fn enable_forward_pass_export(&mut self, system: &System, output_dir: &Path) {
+        let Some(iterations) = self.events.forward_pass_iterations.as_ref() else {
+            return;
+        };
+        self.forward_pass_export = Some(ForwardPassExport::new(
+            iterations.clone(),
+            output_dir,
+            system,
         ));
     }
 
