@@ -12,7 +12,7 @@ use novomodelo_stochastic::context::ClassSchemes;
 #[cfg(test)]
 use novomodelo_stochastic::select_transition_child;
 use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig,
+    ClassDraws, ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig,
     build_forward_sampler,
 };
 use rayon::iter::{
@@ -31,11 +31,17 @@ use crate::{
     dcs::DcsParams,
     error::SddpError,
     forward::{
-        EnumeratedForwardResult, EnumeratedForwardScratch, EnumeratedParams, ForwardResult,
-        StageKey, run_enumerated_forward, run_forward_stage,
+        EnumeratedForwardResult, EnumeratedForwardScratch, EnumeratedParams, ForwardRecording,
+        ForwardResult, StageKey, run_enumerated_forward, run_forward_stage,
+        run_forward_stage_recorded,
     },
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodePos, StageIdx, Traversal, advance_sampled_node},
+    simulation::{
+        pipeline::{SimLookups, SimStageIds},
+        types::SimulationStageResult,
+    },
+    solve::node_solve::StageRecording,
     solver_phase::Phase,
     solver_stats::SolverStatsDelta,
     trajectory::TrajectoryRecord,
@@ -76,6 +82,8 @@ pub(crate) struct ForwardPassInputs<'a, S: SolverInterface + Send> {
     pub fwd_offset: usize,
     /// Optional channel for emitting [`TrainingEvent::WorkerTiming`] events.
     pub event_sender: Option<&'a Sender<TrainingEvent>>,
+    /// Records the sampled passes of this iteration when `Some`.
+    pub recording: Option<ForwardRecording<'a>>,
 }
 
 impl<'a, S: SolverInterface + Send> ForwardPassInputs<'a, S> {
@@ -111,6 +119,7 @@ impl<'a, S: SolverInterface + Send> ForwardPassInputs<'a, S> {
             iteration,
             fwd_offset: ranks.my_fwd_offset,
             event_sender: runtime.event_sender(),
+            recording: None,
         }
     }
 }
@@ -145,6 +154,8 @@ pub(crate) struct ForwardWorkerParams<'a> {
     /// Lazy-solve parameters for this pass: `Some` only when configured and
     /// active at this iteration; constant across all stages and scenarios.
     pub dcs: Option<DcsParams>,
+    /// Records each pass when `Some`; the worker then solves one pass at a time.
+    pub recording: Option<ForwardRecording<'a>>,
 }
 
 /// Return bundle from [`run_forward_worker`].
@@ -494,6 +505,7 @@ impl ForwardPassState {
                 .dcs
                 .map(|p| p.resolve(forward_profile.primal_feasibility_tolerance))
                 .filter(|p| p.is_active(inputs.iteration)),
+            recording: inputs.recording,
         };
         let worker_results: Vec<Result<ForwardWorkerResult, SddpError>> = inputs
             .workspaces
@@ -574,6 +586,7 @@ impl ForwardPassState {
             noise_tables,
             dcs: dcs_params,
             event_sender: inputs.event_sender,
+            recording: inputs.recording,
         };
 
         let EnumeratedForwardResult {
@@ -767,10 +780,15 @@ impl ForwardPassState {
 /// `mem::take` into the result at return, recycling the allocation across
 /// iterations.
 ///
+/// Without `params.recording` the window is solved stage-outer, pass-inner. With it, one pass at
+/// a time, stage-inner, so each completed pass can be sent; each (stage, pass) solve reads only
+/// its own pass's state and basis slot, so the order changes no result.
+///
 /// # Errors
 ///
-/// Propagates `Err(SddpError::Stochastic(_))` from `sampler.sample(...)` and
-/// `Err(SddpError::Infeasible/Solver(_))` from [`run_forward_stage`].
+/// Propagates `Err(SddpError::Stochastic(_))` from `sampler.sample(...)`,
+/// `Err(SddpError::Infeasible/Solver(_))` from [`run_forward_stage`], and
+/// `Err(SddpError::ForwardPassExport(_))` from a recorded pass's send.
 // RATIONALE: one sequential per-(stage, trajectory) pipeline — node/state
 // resolution, LP solve, and the transition-draw advance are load-bearing
 // ordering, not independent steps a split would clarify; the numerical work
@@ -822,132 +840,211 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
     #[allow(clippy::cast_possible_truncation)]
     let total_scenarios_u32 = params.total_forward_passes as u32;
 
-    for t in (0..num_stages).map(StageIdx) {
-        let cum_d = params
-            .ctx
-            .cumulative_discount_factors
-            .get(t.0)
-            .copied()
-            .unwrap_or(1.0);
+    let recorded = params.recording.map(|recording| {
+        let lookups = SimLookups::build(
+            params.training_ctx.study_dims,
+            params.ctx.geometry_per_stage,
+            recording.extraction.hydro_cell_index,
+            recording.extraction.entity_counts.hydro_ids.len(),
+        );
+        (recording, lookups)
+    });
+    let mut pass_draws: Vec<ClassDraws> = Vec::new();
+    let mut pass_stages: Vec<SimulationStageResult> = Vec::new();
+    let batch = if recorded.is_some() {
+        1
+    } else {
+        n_local.max(1)
+    };
+    for chunk_start in (start_m..end_m).step_by(batch) {
+        let chunk_end = (chunk_start + batch).min(end_m);
+        if recorded.is_some() {
+            pass_draws = Vec::with_capacity(num_stages);
+            pass_stages = Vec::with_capacity(num_stages);
+        }
+        for t in (0..num_stages).map(StageIdx) {
+            let cum_d = params
+                .ctx
+                .cumulative_discount_factors
+                .get(t.0)
+                .copied()
+                .unwrap_or(1.0);
 
-        for (local_m, m) in (start_m..end_m).enumerate() {
-            // Each trajectory resolves its OWN visited node — the sampled walk;
-            // below a recombination join, or on a declared fan, distinct
-            // trajectories may sit at distinct nodes at the same stage `t`.
-            let node = current_node_buf[local_m];
-            let node_graph = params.training_ctx.node_graph;
-            let pool_id = node_graph.nodes[node].pool_id;
+            for m in chunk_start..chunk_end {
+                let local_m = m - start_m;
+                // Each trajectory resolves its OWN visited node — the sampled walk;
+                // below a recombination join, or on a declared fan, distinct
+                // trajectories may sit at distinct nodes at the same stage `t`.
+                let node = current_node_buf[local_m];
+                let node_graph = params.training_ctx.node_graph;
+                let pool_id = node_graph.nodes[node].pool_id;
 
-            // Reset the solver's simplex state at the per-scenario boundary so
-            // this scenario's landed vertex cannot depend on which scenarios the
-            // worker solved before it (determinism across thread/rank counts).
-            // No-op for HiGHS; for CLP recreates the model (`Clp_loadProblem`
-            // leaves rim/pricing state stale). Must precede the per-scenario load
-            // so the fresh CLP handle is the one repopulated — the load
-            // `run_forward_stage` makes through `solve_stage_node`.
-            ws.solver.reset_solver_state();
+                // Reset the solver's simplex state at the per-scenario boundary so
+                // this scenario's landed vertex cannot depend on which scenarios the
+                // worker solved before it (determinism across thread/rank counts).
+                // No-op for HiGHS; for CLP recreates the model (`Clp_loadProblem`
+                // leaves rim/pricing state stale). Must precede the per-scenario load
+                // so the fresh CLP handle is the one repopulated — the load
+                // `run_forward_stage` makes through `solve_stage_node`.
+                ws.solver.reset_solver_state();
 
-            ws.current_state.clear();
-            // Each trajectory's incoming state is its OWN previous-stage record —
-            // a per-trajectory walk needs no parent-node lookup: every edge is
-            // t -> t+1, so the state that fed this visit is always this same
-            // trajectory's own `t - 1` solve, on a chain or a declared graph alike.
-            let src: &[f64] = if t.0 == 0 {
-                params.training_ctx.initial_state
-            } else {
-                &worker_records[local_m * num_stages + (t.0 - 1)].state
-            };
-            ws.current_state.extend_from_slice(src);
-
-            if t.0 == 0 {
-                if params.training_ctx.lag_accum_seed.is_empty() {
-                    ws.scratch.lag_accumulator.fill(0.0);
-                    ws.scratch.lag_weight_accum.fill(0.0);
+                ws.current_state.clear();
+                // Each trajectory's incoming state is its OWN previous-stage record —
+                // a per-trajectory walk needs no parent-node lookup: every edge is
+                // t -> t+1, so the state that fed this visit is always this same
+                // trajectory's own `t - 1` solve, on a chain or a declared graph alike.
+                let src: &[f64] = if t.0 == 0 {
+                    params.training_ctx.initial_state
                 } else {
-                    ws.scratch.lag_accumulator[..params.training_ctx.lag_accum_seed.len()]
-                        .copy_from_slice(params.training_ctx.lag_accum_seed);
-                    ws.scratch.lag_weight_accum[..params.training_ctx.lag_weight_seed.len()]
-                        .copy_from_slice(params.training_ctx.lag_weight_seed);
-                }
-                ws.scratch.downstream_accumulator.fill(0.0);
-                ws.scratch.downstream_weight_accum = 0.0;
-                ws.scratch.downstream_completed_lags.fill(0.0);
-                ws.scratch.downstream_n_completed = 0;
-            } else {
-                trial_lag_chains[local_m].restore_into(&mut ws.scratch);
-            }
-
-            let global_scenario = params.fwd_offset + m;
-            #[allow(clippy::cast_possible_truncation)]
-            let (i32, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
-
-            if t.0 == 0 {
-                let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-                let class_req = ClassSampleRequest {
-                    iteration: i32,
-                    scenario: s32,
-                    stage: 0,
-                    stage_idx: 0,
-                    total_scenarios: total_scenarios_u32,
-                    noise_group_id: 0,
-                    node_opening_offset,
-                    node_opening_len,
-                    pinned_scenario: None,
+                    &worker_records[local_m * num_stages + (t.0 - 1)].state
                 };
-                params.sampler.apply_initial_state(
-                    &class_req,
-                    &mut ws.current_state,
-                    params.training_ctx.state.state_dim_lag_range().start,
+                ws.current_state.extend_from_slice(src);
+
+                if t.0 == 0 {
+                    if params.training_ctx.lag_accum_seed.is_empty() {
+                        ws.scratch.lag_accumulator.fill(0.0);
+                        ws.scratch.lag_weight_accum.fill(0.0);
+                    } else {
+                        ws.scratch.lag_accumulator[..params.training_ctx.lag_accum_seed.len()]
+                            .copy_from_slice(params.training_ctx.lag_accum_seed);
+                        ws.scratch.lag_weight_accum[..params.training_ctx.lag_weight_seed.len()]
+                            .copy_from_slice(params.training_ctx.lag_weight_seed);
+                    }
+                    ws.scratch.downstream_accumulator.fill(0.0);
+                    ws.scratch.downstream_weight_accum = 0.0;
+                    ws.scratch.downstream_completed_lags.fill(0.0);
+                    ws.scratch.downstream_n_completed = 0;
+                } else {
+                    trial_lag_chains[local_m].restore_into(&mut ws.scratch);
+                }
+
+                let global_scenario = params.fwd_offset + m;
+                #[allow(clippy::cast_possible_truncation)]
+                let (i32, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
+
+                if t.0 == 0 {
+                    let (node_opening_offset, node_opening_len) =
+                        node_graph.node_opening_range(node);
+                    let class_req = ClassSampleRequest {
+                        iteration: i32,
+                        scenario: s32,
+                        stage: 0,
+                        stage_idx: 0,
+                        total_scenarios: total_scenarios_u32,
+                        noise_group_id: 0,
+                        node_opening_offset,
+                        node_opening_len,
+                        pinned_scenario: None,
+                    };
+                    params.sampler.apply_initial_state(
+                        &class_req,
+                        &mut ws.current_state,
+                        params.training_ctx.state.state_dim_lag_range().start,
+                    );
+                }
+                let request = params.ctx.sample_request(
+                    node_graph,
+                    t,
+                    node,
+                    SampleDraw {
+                        iteration: i32,
+                        scenario: s32,
+                        total_scenarios: total_scenarios_u32,
+                        tables: params.noise_tables,
+                        noise_buf: &mut raw_noise_buf,
+                        corr_scratch: &mut corr_scratch,
+                    },
                 );
-            }
-            let noise = params.sampler.sample(params.ctx.sample_request(
-                node_graph,
-                t,
-                node,
-                SampleDraw {
-                    iteration: i32,
-                    scenario: s32,
-                    total_scenarios: total_scenarios_u32,
-                    tables: params.noise_tables,
-                    noise_buf: &mut raw_noise_buf,
-                    corr_scratch: &mut corr_scratch,
-                },
-            ))?;
-            let raw_noise = noise.as_slice();
+                if recorded.is_some() {
+                    pass_draws.push(params.sampler.draws(&request));
+                }
+                let noise = params.sampler.sample(request)?;
+                let raw_noise = noise.as_slice();
 
-            let key = StageKey {
-                t,
-                m,
-                local_m,
-                iteration: params.iteration,
-                raw_noise,
-                basis_row_capacity: params.frozen[pool_id].num_rows,
-                frozen: &params.frozen[pool_id],
-                pool: &params.fcf.pools[pool_id],
-                dcs: params.dcs,
-                node,
-            };
-            ws.solver.statistics_into(&mut ws.forward_stats.before);
-            let stage_cost = run_forward_stage(
-                ws,
-                basis_slice,
-                params.ctx,
-                params.training_ctx,
-                &key,
-                worker_records,
+                let key = StageKey {
+                    t,
+                    m,
+                    local_m,
+                    iteration: params.iteration,
+                    raw_noise,
+                    basis_row_capacity: params.frozen[pool_id].num_rows,
+                    frozen: &params.frozen[pool_id],
+                    pool: &params.fcf.pools[pool_id],
+                    dcs: params.dcs,
+                    node,
+                };
+                ws.solver.statistics_into(&mut ws.forward_stats.before);
+                let stage_cost = match &recorded {
+                    Some((recording, lookups)) => {
+                        #[expect(
+                            clippy::cast_sign_loss,
+                            reason = "declared study stage ids are non-negative"
+                        )]
+                        let stage_id_u32 = params.ctx.study_stage_id(t) as u32;
+                        let ids = SimStageIds {
+                            t,
+                            stage_id_u32,
+                            scenario_id: s32,
+                            node,
+                            node_id: node_graph.node_ids[node],
+                        };
+                        let mut stage_result = None;
+                        let stage_cost = run_forward_stage_recorded(
+                            ws,
+                            basis_slice,
+                            params.ctx,
+                            params.training_ctx,
+                            &key,
+                            worker_records,
+                            StageRecording {
+                                extraction: recording.extraction,
+                                lookups,
+                                ids: &ids,
+                                out: &mut stage_result,
+                            },
+                        )?;
+                        pass_stages.extend(stage_result);
+                        stage_cost
+                    }
+                    None => run_forward_stage(
+                        ws,
+                        basis_slice,
+                        params.ctx,
+                        params.training_ctx,
+                        &key,
+                        worker_records,
+                    )?,
+                };
+                trial_lag_chains[local_m].capture_from(&ws.scratch);
+                ws.solver.statistics_into(&mut ws.forward_stats.after);
+                let stats = &mut ws.forward_stats;
+                SolverStatsDelta::from_snapshots_into(
+                    &mut stats.delta,
+                    &stats.before,
+                    &stats.after,
+                );
+                SolverStatsDelta::accumulate_into(&mut per_stage_stats[t.0], &stats.delta);
+                ws.scratch.trajectory_costs_buf[local_m] += cum_d * stage_cost;
+
+                // Advance this trajectory to the node it will visit at t + 1
+                // (chain-parity contract stated once at `advance_sampled_node`).
+                if t.next().0 < num_stages {
+                    current_node_buf[local_m] =
+                        advance_sampled_node(node_graph, node, i32, s32, t32);
+                }
+            }
+        }
+        if let Some((recording, _)) = &recorded {
+            #[allow(clippy::cast_possible_truncation)]
+            let forward_pass = (params.fwd_offset + chunk_start) as u32;
+            recording.send_pass(
+                params.iteration,
+                forward_pass,
+                None,
+                ws.scratch.trajectory_costs_buf[chunk_start - start_m],
+                std::mem::take(&mut pass_draws),
+                std::mem::take(&mut pass_stages),
             )?;
-            trial_lag_chains[local_m].capture_from(&ws.scratch);
-            ws.solver.statistics_into(&mut ws.forward_stats.after);
-            let stats = &mut ws.forward_stats;
-            SolverStatsDelta::from_snapshots_into(&mut stats.delta, &stats.before, &stats.after);
-            SolverStatsDelta::accumulate_into(&mut per_stage_stats[t.0], &stats.delta);
-            ws.scratch.trajectory_costs_buf[local_m] += cum_d * stage_cost;
-
-            // Advance this trajectory to the node it will visit at t + 1
-            // (chain-parity contract stated once at `advance_sampled_node`).
-            if t.next().0 < num_stages {
-                current_node_buf[local_m] = advance_sampled_node(node_graph, node, i32, s32, t32);
-            }
         }
     }
 
@@ -1369,6 +1466,7 @@ mod tests {
             iteration: 1,
             fwd_offset: 0,
             event_sender: None,
+            recording: None,
         };
 
         let result = state.run(&mut inputs).expect("forward pass must not error");
@@ -1443,6 +1541,7 @@ mod tests {
             iteration: 1,
             fwd_offset: store_rows,
             event_sender: None,
+            recording: None,
         };
 
         let result = state.run(&mut inputs).expect("forward pass must not error");
@@ -1523,6 +1622,7 @@ mod tests {
             iteration: 1,
             fwd_offset: 0,
             event_sender: None,
+            recording: None,
         };
 
         let _ = state.run(&mut inputs).expect("forward pass must not error");
@@ -1606,6 +1706,7 @@ mod tests {
             sampler: &sampler,
             noise_tables: &noise_tables,
             dcs: None,
+            recording: None,
         };
 
         // Mutable per-call state: independent allocations, not borrows of fx.
@@ -1693,6 +1794,7 @@ mod tests {
                 iteration: 1,
                 fwd_offset: 0,
                 event_sender: None,
+                recording: None,
             };
             let _ = state.run(&mut inputs).expect("first run must not error");
         }
@@ -1718,6 +1820,7 @@ mod tests {
                 iteration: 2,
                 fwd_offset: 0,
                 event_sender: None,
+                recording: None,
             };
             let _ = state.run(&mut inputs).expect("second run must not error");
         }
@@ -1808,6 +1911,7 @@ mod tests {
                 iteration: 1,
                 fwd_offset: 0,
                 event_sender: None,
+                recording: None,
             };
             state.run(&mut inputs).expect("run 1 must not error")
         };
@@ -1833,6 +1937,7 @@ mod tests {
                 iteration: 2,
                 fwd_offset: 0,
                 event_sender: None,
+                recording: None,
             };
             state.run(&mut inputs).expect("run 2 must not error")
         };
@@ -2060,6 +2165,7 @@ mod tests {
             sampler: &sampler,
             noise_tables: &noise_tables,
             dcs: None,
+            recording: None,
         };
 
         let solution = LpSolution {
@@ -2331,6 +2437,7 @@ mod tests {
             sampler: &sampler,
             noise_tables: &noise_tables,
             dcs: None,
+            recording: None,
         };
 
         let mut ws = single_workspace(MockSolver::always_ok(fixed_solution_1_0()), &state);
@@ -2556,6 +2663,7 @@ mod tests {
             iteration: 1,
             fwd_offset: ranks.my_fwd_offset,
             event_sender: None,
+            recording: None,
         };
         let _ = state.run(&mut inputs).expect("forward pass must not error");
 

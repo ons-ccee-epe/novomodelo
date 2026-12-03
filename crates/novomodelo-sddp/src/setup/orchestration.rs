@@ -4,18 +4,21 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Sender, SyncSender};
 
+use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
-use novomodelo_core::TrainingEvent;
+use novomodelo_core::{HydroPastDefluence, TrainingEvent};
 use novomodelo_io::TrainingOutput;
 use novomodelo_solver::{ActiveProfile, SolverError, SolverInterface, StageTemplate};
 use novomodelo_stochastic::LibraryDraw;
 
 use crate::{
+    EnergyConversionSet,
     config::{CutManagementConfig, EventConfig, LoopConfig, TrainingConfig},
     error::SddpError,
     simulation::{
-        SimulationOutputSpec, StageExtraction, TransitSeedInputs, error::SimulationError,
-        pipeline::SimulationRunResult, types::SimulationScenarioResult,
+        SimulationOutputSpec, SimulationTailrace, StageExtraction, TransitSeedInputs,
+        error::SimulationError, extraction::TransitSeedArc, pipeline::SimulationRunResult,
+        types::SimulationScenarioResult,
     },
     solve::solver_phase::SolverProfiles,
     training::{TrainingOutcome, TrainingResult},
@@ -26,7 +29,7 @@ use crate::{
 };
 
 use super::node_graph::pool_fill_basis_cache;
-use super::{SimulationCountRequest, StudySetup, Traversal};
+use super::{ExtendedStageDates, SimulationCountRequest, SolveInputs, StudySetup, Traversal};
 use crate::build_training_output;
 use crate::simulation::pipeline::run_simulation;
 use crate::simulation::state::SimulationInputs;
@@ -159,7 +162,7 @@ impl StudySetup {
         let stage_ctx = self.inputs.stage_ctx();
         let training_ctx = self.inputs.training_ctx();
 
-        let session = TrainingSession::start(
+        let mut session = TrainingSession::start(
             solver,
             training_config,
             &mut self.fcf,
@@ -170,6 +173,23 @@ impl StudySetup {
             std::mem::take(&mut self.loaded),
             solver_profiles,
         )?;
+        if let Some(recorder) = self.forward_recorder.clone() {
+            session.attach_forward_recorder(
+                recorder,
+                stage_extraction_of(
+                    &self.inputs,
+                    &self.simulation_tailrace,
+                    &self.energy_conversion,
+                    &self.hydro_min_storage_hm3,
+                    &self.extended_stage_dates,
+                ),
+                transit_seed_inputs_of(
+                    &self.study_stage_dates,
+                    &self.transit_seed_arcs,
+                    &self.past_defluences,
+                ),
+            );
+        }
         run(session)
     }
 
@@ -251,39 +271,23 @@ impl StudySetup {
     /// The study-level inputs per-stage result extraction reads.
     #[must_use]
     pub fn stage_extraction(&self) -> StageExtraction<'_> {
-        StageExtraction {
-            block_hours_per_stage: &self.inputs.stage_data.stage_templates.block_hours_per_stage,
-            entity_counts: &self.inputs.stage_data.entity_counts,
-            generic_constraint_row_entries: &self
-                .inputs
-                .stage_data
-                .stage_templates
-                .generic_constraint_row_entries,
-            hydro_cell_index: &self.inputs.stage_data.hydro_cell_index,
-            pumping_consumption_mw_per_m3s: &self.inputs.stage_data.pumping_consumption_mw_per_m3s,
-            contract_prices_per_stage: &self.inputs.stage_data.contract_prices_per_stage,
-            contract_slots: &self.inputs.stage_data.contract_slots,
-            diversion_upstream: &self.inputs.stage_data.stage_templates.diversion_upstream,
-            tailrace: &self.simulation_tailrace,
-            hydro_productivities_per_stage: &self
-                .inputs
-                .stage_data
-                .stage_templates
-                .hydro_productivities_per_stage,
-            energy_conversion: &self.energy_conversion,
-            hydro_min_storage_hm3: &self.hydro_min_storage_hm3,
-            extended_stage_dates: &self.extended_stage_dates,
-        }
+        stage_extraction_of(
+            &self.inputs,
+            &self.simulation_tailrace,
+            &self.energy_conversion,
+            &self.hydro_min_storage_hm3,
+            &self.extended_stage_dates,
+        )
     }
 
     /// The study-level inputs the per-scenario rolling-seed emitter reads.
     #[must_use]
     pub fn transit_seed_inputs(&self) -> TransitSeedInputs<'_> {
-        TransitSeedInputs {
-            study_stage_dates: &self.study_stage_dates,
-            transit_seed_arcs: &self.transit_seed_arcs,
-            past_defluences: &self.past_defluences,
-        }
+        transit_seed_inputs_of(
+            &self.study_stage_dates,
+            &self.transit_seed_arcs,
+            &self.past_defluences,
+        )
     }
 
     /// Convert [`TrainingResult`] and events into training output.
@@ -352,5 +356,51 @@ impl StudySetup {
         pool.reserve_pool_scratch(&self.training_ctx(), sizing, max_pool_capacity);
         pool.reserve_backward_scratch(&self.training_ctx(), sizing, &self.backward_scheduler);
         Ok(pool)
+    }
+}
+
+/// [`StudySetup::stage_extraction`] over borrowed fields, so a caller holding a disjoint
+/// `&mut` field of the setup can build it.
+fn stage_extraction_of<'a>(
+    inputs: &'a SolveInputs,
+    tailrace: &'a SimulationTailrace,
+    energy_conversion: &'a EnergyConversionSet,
+    hydro_min_storage_hm3: &'a [f64],
+    extended_stage_dates: &'a ExtendedStageDates,
+) -> StageExtraction<'a> {
+    StageExtraction {
+        block_hours_per_stage: &inputs.stage_data.stage_templates.block_hours_per_stage,
+        entity_counts: &inputs.stage_data.entity_counts,
+        generic_constraint_row_entries: &inputs
+            .stage_data
+            .stage_templates
+            .generic_constraint_row_entries,
+        hydro_cell_index: &inputs.stage_data.hydro_cell_index,
+        pumping_consumption_mw_per_m3s: &inputs.stage_data.pumping_consumption_mw_per_m3s,
+        contract_prices_per_stage: &inputs.stage_data.contract_prices_per_stage,
+        contract_slots: &inputs.stage_data.contract_slots,
+        diversion_upstream: &inputs.stage_data.stage_templates.diversion_upstream,
+        tailrace,
+        hydro_productivities_per_stage: &inputs
+            .stage_data
+            .stage_templates
+            .hydro_productivities_per_stage,
+        energy_conversion,
+        hydro_min_storage_hm3,
+        extended_stage_dates,
+    }
+}
+
+/// [`StudySetup::transit_seed_inputs`] over borrowed fields, so a caller holding a disjoint
+/// `&mut` field of the setup can build it.
+fn transit_seed_inputs_of<'a>(
+    study_stage_dates: &'a [(NaiveDate, NaiveDate)],
+    transit_seed_arcs: &'a [TransitSeedArc],
+    past_defluences: &'a [HydroPastDefluence],
+) -> TransitSeedInputs<'a> {
+    TransitSeedInputs {
+        study_stage_dates,
+        transit_seed_arcs,
+        past_defluences,
     }
 }

@@ -54,6 +54,7 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
+use crate::forward::ForwardRecorder;
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -222,6 +223,9 @@ pub struct StudySetup {
     /// Set by [`StudySetup::enable_periodic_checkpoints`]; every
     /// [`StudySetup::train`] call writes it on its schedule.
     pub(crate) periodic_checkpoint: Option<PeriodicCheckpoint>,
+
+    /// Where [`StudySetup::train`] sends the sampled forward passes it records.
+    pub(crate) forward_recorder: Option<ForwardRecorder>,
 
     /// Resolved backward-pass solver profile (`training.solver.backward`, layered
     /// over the current per-phase constant — see
@@ -570,6 +574,7 @@ impl StudySetup {
                 checkpoint_schedule: config.checkpoint_schedule,
             },
             periodic_checkpoint: None,
+            forward_recorder: None,
             backward_profile,
             forward_profile,
             backward_scheduler: config.backward_scheduler,

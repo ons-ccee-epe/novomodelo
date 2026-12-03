@@ -173,6 +173,25 @@ pub enum SddpError {
         #[source]
         source: OutputError,
     },
+
+    /// A forward-pass export failed during training.
+    #[error("forward-pass export error: {0}")]
+    ForwardPassExport(#[from] ForwardPassExportError),
+}
+
+/// A forward-pass export failure during training.
+#[derive(Debug, thiserror::Error)]
+pub enum ForwardPassExportError {
+    /// The export's receiver was dropped while a recorded pass was being sent.
+    #[error(
+        "forward-pass export receiver closed at iteration {iteration}, forward pass {forward_pass}"
+    )]
+    ReceiverClosed {
+        /// The iteration whose recorded pass could not be sent.
+        iteration: u64,
+        /// The forward pass whose record could not be sent.
+        forward_pass: u32,
+    },
 }
 
 fn describe_writer(software: Option<&str>, version: &str) -> String {
@@ -244,6 +263,7 @@ impl SddpError {
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::UnresolvedGenericCapacity { .. }
+            | Self::ForwardPassExport(ForwardPassExportError::ReceiverClosed { .. })
             | Self::CheckpointWrite {
                 source:
                     OutputError::SerializationError { .. }
@@ -286,7 +306,7 @@ impl From<FphaFittingError> for SddpError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ErrorClass, SddpError};
+    use super::{ErrorClass, ForwardPassExportError, SddpError};
     use novomodelo_comm::CommError;
     use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
     use novomodelo_solver::SolverError;
@@ -592,6 +612,10 @@ mod tests {
                 policy_software: None,
                 policy_version: "0.0.1".to_string(),
             },
+            SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+                iteration: 2,
+                forward_pass: 3,
+            }),
         ];
         for err in &variants {
             assert!(!format!("{err:?}").is_empty());
@@ -829,6 +853,34 @@ mod tests {
                 ErrorClass::Internal,
             ),
         ];
+        for (err, class) in table {
+            let err = SddpError::from(err);
+            assert_eq!(err.class(), class, "{err}");
+        }
+    }
+
+    #[test]
+    fn display_forward_pass_export_names_the_iteration_and_the_forward_pass() {
+        let err = SddpError::ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+            iteration: 7,
+            forward_pass: 3,
+        });
+        assert_eq!(
+            err.to_string(),
+            "forward-pass export error: forward-pass export receiver closed at iteration 7, \
+             forward pass 3"
+        );
+    }
+
+    #[test]
+    fn forward_pass_export_errors_take_the_class_of_their_cause() {
+        let table = [(
+            ForwardPassExportError::ReceiverClosed {
+                iteration: 4,
+                forward_pass: 1,
+            },
+            ErrorClass::Internal,
+        )];
         for (err, class) in table {
             let err = SddpError::from(err);
             assert_eq!(err.class(), class, "{err}");

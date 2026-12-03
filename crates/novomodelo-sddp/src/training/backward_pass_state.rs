@@ -5493,6 +5493,7 @@ mod tests {
             noise_tables: &noise_tables,
             dcs: None,
             event_sender,
+            recording: None,
         };
 
         let mut scratch = EnumeratedForwardScratch::default();
