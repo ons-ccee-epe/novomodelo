@@ -414,7 +414,7 @@ fn hydro_productivities_1hydro(n_stages: usize) -> Vec<Vec<f64>> {
 /// Build a zero-valued [`EnergyConversionSet`] for tests
 /// that do not assert on energy fields.
 fn zero_energy_conversion(n_hydros: usize, n_stages: usize) -> EnergyConversionSet {
-    use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
+    use crate::energy_conversion::EnergyConversion;
     let zero_ec = EnergyConversion {
         equivalent_productivity_mw_per_m3s: 0.0,
         reference_volume_hm3: 0.0,
@@ -2402,7 +2402,7 @@ mod anticipated_ring_matches_forward_propagation {
         let hprod: Vec<Vec<f64>> = vec![Vec::new(); N_STAGES];
         let ec = EnergyConversionSet::new(Vec::new(), Vec::new(), &[], N_STAGES);
         let diversion: HashMap<novomodelo_core::EntityId, Vec<usize>> = HashMap::new();
-        let (tx, _rx) = mpsc::sync_channel(N_STAGES.max(1));
+        let (tx, _rx) = mpsc::sync_channel(N_STAGES);
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
