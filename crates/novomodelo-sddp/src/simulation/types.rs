@@ -603,6 +603,7 @@ pub struct ScenarioCategoryCosts {
 /// background I/O thread (SS6.1); at most `channel_capacity` instances exist at
 /// once (SS3.3). Must be `Send` — pinned by the `assert_send` static check below.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(any(test, feature = "test-support"), derive(Clone))]
 pub struct SimulationScenarioResult {
     /// 0-based scenario identifier, unique across all MPI ranks.
     /// Determines the Hive partition path:

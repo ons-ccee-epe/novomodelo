@@ -54,6 +54,8 @@ readonly GATES=(
     "mpi_wire trial_isolated_lag_chain::weekly_closing_month_is_world_size_invariant"
     "mpi_wire trial_isolated_lag_chain::monthly_quarterly_rebuild_is_world_size_invariant"
     "ferrompi_allgatherv_no_alloc allgatherv_allocates_nothing_after_the_first_call"
+    "forward_pass_export world_size::export_tree_is_world_size_invariant"
+    "forward_pass_export world_failure::a_rank_zero_write_failure_is_agreed_by_every_rank"
 )
 readonly RANK_COUNTS=(2 4)
 readonly OVERSIZED_GATE="${GATES[0]}"
