@@ -1,6 +1,8 @@
 //! Accessor methods and context builders for [`StudySetup`].
 
 use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, Mutex};
 
 use novomodelo_core::AnticipatedCommitmentHistory;
 use novomodelo_core::System;
@@ -13,6 +15,8 @@ use novomodelo_io::config::BackwardScheduler;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::convergence::risk_measure::RiskMeasure;
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardPassRecord;
 use crate::{
     context::{StageContext, TrainingContext},
     cut::FutureCostFunction,
@@ -117,6 +121,16 @@ impl StudySetup {
             output_dir,
             system,
         ));
+    }
+
+    /// Test-support hook: keep a copy of every record the export drain receives, `None` when
+    /// the export is off; call it after [`Self::enable_forward_pass_export`] and before
+    /// [`Self::train`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tee_forward_pass_export(&mut self) -> Option<Arc<Mutex<Vec<ForwardPassRecord>>>> {
+        self.forward_pass_export
+            .as_mut()
+            .map(|export| export.tee.start())
     }
 
     /// Test-support hook: override the per-stage backward-pass risk measures

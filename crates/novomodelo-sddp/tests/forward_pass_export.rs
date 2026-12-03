@@ -5,6 +5,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "forward_pass_export/comparator.rs"]
+mod comparator;
+#[path = "forward_pass_export/driver_agreement.rs"]
+mod driver_agreement;
+#[path = "forward_pass_export/resume_equality.rs"]
+mod resume_equality;
+#[path = "forward_pass_export/thread_invariance.rs"]
+mod thread_invariance;
+#[path = "forward_pass_export/world_failure.rs"]
+mod world_failure;
+#[path = "forward_pass_export/world_size.rs"]
+mod world_size;
+#[path = "forward_pass_export/writer_fidelity.rs"]
+mod writer_fidelity;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +27,7 @@ use std::sync::mpsc;
 use arrow::array::{Array, AsArray};
 use arrow::datatypes::Float64Type;
 use arrow::record_batch::RecordBatch;
+use novomodelo_comm::Communicator;
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::config::{
     CheckpointingConfig, ForwardPassesExportConfig, IterationSelection, StoppingRuleConfig,
@@ -29,6 +44,7 @@ use common::{StubComm, fresh_system_and_setup_with};
 
 const FORWARD_PASSES: u32 = 2;
 const ITERATIONS: u32 = 3;
+const WORLD_FORWARD_PASSES: u32 = 4;
 
 fn toy_case() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/1dtoy")
@@ -84,6 +100,36 @@ fn train_setup(
         .train(&mut solver, &StubComm, 1, ActiveSolver::new, events, None)
         .unwrap();
     (outcome, setup.num_stages())
+}
+
+fn train_into<C: Communicator>(
+    comm: &C,
+    recorded_iterations: Vec<u32>,
+    out: &Path,
+) -> TrainingOutcome {
+    let (system, mut setup) = export_setup(
+        Some(list_selection(recorded_iterations)),
+        WORLD_FORWARD_PASSES,
+        vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }],
+        CheckpointingConfig::default(),
+    );
+    setup.enable_forward_pass_export(&system, out);
+    let mut solver = ActiveSolver::new().unwrap();
+    setup
+        .train(&mut solver, comm, 1, ActiveSolver::new, None, None)
+        .unwrap()
+}
+
+fn broadcast_root_path<C: Communicator>(comm: &C, root_path: Option<&Path>) -> PathBuf {
+    let mut bytes = root_path
+        .map(|path| path.to_str().expect("a UTF-8 path").as_bytes().to_vec())
+        .unwrap_or_default();
+    let mut len = [bytes.len() as u64];
+    comm.broadcast(&mut len, 0)
+        .expect("the path length broadcasts");
+    bytes.resize(usize::try_from(len[0]).unwrap(), 0);
+    comm.broadcast(&mut bytes, 0).expect("the path broadcasts");
+    PathBuf::from(String::from_utf8(bytes).expect("a UTF-8 path"))
 }
 
 fn read_batches(path: &Path) -> Vec<RecordBatch> {
