@@ -3392,7 +3392,7 @@
       }
     ]
   },
-  "unit_group": {
+  "bus_selector": {
     "echo": [
       {
         "stage_id": 0,

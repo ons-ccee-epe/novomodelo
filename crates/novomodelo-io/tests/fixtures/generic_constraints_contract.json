@@ -4,7 +4,7 @@
     {
       "id": 101,
       "name": "constraint_101",
-      "expression": "hydro_generation(0) + hydro_generation(1, unit_group=0) + @north_exchange <= 0.1 * (bus_load_value(0) + bus_load_value(1)) + @reserve_margin",
+      "expression": "hydro_generation(0) + hydro_generation(1, bus=1) + @north_exchange <= 0.1 * (bus_load_value(0) + bus_load_value(1)) + @reserve_margin",
       "slack": {
         "enabled": true,
         "penalty": 2000.0,
@@ -33,7 +33,7 @@
       "id": 104,
       "name": "constraint_104",
       "expression": "hydro_generation(0) <= if((bus_load_value(0) + bus_load_value(1)) > 90000, 800, 600)",
-      "active_when": "82000 < (bus_load_value(0) + bus_load_value(1)) & (bus_load_value(0) + bus_load_value(1)) <= 95000",
+      "active_when": "82000 < (bus_load_value(0) + bus_load_value(1)) and (bus_load_value(0) + bus_load_value(1)) <= 95000",
       "slack": {
         "enabled": false
       }

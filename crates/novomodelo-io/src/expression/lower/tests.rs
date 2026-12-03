@@ -202,14 +202,13 @@ fn scalar_body_rejects_a_relation() {
 fn with_named<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T) -> T {
     let params = params();
     let line_index = line_index();
-    let named = match NamedTable::declare(decls, &params, &line_index, &[], &DataIds::default()) {
+    let named = match NamedTable::declare(decls, &params, &line_index, &DataIds::default()) {
         Ok(named) => named,
         Err((j, d)) => panic!("expressions[{j}]: {}", d.render(decls[j].1)),
     };
     f(&Scope {
         params: &params,
         line_index: &line_index,
-        hydros: &[],
         named: &named,
         data_ids: None,
     })
@@ -224,7 +223,7 @@ fn line(id: i32, source: i32, target: i32) -> Line {
 
 /// A single line 5 running from bus 3 to bus 7.
 fn line_index() -> LineBusPairIndex {
-    build_line_bus_pair_index(&[line(5, 3, 7)]).unwrap()
+    build_line_bus_pair_index(&[line(5, 3, 7)])
 }
 
 fn with_scope<T>(f: impl FnOnce(&Scope) -> T) -> T {
@@ -642,11 +641,10 @@ fn forward_line_pair_contributes_plus_one() {
 #[test]
 fn line_flow_lowers_to_the_directional_variable_of_its_line() {
     let (params, named) = (params(), NamedTable::default());
-    let line_index = build_line_bus_pair_index(&[line(10, 3, 7)]).unwrap();
+    let line_index = build_line_bus_pair_index(&[line(10, 3, 7)]);
     let scope = Scope {
         params: &params,
         line_index: &line_index,
-        hydros: &[],
         named: &named,
         data_ids: None,
     };
@@ -821,8 +819,8 @@ fn variable_argument_rules_keep_their_messages() {
         (
             "hydro_turbined(5, foo=2)",
             "hydro_turbined(5, foo=2)",
-            "unknown named argument \"foo\" in variable \"hydro_turbined\": only \"bus\" and \
-             \"unit_group\" are supported",
+            "unknown named argument \"foo\" in variable \"hydro_turbined\": only \"bus\" is \
+             supported",
         ),
         (
             "hydro_generation(source_bus=3, target_bus=7)",
@@ -1621,7 +1619,7 @@ fn named_rejection(decls: &[(&str, &str)], src: &str) -> String {
 }
 
 fn declaration_rejection(decls: &[(&str, &str)]) -> (usize, String) {
-    match NamedTable::declare(decls, &params(), &line_index(), &[], &DataIds::default()) {
+    match NamedTable::declare(decls, &params(), &line_index(), &DataIds::default()) {
         Ok(_) => panic!("{decls:?} declared"),
         Err((j, d)) => (j, d.render(decls[j].1)),
     }
@@ -2168,12 +2166,12 @@ fn a_conditional_is_rejected_in_a_linear_form_and_a_relation() {
     }
 }
 
-/// derived: the references of `if(@n <= 1 & @m > 2, @m, -@n)` in source order are the
+/// derived: the references of `if(@n <= 1 and @m > 2, @m, -@n)` in source order are the
 /// condition's `n`, `m`, then the branches' `m`, `n`.
 #[test]
 fn named_references_inside_a_conditional_are_collected_in_source_order() {
     let named = HashMap::from([("n".to_owned(), 0), ("m".to_owned(), 1)]);
-    let expr = parse("if(@n <= 1 & @m > 2 | @x == 3, @m, -@n)")
+    let expr = parse("if(@n <= 1 and @m > 2 or @x == 3, @m, -@n)")
         .unwrap()
         .lhs;
     let mut references = Vec::new();
@@ -2210,7 +2208,6 @@ fn with_atoms<T>(f: impl FnOnce(&Scope) -> T) -> T {
     f(&Scope {
         params: &params,
         line_index: &line_index,
-        hydros: &[],
         named: &named,
         data_ids: Some(&data_ids),
     })
@@ -2279,14 +2276,13 @@ fn with_data_ids<T>(
 
 fn with_constraint_scope<T>(decls: &[(&str, &str)], f: impl FnOnce(&Scope) -> T) -> T {
     with_data_ids(|data_ids, params, line_index| {
-        let named = match NamedTable::declare(decls, params, line_index, &[], data_ids) {
+        let named = match NamedTable::declare(decls, params, line_index, data_ids) {
             Ok(named) => named,
             Err((j, d)) => panic!("declaration {j}: {}", d.render(decls[j].1)),
         };
         f(&Scope {
             params,
             line_index,
-            hydros: &[],
             named: &named,
             data_ids: Some(data_ids),
         })
@@ -2470,7 +2466,7 @@ fn a_condition_that_reads_an_lp_variable_is_rejected() {
             "hydro_generation(14)",
         ),
         (
-            "if(1 <= @RSUL & bus_load_value(7) <= 2, 1, 2) <= 5",
+            "if(1 <= @RSUL and bus_load_value(7) <= 2, 1, 2) <= 5",
             "@RSUL",
         ),
     ] {
@@ -2512,7 +2508,7 @@ fn a_condition_naming_a_plant_capacity_says_so() {
             "hydro_availability(14)",
         ),
         (
-            activation("bus_load_value(7) > 1 & 2 * hydro_availability(14, 2) > 10"),
+            activation("bus_load_value(7) > 1 and 2 * hydro_availability(14, 2) > 10"),
             "hydro_availability(14, 2)",
         ),
         (
@@ -2601,7 +2597,7 @@ fn an_unknown_name_in_a_condition_is_refused_as_it_is_in_an_expression() {
             .unwrap_or_else(|| panic!("{body}"));
         for rejection in [
             activation_rejection(&[], &format!("{call} > 1")),
-            activation_rejection(&[], &format!("bus_load_value(7) > 1 & 2 * {call} > 1")),
+            activation_rejection(&[], &format!("bus_load_value(7) > 1 and 2 * {call} > 1")),
             constraint_rejection(
                 &[],
                 &format!("hydro_generation(14) <= if({call} > 1, 1, 2)"),
@@ -2703,13 +2699,13 @@ fn nested_conditionals_number_the_inner_selector_first() {
     );
 }
 
-/// derived: `&` binds tighter than `|`; the loads of buses 3 and 7 are parameters 20 and 21, and
+/// derived: `and` binds tighter than `or`; the loads of buses 3 and 7 are parameters 20 and 21, and
 /// `@b` and `@a` are parameters 8 and 7.
 #[test]
 fn a_condition_reads_loads_data_terms_and_parameters() {
     let relation = constraint_relation(
         &[],
-        "hydro_generation(14) <= if(@b > 1 & bus_load_value(7) <= @a | bus_load_value(3) == 3, 1, 2)",
+        "hydro_generation(14) <= if(@b > 1 and bus_load_value(7) <= @a or bus_load_value(3) == 3, 1, 2)",
     );
     let expected = ResolvedCondition::Or(
         Box::new(ResolvedCondition::And(
@@ -2848,7 +2844,6 @@ fn a_named_body_whose_conditional_branches_read_different_variables_is_rejected_
             ],
             params,
             line_index,
-            &[],
             data_ids,
         )
         .unwrap_err();
@@ -3036,7 +3031,7 @@ fn a_data_only_expression_reads_as_its_body_in_a_condition() {
         )
     );
 
-    let condition = parse_condition("@K > 0 | bus_load_value(7) <= 5").unwrap();
+    let condition = parse_condition("@K > 0 or bus_load_value(7) <= 5").unwrap();
     let rule = with_constraint_scope(&decls, |scope| {
         lower_activation_condition(&condition, scope)
     });
@@ -3073,7 +3068,6 @@ fn a_data_only_reference_folds_only_once_a_constraint_composes_it() {
             &[("K", "bus_load_value(3) / 0")],
             params,
             line_index,
-            &[],
             data_ids,
         )
         .unwrap_err();

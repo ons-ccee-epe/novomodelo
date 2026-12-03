@@ -4834,7 +4834,6 @@ mod range_warm_start_determinism {
                 &path,
                 &HashMap::new(),
                 &novomodelo_io::LineBusPairIndex::default(),
-                &[],
             )
             .unwrap_or_else(|e| panic!("parse_generic_constraints failed for {order:?}: {e}"));
             match &canonical {
