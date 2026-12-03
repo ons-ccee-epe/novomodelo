@@ -17,6 +17,7 @@ use crate::{
     context::{StageContext, TrainingContext},
     cut::FutureCostFunction,
     energy_conversion::EnergyConversionSet,
+    forward::RecordedIterations,
     indexer::StateSpace,
     policy::orchestration::{CheckpointLayout, CheckpointParams, PeriodicCheckpoint},
     simulation::SimulationConfig,
@@ -39,6 +40,14 @@ impl StudySetup {
     #[must_use]
     pub fn boundary_requirements(&self) -> &super::BoundaryStateRequirements {
         &self.boundary_requirements
+    }
+
+    /// The resolved forward-pass export schedule; `None` when the export is off.
+    ///
+    /// Every rank computes the same value from the broadcast config.
+    #[must_use]
+    pub fn forward_pass_iterations(&self) -> Option<&RecordedIterations> {
+        self.events.forward_pass_iterations.as_ref()
     }
 
     /// Set the resume point: the iterations the earlier run completed and the

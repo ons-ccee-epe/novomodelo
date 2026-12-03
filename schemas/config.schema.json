@@ -184,6 +184,18 @@
       "additionalProperties": false,
       "description": "Export flags controlling which outputs are written to disk\n(`config.json → exports`).",
       "properties": {
+        "forward_passes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForwardPassesExportConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Export the forward passes of the selected training iterations. Absent\nor `null` exports none. Requires `training.enabled`."
+        },
         "fpha_deviation_points": {
           "default": false,
           "description": "Export the per-sampled-point computed-FPHA fit-deviation table to\n`output/hydro_models/fpha_deviation_points.parquet`.\n\nOpt-in (default `false`) purely for size: it emits one row per\n`(hydro, stage, V, Q)` grid point at spillage = 0. Off ⇒ no file and a\nbyte-identical run; the table is additive and never enters the parity\nhash. The values are deterministic (a pure function of geometry + config),\nso the file is reproducible when emitted.",
@@ -216,6 +228,20 @@
           "type": "string"
         }
       ]
+    },
+    "ForwardPassesExportConfig": {
+      "additionalProperties": false,
+      "description": "Forward-pass export settings (`config.json → exports.forward_passes`).",
+      "properties": {
+        "iterations": {
+          "$ref": "#/$defs/IterationSelection",
+          "description": "Training iterations whose forward passes are exported. An iteration the\nrun does not reach, because it stops earlier, is absent from the export."
+        }
+      },
+      "required": [
+        "iterations"
+      ],
+      "type": "object"
     },
     "HistoricalYearRange": {
       "additionalProperties": false,
@@ -299,6 +325,77 @@
           "const": "lognormal_3p",
           "description": "Experimental: three-parameter lognormal residual bounded below at zero inflow; the\nnormal residual where the conditional mean is not positive.",
           "type": "string"
+        }
+      ]
+    },
+    "IterationSelection": {
+      "description": "Training-iteration selection, keyed by `method`. Iterations count from 1.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The last `count` iterations the run completes.",
+          "properties": {
+            "count": {
+              "description": "Number of iterations, at least 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "method": {
+              "const": "last",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every `interval_iterations`-th iteration: iterations\n`interval_iterations`, `2 * interval_iterations`, and so on.",
+          "properties": {
+            "interval_iterations": {
+              "description": "Spacing between exported iterations, at least 1.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "method": {
+              "const": "every",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "interval_iterations"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The listed iterations.",
+          "properties": {
+            "method": {
+              "const": "list",
+              "type": "string"
+            },
+            "values": {
+              "description": "Iteration numbers in strictly increasing order, each from 1 up to\nthe largest `iteration_limit` in `training.stopping_rules`.",
+              "items": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "method",
+            "values"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1407,6 +1504,7 @@
     "exports": {
       "$ref": "#/$defs/ExportsConfig",
       "default": {
+        "forward_passes": null,
         "fpha_deviation_points": false,
         "states": false,
         "stochastic": false

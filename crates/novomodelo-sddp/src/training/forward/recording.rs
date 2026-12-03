@@ -3,10 +3,11 @@
 
 use std::sync::mpsc::SyncSender;
 
+use novomodelo_io::config::IterationSelection;
 use novomodelo_stochastic::ClassDraws;
 
 use crate::{
-    SddpError,
+    SddpError, StoppingMode, StoppingRule, StoppingRuleSet,
     error::ForwardPassExportError,
     simulation::{
         pipeline::{StageExtraction, TransitSeedInputs, assemble_scenario_result},
@@ -36,6 +37,11 @@ pub enum RecordedIterations {
     All,
     /// Exactly the listed iterations.
     Listed(Vec<u64>),
+    /// Every iteration is recorded and only the newest `count` committed ones stay.
+    Rolling {
+        /// Number of newest committed iterations kept.
+        count: u64,
+    },
 }
 
 impl RecordedIterations {
@@ -43,8 +49,67 @@ impl RecordedIterations {
     #[must_use]
     pub fn records(&self, iteration: u64) -> bool {
         match self {
-            Self::All => true,
+            Self::All | Self::Rolling { .. } => true,
             Self::Listed(iterations) => iterations.contains(&iteration),
+        }
+    }
+
+    /// Whether a committed `iteration` stays exported once the iterations up to
+    /// `committed_through` are committed.
+    #[must_use]
+    pub fn retains(&self, iteration: u64, committed_through: u64) -> bool {
+        match self {
+            Self::All | Self::Listed(_) => self.records(iteration),
+            Self::Rolling { count } => iteration.saturating_add(*count) > committed_through,
+        }
+    }
+
+    /// The schedule a selection takes under the run's stopping rules.
+    ///
+    /// Iteration numbers are absolute and 1-based, so a resumed run resolves to the
+    /// same schedule. `Last` is a static list while only iteration limits can end the
+    /// run, and [`Self::Rolling`] otherwise, since the final iteration is then unknown.
+    /// A shutdown request interrupts the run and leaves the schedule as it is.
+    #[must_use]
+    pub fn resolve(selection: &IterationSelection, rules: &StoppingRuleSet) -> Self {
+        let limits = || {
+            rules.rules.iter().filter_map(|rule| match rule {
+                StoppingRule::IterationLimit { limit } => Some(*limit),
+                _ => None,
+            })
+        };
+        match selection {
+            IterationSelection::List { values } => {
+                Self::Listed(values.iter().copied().map(u64::from).collect())
+            }
+            IterationSelection::Every {
+                interval_iterations,
+            } => {
+                let interval = u64::from(*interval_iterations);
+                let budget = limits().max().unwrap_or(0);
+                Self::Listed(
+                    (1..=budget.checked_div(interval).unwrap_or(0))
+                        .map(|multiple| multiple * interval)
+                        .collect(),
+                )
+            }
+            IterationSelection::Last { count } => {
+                let count = u64::from(*count);
+                let only_limits = rules
+                    .rules
+                    .iter()
+                    .all(|rule| matches!(rule, StoppingRule::IterationLimit { .. }));
+                let last = match rules.mode {
+                    StoppingMode::Any => limits().min(),
+                    StoppingMode::All => limits().max(),
+                };
+                match last.filter(|_| only_limits) {
+                    Some(last) => Self::Listed(
+                        (last.saturating_sub(count).saturating_add(1)..=last).collect(),
+                    ),
+                    None => Self::Rolling { count },
+                }
+            }
         }
     }
 }
@@ -127,7 +192,30 @@ impl ForwardRecording<'_> {
 
 #[cfg(test)]
 mod tests {
+    use novomodelo_io::config::IterationSelection;
+
     use super::RecordedIterations;
+    use crate::{StoppingMode, StoppingRule, StoppingRuleSet};
+
+    fn limit(limit: u64) -> StoppingRule {
+        StoppingRule::IterationLimit { limit }
+    }
+
+    fn time_limit() -> StoppingRule {
+        StoppingRule::TimeLimit { seconds: 60.0 }
+    }
+
+    fn rules(mode: StoppingMode, rules: Vec<StoppingRule>) -> StoppingRuleSet {
+        StoppingRuleSet { rules, mode }
+    }
+
+    fn last(count: u32) -> IterationSelection {
+        IterationSelection::Last { count }
+    }
+
+    fn listed(iterations: impl IntoIterator<Item = u64>) -> RecordedIterations {
+        RecordedIterations::Listed(iterations.into_iter().collect())
+    }
 
     #[test]
     fn all_records_every_iteration() {
@@ -147,5 +235,136 @@ mod tests {
     #[test]
     fn an_empty_list_records_nothing() {
         assert!(!RecordedIterations::Listed(Vec::new()).records(1));
+    }
+
+    #[test]
+    fn rolling_records_every_iteration() {
+        let rolling = RecordedIterations::Rolling { count: 3 };
+        assert!(rolling.records(1));
+        assert!(rolling.records(2));
+        assert!(rolling.records(100));
+    }
+
+    #[test]
+    fn rolling_retains_exactly_the_newest_committed_iterations() {
+        let rolling = RecordedIterations::Rolling { count: 3 };
+        for iteration in 8..=10 {
+            assert!(rolling.retains(iteration, 10), "iteration {iteration}");
+        }
+        assert!(!rolling.retains(7, 10));
+    }
+
+    #[test]
+    fn rolling_retains_everything_while_fewer_than_count_are_committed() {
+        assert!(RecordedIterations::Rolling { count: 3 }.retains(1, 2));
+    }
+
+    #[test]
+    fn rolling_with_a_huge_count_retains_everything_without_overflow() {
+        assert!(RecordedIterations::Rolling { count: u64::MAX }.retains(2, 10));
+    }
+
+    #[test]
+    fn listed_retains_exactly_its_iterations() {
+        let listed = RecordedIterations::Listed(vec![2, 5]);
+        assert!(listed.retains(2, 10));
+        assert!(!listed.retains(3, 10));
+    }
+
+    #[test]
+    fn all_retains_every_iteration() {
+        assert!(RecordedIterations::All.retains(1, 10));
+    }
+
+    #[test]
+    fn last_resolves_to_the_final_iterations_under_a_lone_limit() {
+        let rules = rules(StoppingMode::Any, vec![limit(10)]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            listed([8, 9, 10])
+        );
+    }
+
+    #[test]
+    fn last_ends_at_the_smallest_limit_under_any() {
+        let rules = rules(StoppingMode::Any, vec![limit(10), limit(6)]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            listed([4, 5, 6])
+        );
+    }
+
+    #[test]
+    fn last_ends_at_the_largest_limit_under_all() {
+        let rules = rules(StoppingMode::All, vec![limit(10), limit(6)]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            listed([8, 9, 10])
+        );
+    }
+
+    #[test]
+    fn last_beyond_the_run_resolves_to_every_iteration() {
+        let rules = rules(StoppingMode::Any, vec![limit(10)]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(20), &rules),
+            listed(1..=10)
+        );
+    }
+
+    #[test]
+    fn last_rolls_when_a_time_limit_can_end_the_run() {
+        let rules = rules(StoppingMode::Any, vec![limit(10), time_limit()]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            RecordedIterations::Rolling { count: 3 }
+        );
+    }
+
+    #[test]
+    fn last_rolls_when_a_bound_stalling_rule_takes_part_under_all() {
+        let stalling = StoppingRule::BoundStalling {
+            tolerance: 1e-6,
+            iterations: 5,
+        };
+        let rules = rules(StoppingMode::All, vec![limit(10), stalling]);
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            RecordedIterations::Rolling { count: 3 }
+        );
+    }
+
+    #[test]
+    fn every_lists_the_multiples_up_to_the_largest_limit() {
+        let rules = rules(StoppingMode::Any, vec![limit(10), time_limit()]);
+        let every = IterationSelection::Every {
+            interval_iterations: 4,
+        };
+        assert_eq!(RecordedIterations::resolve(&every, &rules), listed([4, 8]));
+    }
+
+    #[test]
+    fn a_list_resolves_to_itself_under_any_rules() {
+        let selection = IterationSelection::List { values: vec![2, 7] };
+        for mode in [StoppingMode::Any, StoppingMode::All] {
+            let rules = rules(mode, vec![limit(10), time_limit()]);
+            assert_eq!(
+                RecordedIterations::resolve(&selection, &rules),
+                listed([2, 7])
+            );
+        }
+    }
+
+    #[test]
+    fn without_an_iteration_limit_last_rolls_and_every_lists_nothing() {
+        let rules = rules(StoppingMode::Any, vec![time_limit()]);
+        let every = IterationSelection::Every {
+            interval_iterations: 4,
+        };
+        assert_eq!(
+            RecordedIterations::resolve(&last(3), &rules),
+            RecordedIterations::Rolling { count: 3 }
+        );
+        assert_eq!(RecordedIterations::resolve(&every, &rules), listed([]));
     }
 }

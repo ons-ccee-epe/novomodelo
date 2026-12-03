@@ -313,13 +313,33 @@ fn suffix_unit(name: &str) -> &'static str {
         .map_or("", |&(_, unit)| unit)
 }
 
+fn metadata_schema(entry: &SchemaRegistryEntry) -> &'static str {
+    entry.metadata_from.unwrap_or(entry.name)
+}
+
+/// The names a column's unit and description are looked up under: `schema`
+/// itself, then the schema its registry row takes metadata from.
+fn metadata_lookup_names(schema: &str) -> [&str; 2] {
+    let inherited: &str = OUTPUT_SCHEMAS
+        .iter()
+        .find(|entry| entry.name == schema)
+        .map_or(schema, |entry| metadata_schema(entry));
+    [schema, inherited]
+}
+
+fn find_named<'t, T>(table: &'t [(&str, &str, T)], schema: &str, column: &str) -> Option<&'t T> {
+    metadata_lookup_names(schema).into_iter().find_map(|name| {
+        table
+            .iter()
+            .find(|&&(s, c, _)| s == name && c == column)
+            .map(|(_, _, value)| value)
+    })
+}
+
 /// Unit of `column` in the registry schema named `schema`: `""` when the
 /// column has no unit, [`VARIES`] when the unit depends on the row.
 fn unit_for(schema: &str, column: &str) -> &'static str {
-    if let Some(&(_, _, unit)) = NAMED_UNITS
-        .iter()
-        .find(|&&(s, c, _)| s == schema && c == column)
-    {
+    if let Some(&unit) = find_named(NAMED_UNITS, schema, column) {
         return unit;
     }
     if let Some((numerator, denominator)) = column.rsplit_once("_per_") {
@@ -1661,20 +1681,37 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "std_mw",
         "Seasonal standard deviation of load demand",
     ),
+    (
+        "forward_pass_paths",
+        "inflow_draw_id",
+        "Index of the inflow scenario drawn at this stage; NULL when the class is not sampled",
+    ),
+    (
+        "forward_pass_paths",
+        "load_draw_id",
+        "Index of the load scenario drawn at this stage; NULL when the class is not sampled",
+    ),
+    (
+        "forward_pass_paths",
+        "ncs_draw_id",
+        "Index of the NCS scenario drawn at this stage; NULL when the class is not sampled",
+    ),
 ];
 
 const SHARED_COLUMN_DESCRIPTIONS: &[(&str, &str)] = &[
     ("scenario_id", "0-based scenario identifier"),
     ("node_id", "Declared node id visited at this stage"),
+    (
+        "iteration",
+        "Training iteration (1-based) the forward pass belongs to",
+    ),
+    ("forward_pass", "Forward-pass index within the iteration"),
 ];
 
 /// Description of `column` in the registry schema named `schema`, or `""`
 /// when none is registered.
 fn description_for(schema: &str, column: &str) -> &'static str {
-    if let Some(&(_, _, text)) = DESCRIPTIONS
-        .iter()
-        .find(|&&(s, c, _)| s == schema && c == column)
-    {
+    if let Some(&text) = find_named(DESCRIPTIONS, schema, column) {
         return text;
     }
     SHARED_COLUMN_DESCRIPTIONS
@@ -4032,6 +4069,13 @@ mod tests {
             "(m3/s)/hm3",
         ),
     ];
+
+    fn oracle_names(entry: &SchemaRegistryEntry) -> [&'static str; 2] {
+        [entry.name, metadata_schema(entry)]
+    }
+
+    const FORWARD_PASS_IDENTITY_COLUMNS: &[&str] = &["iteration", "forward_pass"];
+
     const NO_UNIT_COLUMNS: &[(&str, &[&str])] = &[
         (
             "costs",
@@ -4319,6 +4363,10 @@ mod tests {
             &["hydro_id", "stage_id", "annual_coefficient"],
         ),
         ("load_seasonal_stats", &["bus_id", "stage_id"]),
+        (
+            "forward_pass_paths",
+            &["inflow_draw_id", "load_draw_id", "ncs_draw_id"],
+        ),
     ];
 
     #[test]
@@ -4329,16 +4377,21 @@ mod tests {
                 .find(|(suffix, _)| column.ends_with(suffix))
                 .copied()
         };
-        let pinned_unit = |schema: &str, column: &str| {
-            PINNED_UNITS
-                .iter()
-                .find(|&&(s, c, _)| s == schema && c == column)
-                .map(|&(_, _, unit)| unit)
+        let pinned_unit = |entry: &SchemaRegistryEntry, column: &str| {
+            oracle_names(entry).into_iter().find_map(|schema| {
+                PINNED_UNITS
+                    .iter()
+                    .find(|&&(s, c, _)| s == schema && c == column)
+                    .map(|&(_, _, unit)| unit)
+            })
         };
-        let is_no_unit = |schema: &str, column: &str| {
-            NO_UNIT_COLUMNS
-                .iter()
-                .any(|&(s, columns)| s == schema && columns.contains(&column))
+        let is_no_unit = |entry: &SchemaRegistryEntry, column: &str| {
+            (entry.metadata_from.is_some() && FORWARD_PASS_IDENTITY_COLUMNS.contains(&column))
+                || oracle_names(entry).into_iter().any(|schema| {
+                    NO_UNIT_COLUMNS
+                        .iter()
+                        .any(|&(s, columns)| s == schema && columns.contains(&column))
+                })
         };
 
         let columns = registry_columns();
@@ -4347,8 +4400,8 @@ mod tests {
 
         for (entry, column) in &columns {
             let (schema, column) = (entry.name, column.as_str());
-            let pinned = pinned_unit(schema, column);
-            let no_unit = is_no_unit(schema, column);
+            let pinned = pinned_unit(entry, column);
+            let no_unit = is_no_unit(entry, column);
             if pinned.is_some() && no_unit {
                 problems.push(format!(
                     "{schema}.{column}: both pinned and listed as no-unit"
@@ -4575,7 +4628,7 @@ mod tests {
             if unit_for(entry.name, column) == VARIES
                 && !VARIES_COLUMNS
                     .iter()
-                    .any(|&(s, c, _)| s == entry.name && c == column)
+                    .any(|&(s, c, _)| oracle_names(entry).contains(&s) && c == column)
             {
                 problems.push(format!(
                     "{}.{column}: unexpected `varies` column",
@@ -4621,6 +4674,40 @@ mod tests {
         assert_eq!(
             description_for("costs", "scenario_id"),
             "0-based scenario identifier"
+        );
+    }
+
+    #[test]
+    fn a_derived_schema_resolves_its_own_rows_then_its_source_metadata() {
+        assert_eq!(
+            unit_for("forward_pass_hydros", "water_value_per_hm3"),
+            "$/hm3"
+        );
+        assert_eq!(
+            description_for("forward_pass_hydros", "inflow_m3s"),
+            description_for("hydros", "inflow_m3s")
+        );
+        assert!(!description_for("hydros", "inflow_m3s").is_empty());
+        assert_eq!(
+            description_for("forward_pass_hydros", "iteration"),
+            "Training iteration (1-based) the forward pass belongs to"
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "forward_pass"),
+            "Forward-pass index within the iteration"
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "stage_id"),
+            description_for("paths", "stage_id")
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "inflow_draw_id"),
+            "Index of the inflow scenario drawn at this stage; NULL when the class is not sampled"
+        );
+        assert_eq!(unit_for("forward_pass_paths", "inflow_draw_id"), "");
+        assert_ne!(
+            description_for("convergence", "iteration"),
+            description_for("forward_pass_hydros", "iteration")
         );
     }
 

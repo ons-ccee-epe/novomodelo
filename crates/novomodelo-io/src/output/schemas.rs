@@ -32,6 +32,24 @@ fn simulation_row_prefix() -> Vec<Field> {
     ]
 }
 
+/// Derives a forward-pass export schema from its simulation family schema:
+/// the leading `scenario_id` is replaced by the non-null `Int32` pair
+/// `(iteration, forward_pass)`, and every later field is kept unchanged.
+/// Draw identity lives only in the paths table, never in a family's rows.
+pub(crate) fn with_forward_pass_identity(simulation: &Schema) -> Schema {
+    debug_assert_eq!(simulation.field(0).name(), "scenario_id");
+    let mut fields = vec![
+        Field::new("iteration", DataType::Int32, false),
+        Field::new("forward_pass", DataType::Int32, false),
+    ];
+    fields.extend(
+        simulation.fields()[1..]
+            .iter()
+            .map(|field| field.as_ref().clone()),
+    );
+    Schema::new(fields)
+}
+
 fn build_costs_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
@@ -521,6 +539,22 @@ pub(crate) fn scenario_summary_schema() -> Schema {
     ])
 }
 
+/// Schema of the per-iteration forward-pass path table; a draw index is NULL
+/// when its class is not sampled.
+fn forward_pass_paths_schema() -> Schema {
+    let mut fields: Vec<Field> = with_forward_pass_identity(&paths_schema())
+        .fields()
+        .iter()
+        .map(|field| field.as_ref().clone())
+        .collect();
+    fields.extend([
+        Field::new("inflow_draw_id", DataType::Int32, true),
+        Field::new("load_draw_id", DataType::Int32, true),
+        Field::new("ncs_draw_id", DataType::Int32, true),
+    ]);
+    Schema::new(fields)
+}
+
 /// Schema of the iteration-level convergence log, one row per `iteration`.
 ///
 /// `gap_percent` is `100·(upper_bound − lower_bound) / max(1, |lower_bound|)`,
@@ -845,6 +879,9 @@ pub(crate) struct SchemaRegistryEntry {
     /// `file` column label in `variables.csv`, or `None` when this schema is
     /// not enumerated there.
     pub(crate) csv_label: Option<&'static str>,
+    /// Registry name of the schema whose column units and descriptions this
+    /// row reuses, or `None` when it carries its own.
+    pub(crate) metadata_from: Option<&'static str>,
     /// The schema constructor itself.
     pub(crate) schema_fn: fn() -> Schema,
 }
@@ -860,177 +897,314 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
     SchemaRegistryEntry {
         name: "costs",
         csv_label: Some("costs"),
+        metadata_from: None,
         schema_fn: build_costs_schema,
     },
     SchemaRegistryEntry {
         name: "hydros",
         csv_label: Some("hydros"),
+        metadata_from: None,
         schema_fn: build_hydros_schema,
     },
     SchemaRegistryEntry {
         name: "hydro_bus_generation",
         csv_label: Some("hydro_bus_generation"),
+        metadata_from: None,
         schema_fn: build_hydro_bus_generation_schema,
     },
     SchemaRegistryEntry {
         name: "thermals",
         csv_label: Some("thermals"),
+        metadata_from: None,
         schema_fn: build_thermals_schema,
     },
     SchemaRegistryEntry {
         name: "exchanges",
         csv_label: Some("exchanges"),
+        metadata_from: None,
         schema_fn: build_exchanges_schema,
     },
     SchemaRegistryEntry {
         name: "buses",
         csv_label: Some("buses"),
+        metadata_from: None,
         schema_fn: build_buses_schema,
     },
     SchemaRegistryEntry {
         name: "pumping_stations",
         csv_label: Some("pumping_stations"),
+        metadata_from: None,
         schema_fn: build_pumping_stations_schema,
     },
     SchemaRegistryEntry {
         name: "contracts",
         csv_label: Some("contracts"),
+        metadata_from: None,
         schema_fn: build_contracts_schema,
     },
     SchemaRegistryEntry {
         name: "non_controllables",
         csv_label: Some("non_controllables"),
+        metadata_from: None,
         schema_fn: build_non_controllables_schema,
     },
     SchemaRegistryEntry {
         name: "inflow_lags",
         csv_label: Some("inflow_lags"),
+        metadata_from: None,
         schema_fn: build_inflow_lags_schema,
     },
     SchemaRegistryEntry {
         name: "in_transit",
         csv_label: Some("in_transit"),
+        metadata_from: None,
         schema_fn: build_in_transit_schema,
     },
     SchemaRegistryEntry {
         name: "transit_seed",
         csv_label: Some("transit_seed"),
+        metadata_from: None,
         schema_fn: build_transit_seed_schema,
     },
     SchemaRegistryEntry {
         name: "generic_violations",
         csv_label: Some("generic_violations"),
+        metadata_from: None,
         schema_fn: build_generic_violations_schema,
     },
     SchemaRegistryEntry {
         name: "generic_activation",
         csv_label: Some("generic_activation"),
+        metadata_from: None,
         schema_fn: build_generic_activation_schema,
     },
     SchemaRegistryEntry {
         name: "paths",
         csv_label: Some("paths"),
+        metadata_from: None,
         schema_fn: paths_schema,
     },
     SchemaRegistryEntry {
         name: "scenario_summary",
         csv_label: Some("scenario_summary"),
+        metadata_from: None,
         schema_fn: scenario_summary_schema,
     },
     SchemaRegistryEntry {
         name: "convergence",
         csv_label: Some("convergence"),
+        metadata_from: None,
         schema_fn: convergence_schema,
     },
     SchemaRegistryEntry {
         name: "iteration_timing",
         csv_label: Some("iteration_timing"),
+        metadata_from: None,
         schema_fn: iteration_timing_schema,
     },
     SchemaRegistryEntry {
         name: "row_selection",
         csv_label: Some("cut_selection"),
+        metadata_from: None,
         schema_fn: row_selection_schema,
     },
     SchemaRegistryEntry {
         name: "solver_iterations",
         csv_label: Some("solver_iterations"),
+        metadata_from: None,
         schema_fn: solver_iterations_schema,
     },
     SchemaRegistryEntry {
         name: "retry_histogram",
         csv_label: Some("retry_histogram"),
+        metadata_from: None,
         schema_fn: retry_histogram_schema,
     },
     SchemaRegistryEntry {
         name: "fixed_delivery",
         csv_label: None,
+        metadata_from: None,
         schema_fn: fixed_delivery_schema,
     },
     SchemaRegistryEntry {
         name: "anticipated_lanes",
         csv_label: None,
+        metadata_from: None,
         schema_fn: build_anticipated_lanes_schema,
     },
     SchemaRegistryEntry {
         name: "generic_constraint_rows",
         csv_label: None,
+        metadata_from: None,
         schema_fn: generic_constraint_rows_schema,
     },
     SchemaRegistryEntry {
         name: "generic_constraint_terms",
         csv_label: None,
+        metadata_from: None,
         schema_fn: generic_constraint_terms_schema,
     },
     SchemaRegistryEntry {
         name: "generic_constraint_data_reads",
         csv_label: None,
+        metadata_from: None,
         schema_fn: generic_constraint_data_reads_schema,
     },
     SchemaRegistryEntry {
         name: "bounds",
         csv_label: None,
+        metadata_from: None,
         schema_fn: bounds_schema,
     },
     SchemaRegistryEntry {
         name: "fpha_hyperplanes",
         csv_label: None,
+        metadata_from: None,
         schema_fn: fpha_hyperplanes_schema,
     },
     SchemaRegistryEntry {
         name: "evaporation_models",
         csv_label: None,
+        metadata_from: None,
         schema_fn: evaporation_models_schema,
     },
     SchemaRegistryEntry {
         name: "fpha_deviation_points",
         csv_label: None,
+        metadata_from: None,
         schema_fn: fpha_deviation_points_schema,
     },
     SchemaRegistryEntry {
         name: "noise_openings",
         csv_label: None,
+        metadata_from: None,
         schema_fn: noise_openings_schema,
     },
     SchemaRegistryEntry {
         name: "inflow_seasonal_stats",
         csv_label: None,
+        metadata_from: None,
         schema_fn: inflow_seasonal_stats_schema,
     },
     SchemaRegistryEntry {
         name: "inflow_ar_coefficients",
         csv_label: None,
+        metadata_from: None,
         schema_fn: inflow_ar_coefficients_schema,
     },
     SchemaRegistryEntry {
         name: "inflow_annual_component",
         csv_label: None,
+        metadata_from: None,
         schema_fn: inflow_annual_component_schema,
     },
     SchemaRegistryEntry {
         name: "load_seasonal_stats",
         csv_label: None,
+        metadata_from: None,
         schema_fn: load_seasonal_stats_schema,
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_costs",
+        csv_label: None,
+        metadata_from: Some("costs"),
+        schema_fn: || with_forward_pass_identity(&build_costs_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_hydros",
+        csv_label: None,
+        metadata_from: Some("hydros"),
+        schema_fn: || with_forward_pass_identity(&build_hydros_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_hydro_bus_generation",
+        csv_label: None,
+        metadata_from: Some("hydro_bus_generation"),
+        schema_fn: || with_forward_pass_identity(&build_hydro_bus_generation_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_thermals",
+        csv_label: None,
+        metadata_from: Some("thermals"),
+        schema_fn: || with_forward_pass_identity(&build_thermals_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_exchanges",
+        csv_label: None,
+        metadata_from: Some("exchanges"),
+        schema_fn: || with_forward_pass_identity(&build_exchanges_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_buses",
+        csv_label: None,
+        metadata_from: Some("buses"),
+        schema_fn: || with_forward_pass_identity(&build_buses_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_pumping_stations",
+        csv_label: None,
+        metadata_from: Some("pumping_stations"),
+        schema_fn: || with_forward_pass_identity(&build_pumping_stations_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_contracts",
+        csv_label: None,
+        metadata_from: Some("contracts"),
+        schema_fn: || with_forward_pass_identity(&build_contracts_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_non_controllables",
+        csv_label: None,
+        metadata_from: Some("non_controllables"),
+        schema_fn: || with_forward_pass_identity(&build_non_controllables_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_inflow_lags",
+        csv_label: None,
+        metadata_from: Some("inflow_lags"),
+        schema_fn: || with_forward_pass_identity(&build_inflow_lags_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_in_transit",
+        csv_label: None,
+        metadata_from: Some("in_transit"),
+        schema_fn: || with_forward_pass_identity(&build_in_transit_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_transit_seed",
+        csv_label: None,
+        metadata_from: Some("transit_seed"),
+        schema_fn: || with_forward_pass_identity(&build_transit_seed_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_generic_violations",
+        csv_label: None,
+        metadata_from: Some("generic_violations"),
+        schema_fn: || with_forward_pass_identity(&build_generic_violations_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_generic_activation",
+        csv_label: None,
+        metadata_from: Some("generic_activation"),
+        schema_fn: || with_forward_pass_identity(&build_generic_activation_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_anticipated_lanes",
+        csv_label: None,
+        metadata_from: Some("anticipated_lanes"),
+        schema_fn: || with_forward_pass_identity(&build_anticipated_lanes_schema()),
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_paths",
+        csv_label: None,
+        metadata_from: Some("paths"),
+        schema_fn: forward_pass_paths_schema,
+    },
+    SchemaRegistryEntry {
+        name: "forward_pass_summary",
+        csv_label: None,
+        metadata_from: Some("scenario_summary"),
+        schema_fn: || with_forward_pass_identity(&scenario_summary_schema()),
     },
 ];
 
@@ -1917,7 +2091,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 35;
+        const EXPECTED_SCHEMA_COUNT: usize = 52;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,
@@ -1946,6 +2120,90 @@ mod tests {
                 entry.name
             );
             seen_names.push(entry.name);
+        }
+    }
+
+    fn registry_schema(name: &str) -> Option<Schema> {
+        OUTPUT_SCHEMAS
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| (entry.schema_fn)())
+    }
+
+    #[test]
+    fn every_simulation_family_schema_leads_with_scenario_id() {
+        use crate::output::file_registry::OUTPUT_FILES;
+        use crate::output::simulation_writer::simulation_family_subpaths;
+
+        let mut problems: Vec<String> = Vec::new();
+        let mut schemas: Vec<(String, Schema)> = Vec::new();
+        for subpath in simulation_family_subpaths() {
+            let path = format!("simulation/{subpath}");
+            let rows: Vec<_> = OUTPUT_FILES.iter().filter(|row| row.path == path).collect();
+            let [row] = rows.as_slice() else {
+                problems.push(format!(
+                    "{path}: {} OUTPUT_FILES rows, expected 1",
+                    rows.len()
+                ));
+                continue;
+            };
+            match registry_schema(row.schema) {
+                Some(schema) => schemas.push((path, schema)),
+                None => problems.push(format!("{path}: no OUTPUT_SCHEMAS row '{}'", row.schema)),
+            }
+        }
+        schemas.push(("paths".to_owned(), paths_schema()));
+        schemas.push(("scenario_summary".to_owned(), scenario_summary_schema()));
+
+        assert_eq!(
+            schemas.len() + problems.len(),
+            simulation_family_subpaths().count() + 2
+        );
+        for (label, schema) in &schemas {
+            match schema.fields().first() {
+                Some(first)
+                    if first.name() == "scenario_id"
+                        && *first.data_type() == DataType::Int32
+                        && !first.is_nullable() => {}
+                Some(first) => problems.push(format!(
+                    "{label}: column 0 is '{}' {:?} nullable={}, expected non-null Int32 'scenario_id'",
+                    first.name(),
+                    first.data_type(),
+                    first.is_nullable()
+                )),
+                None => problems.push(format!("{label}: schema has no columns")),
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} simulation family schema problem(s):\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    #[test]
+    fn forward_pass_identity_replaces_scenario_id() {
+        let costs = registry_schema("costs").expect("costs registry row");
+        for source in [costs, scenario_summary_schema()] {
+            let derived = with_forward_pass_identity(&source);
+
+            let mut expected_names = vec!["iteration", "forward_pass"];
+            expected_names.extend(field_names(&source).into_iter().skip(1));
+            assert_eq!(field_names(&derived), expected_names);
+
+            for identity in &derived.fields()[..2] {
+                assert_eq!(
+                    *identity.data_type(),
+                    DataType::Int32,
+                    "{}",
+                    identity.name()
+                );
+                assert!(!identity.is_nullable(), "{}", identity.name());
+            }
+            for (carried, original) in derived.fields()[2..].iter().zip(&source.fields()[1..]) {
+                assert_eq!(carried, original);
+            }
         }
     }
 }
