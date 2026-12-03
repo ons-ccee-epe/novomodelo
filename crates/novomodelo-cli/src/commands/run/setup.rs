@@ -536,6 +536,7 @@ fn build_study_setup(
         budget: bcast_config.budget,
         export_states: bcast_config.export_states,
         checkpoint_schedule: bcast_config.checkpoint_schedule,
+        forward_pass_iterations: bcast_config.forward_pass_iterations.take().map(Into::into),
         scalar_parameters,
         generic_scenario,
         training_solver_backward,

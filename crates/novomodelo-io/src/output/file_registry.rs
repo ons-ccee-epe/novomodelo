@@ -13,7 +13,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileLayout {
     File,
-    Hive { partition_by: &'static str },
+    /// `partition_by` lists the Hive keys outermost first.
+    Hive {
+        partition_by: &'static [&'static str],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +50,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/costs",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -56,7 +59,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/hydros",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -65,7 +68,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/hydro_bus_generation",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -74,7 +77,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/thermals",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -83,7 +86,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/exchanges",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -92,7 +95,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/buses",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -101,7 +104,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/pumping_stations",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -110,7 +113,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/contracts",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -119,7 +122,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/non_controllables",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -128,7 +131,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/inflow_lags",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -137,7 +140,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/in_transit",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -146,7 +149,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/transit_seed",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -155,7 +158,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/violations/generic",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -164,7 +167,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/generic_activation",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -243,7 +246,7 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
     FileRegistryEntry {
         path: "simulation/anticipated_lanes",
         layout: FileLayout::Hive {
-            partition_by: "scenario_id",
+            partition_by: &["scenario_id"],
         },
         format: FileFormat::Parquet,
         phase: WritePhase::Simulation,
@@ -333,14 +336,169 @@ pub(crate) const OUTPUT_FILES: &[FileRegistryEntry] = &[
         phase: WritePhase::Setup,
         schema: "load_seasonal_stats",
     },
+    FileRegistryEntry {
+        path: "training/forward_passes/costs",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_costs",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/hydros",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_hydros",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/hydro_bus_generation",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_hydro_bus_generation",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/thermals",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_thermals",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/exchanges",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_exchanges",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/buses",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_buses",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/pumping_stations",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_pumping_stations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/contracts",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_contracts",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/non_controllables",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_non_controllables",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/inflow_lags",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_inflow_lags",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/in_transit",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_in_transit",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/transit_seed",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_transit_seed",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/violations/generic",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_generic_violations",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/generic_activation",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_generic_activation",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/anticipated_lanes",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration", "forward_pass"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_anticipated_lanes",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/paths",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_paths",
+    },
+    FileRegistryEntry {
+        path: "training/forward_passes/summary",
+        layout: FileLayout::Hive {
+            partition_by: &["iteration"],
+        },
+        format: FileFormat::Parquet,
+        phase: WritePhase::Training,
+        schema: "forward_pass_summary",
+    },
 ];
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
 
+    use arrow::datatypes::{DataType, Field};
+
     use super::*;
-    use crate::output::schemas::OUTPUT_SCHEMAS;
+    use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, with_forward_pass_identity};
     use crate::output::simulation_writer::simulation_family_subpaths;
     use crate::validation::structural::input_file_relative_paths;
 
@@ -398,7 +556,7 @@ mod tests {
 
     #[test]
     fn every_output_file_names_a_registry_schema_and_every_schema_backs_a_file() {
-        const EXPECTED_FILE_COUNT: usize = 37;
+        const EXPECTED_FILE_COUNT: usize = 54;
         let mut problems: Vec<String> = Vec::new();
         if OUTPUT_FILES.len() != EXPECTED_FILE_COUNT {
             problems.push(format!(
@@ -438,20 +596,32 @@ mod tests {
         let mut problems: Vec<String> = Vec::new();
         let mut hive_paths: BTreeSet<String> = BTreeSet::new();
         for entry in OUTPUT_FILES {
-            if let FileLayout::Hive { partition_by } = entry.layout {
-                hive_paths.insert(entry.path.to_string());
-                if partition_by != "scenario_id" {
-                    problems.push(format!(
-                        "{}: partitioned by {partition_by:?}, expected \"scenario_id\"",
-                        entry.path
-                    ));
-                }
-                if entry.phase != WritePhase::Simulation {
-                    problems.push(format!(
-                        "{}: Hive dataset in phase {:?}, expected Simulation",
-                        entry.path, entry.phase
-                    ));
-                }
+            let FileLayout::Hive { partition_by } = entry.layout else {
+                continue;
+            };
+            if !entry.path.starts_with("simulation/")
+                && !entry.path.starts_with("training/forward_passes/")
+            {
+                problems.push(format!(
+                    "{}: Hive dataset outside simulation/ and training/forward_passes/",
+                    entry.path
+                ));
+            }
+            if !entry.path.starts_with("simulation/") {
+                continue;
+            }
+            hive_paths.insert(entry.path.to_string());
+            if partition_by != ["scenario_id"] {
+                problems.push(format!(
+                    "{}: partitioned by {partition_by:?}, expected [\"scenario_id\"]",
+                    entry.path
+                ));
+            }
+            if entry.phase != WritePhase::Simulation {
+                problems.push(format!(
+                    "{}: Hive dataset in phase {:?}, expected Simulation",
+                    entry.path, entry.phase
+                ));
             }
         }
         for missing in families.difference(&hive_paths) {
@@ -461,6 +631,112 @@ mod tests {
             problems.push(format!("{extra}: Hive entry that is no simulation family"));
         }
         assert_no_problems("Hive entry", &problems);
+    }
+
+    fn unique_file_row(
+        path: &str,
+        problems: &mut Vec<String>,
+    ) -> Option<&'static FileRegistryEntry> {
+        let rows: Vec<&'static FileRegistryEntry> =
+            OUTPUT_FILES.iter().filter(|row| row.path == path).collect();
+        if let [row] = rows.as_slice() {
+            Some(row)
+        } else {
+            problems.push(format!(
+                "{path}: {} OUTPUT_FILES rows, expected 1",
+                rows.len()
+            ));
+            None
+        }
+    }
+
+    fn schema_row(name: &str) -> Option<&'static SchemaRegistryEntry> {
+        OUTPUT_SCHEMAS.iter().find(|entry| entry.name == name)
+    }
+
+    fn check_forward_pass_row(
+        row: &FileRegistryEntry,
+        partition: &[&str],
+        source_schema: &str,
+        trailing: &[Field],
+        problems: &mut Vec<String>,
+    ) {
+        let path = row.path;
+        match row.layout {
+            FileLayout::Hive { partition_by } if partition_by == partition => {}
+            layout => problems.push(format!(
+                "{path}: layout {layout:?}, expected Hive {partition:?}"
+            )),
+        }
+        if row.phase != WritePhase::Training {
+            problems.push(format!("{path}: phase {:?}, expected Training", row.phase));
+        }
+        let (Some(derived), Some(source)) = (schema_row(row.schema), schema_row(source_schema))
+        else {
+            problems.push(format!(
+                "{path}: schema {:?} or its source {source_schema:?} has no OUTPUT_SCHEMAS row",
+                row.schema
+            ));
+            return;
+        };
+        if derived.metadata_from != Some(source_schema) {
+            problems.push(format!(
+                "{path}: schema {:?} takes metadata from {:?}, expected {source_schema:?}",
+                derived.name, derived.metadata_from
+            ));
+        }
+        let mut expected: Vec<Field> = with_forward_pass_identity(&(source.schema_fn)())
+            .fields()
+            .iter()
+            .map(|field| field.as_ref().clone())
+            .collect();
+        expected.extend_from_slice(trailing);
+        let actual: Vec<Field> = (derived.schema_fn)()
+            .fields()
+            .iter()
+            .map(|field| field.as_ref().clone())
+            .collect();
+        if actual != expected {
+            problems.push(format!(
+                "{path}: schema {:?} fields {actual:?}, expected the forward-pass identity of \
+                 {source_schema:?} then {trailing:?}",
+                derived.name
+            ));
+        }
+    }
+
+    #[test]
+    fn forward_pass_families_mirror_the_simulation_families() {
+        let mut problems: Vec<String> = Vec::new();
+        for subpath in simulation_family_subpaths() {
+            let simulation = unique_file_row(&format!("simulation/{subpath}"), &mut problems);
+            let forward =
+                unique_file_row(&format!("training/forward_passes/{subpath}"), &mut problems);
+            if let (Some(simulation), Some(forward)) = (simulation, forward) {
+                check_forward_pass_row(
+                    forward,
+                    &["iteration", "forward_pass"],
+                    simulation.schema,
+                    &[],
+                    &mut problems,
+                );
+            }
+        }
+        let draw_ids: Vec<Field> = ["inflow_draw_id", "load_draw_id", "ncs_draw_id"]
+            .into_iter()
+            .map(|name| Field::new(name, DataType::Int32, true))
+            .collect();
+        for (subpath, source_schema, trailing) in [
+            ("paths", "paths", draw_ids.as_slice()),
+            ("summary", "scenario_summary", &[]),
+        ] {
+            if let Some(row) =
+                unique_file_row(&format!("training/forward_passes/{subpath}"), &mut problems)
+            {
+                check_forward_pass_row(row, &["iteration"], source_schema, trailing, &mut problems);
+            }
+        }
+        assert_no_problems("forward-pass entry", &problems);
     }
 
     fn lies_under_a_case_input_directory(path: &str) -> bool {
