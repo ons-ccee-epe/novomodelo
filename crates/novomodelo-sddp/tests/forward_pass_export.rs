@@ -236,12 +236,11 @@ fn write_failure_is_the_outcome_error_of_the_first_recorded_iteration() {
 #[test]
 fn export_commits_paths_summary_and_metadata() {
     let out = TempDir::new().unwrap();
-    let rules = vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }];
 
     let (outcome, num_stages) = train_with(
         Some(recorded_iterations_1_and_2()),
         FORWARD_PASSES,
-        rules,
+        vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }],
         None,
         out.path(),
     );
@@ -309,13 +308,12 @@ fn rolling_window_keeps_only_the_newest_iteration() {
 #[test]
 fn summary_cost_is_the_bound_input() {
     let out = TempDir::new().unwrap();
-    let rules = vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }];
     let (events, event_rx) = mpsc::channel();
 
     let (outcome, _) = train_with(
         Some(recorded_iterations_1_and_2()),
         1,
-        rules,
+        vec![StoppingRuleConfig::IterationLimit { limit: ITERATIONS }],
         Some(events),
         out.path(),
     );
