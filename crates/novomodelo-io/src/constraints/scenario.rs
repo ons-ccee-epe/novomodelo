@@ -25,7 +25,7 @@ pub struct ConditionalScalar {
     pub else_: ScalarExpr,
 }
 
-/// A data-only test: comparisons joined by `&` and `|`.
+/// A data-only test: comparisons joined by `and` and `or`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ResolvedCondition {
     /// `lhs op rhs`.
@@ -83,7 +83,7 @@ impl ResolvedCondition {
     }
 }
 
-/// What the generic constraints read per scenario, carried beside them: the scalar parameters
+/// What the generic constraints read at each solve, carried beside them: the scalar parameters
 /// that stand for data atoms, capacities and `if()` selectors, and each constraint's condition and
 /// endpoint shift.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

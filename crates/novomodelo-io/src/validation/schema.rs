@@ -683,12 +683,10 @@ pub(crate) fn validate_schema(
     } = optional_or_error(
         manifest.present(InputFile::ConstraintsGenericConstraintsJson),
         || {
-            let line_pair_index = build_line_bus_pair_index(&lines)?;
             parse_generic_constraints_with_provenance(
                 &case_root.join("constraints/generic_constraints.json"),
                 &scalar_name_to_id,
-                &line_pair_index,
-                hydros.as_deref().unwrap_or_default(),
+                &build_line_bus_pair_index(&lines),
             )
         },
         LoadedGenericConstraints::default,
@@ -1130,6 +1128,49 @@ mod tests {
             data.thermals.is_empty(),
             "thermals should be empty when absent"
         );
+    }
+
+    /// Two lines between the same buses load alongside generic constraints that name them by id.
+    #[test]
+    fn parallel_lines_load_with_generic_constraints() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/buses.json",
+            r#"{ "buses": [
+                { "id": 1, "name": "BUS_1", "operational_start_date": "2024-01-01" },
+                { "id": 2, "name": "BUS_2", "operational_start_date": "2024-01-01" }
+            ] }"#,
+        );
+        let line = |id: i32| {
+            format!(
+                r#"{{ "id": {id}, "name": "L{id}", "operational_start_date": "2024-01-01",
+                     "source_bus_id": 1, "target_bus_id": 2,
+                     "capacity": {{ "direct_mw": 100.0, "reverse_mw": 100.0 }} }}"#
+            )
+        };
+        write_file(
+            dir.path(),
+            "system/lines.json",
+            &format!(r#"{{ "lines": [{}, {}] }}"#, line(0), line(1)),
+        );
+        write_file(
+            dir.path(),
+            "constraints/generic_constraints.json",
+            r#"{ "constraints": [{ "id": 0, "name": "corridor",
+                 "expression": "line_exchange(0) + line_exchange(1) <= 150",
+                 "slack": { "enabled": false } }] }"#,
+        );
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let data = validate_schema(dir.path(), &manifest, &mut ctx);
+
+        assert!(!ctx.has_errors(), "{:?}", ctx.errors());
+        let data = data.expect("validate_schema should return Some(ParsedData)");
+        assert_eq!(data.lines.len(), 2);
+        assert_eq!(data.generic_constraints.len(), 1);
     }
 
     /// `map_load_error` maps `IoError` to `ErrorKind::FileNotFound`.

@@ -44,7 +44,7 @@ pub fn oracle_cases() -> Vec<OracleCase> {
         ("inequalities_and_horizon", inequalities_and_horizon),
         ("range_overrides", range_overrides),
         ("gated_and_selected", gated_and_selected),
-        ("unit_group", unit_group),
+        ("bus_selector", bus_selector),
         ("capacity_as_data", capacity_as_data),
     ];
     builders
@@ -381,14 +381,14 @@ fn gated_and_selected() -> TempDir {
 }
 
 /// Group 1 is the only generator on bus 1.
-fn unit_group() -> TempDir {
+fn bus_selector() -> TempDir {
     let case = copy_deck("d51-split-plant-two-bus");
     write_generic(
         &case,
         &json!({
             "constraints": [
                 { "id": 901, "name": "constraint_901",
-                  "expression": "hydro_generation(0, unit_group=1) <= 50",
+                  "expression": "hydro_generation(0, bus=1) <= 50",
                   "slack": default_slack(case.path()) },
             ],
         }),

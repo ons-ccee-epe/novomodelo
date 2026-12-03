@@ -18,10 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `post_study_stages.json`. `novomodelo validate` warns on the old files and
   a mix is refused; move their values to the new files as the user docs show.
 - `active_when` in `constraints/generic_constraints.json`: a condition tested
-  per stage, block and scenario; where it is false the constraint does not
-  hold. It reads only data, compared with `<`, `<=`, `>`, `>=` or `==` and
-  joined by `&` and `|`; a condition reading an LP variable is refused.
-- `constraints/generic_constraints.json` expressions read scenario data:
+  at each stage and block on the load realized at that stage; where it is
+  false the constraint does not hold. It compares data with `<`, `<=`, `>`,
+  `>=` or `==`, joined by `and` and `or`; it may not read an LP variable.
+- `constraints/generic_constraints.json` expressions read the realized load:
   `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
   for a bus with no load or a block its stage lacks, or scaling an LP variable.
   A constraint with a stage-volume term must name the block `k`.
@@ -38,12 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the maximum generation of plant `h`'s unit groups at each stage and block,
   read as data. A condition may not read it, nor may it scale an LP variable
   or appear in a constraint with a stage-volume term.
-- `hydro_generation(h, unit_group=g)` in `constraints/generic_constraints.json`:
-  the generation of unit group `g` of plant `h`. A group sharing its bus with
-  another group of the plant is refused.
 - `line_flow(source_bus=, target_bus=)` in
   `constraints/generic_constraints.json`: the flow on the line from
-  `source_bus` to `target_bus`.
+  `source_bus` to `target_bus` in that direction only, not the net flow
+  `line_exchange` gives.
 - Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
   `novomodelo version` lists the accepted codecs in a new `codecs` line.
 - `constraints/penalty_overrides_bus_deficit.parquet` sets a bus's deficit
@@ -60,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Results and outputs
 
 - `simulation/generic_activation/`: for each generic constraint with
-  `active_when` or a bound that reads scenario data, whether it holds at each
+  `active_when` or a bound that reads the load, whether it holds at each
   stage, block and scenario, and the bounds it took.
 - A stage LP found infeasible logs the ids of its generic constraints without
   slack.
@@ -134,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   aborted `novomodelo run` with a panic after the first iteration. It is now
   refused by `novomodelo run` and `novomodelo validate`, as is a negative
   `tolerance`, which never stopped the run.
+- A case with two lines between the same buses was refused whenever
+  `constraints/generic_constraints.json` existed. Now only a
+  `(source_bus=, target_bus=)` call on those buses is refused.
 
 #### Inflow model
 

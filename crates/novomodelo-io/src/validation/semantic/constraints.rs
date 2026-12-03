@@ -2293,7 +2293,6 @@ mod tests {
             write_json(json).path(),
             &params,
             &LineBusPairIndex::default(),
-            &[],
         )
     }
 
@@ -2370,7 +2369,7 @@ mod tests {
             bus_id: None,
         };
         for (condition, atoms) in [
-            ("@cap <= 3 | @margin_a <= 3000", vec![]),
+            ("@cap <= 3 or @margin_a <= 3000", vec![]),
             ("bus_load_value(1) > 5", vec![bus(1)]),
         ] {
             for json in in_both_conditions(condition) {

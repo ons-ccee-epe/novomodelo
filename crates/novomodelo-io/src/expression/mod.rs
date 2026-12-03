@@ -7,7 +7,7 @@
 //!
 //! An operand is a number, a `@name` reference to a scalar parameter or a named expression, a
 //! catalog variable call such as `hydro_generation(0)`, `hydro_turbined(5, bus=2)`,
-//! `hydro_generation(5, unit_group=2)` or `line_flow(source_bus=3, target_bus=7)`, a conditional
+//! `hydro_generation(5, bus=2)` or `line_flow(source_bus=3, target_bus=7)`, a conditional
 //! `if(cond, X, Y)`, or a parenthesized expression. A number is a finite, non-negative literal; a
 //! sign is a unary operator. The operators are `+`, `-`, `*`, `/` and the unary signs `+` and `-`:
 //! a unary sign binds tightest, `*` and `/` bind tighter than `+` and `-`, and every binary
@@ -17,11 +17,11 @@
 //! # Conditions
 //!
 //! A condition is a disjunction of conjunctions of comparisons. A comparison relates two
-//! expressions with `<`, `<=`, `>`, `>=` or `==` and is neither parenthesized nor chained. `&`
-//! joins comparisons and binds tighter than `|`, and both fold to the left, so
-//! `@a <= 1 & @b <= 2 | @c <= 3` reads as `(@a <= 1 & @b <= 2) | @c <= 3`. `&`, `|`, `<` and
-//! `>` are not part of the linear-expression grammar and are rejected there, except in the
-//! condition of `if()`.
+//! expressions with `<`, `<=`, `>`, `>=` or `==` and is neither parenthesized nor chained. The
+//! lowercase keyword `and` joins comparisons and binds tighter than `or`, and both fold to the
+//! left, so `@a <= 1 and @b <= 2 or @c <= 3` reads as `(@a <= 1 and @b <= 2) or @c <= 3`. `and`,
+//! `or`, `<` and `>` are not part of the linear-expression grammar and are rejected there,
+//! except in the condition of `if()`; `&` and `|` are rejected everywhere.
 //!
 //! `if(cond, X, Y)` takes the value of `X` when the condition holds and of `Y` otherwise. It
 //! takes exactly three arguments: a condition and two expressions. Parsing only builds the node.
@@ -48,12 +48,12 @@
 //! load. A body that reads no LP variable is data: a reference to it lowers as its body written
 //! in place, so its value moves into the bounds.
 //!
-//! # Scenario data
+//! # Data terms
 //!
 //! A constraint scope resolves data terms. A data term such as `bus_load_value(1)` is a scalar
-//! parameter standing for a scenario value; `hydro_availability(h)`, a plant capacity, is one
-//! that no condition reads and that scales no LP variable. The body of a scalar parameter reads no
-//! scenario data.
+//! parameter standing for the load realized at the stage being solved; `hydro_availability(h)`,
+//! a plant capacity, is one that no condition reads and that scales no LP variable. The body of a
+//! scalar parameter reads no data term.
 //!
 //! `if(cond, X, Y)` lowers to a selector, a scalar parameter numbered by the caller that stands
 //! for the branch the condition picks. The condition reads only data. The branches may differ
@@ -62,7 +62,7 @@
 //!
 //! # Budgets
 //!
-//! Nesting of parentheses, unary operators, `if()` calls and chained `&`/`|` connectives is
+//! Nesting of parentheses, unary operators, `if()` calls and chained `and`/`or` connectives is
 //! capped at [`parser::MAX_NESTING_DEPTH`]. A form whose programs would hold more than
 //! [`lower::MAX_INLINED_OPS`] operations is refused, which bounds named-expression expansion.
 

@@ -1033,7 +1033,7 @@
       }
     ]
   },
-  "unit_group": {
+  "bus_selector": {
     "stages": [
       {
         "stage_id": 0,

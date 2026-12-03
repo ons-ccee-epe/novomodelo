@@ -10,13 +10,13 @@ use serde::{Deserialize, Serialize};
 use super::Diagnostic;
 use super::lexer::{Token, TokenKind, tokenize};
 
-/// The deepest nesting of parentheses, unary operators, `if()` calls and chained `&`/`|`
+/// The deepest nesting of parentheses, unary operators, `if()` calls and chained `and`/`or`
 /// connectives [`parse`] and [`parse_condition`] accept; the bound keeps the recursive descent
 /// and the drop of the tree within the stack.
 pub(crate) const MAX_NESTING_DEPTH: usize = 256;
 
 const CHAINED_COMPARISON: &str =
-    "a comparison relates exactly two expressions; join comparisons with '&' or '|'";
+    "a comparison relates exactly two expressions; join comparisons with 'and' or 'or'";
 
 /// A parsed source: a plain expression, or two sides of one relational operator.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +32,7 @@ pub(crate) enum RelOp {
     Eq,
 }
 
-/// Comparisons joined by `&` and `|`; a chain of one connective folds to the left.
+/// Comparisons joined by `and` and `or`; a chain of one connective folds to the left.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Condition {
     Compare { lhs: Expr, op: CompareOp, rhs: Expr },
@@ -124,7 +124,7 @@ pub(crate) fn parse(src: &str) -> Result<Relation, Diagnostic> {
     Parser::new(src)?.relation()
 }
 
-/// Parses `src` into a [`Condition`]; `&` binds tighter than `|`, and a comparison relates two
+/// Parses `src` into a [`Condition`]; `and` binds tighter than `or`, and a comparison relates two
 /// expressions without parentheses around it.
 pub(crate) fn parse_condition(src: &str) -> Result<Condition, Diagnostic> {
     Parser::new(src)?.condition()
@@ -181,7 +181,7 @@ impl<'a> Parser<'a> {
     fn or(&mut self) -> Result<Condition, Diagnostic> {
         let mut joins = 0;
         let mut left = self.and()?;
-        while let Some(connective) = self.bump_if(|kind| *kind == TokenKind::Pipe) {
+        while let Some(connective) = self.bump_if(|kind| *kind == TokenKind::Or) {
             self.enter(&connective.span)?;
             joins += 1;
             let right = self.and()?;
@@ -194,7 +194,7 @@ impl<'a> Parser<'a> {
     fn and(&mut self) -> Result<Condition, Diagnostic> {
         let mut joins = 0;
         let mut left = self.compare()?;
-        while let Some(connective) = self.bump_if(|kind| *kind == TokenKind::Amp) {
+        while let Some(connective) = self.bump_if(|kind| *kind == TokenKind::And) {
             self.enter(&connective.span)?;
             joins += 1;
             let right = self.compare()?;
@@ -1022,7 +1022,7 @@ mod tests {
 
     #[test]
     fn a_conjunction_of_comparisons_parses() {
-        let src = "@a <= 1 & @b <= 2";
+        let src = "@a <= 1 and @b <= 2";
         let condition = parse_condition(src).unwrap();
         assert_eq!(condition_shape(&condition), "(and (@a <= 1) (@b <= 2))");
         let Condition::And(left, right) = &condition else {
@@ -1045,7 +1045,7 @@ mod tests {
 
     #[test]
     fn and_binds_tighter_than_or_and_chains_fold_left() {
-        let condition = parse_condition("@a<=1 & @b<=2 | @c<=3").unwrap();
+        let condition = parse_condition("@a<=1 and @b<=2 or @c<=3").unwrap();
         let Condition::Or(left, right) = &condition else {
             panic!("expected a disjunction, got {condition:?}");
         };
@@ -1060,23 +1060,23 @@ mod tests {
 
         for (src, expected) in [
             (
-                "@a<=1 & @b<=2 | @c<=3",
+                "@a<=1 and @b<=2 or @c<=3",
                 "(or (and (@a <= 1) (@b <= 2)) (@c <= 3))",
             ),
             (
-                "@a<=1 | @b<=2 & @c<=3",
+                "@a<=1 or @b<=2 and @c<=3",
                 "(or (@a <= 1) (and (@b <= 2) (@c <= 3)))",
             ),
             (
-                "@a<=1 & @b<=2 & @c<=3",
+                "@a<=1 and @b<=2 and @c<=3",
                 "(and (and (@a <= 1) (@b <= 2)) (@c <= 3))",
             ),
             (
-                "@a<=1 | @b<=2 | @c<=3",
+                "@a<=1 or @b<=2 or @c<=3",
                 "(or (or (@a <= 1) (@b <= 2)) (@c <= 3))",
             ),
             (
-                "@a<=1 & @b<=2 | @c<=3 & @d<=4",
+                "@a<=1 and @b<=2 or @c<=3 and @d<=4",
                 "(or (and (@a <= 1) (@b <= 2)) (and (@c <= 3) (@d <= 4)))",
             ),
         ] {
@@ -1154,9 +1154,9 @@ mod tests {
         for (src, expected_fragment, message) in [
             ("", "", "expression must not be empty"),
             (
-                "@a & ",
-                "&",
-                "unexpected '&'; expected a comparison operator (<, <=, >, >=, ==)",
+                "@a and ",
+                "and",
+                "unexpected 'and'; expected a comparison operator (<, <=, >, >=, ==)",
             ),
             (
                 "@a = 1",
@@ -1164,11 +1164,11 @@ mod tests {
                 "unexpected '='; expected a comparison operator (<, <=, >, >=, ==)",
             ),
             ("@a", "", expected_comparison),
-            ("@a <= 1 & @b", "", expected_comparison),
+            ("@a <= 1 and @b", "", expected_comparison),
             ("@a <=", "", "expected an operand"),
-            ("@a <= 1 &", "", "expected an operand"),
-            ("& @a <= 1", "&", "unexpected '&'"),
-            ("@a <= 1 & & @b <= 2", "&", "unexpected '&'"),
+            ("@a <= 1 and", "", "expected an operand"),
+            ("and @a <= 1", "and", "unexpected 'and'"),
+            ("@a <= 1 and or @b <= 2", "or", "unexpected 'or'"),
             (
                 "@a <= 1 b <= 2",
                 "b",
@@ -1177,7 +1177,7 @@ mod tests {
             (
                 "@a <= 1 <= 2",
                 "<=",
-                "a comparison relates exactly two expressions; join comparisons with '&' or '|'",
+                "a comparison relates exactly two expressions; join comparisons with 'and' or 'or'",
             ),
             (
                 "@a <= 1 )",
@@ -1187,7 +1187,7 @@ mod tests {
             ("(@a + 1", "(@a + 1", "missing closing parenthesis"),
             ("@a <= f(1", "(1", "missing closing parenthesis"),
             (
-                "(@a <= 1) & @b <= 2",
+                "(@a <= 1) and @b <= 2",
                 "<=",
                 "a relational operator is only allowed at the top level",
             ),
@@ -1215,7 +1215,12 @@ mod tests {
 
     #[test]
     fn a_dangling_connective_points_at_the_end() {
-        for src in ["@a <= 1 &", "@a <= 1 | ", "@a <= 1 & @b <= 2 |", "@a <="] {
+        for src in [
+            "@a <= 1 and",
+            "@a <= 1 or ",
+            "@a <= 1 and @b <= 2 or",
+            "@a <=",
+        ] {
             let err = parse_condition(src).unwrap_err();
             assert_eq!(err.span, src.len()..src.len(), "{src:?}");
         }
@@ -1224,19 +1229,23 @@ mod tests {
     #[test]
     fn boolean_connectives_stay_out_of_linear_expressions() {
         for (src, expected_fragment, message) in [
-            ("a & b", "a", "expected '(' after variable name \"a\""),
-            ("@a & @b", "&", "unexpected '&' after a complete expression"),
+            ("a and b", "a", "expected '(' after variable name \"a\""),
             (
-                "@a <= 1 | @b <= 2",
-                "|",
-                "unexpected '|' after a complete expression",
+                "@a and @b",
+                "and",
+                "unexpected 'and' after a complete expression",
             ),
             (
-                "f(1) <= 2 & f(2) <= 3",
-                "&",
-                "unexpected '&' after a complete expression",
+                "@a <= 1 or @b <= 2",
+                "or",
+                "unexpected 'or' after a complete expression",
             ),
-            ("(@a & @b)", "&", "unexpected '&'"),
+            (
+                "f(1) <= 2 and f(2) <= 3",
+                "and",
+                "unexpected 'and' after a complete expression",
+            ),
+            ("(@a and @b)", "and", "unexpected 'and'"),
         ] {
             assert_eq!(
                 rejection(src),
@@ -1248,7 +1257,7 @@ mod tests {
 
     #[test]
     fn connective_chains_at_the_cap_parse_and_beyond_it_are_rejected() {
-        for connective in ['&', '|'] {
+        for connective in ["and", "or"] {
             let chain = |terms: usize| vec!["@a<=1"; terms].join(&format!(" {connective} "));
             parse_condition(&chain(MAX_NESTING_DEPTH + 1)).unwrap();
 
@@ -1259,13 +1268,17 @@ mod tests {
                 .match_indices(connective)
                 .nth(MAX_NESTING_DEPTH)
                 .unwrap();
-            assert_eq!(err.span, offending..offending + 1, "{connective}");
+            assert_eq!(
+                err.span,
+                offending..offending + connective.len(),
+                "{connective}"
+            );
         }
     }
 
     #[test]
     fn deep_conditions_are_rejected_without_overflow() {
-        for connective in ['&', '|'] {
+        for connective in ["and", "or"] {
             let src = format!("@a<=1 {connective} ").repeat(100_000) + "@a<=1";
             let err = parse_condition(&src).unwrap_err();
             assert_eq!(err.message, depth_message(), "{connective}");
@@ -1273,7 +1286,11 @@ mod tests {
                 .match_indices(connective)
                 .nth(MAX_NESTING_DEPTH)
                 .unwrap();
-            assert_eq!(err.span, offending..offending + 1, "{connective}");
+            assert_eq!(
+                err.span,
+                offending..offending + connective.len(),
+                "{connective}"
+            );
         }
 
         let src = format!("{}@a <= 1", "(".repeat(100_000));
@@ -1396,7 +1413,11 @@ mod tests {
                 "<=",
                 "a generic constraint expression carries at most one relational operator (<=, >=, ==); an inline double-relational range is not supported — split into two constraints",
             ),
-            ("@a & 1", "&", "unexpected '&' after a complete expression"),
+            (
+                "@a and 1",
+                "and",
+                "unexpected 'and' after a complete expression",
+            ),
         ] {
             let diagnostic = parse(src).unwrap_err();
             let fragment = src.get(diagnostic.span.clone()).unwrap_or_default();
@@ -1439,7 +1460,7 @@ mod tests {
             (
                 "if(@a<=1<=2, 1, 2)",
                 "<=",
-                "a comparison relates exactly two expressions; join comparisons with '&' or '|'",
+                "a comparison relates exactly two expressions; join comparisons with 'and' or 'or'",
             ),
             ("if(@a<=1 1, 2)", "1", "unexpected number 1"),
             (
@@ -1465,7 +1486,7 @@ mod tests {
             ),
             ("if(@a<=1, 1,", "", "expected an operand"),
             ("if(@a<=1, , 2)", ",", "unexpected ','"),
-            ("if(@a<=1 & , 1, 2)", ",", "unexpected ','"),
+            ("if(@a<=1 and , 1, 2)", ",", "unexpected ','"),
             (
                 "if(<=1, 1, 2)",
                 "<=",
@@ -1501,13 +1522,13 @@ mod tests {
             assert_eq!(err.span, at..at + 1, "span beyond the cap");
         }
 
-        let chain = |terms: usize| format!("if({}, 1, 2)", vec!["@a<=1"; terms].join(" & "));
+        let chain = |terms: usize| format!("if({}, 1, 2)", vec!["@a<=1"; terms].join(" and "));
         plain(&chain(MAX_NESTING_DEPTH));
         let src = chain(MAX_NESTING_DEPTH + 1);
         let err = parse(&src).unwrap_err();
         assert_eq!(err.message, depth_message());
-        let (offending, _) = src.match_indices('&').nth(MAX_NESTING_DEPTH - 1).unwrap();
-        assert_eq!(err.span, offending..offending + 1);
+        let (offending, _) = src.match_indices("and").nth(MAX_NESTING_DEPTH - 1).unwrap();
+        assert_eq!(err.span, offending..offending + "and".len());
     }
 
     #[test]

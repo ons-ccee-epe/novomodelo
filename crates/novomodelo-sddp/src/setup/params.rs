@@ -189,8 +189,7 @@ pub struct StudyParams {
     /// Caller-supplied scalar parameters from `constraints/generic_parameters.json`
     /// to ensure boundary-configured studies cannot build against an empty table by omission.
     pub scalar_parameters: Vec<ScalarParameter>,
-    /// What the generic constraints read per scenario; empty when no constraint reads scenario
-    /// data.
+    /// What the generic constraints read at each solve; empty when no constraint reads data.
     pub generic_scenario: ScenarioLayer,
 }
 

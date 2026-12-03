@@ -29,8 +29,8 @@ pub(crate) enum TokenKind {
     Le,
     Ge,
     EqEq,
-    Amp,
-    Pipe,
+    And,
+    Or,
     /// A finite, non-negative literal; the lexer never emits a sign.
     Number(f64),
     Ident(String),
@@ -60,8 +60,17 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, Diagnostic> {
             '=' => eq_variant(&mut chars, TokenKind::EqEq, TokenKind::Equals),
             '<' => eq_variant(&mut chars, TokenKind::Le, TokenKind::Lt),
             '>' => eq_variant(&mut chars, TokenKind::Ge, TokenKind::Gt),
-            '&' => TokenKind::Amp,
-            '|' => TokenKind::Pipe,
+            '&' | '|' => {
+                let keyword = if c == '&' { "and" } else { "or" };
+                return Err(Diagnostic {
+                    span: start..start + c.len_utf8(),
+                    message: format!(
+                        "unexpected character '{c}' at position {}; conditions join comparisons \
+                         with '{keyword}'",
+                        char_position(src, start)
+                    ),
+                });
+            }
             '@' => {
                 let Some((_, first)) = chars.next_if(|&(_, next)| is_ident_start(next)) else {
                     return Err(Diagnostic {
@@ -101,7 +110,12 @@ pub(crate) fn tokenize(src: &str) -> Result<Vec<Token>, Diagnostic> {
                 TokenKind::Number(value)
             }
             c if is_ident_start(c) => {
-                TokenKind::Ident(take_while(&mut chars, c, |_, next| is_ident_continue(next)))
+                let word = take_while(&mut chars, c, |_, next| is_ident_continue(next));
+                match word.as_str() {
+                    "and" => TokenKind::And,
+                    "or" => TokenKind::Or,
+                    _ => TokenKind::Ident(word),
+                }
             }
             other => {
                 return Err(Diagnostic {
@@ -254,22 +268,22 @@ mod tests {
         assert_eq!(kinds("a < b"), vec![ident("a"), TokenKind::Lt, ident("b")]);
         assert_eq!(kinds("a > b"), vec![ident("a"), TokenKind::Gt, ident("b")]);
         assert_eq!(
-            kinds("a & b | c"),
+            kinds("a and b or c"),
             vec![
                 ident("a"),
-                TokenKind::Amp,
+                TokenKind::And,
                 ident("b"),
-                TokenKind::Pipe,
+                TokenKind::Or,
                 ident("c")
             ]
         );
         assert_eq!(
-            kinds("82000 < load & load <= 95000"),
+            kinds("82000 < load and load <= 95000"),
             vec![
                 TokenKind::Number(82000.0),
                 TokenKind::Lt,
                 ident("load"),
-                TokenKind::Amp,
+                TokenKind::And,
                 ident("load"),
                 TokenKind::Le,
                 TokenKind::Number(95000.0),
@@ -296,7 +310,7 @@ mod tests {
 
     #[test]
     fn tokenize_emits_byte_spans_for_strict_comparisons_and_connectives() {
-        let src = "ç<=1 < 2 > 3 & 4|5";
+        let src = "ç<=1 < 2 > 3 and 4 or 5";
         let fragments: Vec<&str> = tokenize(src)
             .unwrap()
             .iter()
@@ -304,8 +318,57 @@ mod tests {
             .collect();
         assert_eq!(
             fragments,
-            ["ç", "<=", "1", "<", "2", ">", "3", "&", "4", "|", "5"]
+            ["ç", "<=", "1", "<", "2", ">", "3", "and", "4", "or", "5"]
         );
+    }
+
+    /// The keywords are whole lowercase words: a longer name or another case is a name.
+    #[test]
+    fn tokenize_reads_and_or_as_keywords_only_as_whole_lowercase_words() {
+        let ident = |name: &str| TokenKind::Ident(name.to_owned());
+        assert_eq!(
+            kinds("x<=1and android or order OR AND"),
+            vec![
+                ident("x"),
+                TokenKind::Le,
+                TokenKind::Number(1.0),
+                TokenKind::And,
+                ident("android"),
+                TokenKind::Or,
+                ident("order"),
+                ident("OR"),
+                ident("AND"),
+            ]
+        );
+        assert_eq!(kinds("@and"), vec![TokenKind::ParamRef("and".to_owned())]);
+    }
+
+    #[test]
+    fn tokenize_refuses_ampersand_and_pipe_pointing_at_the_keyword() {
+        for (src, at, message) in [
+            (
+                "@a <= 1 & @b <= 2",
+                8,
+                "unexpected character '&' at position 8; conditions join comparisons with 'and'",
+            ),
+            (
+                "@a <= 1 || @b <= 2",
+                8,
+                "unexpected character '|' at position 8; conditions join comparisons with 'or'",
+            ),
+            (
+                "ç <= 1 & 2",
+                8,
+                "unexpected character '&' at position 7; conditions join comparisons with 'and'",
+            ),
+        ] {
+            let err = tokenize(src).unwrap_err();
+            assert_eq!(
+                (err.span, err.message.as_str()),
+                (at..at + 1, message),
+                "{src:?}"
+            );
+        }
     }
 
     #[test]

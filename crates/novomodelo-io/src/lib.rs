@@ -196,8 +196,8 @@ pub struct CaseArtifacts {
     pub scalar_parameters: Vec<ScalarParameter>,
 
     /// The data, `if()` selectors, conditions and endpoint shifts the generic constraints of
-    /// `constraints/generic_constraints.json` read per scenario; empty when no constraint reads
-    /// scenario data.
+    /// `constraints/generic_constraints.json` read at each solve; empty when no constraint reads
+    /// data.
     pub generic_scenario: constraints::ScenarioLayer,
 
     /// Rows from `system/tailrace_curves.parquet`.
@@ -416,7 +416,7 @@ mod tests {
             r#"{ "constraints": [
                 { "id": 405, "name": "constraint_405",
                   "expression": "@FNESE <= if(bus_load_value(1) <= 85000, 100, 200)",
-                  "active_when": "82000 < bus_load_value(1) & bus_load_value(1) <= 95000",
+                  "active_when": "82000 < bus_load_value(1) and bus_load_value(1) <= 95000",
                   "slack": { "enabled": false } },
                 { "id": 401, "name": "constraint_401", "expression": "thermal_generation(2)",
                   "slack": { "enabled": false } }
