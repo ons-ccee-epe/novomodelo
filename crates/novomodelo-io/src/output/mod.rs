@@ -21,6 +21,7 @@ pub mod dictionary;
 pub mod error;
 pub(crate) mod file_registry;
 pub mod fixed_delivery;
+pub mod forward_pass_writer;
 pub mod generic_constraints_echo;
 pub mod hydro_models;
 pub mod manifest;
@@ -36,9 +37,15 @@ pub mod solver_stats_writer;
 pub mod stochastic;
 pub mod training_writer;
 
-pub use dictionary::write_dictionaries;
+pub use dictionary::{write_dictionaries, write_forward_pass_dictionary};
 pub use error::OutputError;
 pub use fixed_delivery::{FixedDeliveryRow, write_fixed_delivery};
+pub use forward_pass_writer::{
+    ExportedIterationScan, ExportedIterations, ForwardPassExportMetadata, ForwardPassFamilySink,
+    ForwardPassPathRow, ForwardPassSummaryRow, remove_forward_pass_iteration,
+    scan_forward_pass_iterations, write_forward_pass_metadata, write_forward_pass_paths,
+    write_forward_pass_summary,
+};
 pub use generic_constraints_echo::{
     GENERIC_CONSTRAINT_DATA_READS_FILE, GENERIC_CONSTRAINT_ROWS_FILE,
     GENERIC_CONSTRAINT_TERMS_FILE, GenericConstraintDataReadEcho, GenericConstraintEcho,

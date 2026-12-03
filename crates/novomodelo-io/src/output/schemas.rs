@@ -540,7 +540,7 @@ pub(crate) fn scenario_summary_schema() -> Schema {
 
 /// Schema of the per-iteration forward-pass path table; a draw index is NULL
 /// when its class is not sampled.
-fn forward_pass_paths_schema() -> Schema {
+pub(crate) fn forward_pass_paths_schema() -> Schema {
     let mut fields: Vec<Field> = with_forward_pass_identity(&paths_schema())
         .fields()
         .iter()
@@ -552,6 +552,11 @@ fn forward_pass_paths_schema() -> Schema {
         Field::new("ncs_draw_id", DataType::Int32, true),
     ]);
     Schema::new(fields)
+}
+
+/// Schema of the per-iteration forward-pass summary table, one row per pass.
+pub(crate) fn forward_pass_summary_schema() -> Schema {
+    with_forward_pass_identity(&scenario_summary_schema())
 }
 
 /// Schema of the iteration-level convergence log, one row per `iteration`.
@@ -1203,7 +1208,7 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         name: "forward_pass_summary",
         csv_label: None,
         metadata_from: Some("scenario_summary"),
-        schema_fn: || with_forward_pass_identity(&scenario_summary_schema()),
+        schema_fn: forward_pass_summary_schema,
     },
 ];
 

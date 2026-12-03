@@ -239,6 +239,7 @@ fn train_then_simulate<C: Communicator>(
 ) -> Result<RunOutcome, CliError> {
     apply_training_policy(ctx, system, setup, root_config.as_ref(), policy_mode)?;
     setup.enable_periodic_checkpoints(system, &ctx.output_dir);
+    setup.enable_forward_pass_export(system, &ctx.output_dir);
     let training_started_at = now_iso8601();
     signals.open();
     let training = run_training_phase(ctx, setup, signals.shutdown_flag())?;
