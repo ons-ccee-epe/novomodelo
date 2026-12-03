@@ -13,7 +13,7 @@ use crate::{
         StageOpeningSolver,
         node_solve::{
             BasisApply, StageBasis, StageModel, StageNodeOutputs, StageNodeSolve, StagePolicy,
-            TerminalTheta, solve_stage_node,
+            StageRecording, TerminalTheta, solve_stage_node,
         },
     },
     training::stage_solve_prep::closing_partial_sum,
@@ -38,6 +38,51 @@ pub(crate) fn run_forward_stage<S: SolverInterface + Send>(
     training_ctx: &TrainingContext<'_>,
     key: &StageKey<'_>,
     worker_records: &mut [TrajectoryRecord],
+) -> Result<f64, SddpError> {
+    forward_stage(
+        ws,
+        basis_slice,
+        ctx,
+        training_ctx,
+        key,
+        worker_records,
+        None,
+    )
+}
+
+/// [`run_forward_stage`] that also writes the stage's simulation-style result to `recording`.
+///
+/// # Errors
+///
+/// As [`run_forward_stage`].
+pub(crate) fn run_forward_stage_recorded<S: SolverInterface + Send>(
+    ws: &mut SolverWorkspace<S>,
+    basis_slice: &mut BasisStoreSliceMut<'_>,
+    ctx: &StageContext<'_>,
+    training_ctx: &TrainingContext<'_>,
+    key: &StageKey<'_>,
+    worker_records: &mut [TrajectoryRecord],
+    recording: StageRecording<'_>,
+) -> Result<f64, SddpError> {
+    forward_stage(
+        ws,
+        basis_slice,
+        ctx,
+        training_ctx,
+        key,
+        worker_records,
+        Some(recording),
+    )
+}
+
+fn forward_stage<S: SolverInterface + Send>(
+    ws: &mut SolverWorkspace<S>,
+    basis_slice: &mut BasisStoreSliceMut<'_>,
+    ctx: &StageContext<'_>,
+    training_ctx: &TrainingContext<'_>,
+    key: &StageKey<'_>,
+    worker_records: &mut [TrajectoryRecord],
+    recording: Option<StageRecording<'_>>,
 ) -> Result<f64, SddpError> {
     let StageKey {
         t,
@@ -94,7 +139,7 @@ pub(crate) fn run_forward_stage<S: SolverInterface + Send>(
         },
         StageNodeOutputs {
             fused: None,
-            recording: None,
+            recording,
         },
     )
     .inspect_err(|e| {

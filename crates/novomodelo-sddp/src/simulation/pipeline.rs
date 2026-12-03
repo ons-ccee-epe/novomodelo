@@ -770,8 +770,7 @@ pub(crate) fn process_scenario_stages<S: SolverInterface + Send>(
             lookups,
             raw_noise,
         )?;
-        let cum_d = ctx.cumulative_discount_factor(t);
-        total_cost += cum_d * cost;
+        total_cost += ctx.cumulative_discount_factor(t) * cost;
         stage_results.push(result);
 
         if t.next().0 < num_stages {
@@ -803,44 +802,61 @@ pub(crate) fn emit_sim_progress(
     }
 }
 
-/// Accumulate per-category costs from all stage results, send the scenario
-/// result through the channel, and return a compact `(scenario_id, total_cost,
-/// category_costs)` tuple for MPI aggregation.
-pub(crate) fn dispatch_scenario_result(
-    output: &SimulationOutputSpec<'_>,
+/// Sums the per-category costs over `stages` and builds the rolling transit seed.
+pub(crate) fn assemble_scenario_result(
+    extraction: &StageExtraction<'_>,
+    transit_seed: &TransitSeedInputs<'_>,
     scenario_id: u32,
     total_cost: f64,
-    stage_results: Vec<SimulationStageResult>,
-) -> Result<(u32, f64, ScenarioCategoryCosts), SimulationError> {
-    let mut category_costs = ScenarioCategoryCosts {
+    stages: Vec<SimulationStageResult>,
+) -> SimulationScenarioResult {
+    let mut per_category_costs = ScenarioCategoryCosts {
         resource_cost: 0.0,
         recourse_cost: 0.0,
         violation_cost: 0.0,
         regularization_cost: 0.0,
         imputed_cost: 0.0,
     };
-    for sr in &stage_results {
+    for sr in &stages {
         for c in &sr.costs {
-            accumulate_category_costs(c, &mut category_costs);
+            accumulate_category_costs(c, &mut per_category_costs);
         }
     }
-    let compact_category = category_costs.clone();
-    let transit_seed = build_transit_seed(
-        &stage_results,
-        output.transit_seed.study_stage_dates,
-        output.transit_seed.transit_seed_arcs,
-        output.transit_seed.past_defluences,
-        output.extraction.block_hours_per_stage,
+    let seed_windows = build_transit_seed(
+        &stages,
+        transit_seed.study_stage_dates,
+        transit_seed.transit_seed_arcs,
+        transit_seed.past_defluences,
+        extraction.block_hours_per_stage,
     );
+    SimulationScenarioResult {
+        scenario_id,
+        total_cost,
+        per_category_costs,
+        stages,
+        transit_seed: seed_windows,
+    }
+}
+
+/// Assembles the scenario result, sends it through the channel, and returns a
+/// compact `(scenario_id, total_cost, category_costs)` tuple for MPI aggregation.
+pub(crate) fn dispatch_scenario_result(
+    output: &SimulationOutputSpec<'_>,
+    scenario_id: u32,
+    total_cost: f64,
+    stage_results: Vec<SimulationStageResult>,
+) -> Result<(u32, f64, ScenarioCategoryCosts), SimulationError> {
+    let result = assemble_scenario_result(
+        &output.extraction,
+        &output.transit_seed,
+        scenario_id,
+        total_cost,
+        stage_results,
+    );
+    let compact_category = result.per_category_costs.clone();
     output
         .result_tx
-        .send(SimulationScenarioResult {
-            scenario_id,
-            total_cost,
-            per_category_costs: category_costs,
-            stages: stage_results,
-            transit_seed,
-        })
+        .send(result)
         .map_err(|_| SimulationError::ChannelClosed)?;
     Ok((scenario_id, total_cost, compact_category))
 }

@@ -39,6 +39,7 @@ use std::sync::mpsc::Sender;
 mod basis_capture;
 mod delta_cut_batch;
 mod enumerated;
+mod recording;
 mod sampler;
 mod stage_solve;
 mod stats_aggregation;
@@ -47,13 +48,15 @@ mod stats_aggregation;
 mod tests;
 
 pub use delta_cut_batch::build_delta_cut_row_batch_into;
+pub use recording::{ForwardPassRecord, ForwardRecorder, RecordedIterations};
 pub use sampler::build_sampler_from_ctx;
 pub use stats_aggregation::{ForwardBound, ForwardGatherScratch, NestedUbScratch, sync_forward};
 
 pub(crate) use basis_capture::{capture_forward_basis, write_capture_metadata};
 pub use enumerated::EnumeratedForwardScratch;
 pub(crate) use enumerated::{EnumeratedForwardResult, EnumeratedParams, run_enumerated_forward};
-pub(crate) use stage_solve::run_forward_stage;
+pub(crate) use recording::ForwardRecording;
+pub(crate) use stage_solve::{run_forward_stage, run_forward_stage_recorded};
 
 /// Local statistics from one rank's forward pass.
 ///
@@ -222,6 +225,7 @@ where
         iteration: batch.iteration,
         fwd_offset: batch.fwd_offset,
         event_sender: batch.event_sender,
+        recording: None,
     };
     state.run(&mut inputs)
 }

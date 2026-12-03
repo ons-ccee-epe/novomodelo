@@ -34,17 +34,40 @@ pub fn sample_forward<'tree, 'data>(
 where
     'data: 'tree,
 {
+    let j = select_opening(
+        tree,
+        base_seed,
+        iteration,
+        scenario,
+        stage,
+        stage_idx,
+        node_opening_offset,
+        node_opening_len,
+    );
+    (j, tree.opening_data(stage_idx, j))
+}
+
+/// The opening index [`sample_forward`] returns; shares its panics.
+pub(super) fn select_opening(
+    tree: &OpeningTreeView<'_>,
+    base_seed: u64,
+    iteration: u32,
+    scenario: u32,
+    stage: u32,
+    stage_idx: usize,
+    node_opening_offset: usize,
+    node_opening_len: usize,
+) -> usize {
     assert!(
         node_opening_offset + node_opening_len <= tree.n_openings(stage_idx),
-        "sample_forward: node Ω range {node_opening_offset}..{} exceeds stage {stage_idx}'s \
+        "select_opening: node Ω range {node_opening_offset}..{} exceeds stage {stage_idx}'s \
          {} openings",
         node_opening_offset + node_opening_len,
         tree.n_openings(stage_idx),
     );
     let seed = derive_forward_seed(base_seed, iteration, scenario, stage);
     let mut rng = rng_from_seed(seed);
-    let j = node_opening_offset + rng.random_range(0..node_opening_len);
-    (j, tree.opening_data(stage_idx, j))
+    node_opening_offset + rng.random_range(0..node_opening_len)
 }
 
 #[cfg(test)]
