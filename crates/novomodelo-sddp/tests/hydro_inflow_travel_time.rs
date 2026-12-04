@@ -246,7 +246,6 @@ fn build_system_with_upstream_max_generation(
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, bounds, _| {
             for stage in 0..n_stages {
                 bounds
@@ -371,7 +370,6 @@ fn build_two_cell_system(block_mode: BlockMode) -> System {
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, _, _| {},
     );
 
@@ -406,8 +404,8 @@ fn prefilling_hydro_defaults() -> HydroSpec {
 /// `U` has `entry_stage_id: Some(PREFILLING_ENTRY_STAGE_ID)`, so it is
 /// `PreFilling` at both study stages. `travel_time_hours` sits on the one arc
 /// into `H` (`U_a`'s without `chain`, `U_b`'s with it); every other arc is
-/// lag-free, because `novomodelo-io` travel-time rule 12 rejects a lagged arc into
-/// a plant that is not yet operating.
+/// lag-free, because `novomodelo-io`'s `TRAVEL_TIME_DOWNSTREAM_NOT_OPERATING`
+/// rejects a lagged arc into a plant that is not yet operating.
 fn build_prefilling_system(
     chain: bool,
     travel_time_hours: Option<f64>,
@@ -508,7 +506,6 @@ fn build_prefilling_system(
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, bounds, _| {
             for stage in 0..n_stages {
                 bounds
@@ -614,7 +611,6 @@ fn build_exited_plant_system() -> System {
                     ..InitialConditions::default()
                 })
         },
-        0,
         |_, _, _| {},
     );
 

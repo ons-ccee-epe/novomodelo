@@ -352,13 +352,14 @@ fn prepare_without_cut_rows(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         std::iter::empty(),
-    );
+    )
+    .unwrap();
 }
 
 /// One bus, one NCS entity, availability factor `mean=0.5, std=0.1` — the D15
 /// NCS fixture shape (`lb_evaluate_stage_0_patches_ncs_bounds_per_opening` in
 /// `training/lower_bound.rs`), adapted to drive [`StageSolvePrep::prepare_single`].
-fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
+fn make_ncs_stochastic_context(stage_id: i32) -> (StochasticContext, Stage) {
     use crate::test_support::builders::{self, BusSpec, NcsSpec, StageSpec};
 
     let ncs_entity_id = EntityId(10);
@@ -380,7 +381,7 @@ fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
             ..NcsSpec::default()
         },
     );
-    let stage = builders::make_stage(
+    let mut stage = builders::make_stage(
         0,
         StageSpec {
             season_id: Some(0),
@@ -396,9 +397,10 @@ fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
             ..StageSpec::default()
         },
     );
+    stage.id = stage_id;
     let ncs_model = NcsModel {
         ncs_id: ncs_entity_id,
-        stage_id: 0,
+        stage_id,
         mean: 0.5,
         std: 0.1,
     };
@@ -454,9 +456,11 @@ fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
 // owner comparison are one coherent scenario; splitting them into helpers would
 // scatter the setup the assertions depend on and obscure the test.
 #[allow(clippy::too_many_lines)]
-#[test]
-fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
-    let (stoch, ncs_stage) = make_ncs_stochastic_context();
+fn assert_the_prep_ncs_patch_matches_the_direct_sequence(
+    stage_id: i32,
+    window: (Option<i32>, Option<i32>),
+) {
+    let (stoch, ncs_stage) = make_ncs_stochastic_context(stage_id);
     let state = state_layout(0, 0);
     let templates = vec![StageTemplate {
         num_cols: 1,
@@ -476,7 +480,7 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     let ncs_max_gen = vec![100.0_f64];
     let ncs_allow_curtailment = vec![true];
     let ncs_stochastic_dense_col = vec![0_usize];
-    let ncs_stochastic_windows: Vec<(Option<i32>, Option<i32>)> = vec![(None, None)];
+    let ncs_stochastic_windows: Vec<(Option<i32>, Option<i32>)> = vec![window];
     let state_boxes = vec![unbounded_state_box(state.n_state)];
     let couplings = vec![inflow_coupling_with_entries(0, &[])];
     let geometry = vec![StageGeometry {
@@ -484,13 +488,15 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
         n_blks: 1,
         ..equipment_free_geometry(&[1]).remove(0)
     }];
+    let study_stage_ids = [stage_id];
     let fixture = StageContextFixture::new(&templates, &state_boxes, &geometry)
         .without_inflow_entries(1)
         .inflow_coupling(&couplings)
         .ncs_stochastic_dense_col(&ncs_stochastic_dense_col)
         .ncs_stochastic_windows(&ncs_stochastic_windows)
         .ncs_max_gen(&ncs_max_gen)
-        .ncs_allow_curtailment(&ncs_allow_curtailment);
+        .ncs_allow_curtailment(&ncs_allow_curtailment)
+        .study_stage_ids(&study_stage_ids);
     let ctx = fixture.ctx();
     let prep = PrepContext::new(&state, &stoch);
     let study_dims = StudyDimensions::default();
@@ -527,7 +533,7 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     );
     gather_dense_ncs_bounds(
         &ncs_stochastic_windows,
-        0,
+        stage_id,
         1,
         &reference_scratch.ncs_col_lower_buf,
         &reference_scratch.ncs_col_upper_buf,
@@ -569,11 +575,21 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     assert!((upper[0] - expected_upper).abs() < 1e-9);
 }
 
+#[test]
+fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
+    assert_the_prep_ncs_patch_matches_the_direct_sequence(0, (None, None));
+}
+
+#[test]
+fn the_prep_reads_the_ncs_window_at_the_declared_stage_id() {
+    assert_the_prep_ncs_patch_matches_the_direct_sequence(5, (Some(5), None));
+}
+
 /// The state pin reaches the solver first, then the row bounds, then the NCS
 /// column bounds, then the cut-row range.
 #[test]
 fn the_prep_pins_the_state_columns_before_any_row_bound() {
-    let (stoch, ncs_stage) = make_ncs_stochastic_context();
+    let (stoch, ncs_stage) = make_ncs_stochastic_context(0);
     let state = state_layout(0, 0);
     let templates = vec![StageTemplate {
         num_cols: 1,
@@ -1051,7 +1067,8 @@ impl CompactCase {
                 &cut_rows,
                 noise,
                 &StageOpeningSolver::Frozen,
-            );
+            )
+            .unwrap();
             rhs_after_each.push(scratch.cut_rhs_buf.clone());
         }
         (solver, patch_buf, scratch, rhs_after_each)
@@ -1762,7 +1779,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
                     opening_solver: &StageOpeningSolver::Frozen,
                 },
                 STAGE_NOISE_SLOTS.iter().copied(),
-            );
+            )
+            .unwrap();
         });
     let (two_step, _) = case.record(method, |solver, patch_buf, scratch, ctx, training_ctx| {
         let rows = LoadedCutRows {
@@ -1793,7 +1811,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
             &rows,
             NoiseTermSource::OnTheFly,
             &StageOpeningSolver::Frozen,
-        );
+        )
+        .unwrap();
     });
 
     assert_eq!(single.calls, ['c', 'r', 'c', 'R']);
@@ -1847,7 +1866,8 @@ fn the_lazy_opening_solver_leaves_the_cut_range_to_the_lazy_solve() {
                     &rows,
                     NoiseTermSource::OnTheFly,
                     opening_solver,
-                );
+                )
+                .unwrap();
             },
         )
     };

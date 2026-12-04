@@ -154,13 +154,6 @@ fn system_with_thermals(thermals: Vec<Thermal>) -> novomodelo_core::System {
     let stages = single_block_stage();
     let load_models = single_stage_load();
 
-    let k_max = thermals
-        .iter()
-        .filter_map(|t| t.anticipated_config.as_ref())
-        .map(|c| c.lead_stages().unwrap() as usize)
-        .max()
-        .unwrap_or(0);
-
     build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -169,10 +162,9 @@ fn system_with_thermals(thermals: Vec<Thermal>) -> novomodelo_core::System {
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -276,7 +268,6 @@ fn system_with_pumping_stations(stations: Vec<PumpingStation>) -> novomodelo_cor
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, bounds, penalties| {
             for h in 0..system.n_hydros() {
                 for s in 0..bounds.n_stages() {
@@ -621,7 +612,6 @@ fn system_with_non_controllable_sources(
                 .resolved_ncs_bounds(ResolvedNcsBounds::new(n_ncs, n_stages, &max_gen))
                 .resolved_ncs_factors(ResolvedNcsFactors::new(n_ncs, n_stages, n_blks))
         },
-        0,
         |system, bounds, penalties| {
             for h in 0..system.n_hydros() {
                 for s in 0..bounds.n_stages() {
@@ -866,7 +856,6 @@ fn system_with_contracts(contracts: Vec<EnergyContract>, n_blks: usize) -> novom
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, bounds, penalties| {
             for h in 0..system.n_hydros() {
                 for s in 0..bounds.n_stages() {
@@ -1095,7 +1084,6 @@ fn build_template_build_ctx_contract_count_divergence_panics() {
             n_pumping: 0,
             n_contracts: 0,
             n_stages: 1,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: default_hydro_bounds(),
@@ -1409,7 +1397,6 @@ fn anticipated_invariance_system() -> novomodelo_core::System {
     ];
 
     let n_stages = 5_usize;
-    let k_max = 3_usize;
 
     let bus = builders::make_bus(
         EntityId(1),
@@ -1461,7 +1448,6 @@ fn anticipated_invariance_system() -> novomodelo_core::System {
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max,
         |_, _, _| {},
     )
 }
@@ -1781,8 +1767,12 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
     for stage_idx in [0_usize, 2, 3] {
         let stage = study_stages[stage_idx];
 
-        let tpl_a = super::build_single_stage_template(&ctx_a, stage, stage_idx).template;
-        let tpl_b = super::build_single_stage_template(&ctx_b, stage, stage_idx).template;
+        let tpl_a = super::build_single_stage_template(&ctx_a, stage, stage_idx)
+            .expect("the stage LP fits the solver i32 indices")
+            .template;
+        let tpl_b = super::build_single_stage_template(&ctx_b, stage, stage_idx)
+            .expect("the stage LP fits the solver i32 indices")
+            .template;
 
         // Both templates share num_cols/num_rows: the layout depends only on
         // n_anticipated and k_max, unchanged by the swap.
@@ -1973,7 +1963,6 @@ fn discounted_multi_stage_system_with_post_study(
                 .policy_graph(policy_graph.clone())
                 .post_study_stages(post_study.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -2016,7 +2005,8 @@ fn built_stage_templates_carry_the_one_step_discount_on_theta() {
         &layout.state,
         &topology,
         inputs,
-    );
+    )
+    .expect("build_stage_templates: valid system");
 
     let discount_factors = time_value.discount_factors();
     assert!(
@@ -2061,7 +2051,7 @@ fn built_stage_templates_carry_the_one_step_discount_on_theta() {
 /// carries its relative delivery discount), and nowhere else.
 #[test]
 fn theta_discount_lands_on_the_state_theta_column_with_anticipated_thermals() {
-    let system = anticipated_lead_config_system(2, 744.0, AnticipatedConfig::LeadStages(1), 1);
+    let system = anticipated_lead_config_system(2, 744.0, AnticipatedConfig::LeadStages(1));
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
     let par_lp = PrecomputedPar::default();
     let resolved_params = empty_resolved_params();
@@ -2110,6 +2100,7 @@ fn theta_discount_lands_on_the_state_theta_column_with_anticipated_thermals() {
             &topology,
             inputs,
         )
+        .expect("build_stage_templates: valid system")
     };
 
     let discount_factors = [0.6_f64, 0.3_f64];
@@ -2158,7 +2149,7 @@ fn two_post_study_stages() -> PostStudyStages {
             },
         ],
         thermal_bounds: vec![],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 
@@ -2433,10 +2424,9 @@ fn system_with_anticipated_thermals_and_post_study(
                 .load_models(load_models.clone())
                 .post_study_stages(Some(post_study.clone()))
         },
-        1,
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -2474,7 +2464,7 @@ fn build_post_study_resolved_for(
         PostStudyStages {
             thermal_stages: three_post_study_stages(),
             thermal_bounds,
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         },
     );
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
@@ -2745,7 +2735,6 @@ fn one_hydro_active_violations(n_stages: usize) -> System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -2825,7 +2814,9 @@ fn build_active_violations_layout_and_template() -> (StageLayout<'static>, Stage
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     (layout, template)
 }
@@ -3203,7 +3194,6 @@ fn one_hydro_block_system(block_mode: BlockMode, n_blks: usize) -> System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, bounds, penalties| {
             for h in 0..system.n_hydros() {
                 for s in 0..bounds.n_stages() {
@@ -3272,7 +3262,9 @@ fn block_template(block_mode: BlockMode, n_blks: usize) -> StageTemplate {
         &inputs,
     );
     let stage = &system.stages()[0];
-    super::build_single_stage_template(&ctx, stage, 0).template
+    super::build_single_stage_template(&ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template
 }
 
 /// `K = 1` chronological build collapses to the parallel LP: the interior
@@ -3369,7 +3361,9 @@ fn block_layout_and_template(
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     let tau: Vec<f64> = stage
         .blocks
@@ -3821,10 +3815,9 @@ fn system_with_contracts_filling_and_anticipated() -> novomodelo_core::System {
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        1,
         |system, bounds, penalties| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -4282,7 +4275,6 @@ fn filling_block_system(block_mode: BlockMode, n_blks: usize) -> System {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |system, _, penalties| {
             for h in 0..system.n_hydros() {
                 for s in 0..FILL_N_STAGES {
@@ -4359,7 +4351,9 @@ fn filling_block_layout_and_template(
     let ctx = Box::leak(Box::new(ctx));
     let stage = &system.stages()[0];
 
-    let template = super::build_single_stage_template(ctx, stage, 0).template;
+    let template = super::build_single_stage_template(ctx, stage, 0)
+        .expect("the stage LP fits the solver i32 indices")
+        .template;
     let layout = StageLayout::new(ctx, stage, 0);
     (layout, template, (*ctx.filling_v_target).clone())
 }
@@ -4523,13 +4517,10 @@ fn chronological_filling_target_on_final_storage() {
 
 /// One-bus, no-hydro, `n_stages`-stage system with a single thermal carrying
 /// `anticipated_config`, each stage a single `stage_hours`-hour block.
-/// `k_max_bounds` sizes the delivery-stage padding the thermal's per-stage
-/// bounds axis needs.
 fn anticipated_lead_config_system(
     n_stages: usize,
     stage_hours: f64,
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
 ) -> novomodelo_core::System {
     let bus = fixture_bus();
 
@@ -4583,10 +4574,9 @@ fn anticipated_lead_config_system(
                 .stages(stages.clone())
                 .load_models(load_models.clone())
         },
-        k_max_bounds,
         |system, bounds, _| {
             for t in 0..system.n_thermals() {
-                for s in 0..bounds.thermal_stage_axis_len() {
+                for s in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(t, s).cost_per_mwh = 0.0;
                 }
             }
@@ -4606,7 +4596,7 @@ fn anticipated_lead_config_system(
 /// here only because the physical lead equals exactly one stage length.
 #[test]
 fn template_anticipated_resolution_matches_setup_lead_time() {
-    let system = anticipated_lead_config_system(3, 744.0, AnticipatedConfig::LeadTime(744.0), 1);
+    let system = anticipated_lead_config_system(3, 744.0, AnticipatedConfig::LeadTime(744.0));
 
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
     let par_lp = PrecomputedPar::default();
@@ -4694,7 +4684,7 @@ fn template_anticipated_resolution_matches_setup_lead_time() {
 /// stay unchanged (d34/d37 parity).
 #[test]
 fn template_leadstages_byte_identical_to_setup_and_fallback() {
-    let system = anticipated_lead_config_system(3, 744.0, AnticipatedConfig::LeadStages(1), 1);
+    let system = anticipated_lead_config_system(3, 744.0, AnticipatedConfig::LeadStages(1));
 
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
     let par_lp = PrecomputedPar::default();
@@ -4760,7 +4750,7 @@ fn template_leadstages_byte_identical_to_setup_and_fallback() {
 /// system whose sub-stage-lead deliveries would otherwise trigger one.
 #[test]
 fn build_stage_templates_never_emits_k0_advisory_itself() {
-    let system = anticipated_lead_config_system(4, 744.0, AnticipatedConfig::LeadTime(720.0), 0);
+    let system = anticipated_lead_config_system(4, 744.0, AnticipatedConfig::LeadTime(720.0));
 
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
     let par_lp = PrecomputedPar::default();
@@ -4796,7 +4786,8 @@ fn build_stage_templates_never_emits_k0_advisory_itself() {
             &layout.state,
             &topology,
             inputs,
-        );
+        )
+        .expect("build_stage_templates: valid system");
     });
 
     let recorded = messages.lock().unwrap();

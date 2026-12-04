@@ -458,7 +458,14 @@ fn run_post_study_stages() -> PostStudyStages {
             min_mw: 0.0,
             max_mw: 100.0,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(
+            (0..2)
+                .map(|k| PostStudyStage {
+                    start_date: run_study_end() + Duration::days(30 * k),
+                    duration_hours: RUN_POST_STUDY_HOURS,
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -548,7 +555,6 @@ fn run_build_system() -> System {
                 .initial_conditions(initial_conditions.clone())
                 .post_study_stages(Some(run_post_study_stages()))
         },
-        1,
         |system, bounds, penalties| {
             let upstream_pos = system
                 .hydros()

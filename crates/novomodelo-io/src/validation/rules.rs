@@ -116,6 +116,12 @@ declare_rules! {
     STRUCTURAL_REQUIRED_FILE_MISSING = "structural.2",
         Structural, FileNotFound, Error,
         "A required case input file is missing";
+    STRUCTURAL_BOUNDARY_FILE_SETS_MIXED = "structural.3",
+        Structural, BusinessRuleViolation, Error,
+        "Both the current and the deprecated boundary-condition file sets are present";
+    STRUCTURAL_LEGACY_BOUNDARY_FILE_SET = "structural.4",
+        Structural, ModelQuality, Warning,
+        "The case supplies the deprecated boundary-condition file set";
     SCHEMA_FILE_UNREADABLE = "schema.1",
         Schema, FileNotFound, Error,
         "A case input file cannot be read";
@@ -257,7 +263,7 @@ declare_rules! {
         "An inflow lag slot that the model never reads is not fully covered by realized inflow records";
     SEMANTIC_INFLOW_SEED_CONDITIONING_PAST_STUDY_START = "semantic.5a.32",
         Semantic, InvalidValue, Error,
-        "A recent_observations window extends past the study start";
+        "A recent_inflows window (recent_observations in the deprecated initial_conditions.json) extends past the study start";
     SEMANTIC_INFLOW_SEED_PARTIAL_CURRENT_PERIOD = "semantic.5a.33",
         Semantic, ModelQuality, Warning,
         "The in-progress period before the study start is only partly covered by realized inflow records";
@@ -269,10 +275,10 @@ declare_rules! {
         "A realized inflow record is negative; it is accepted as incremental inflow";
     SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE = "semantic.5a.35",
         Semantic, BusinessRuleViolation, Error,
-        "A bound-override row's block_id is outside its stage's blocks";
+        "An override row's block_id is outside its stage's blocks";
     SEMANTIC_BOUND_ROW_DUPLICATE = "semantic.5a.36",
         Semantic, DuplicateId, Error,
-        "Two bound-override rows set the same column for the same entity, stage and block";
+        "Two override rows set the same column, or the same deficit segment, for the same entity, stage and block (a file without block_id has none)";
     SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN = "semantic.5a.37",
         Semantic, BusinessRuleViolation, Error,
         "A bound-override row gives a block_id to a column that has no per-block variable";
@@ -302,10 +308,10 @@ declare_rules! {
         "A hydro_bounds row sets a positive min_diversion_m3s or max_diversion_m3s for a hydro that declares no diversion channel";
     POST_STUDY_BOUNDARY_INCONSISTENT = "semantic.5a.47",
         Semantic, BusinessRuleViolation, Error,
-        "post_study_stages.json is not date-contiguous from the study horizon end, lacks a bound an anticipated lead reaches, or its commitments mis-tile post-study stages or fall outside the commissioning window";
+        "The post-study boundary input (post_study_stages.json, or boundary_conditions.json with the post-study thermal calendar in stages.json) is not date-contiguous from the study horizon end, lacks a bound an anticipated lead reaches, or its commitments mis-tile post-study stages or fall outside the commissioning window";
     SEMANTIC_BOUND_ROW_STAGE_UNKNOWN = "semantic.5a.49",
         Semantic, BusinessRuleViolation, Error,
-        "A bound-override row's stage_id is not a study stage";
+        "An override row's stage_id is not a study stage";
     SEMANTIC_HYDRO_EVAPORATION_WITHOUT_GEOMETRY = "semantic.5a.50",
         Semantic, BusinessRuleViolation, Error,
         "A hydro with evaporation coefficients has no rows in hydro_geometry.parquet";
@@ -320,7 +326,7 @@ declare_rules! {
         "A hydro's initial storage lies outside its own storage range";
     SEMANTIC_INITIAL_STORAGE_WRONG_ARRAY = "semantic.5a.54",
         Semantic, InvalidValue, Error,
-        "A filling hydro's initial storage is listed under storage, or a non-filling hydro's under filling_storage";
+        "In the deprecated initial_conditions.json, a filling hydro's initial storage is listed under storage, or a non-filling hydro's under filling_storage";
     SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS = "semantic.5a.55",
         Semantic, ModelQuality, Warning,
         "A hydro's initial storage lies outside the storage bounds at the end of its first operating stage";
@@ -333,24 +339,27 @@ declare_rules! {
     SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_BOUND_ROW = "semantic.5a.58",
         Semantic, BusinessRuleViolation, Error,
         "A generic_constraint_bounds.parquet row gives a block_id to a constraint with a stage-volume term";
+    SEMANTIC_GENERIC_STAGE_VOLUME_BLOCK_DATA_READ = "semantic.5a.72",
+        Semantic, BusinessRuleViolation, Error,
+        "A generic constraint with a stage-volume term reads hydro_availability, or a bus_load_value without a block";
     POST_STUDY_FILE_MISSING = "semantic.5a.59",
         Semantic, ModelQuality, Warning,
         "A deck declaring a travel-time arc has no post_study_stages.json";
     POST_STUDY_WATER_CALENDAR_MISSING = "semantic.5a.61",
         Semantic, BusinessRuleViolation, Error,
-        "A post_study_stages.json on a deck declaring a travel-time arc has no water_bucket_stages key";
+        "A deck declaring a travel-time arc has no water calendar (post_study_water_stages in stages.json, or water_bucket_stages in the deprecated post_study_stages.json)";
     POST_STUDY_WATER_CALENDAR_SHORT = "semantic.5a.62",
         Semantic, BusinessRuleViolation, Error,
-        "The declared water_bucket_stages calendar covers fewer hours than the deepest travel-time arc";
+        "The declared water calendar (post_study_water_stages in stages.json, or water_bucket_stages in the deprecated post_study_stages.json) covers fewer hours than the deepest travel-time arc";
     POST_STUDY_THERMAL_PAIR_INCOMPLETE = "semantic.5a.63",
         Semantic, BusinessRuleViolation, Error,
         "post_study_stages.json declares one of thermal_stages and thermal_bounds without the other; the two must be declared together";
     POST_STUDY_WATER_CALENDAR_UNUSED = "semantic.5a.64",
         Semantic, ModelQuality, Warning,
-        "A post_study_stages.json declares water_bucket_stages on a deck with no travel-time arc, so the key has no effect";
+        "A water calendar (post_study_water_stages in stages.json, or water_bucket_stages in the deprecated post_study_stages.json) is declared on a deck with no travel-time arc, so the key has no effect";
     POST_STUDY_THERMAL_CALENDAR_UNUSED = "semantic.5a.65",
         Semantic, ModelQuality, Warning,
-        "A post_study_stages.json declares thermal_stages on a deck with no anticipated thermal, so the key has no effect";
+        "A thermal calendar (post_study_thermal_stages in stages.json, or thermal_stages in the deprecated post_study_stages.json) is declared on a deck with no anticipated thermal, so the key has no effect";
     SEMANTIC_FPHA_GEOMETRY_DOES_NOT_COVER_STORAGE = "semantic.5a.66",
         Semantic, BusinessRuleViolation, Error,
         "A computed-FPHA hydro's hydro_geometry.parquet volumes do not cover its storage range";
@@ -366,6 +375,18 @@ declare_rules! {
     SEMANTIC_TAILRACE_FLOW_NO_EFFECT = "semantic.5a.70",
         Semantic, ModelQuality, Warning,
         "A hydro's tailrace_flow declaration has no effect because the hydro uses FPHA at no study stage";
+    POST_STUDY_CALENDARS_WITH_LEGACY_FILES = "semantic.5a.71",
+        Semantic, BusinessRuleViolation, Error,
+        "stages.json declares a post_study_* list while the case uses the deprecated initial_conditions.json file set";
+    SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED = "semantic.5a.73",
+        Semantic, ModelQuality, Warning,
+        "A hydro_bounds row sets min_outflow_m3s at a stage before the hydro enters operation or starts filling, or after it leaves operation, where it has no effect";
+    SEMANTIC_BUS_DEFICIT_OVERRIDE_INCOMPLETE = "semantic.5a.74",
+        Semantic, BusinessRuleViolation, Error,
+        "A bus deficit override key does not list each of the bus's deficit segment indices exactly once";
+    SEMANTIC_BUS_DEFICIT_OVERRIDE_CURVE_INVALID = "semantic.5a.75",
+        Semantic, InvalidValue, Error,
+        "A bus deficit override curve has a negative or non-finite depth_mw, or a last segment that is not the only uncapped one";
     TRAVEL_TIME_INVALID = "travel_time.1",
         Semantic, InvalidValue, Error,
         "A hydro's travel_time_hours is negative or not finite";
@@ -587,9 +608,7 @@ mod tests {
         "semantic.5b.50",
     ];
 
-    // Spelled from chars so the source grep in `tests/genericity_gate.rs` does not match this file.
-    const BANNED_WORDS: [&[char]; 2] =
-        [&['s', 'd', 'd', 'p'], &['b', 'e', 'n', 'd', 'e', 'r', 's']];
+    const BANNED_WORDS: [&str; 2] = ["sddp", "benders"];
 
     fn layer_of_namespace(namespace: &str) -> Option<ValidationLayer> {
         match namespace {
@@ -697,9 +716,8 @@ mod tests {
                 problems.push(format!("{}: summary has surrounding whitespace", rule.id));
             }
             let lowered = summary.to_lowercase();
-            for chars in BANNED_WORDS {
-                let banned: String = chars.iter().collect();
-                if lowered.contains(&banned) {
+            for banned in BANNED_WORDS {
+                if lowered.contains(banned) {
                     problems.push(format!("{}: summary names '{banned}'", rule.id));
                 }
             }

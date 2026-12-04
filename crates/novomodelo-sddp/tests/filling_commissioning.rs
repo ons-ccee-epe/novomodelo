@@ -69,6 +69,7 @@ mod d38_dead_volume_filling_simulation {
     //! BOTH filling stages (ids 2 and 3); inflows RECOVER in Operating (60 m³/s) so H2
     //! climbs above the dead volume and `σ^{v-} → 0` by id 5. `H1` is starved before
     //! Operating (seed 0, inflow 2/2/0/0 m³/s over ids 0–3).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -106,7 +107,7 @@ mod d38_dead_volume_filling_simulation {
     /// `H4`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H4_MIN_STORAGE_HM3: f64 = 0.0;
     const H4_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H4`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H4`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H4_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -159,10 +160,6 @@ mod d38_dead_volume_filling_simulation {
 
     /// Train the d38 dead-volume-filling case, simulate one deterministic scenario,
     /// and assert the obligations the parity hash cannot see.
-    // Rationale: splitting the body into per-criterion helpers would re-run the one
-    // expensive train+simulate pipeline per helper (or thread the whole scenario
-    // through opaque args).
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn dead_volume_filling_binds_and_routes_in_simulation() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -174,8 +171,9 @@ mod d38_dead_volume_filling_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
-        let h2 = system_for_check
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
+        let h2 = system
             .hydros()
             .iter()
             .find(|h| h.id.0 == H2_ID)
@@ -200,10 +198,10 @@ mod d38_dead_volume_filling_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -216,8 +214,15 @@ mod d38_dead_volume_filling_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -612,6 +617,7 @@ mod d40_filling_cascade_simulation {
     //! to the full dead volume for BOTH and collapsing the independence) instead of
     //! holding it. Inflows recover to 60 m³/s in Operating so both climb above the dead
     //! volume and `σ^{v-} → 0`.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -655,7 +661,7 @@ mod d40_filling_cascade_simulation {
     /// `H_ctrl`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H_CTRL_MIN_STORAGE_HM3: f64 = 0.0;
     const H_CTRL_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H_CTRL_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -729,10 +735,6 @@ mod d40_filling_cascade_simulation {
     /// Train the d40 filling-cascade case, simulate one deterministic scenario, and
     /// assert the per-floor independence and release-only cascade coupling the parity
     /// hash cannot see.
-    // Rationale: splitting the body into per-criterion helpers would re-run the one
-    // expensive train+simulate pipeline per helper (or thread the whole scenario
-    // through opaque args).
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn filling_cascade_floors_are_independent_and_couple_release_only() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -744,9 +746,10 @@ mod d40_filling_cascade_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, downstream) in [(H_UP_ID, H_DOWN_ID), (H_DOWN_ID, H_SINK_ID)] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -779,10 +782,10 @@ mod d40_filling_cascade_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -795,8 +798,15 @@ mod d40_filling_cascade_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -1081,6 +1091,7 @@ mod prefilling_spillage_frozen {
     //! 1 are single FLAT blocks of 720 h. H2 is upstream of the active reservoir H3, so
     //! these two stages are exactly the "PreFilling hydro upstream of an active
     //! reservoir" geometry the "spillage frozen [0,0] during PreFilling" contract targets.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1178,10 +1189,12 @@ mod prefilling_spillage_frozen {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1194,8 +1207,15 @@ mod prefilling_spillage_frozen {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -1571,7 +1591,6 @@ mod filling_cut_validity {
                     .load_models(load_models.clone())
                     .initial_conditions(initial_conditions.clone())
             },
-            0,
             |system, bounds, _| {
                 for hydro in 0..system.hydros().len() {
                     for stage in 0..N_STAGES {
@@ -1884,6 +1903,7 @@ mod d35_pumping_commissioning_simulation {
     //! The commissioning gate is `entry <= stage.id && stage.id < exit`. Under the
     //! dense layout a dormant station keeps its column but is pinned to `[0, 0]`,
     //! emitting a ZERO row rather than being absent.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1917,10 +1937,12 @@ mod d35_pumping_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1933,8 +1955,15 @@ mod d35_pumping_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2051,6 +2080,7 @@ mod d36_thermal_line_commissioning_simulation {
     //! line pins both directional caps to 0. The commissioning gate is
     //! `entry <= stage.id && stage.id < exit`. This test exercises those paths
     //! directly through the full train+simulate pipeline.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2085,10 +2115,12 @@ mod d36_thermal_line_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2101,8 +2133,15 @@ mod d36_thermal_line_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2269,6 +2308,7 @@ mod d42_nonfilling_hydro_commissioning {
     //! A 300 MW thermal backstop keeps every stage feasible while the hydros are
     //! dormant, so an infeasibility here is a real trapped-water regression, not a
     //! tuning artifact.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2298,7 +2338,7 @@ mod d42_nonfilling_hydro_commissioning {
     const H_NEW_INCR_M3S: f64 = 40.0;
     /// `H_down`'s own incremental inflow (m³/s). Mirrors id 1.
     const H_DOWN_INCR_M3S: f64 = 20.0;
-    /// Initial-condition storage seeds (hm³). Mirrors `initial_conditions.json`; the
+    /// Initial-condition storage seeds (hm³). Mirrors `boundary_conditions.json` `storage_hm3`; the
     /// dormant hydros pin to their IC value (NOT `[0, 0]`, NOT `min_storage`).
     const H_NEW_SEED_HM3: f64 = 50.0;
     const H_TAIL_SEED_HM3: f64 = 30.0;
@@ -2356,9 +2396,6 @@ mod d42_nonfilling_hydro_commissioning {
     /// dormant-non-filling reformulation: feasibility (no trapped water), the routed
     /// inflow landing on the downstream reservoir, the sink discard, and the
     /// dormant-vs-active output transition at `entry`.
-    // Rationale: the four assertion blocks share one train+simulate run; splitting them
-    // would re-run the pipeline per block or thread the scenario through opaque args.
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn nonfilling_commissioning_routes_inflow_and_is_feasible() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2370,13 +2407,14 @@ mod d42_nonfilling_hydro_commissioning {
 
         // Load + parse succeed: a non-filling hydro carrying a commissioning window is
         // valid (the relaxed filling⟹entry guard), and the three windows round-trip.
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, entry, downstream) in [
             (H_NEW_ID, Some(ENTRY_STAGE_ID as i32), Some(H_DOWN_ID)),
             (H_DOWN_ID, None, None),
             (H_TAIL_ID, Some(ENTRY_STAGE_ID as i32), None),
         ] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -2399,10 +2437,10 @@ mod d42_nonfilling_hydro_commissioning {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2415,8 +2453,15 @@ mod d42_nonfilling_hydro_commissioning {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");

@@ -5,25 +5,37 @@
 //! lag chain and the mid-period accumulator, plus the annual-component
 //! monthly-exclusive restriction.
 //!
-//! Its rules are `semantic.5a.29` to `semantic.5a.34a` in [`RULES`](crate::validation::rules::RULES).
+//! Its rules are the `SEMANTIC_INFLOW_SEED_*` entries of [`RULES`](crate::validation::rules::RULES).
 
 use std::collections::HashMap;
 
-use novomodelo_core::{EntityId, SeasonCycleType, Stage};
-use novomodelo_stochastic::par::precompute_stage_lag_transitions;
-use novomodelo_stochastic::season_cast::{
-    RealizedWindow, cast, merge_layered_windows, nth_previous_occurrence, season_period_window,
-};
+use novomodelo_core::{EntityId, SeasonCycleType, SeasonMap, Stage};
+use novomodelo_stochastic::par::{lag_state_depth, precompute_stage_lag_transitions};
+use novomodelo_stochastic::season_cast::season_period_window;
+use novomodelo_stochastic::{DerivedInflowSeeds, derive_inflow_seeds};
 
 use super::super::{ValidationContext, rules, schema::ParsedData};
 use crate::config::InflowNonNegativityMethod;
 
 pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationContext) {
-    let merged_by_hydro = merged_windows_by_hydro(data);
     warn_unresolvable_first_stage_season(data, ctx);
     check_conditioning_window_bound(data, ctx);
-    check_inprogress_partial_coverage(data, ctx, &merged_by_hydro);
-    check_slot_coverage(data, ctx, &merged_by_hydro);
+    if let (Some(season_map), Some(first_stage)) = (
+        data.stages.policy_graph.season_map.as_ref(),
+        first_study_stage(data),
+    ) {
+        let l_state = max_seed_lag_depth(data);
+        let seeds = derive_inflow_seeds(
+            &data.inflow_history,
+            &data.initial_conditions.recent_observations,
+            &data.hydros,
+            first_stage,
+            season_map,
+            l_state,
+        );
+        check_inprogress_partial_coverage(data, ctx, season_map, first_stage, &seeds);
+        check_slot_coverage(data, ctx, &seeds, l_state);
+    }
     report_negative_realized_inflows(data, ctx);
     check_annual_component_monthly_only(data, ctx);
 }
@@ -34,6 +46,7 @@ pub(super) fn validate_inflow_seeding(data: &ParsedData, ctx: &mut ValidationCon
 /// separates them.
 fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationContext) {
     let treatment = negative_inflow_treatment(data.config.modeling.inflow_non_negativity.method);
+    let format = data.boundary_format;
     let mut report = |negatives: Vec<(i32, f64)>, file: &str, field: &str| {
         let Some((worst_hydro, worst_value)) =
             negatives.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1))
@@ -69,8 +82,8 @@ fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationConte
             .filter(|entry| entry.value_m3s < 0.0)
             .map(|entry| (entry.hydro_id.0, entry.value_m3s))
             .collect(),
-        "initial_conditions.json",
-        "recent_observations",
+        format.plant_values_file(),
+        format.recent_inflows_key(),
     );
 }
 
@@ -141,30 +154,14 @@ fn classical_max_ar_order(data: &ParsedData) -> usize {
     counts.values().copied().max().unwrap_or(0)
 }
 
-/// `L_state` for the study in `data` — see [`seed_lag_state_depth`] for the
-/// formula.
+/// `L_state` for the study in `data`, by [`lag_state_depth`]: the study's own PAR
+/// lags only, since a loaded boundary policy's deeper lags come from its boundary
+/// cuts, not from seeds.
 fn max_seed_lag_depth(data: &ParsedData) -> usize {
-    seed_lag_state_depth(
+    lag_state_depth(
         classical_max_ar_order(data),
         !data.inflow_annual_components.is_empty(),
     )
-}
-
-/// `L_state`: the classical AR order, floored at 12 when an annual component is
-/// present (mirrors `PrecomputedPar::max_order`'s `max(classical, 12·annual)`).
-///
-/// A loaded boundary policy may widen the runtime lag state deeper than this
-/// (its own lags are supplied by the boundary cuts, not seeded here), so the
-/// load-time seed depth only covers the study's own PAR-derived lags — kept
-/// identical to the non-boundary runtime layout by a cross-crate coherence
-/// regression.
-#[must_use]
-pub fn seed_lag_state_depth(classical_ar_order: usize, has_annual_component: bool) -> usize {
-    if has_annual_component {
-        classical_ar_order.max(12)
-    } else {
-        classical_ar_order
-    }
 }
 
 /// Pass all stages (including pre-study) to `precompute_stage_lag_transitions`
@@ -182,77 +179,6 @@ fn finalizing_period_count(data: &ParsedData) -> usize {
         .count()
 }
 
-/// Mirrors [`novomodelo_stochastic::derive_inflow_seeds`] per-hydro construction.
-/// Preserves row order: overlaps resolve to the first-listed window.
-fn merged_windows_by_hydro(data: &ParsedData) -> HashMap<EntityId, Vec<RealizedWindow>> {
-    let mut record: HashMap<EntityId, Vec<RealizedWindow>> = HashMap::new();
-    for row in &data.inflow_history {
-        record
-            .entry(row.hydro_id)
-            .or_default()
-            .push(RealizedWindow {
-                start_date: row.start_date,
-                end_date: row.end_date,
-                value_m3s: row.value_m3s,
-            });
-    }
-    let mut conditioning: HashMap<EntityId, Vec<RealizedWindow>> = HashMap::new();
-    for obs in &data.initial_conditions.recent_observations {
-        conditioning
-            .entry(obs.hydro_id)
-            .or_default()
-            .push(RealizedWindow {
-                start_date: obs.start_date,
-                end_date: obs.end_date,
-                value_m3s: obs.value_m3s,
-            });
-    }
-
-    let mut merged: HashMap<EntityId, Vec<RealizedWindow>> =
-        HashMap::with_capacity(record.len().max(conditioning.len()));
-    for (hydro_id, record_windows) in record.drain() {
-        let conditioning_windows = conditioning.remove(&hydro_id).unwrap_or_default();
-        merged.insert(
-            hydro_id,
-            merge_layered_windows(&record_windows, &conditioning_windows),
-        );
-    }
-    for (hydro_id, conditioning_windows) in conditioning.drain() {
-        merged.insert(hydro_id, merge_layered_windows(&[], &conditioning_windows));
-    }
-    merged
-}
-
-/// Test oracle: the per-hydro filter-then-merge that `merged_windows_by_hydro` must match.
-#[cfg(test)]
-fn merged_windows_for_hydro_reference(
-    data: &ParsedData,
-    hydro_id: EntityId,
-) -> Vec<RealizedWindow> {
-    let record: Vec<RealizedWindow> = data
-        .inflow_history
-        .iter()
-        .filter(|row| row.hydro_id == hydro_id)
-        .map(|row| RealizedWindow {
-            start_date: row.start_date,
-            end_date: row.end_date,
-            value_m3s: row.value_m3s,
-        })
-        .collect();
-    let conditioning: Vec<RealizedWindow> = data
-        .initial_conditions
-        .recent_observations
-        .iter()
-        .filter(|obs| obs.hydro_id == hydro_id)
-        .map(|obs| RealizedWindow {
-            start_date: obs.start_date,
-            end_date: obs.end_date,
-            value_m3s: obs.value_m3s,
-        })
-        .collect();
-    merge_layered_windows(&record, &conditioning)
-}
-
 /// PAR lag-slot coverage. Slots `1..=max(max_AR_order, L_state -
 /// n_fin)` must have `coverage == 1.0` (a gap errors, naming the slot and the
 /// affected hydros); slots beyond that are provably never read by the
@@ -265,50 +191,24 @@ fn merged_windows_for_hydro_reference(
 fn check_slot_coverage(
     data: &ParsedData,
     ctx: &mut ValidationContext,
-    merged_by_hydro: &HashMap<EntityId, Vec<RealizedWindow>>,
+    seeds: &DerivedInflowSeeds,
+    l_state: usize,
 ) {
-    if data.inflow_ar_coefficients.is_empty() {
-        return;
-    }
-    let Some(season_map) = &data.stages.policy_graph.season_map else {
-        return;
-    };
-    let Some(first_stage) = first_study_stage(data) else {
-        return;
-    };
-    let Some(season_id) = first_stage.season_id else {
-        return;
-    };
-    let Some(season_def) = season_map.seasons.iter().find(|s| s.id == season_id) else {
-        return;
-    };
-
-    let l_state = max_seed_lag_depth(data);
-    if l_state == 0 {
+    if data.inflow_ar_coefficients.is_empty() || seeds.resolved_lags == 0 {
         return;
     }
     let max_ar_order = classical_max_ar_order(data);
     let n_fin = finalizing_period_count(data);
     let full_coverage_upper = max_ar_order.max(l_state.saturating_sub(n_fin));
 
-    let anchor = season_period_window(season_map, season_def, first_stage);
-    let coverage_by_hydro: Vec<(i32, &[RealizedWindow])> = data
-        .hydros
-        .iter()
-        .map(|h| {
-            let windows: &[RealizedWindow] = merged_by_hydro.get(&h.id).map_or(&[], Vec::as_slice);
-            (h.id.0, windows)
-        })
-        .collect();
-
-    for k in 1..=l_state {
-        let Some(occurrence) = nth_previous_occurrence(season_map, season_def, &anchor, k) else {
-            continue;
-        };
-        let gapped: Vec<i32> = coverage_by_hydro
+    let recent_inflows = data.boundary_format.recent_inflows_key();
+    for k in 1..=seeds.resolved_lags {
+        let gapped: Vec<i32> = data
+            .hydros
             .iter()
-            .filter(|&(_, windows)| cast(windows, &occurrence).coverage != 1.0)
-            .map(|(id, _)| *id)
+            .enumerate()
+            .filter(|&(pos, _)| seeds.lag_coverage[pos * l_state + (k - 1)] != 1.0)
+            .map(|(_, hydro)| hydro.id.0)
             .collect();
         if gapped.is_empty() {
             continue;
@@ -326,8 +226,8 @@ fn check_slot_coverage(
                 None::<String>,
                 format!(
                     "slot {k} lag seed requires full coverage (coverage == 1.0) at load time but \
-                     is not fully covered for: {names}; supply inflow_history/recent_observations \
-                     windows spanning slot {k}'s season occurrence"
+                     is not fully covered for: {names}; supply \
+                     inflow_history/{recent_inflows} windows spanning slot {k}'s season occurrence"
                 ),
             );
         } else {
@@ -345,25 +245,29 @@ fn check_slot_coverage(
     }
 }
 
-/// Rejects `recent_observations` extending past study start
-/// (mirrors `travel_time.rs` defluence ban).
+/// Rejects `recent_observations` (`recent_inflows` in the current format)
+/// extending past study start (mirrors `travel_time.rs` defluence ban).
 fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContext) {
     let Some(study_start) = first_study_stage(data).map(|s| s.start_date) else {
         return;
     };
+    let format = data.boundary_format;
     for obs in &data.initial_conditions.recent_observations {
         if obs.end_date <= study_start {
             continue;
         }
         ctx.emit(
             &rules::SEMANTIC_INFLOW_SEED_CONDITIONING_PAST_STUDY_START,
-            "initial_conditions.json",
+            format.plant_values_file(),
             Some(format!("Hydro {}", obs.hydro_id.0)),
             format!(
-                "Hydro {}: recent_observations window [{}, {}) extends past the study start \
+                "Hydro {}: {} window [{}, {}) extends past the study start \
                  {study_start}, into the solved study itself; a conditioning window must stay \
                  entirely pre-study",
-                obs.hydro_id.0, obs.start_date, obs.end_date
+                obs.hydro_id.0,
+                format.recent_inflows_key(),
+                obs.start_date,
+                obs.end_date
             ),
         );
     }
@@ -376,14 +280,10 @@ fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContex
 fn check_inprogress_partial_coverage(
     data: &ParsedData,
     ctx: &mut ValidationContext,
-    merged_by_hydro: &HashMap<EntityId, Vec<RealizedWindow>>,
+    season_map: &SeasonMap,
+    first_stage: &Stage,
+    seeds: &DerivedInflowSeeds,
 ) {
-    let Some(season_map) = &data.stages.policy_graph.season_map else {
-        return;
-    };
-    let Some(first_stage) = first_study_stage(data) else {
-        return;
-    };
     let Some(season_id) = first_stage.season_id else {
         return;
     };
@@ -392,11 +292,10 @@ fn check_inprogress_partial_coverage(
     };
 
     let in_progress = season_period_window(season_map, season_def, first_stage);
+    let recent_inflows = data.boundary_format.recent_inflows_key();
 
-    for hydro in &data.hydros {
-        let windows: &[RealizedWindow] = merged_by_hydro.get(&hydro.id).map_or(&[], Vec::as_slice);
-        let projection = cast(windows, &in_progress);
-        if !(projection.coverage > 0.0 && projection.coverage < 1.0) {
+    for (hydro, &coverage) in data.hydros.iter().zip(&seeds.weight) {
+        if !(coverage > 0.0 && coverage < 1.0) {
             continue;
         }
         let hydro_id = hydro.id.0;
@@ -406,9 +305,9 @@ fn check_inprogress_partial_coverage(
             Some(format!("Hydro {hydro_id}")),
             format!(
                 "Hydro {hydro_id}: the in-progress period [{}, {}) is covered only a fraction \
-                 {} of the way by inflow_history/recent_observations; the accumulator seed \
+                 {} of the way by inflow_history/{recent_inflows}; the accumulator seed \
                  reflects this partial period",
-                in_progress.start, first_stage.start_date, projection.coverage
+                in_progress.start, first_stage.start_date, coverage
             ),
         );
     }
@@ -441,13 +340,15 @@ fn warn_unresolvable_first_stage_season(data: &ParsedData, ctx: &mut ValidationC
         .map(|h| format!("hydro {}", h.id.0))
         .collect::<Vec<_>>()
         .join(", ");
+    let format = data.boundary_format;
     ctx.emit(
         &rules::SEMANTIC_INFLOW_SEED_FIRST_SEASON_UNRESOLVED,
-        "initial_conditions.json",
+        format.plant_values_file(),
         None::<String>,
         format!(
             "{names}: initial inflow lags seed to 0 — no resolvable season; provide \
-             season_map/season_id or recent_observations"
+             season_map/season_id or {}",
+            format.recent_inflows_key()
         ),
     );
 }
@@ -466,6 +367,7 @@ mod tests {
     use crate::scenarios::InflowAnnualComponentRow;
     use crate::test_support::*;
     use crate::validation::ErrorKind;
+    use crate::validation::schema::BoundaryFormat;
     use novomodelo_core::test_support::{MonthlyLabels, monthly_season_map, single_block};
     use novomodelo_core::{RecentObservation, SeasonMap};
 
@@ -605,6 +507,7 @@ mod tests {
 
         crate::stages::StagesData {
             openings_declared: std::collections::HashSet::new(),
+            post_study: crate::stages::PostStudyCalendars::default(),
             stages,
             policy_graph: HorizonGraph {
                 stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -751,6 +654,131 @@ mod tests {
                 .any(|e| e.kind == ErrorKind::InvalidValue),
             "a fully pre-study window ending exactly at study_start must not error, got: {:?}",
             ctx.errors()
+        );
+    }
+
+    #[test]
+    fn current_format_conditioning_diagnostics_name_boundary_file() {
+        let mut data = make_data(
+            vec![make_hydro(1, None)],
+            vec![],
+            vec![],
+            make_stages(vec![0, 1, 2]),
+            vec![],
+            vec![],
+        );
+        data.initial_conditions.recent_observations = vec![RecentObservation {
+            hydro_id: EntityId::from(1),
+            start_date: date(2023, 12, 20),
+            end_date: date(2024, 1, 10),
+            value_m3s: -4.0,
+        }];
+        let mut legacy = ValidationContext::new();
+        validate_inflow_seeding(&data, &mut legacy);
+        assert!(
+            legacy
+                .errors()
+                .iter()
+                .chain(legacy.warnings().iter())
+                .all(|e| {
+                    e.file.to_string_lossy() == "initial_conditions.json"
+                        && e.message.contains("recent_observations")
+                }),
+            "control: legacy wording, got: {:?}",
+            legacy.errors()
+        );
+
+        data.boundary_format = BoundaryFormat::Current;
+        let mut ctx = ValidationContext::new();
+        validate_inflow_seeding(&data, &mut ctx);
+
+        let (errors, warnings) = (ctx.errors(), ctx.warnings());
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        assert_eq!(warnings.len(), 1, "got: {warnings:?}");
+        for entry in errors.into_iter().chain(warnings) {
+            assert_eq!(entry.file.to_string_lossy(), "boundary_conditions.json");
+            assert!(
+                entry.message.contains("recent_inflows")
+                    && !entry.message.contains("recent_observations"),
+                "got: {}",
+                entry.message
+            );
+        }
+    }
+
+    #[test]
+    fn current_format_lag_seed_diagnostics_name_recent_inflows() {
+        let mut stages = make_stages_with_seasons(60, true);
+        stages.stages[0].season_id = Some(0);
+        let mut data = make_data(
+            vec![make_hydro(7, None)],
+            vec![],
+            vec![],
+            stages,
+            vec![],
+            vec![],
+        );
+        data.inflow_ar_coefficients = (1..=6).map(|lag| make_ar_row(7, 0, lag)).collect();
+        data.inflow_history = vec![
+            history_row(7, date(1999, 7, 1), date(1999, 10, 1)),
+            history_row(7, date(1999, 11, 1), date(2000, 1, 1)),
+        ];
+        let slot_gap = |ctx: &ValidationContext| {
+            let errors = ctx.errors();
+            let gaps: Vec<_> = errors
+                .iter()
+                .filter(|e| e.message.contains("slot 3"))
+                .collect();
+            assert_eq!(gaps.len(), 1, "got: {errors:?}");
+            assert_eq!(
+                gaps[0].file.to_string_lossy(),
+                "scenarios/inflow_history.parquet"
+            );
+            gaps[0].message.clone()
+        };
+
+        let mut legacy = ValidationContext::new();
+        validate_inflow_seeding(&data, &mut legacy);
+        assert!(slot_gap(&legacy).ends_with(
+            "supply inflow_history/recent_observations windows spanning slot 3's season occurrence"
+        ),);
+
+        data.boundary_format = BoundaryFormat::Current;
+        let mut ctx = ValidationContext::new();
+        validate_inflow_seeding(&data, &mut ctx);
+        assert!(slot_gap(&ctx).ends_with(
+            "supply inflow_history/recent_inflows windows spanning slot 3's season occurrence"
+        ),);
+    }
+
+    #[test]
+    fn current_format_unresolvable_season_warning_names_boundary_file() {
+        let mut data = make_data(
+            vec![make_hydro(1, None)],
+            vec![],
+            vec![],
+            make_stages(vec![0, 1, 2]),
+            vec![],
+            vec![],
+        );
+        data.inflow_ar_coefficients = vec![make_ar_row(1, 0, 1)];
+        data.boundary_format = BoundaryFormat::Current;
+
+        let mut ctx = ValidationContext::new();
+        validate_inflow_seeding(&data, &mut ctx);
+
+        let warnings = ctx.warnings();
+        assert_eq!(warnings.len(), 1, "got: {warnings:?}");
+        assert_eq!(
+            warnings[0].file.to_string_lossy(),
+            "boundary_conditions.json"
+        );
+        assert!(
+            warnings[0]
+                .message
+                .ends_with("provide season_map/season_id or recent_inflows"),
+            "got: {}",
+            warnings[0].message
         );
     }
 
@@ -1062,88 +1090,6 @@ mod tests {
         );
     }
 
-    // ── merged_windows_by_hydro: bucketed-map equivalence ──────────────────
-
-    /// The bucketed one-pass map's merged windows must match, hydro-for-hydro
-    /// and window-for-window, the per-hydro filter-then-merge reference
-    /// ([`merged_windows_for_hydro_reference`]). Hydro 1's two overlapping
-    /// `inflow_history` rows make this discriminating: [`merge_layered_windows`]
-    /// resolves an overlap to the first-listed covering window, so a bucket
-    /// that reordered its rows would silently pick the second row's value
-    /// (999.0) instead of the first's (100.0).
-    #[test]
-    fn test_bucketed_merged_windows_match_per_hydro_reference() {
-        let stages = make_stages_with_seasons(3, true);
-        let mut data = make_data(
-            vec![make_hydro(1, None), make_hydro(2, None)],
-            vec![],
-            vec![],
-            stages,
-            vec![],
-            vec![],
-        );
-        data.inflow_history = vec![
-            crate::InflowHistoryRow {
-                hydro_id: EntityId::from(1),
-                start_date: date(1999, 10, 1),
-                end_date: date(1999, 12, 1),
-                value_m3s: 100.0,
-            },
-            crate::InflowHistoryRow {
-                hydro_id: EntityId::from(2),
-                start_date: date(1999, 10, 1),
-                end_date: date(2000, 1, 1),
-                value_m3s: 700.0,
-            },
-            crate::InflowHistoryRow {
-                hydro_id: EntityId::from(1),
-                start_date: date(1999, 10, 15),
-                end_date: date(1999, 11, 1),
-                value_m3s: 999.0,
-            },
-        ];
-        data.initial_conditions.recent_observations = vec![RecentObservation {
-            hydro_id: EntityId::from(1),
-            start_date: date(1999, 12, 1),
-            end_date: date(2000, 1, 1),
-            value_m3s: 50.0,
-        }];
-
-        let bucketed = merged_windows_by_hydro(&data);
-
-        for hydro_id in [EntityId::from(1), EntityId::from(2)] {
-            let expected = merged_windows_for_hydro_reference(&data, hydro_id);
-            let actual: &[RealizedWindow] = bucketed.get(&hydro_id).map_or(&[], Vec::as_slice);
-            assert_eq!(
-                actual.len(),
-                expected.len(),
-                "hydro {hydro_id}: window count mismatch"
-            );
-            for (a, e) in actual.iter().zip(&expected) {
-                assert_eq!(
-                    (a.start_date, a.end_date, a.value_m3s),
-                    (e.start_date, e.end_date, e.value_m3s),
-                    "hydro {hydro_id}: window mismatch"
-                );
-            }
-        }
-
-        let hydro1_windows: &[RealizedWindow] =
-            bucketed.get(&EntityId::from(1)).map_or(&[], Vec::as_slice);
-        assert!(
-            hydro1_windows
-                .iter()
-                .any(|w| w.start_date == date(1999, 10, 15) && w.value_m3s == 100.0),
-            "expected the overlap to resolve to the first-declared row, got: {:?}",
-            hydro1_windows
-                .iter()
-                .map(|w| (w.start_date, w.end_date, w.value_m3s))
-                .collect::<Vec<_>>()
-        );
-    }
-
-    // ── max_seed_lag_depth / seed_lag_state_depth: PAR-derived depth ──
-
     fn order_six_data() -> ParsedData {
         let stages = make_stages_with_seasons(60, true);
         let mut data = make_data(
@@ -1161,12 +1107,5 @@ mod tests {
     #[test]
     fn test_seed_lag_depth_is_the_classical_ar_order() {
         assert_eq!(max_seed_lag_depth(&order_six_data()), 6);
-    }
-
-    #[test]
-    fn test_seed_lag_state_depth_formula_floors_at_twelve_with_annual() {
-        assert_eq!(seed_lag_state_depth(6, false), 6);
-        assert_eq!(seed_lag_state_depth(1, true), 12);
-        assert_eq!(seed_lag_state_depth(14, true), 14);
     }
 }

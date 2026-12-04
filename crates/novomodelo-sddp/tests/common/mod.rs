@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, dead_code)]
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::mpsc;
@@ -32,6 +33,8 @@ use tempfile::TempDir;
 
 pub mod anticipated_structural_assertions;
 pub use novomodelo_sddp::test_support::builders;
+pub mod constraint_oracle;
+pub mod constraint_oracle_cases;
 pub mod determinism_gates;
 pub mod expanded_solve;
 pub mod forward_replay;
@@ -252,13 +255,16 @@ pub fn build_setup_for_case_with_boundary(
         .simulation_scenario_source(sentinel)
         .expect("simulation_scenario_source must parse");
 
-    let mut construction = StudyParams::from_config(config, Vec::new())
-        .expect("StudyParams::from_config must succeed");
-    construction.boundary = boundary;
-    construction.scalar_parameters = novomodelo_io::load_case_with_artifacts(case_dir)
+    let artifacts = novomodelo_io::load_case_with_artifacts(case_dir)
         .expect("load_case_with_artifacts must succeed")
-        .artifacts
-        .scalar_parameters;
+        .artifacts;
+    let mut construction = StudyParams::from_config(
+        config,
+        artifacts.scalar_parameters,
+        artifacts.generic_scenario,
+    )
+    .expect("StudyParams::from_config must succeed");
+    construction.boundary = boundary;
 
     StudySetup::from_broadcast_params(
         system,
@@ -298,7 +304,8 @@ pub fn fresh_system_and_setup_with_boundary(
     let config_path = case_dir.join("config.json");
     let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
     mutate(&mut config);
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let training_source = config
         .training_scenario_source(&config_path)
@@ -306,6 +313,7 @@ pub fn fresh_system_and_setup_with_boundary(
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &training_source,
@@ -446,7 +454,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 
 /// Copies `case_dir` into a temporary directory and sets `field` to `value` on
 /// every `stages.json` stage.
-fn copy_case_with_stage_field(
+pub fn copy_case_with_stage_field(
     case_dir: &Path,
     field: &str,
     value: &serde_json::Value,
@@ -658,7 +666,14 @@ fn try_build_setup_in_code_with_models(
     hydro_models: PrepareHydroModelsResult,
 ) -> Result<StudySetup, SddpError> {
     let stochastic = stochastic_in_code(&system);
-    StudySetup::new(&system, config, stochastic, hydro_models, Vec::new())
+    StudySetup::new(
+        &system,
+        config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
 }
 
 /// Construct a [`StudySetup`] in-process from an explicit `hydro_models`

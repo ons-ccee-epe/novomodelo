@@ -33,6 +33,12 @@ All subcommands map failures to a typed exit code through the `CliError` type
 | `3`       | `Solver`     | LP infeasible or numerical solver failure during training/simulation                                                                                                             |
 | `4`       | `Internal`   | Communication failure or unexpected state                                                                                                                                        |
 | `5`       | —            | `novomodelo run` only: a SIGTERM or SIGINT stopped training at an iteration boundary; the training outputs and policy checkpoint were written and a configured simulation was skipped |
+| `101`     | —            | A panic: a defect, not a reported failure                                                                                                                                             |
+
+Under MPI, a failure while loading or training ends the job through
+`MPI_Abort`: rank 0 requests the failure's code and the other ranks `4`, and the
+launcher reports whichever request reaches it first. A multi-rank run can
+therefore exit `4` for any failure of those phases.
 
 Exit code `5` is not a failure and has no `CliError` variant. Under MPI every
 rank exits 5, so the launcher reports 5. When writing the training outputs or
@@ -51,7 +57,7 @@ This contract enables `novomodelo run` to be driven from shell scripts and batch
 schedulers by inspecting the process exit code. `CliError` also carries the
 `From` conversions that route every upstream error type (`novomodelo_io::LoadError`,
 `novomodelo_io::OutputError`, `novomodelo_comm::BackendError`, `novomodelo_sddp::SddpError`,
-`novomodelo_sddp::SimulationError`) onto one of these four variants.
+`novomodelo_sddp::SimulationError`) onto one of its variants.
 
 ## Output and Terminal Behavior
 

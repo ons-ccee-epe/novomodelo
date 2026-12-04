@@ -1,7 +1,6 @@
 //! [`SolveInputs`]: the resolved study inputs the stage, training, and
 //! simulation contexts all borrow from.
 
-use novomodelo_core::scenario::SamplingScheme;
 use novomodelo_io::config::InflowResidualDistribution;
 use novomodelo_stochastic::StochasticContext;
 
@@ -70,6 +69,15 @@ impl SolveInputs {
             cumulative_discount_factors: self.stage_data.time_value.cumulative_discount_factors(),
             stage_lag_transitions: &self.stage_data.stage_lag_transitions,
             noise_group_ids: &self.stage_data.noise_group_ids,
+            resolved_generic_coefficients: &self.stage_data.resolved_generic_coefficients,
+            deterministic_loads: &self
+                .stage_data
+                .stage_templates
+                .deterministic_loads_per_stage,
+            generic_constraint_row_entries: &self
+                .stage_data
+                .stage_templates
+                .generic_constraint_row_entries,
         }
     }
 
@@ -108,55 +116,17 @@ impl SolveInputs {
     /// simulation-specific schemes and libraries falling back to the training
     /// phase's own when the simulation scheme reuses it.
     pub(crate) fn simulation_ctx(&self) -> TrainingContext<'_> {
-        fn sim_or_training<'a, T>(
-            sim_value: Option<&'a T>,
-            scheme: SamplingScheme,
-            matches_scheme: SamplingScheme,
-            training_value: Option<&'a T>,
-        ) -> Option<&'a T> {
-            sim_value.or(if scheme == matches_scheme {
-                training_value
-            } else {
-                None
-            })
-        }
-
-        let tr = &self.scenario_libraries.training;
         let sim = &self.scenario_libraries.simulation;
-
-        let historical_library = sim_or_training(
-            sim.historical.as_ref(),
-            sim.inflow_scheme,
-            SamplingScheme::Historical,
-            tr.historical.as_ref(),
-        );
-        let external_inflow_library = sim_or_training(
-            sim.external_inflow.as_ref(),
-            sim.inflow_scheme,
-            SamplingScheme::External,
-            tr.external_inflow.as_ref(),
-        );
-        let external_load_library = sim_or_training(
-            sim.external_load.as_ref(),
-            sim.load_scheme,
-            SamplingScheme::External,
-            tr.external_load.as_ref(),
-        );
-        let external_ncs_library = sim_or_training(
-            sim.external_ncs.as_ref(),
-            sim.ncs_scheme,
-            SamplingScheme::External,
-            tr.external_ncs.as_ref(),
-        );
+        let libraries = self.scenario_libraries.simulation_view();
 
         TrainingContext {
             inflow_scheme: sim.inflow_scheme,
             load_scheme: sim.load_scheme,
             ncs_scheme: sim.ncs_scheme,
-            historical_library,
-            external_inflow_library,
-            external_load_library,
-            external_ncs_library,
+            historical_library: libraries.historical,
+            external_inflow_library: libraries.external_inflow,
+            external_load_library: libraries.external_load,
+            external_ncs_library: libraries.external_ncs,
             ..self.training_ctx()
         }
     }

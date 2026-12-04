@@ -12,7 +12,7 @@ use novomodelo_stochastic::context::ClassSchemes;
 #[cfg(test)]
 use novomodelo_stochastic::select_transition_child;
 use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig, SampleRequest,
+    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig,
     build_forward_sampler,
 };
 use rayon::iter::{
@@ -26,7 +26,7 @@ use crate::training_session::rank_distribution::RankDistribution;
 use crate::training_session::runtime::RuntimeHandles;
 use crate::workspace::WorkspacePool;
 use crate::{
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     cut::FutureCostFunction,
     dcs::DcsParams,
     error::SddpError,
@@ -416,8 +416,7 @@ impl ForwardPassState {
         S: SolverInterface<Profile = ActiveProfile> + Send,
     {
         let training_ctx = inputs.training_ctx;
-        let TrainingContext { horizon, .. } = training_ctx;
-        let num_stages = horizon.num_stages();
+        let num_stages = training_ctx.horizon.num_stages();
         let forward_passes = inputs.local_forward_passes;
 
         let n_workers = inputs.workspaces.len().max(1);
@@ -892,9 +891,8 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
             #[allow(clippy::cast_possible_truncation)]
             let (i32, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
 
-            let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-
             if t.0 == 0 {
+                let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
                 let class_req = ClassSampleRequest {
                     iteration: i32,
                     scenario: s32,
@@ -912,20 +910,19 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                     params.training_ctx.state.state_dim_lag_range().start,
                 );
             }
-            let noise = params.sampler.sample(SampleRequest {
-                iteration: i32,
-                scenario: s32,
-                stage: t32,
-                stage_idx: t.0,
-                noise_buf: &mut raw_noise_buf,
-                corr_scratch: &mut corr_scratch,
-                total_scenarios: total_scenarios_u32,
-                noise_group_id: params.ctx.noise_group_id_at(t),
-                node_opening_offset,
-                node_opening_len,
-                pinned_scenario: None,
-                tables: params.noise_tables,
-            })?;
+            let noise = params.sampler.sample(params.ctx.sample_request(
+                node_graph,
+                t,
+                node,
+                SampleDraw {
+                    iteration: i32,
+                    scenario: s32,
+                    total_scenarios: total_scenarios_u32,
+                    tables: params.noise_tables,
+                    noise_buf: &mut raw_noise_buf,
+                    corr_scratch: &mut corr_scratch,
+                },
+            ))?;
             let raw_noise = noise.as_slice();
 
             let key = StageKey {
@@ -1135,6 +1132,7 @@ mod tests {
                 ..ScratchBuffers::for_test(state.hydro_count)
             },
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         }

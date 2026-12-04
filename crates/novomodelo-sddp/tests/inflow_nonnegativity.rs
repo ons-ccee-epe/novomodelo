@@ -49,7 +49,7 @@ use novomodelo_sddp::{
     lead_time::AnticipatedResolution,
     lp::builder::{PatchBuffer, StageGeometry, StateBox},
     risk_measure::RiskMeasure,
-    setup::node_graph::Traversal,
+    setup::{ExtendedStageDates, node_graph::Traversal},
     simulate,
     simulation::{EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace},
     test_support::{permissive_state_boxes, template_structure::state_lag_dims},
@@ -285,7 +285,6 @@ fn build_system_from(spec: &FixtureSpec) -> novomodelo_core::System {
                 .inflow_models(inflow_models.clone())
                 .correlation(correlation.clone())
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -600,7 +599,7 @@ fn simulate_fixture(
             energy_conversion: &ec,
             hydro_min_storage_hm3: &[0.0; N_HYDROS],
             event_sender: None,
-            extended_delivery_anchors: &[],
+            extended_stage_dates: &ExtendedStageDates::empty(),
             transit_seed_arcs: &[],
             past_defluences: &[],
             study_stage_dates: &[],
@@ -734,7 +733,6 @@ fn per_plant_penalty_system() -> novomodelo_core::System {
                 .inflow_models(base_system.inflow_models().to_vec())
                 .correlation(base_system.correlation().clone())
         },
-        0,
         |_, b, p| {
             *b = base_system.bounds().clone();
             for stage_idx in 0..N_STAGES {
@@ -1476,6 +1474,112 @@ mod raw_lag_simulation {
             negative_lag_with_slack > 0,
             "guard: no stage-1 record with a negative incoming lag and a slack above 1"
         );
+    }
+}
+
+mod historical_scheme {
+    use novomodelo_io::config::InflowNonNegativityMethod as CfgInflowMethod;
+
+    use super::common::in_code_studies::historical_par0_study;
+    use super::common::{build_setup_in_code, run_simulation};
+
+    const INITIAL_STORAGE_HM3: f64 = 100.0;
+    const NEGATIVE_AT_STAGE_0: [f64; 3] = [-4.0, 5.0, 3.0];
+
+    /// derived: the 4 m³/s the negative record takes out over a 720 h block, at 0.0036 hm³ per
+    /// m³/s·h; `INITIAL_STORAGE_HM3` covers it.
+    const NEGATIVE_RECORD_VOLUME_HM3: f64 = 4.0 * 720.0 * 0.0036;
+
+    fn tol(x: f64) -> f64 {
+        1e-9 * x.abs().max(1.0)
+    }
+
+    /// Simulates the single window `record`, so the draw is determined, and returns each stage's
+    /// slack after checking its incremental inflow is the record.
+    fn simulated_slacks(
+        record: [f64; 3],
+        method: CfgInflowMethod,
+        initial_storage_hm3: f64,
+    ) -> [f64; 3] {
+        let (system, config) = historical_par0_study(&[record], method, initial_storage_hm3);
+        let mut setup = build_setup_in_code(system, &config);
+        let results = run_simulation(&mut setup, 1);
+        let [scenario] = results.as_slice() else {
+            panic!(
+                "one window gives one simulated scenario, got {}",
+                results.len()
+            );
+        };
+        assert_eq!(scenario.stages.len(), record.len(), "one record per stage");
+        let mut slacks = [f64::NAN; 3];
+        for stage in &scenario.stages {
+            let t = stage.stage_id as usize;
+            let [hydro] = stage.hydros.as_slice() else {
+                panic!("stage {t} has {} hydro rows", stage.hydros.len());
+            };
+            assert!(
+                (hydro.incremental_inflow_m3s - record[t]).abs() <= tol(record[t]),
+                "stage {t}: incremental inflow {} must be the record {}",
+                hydro.incremental_inflow_m3s,
+                record[t]
+            );
+            slacks[t] = hydro.inflow_nonnegativity_slack_m3s;
+        }
+        slacks
+    }
+
+    fn assert_slacks(actual: [f64; 3], expected: [f64; 3]) {
+        for (t, (a, e)) in actual.into_iter().zip(expected).enumerate() {
+            assert!((a - e).abs() <= tol(e), "stage {t}: slack {a} must be {e}");
+        }
+    }
+
+    /// derived: `l* = max(−record, 0)`, so only the negative stage is corrected.
+    #[test]
+    fn historical_truncation_slack_is_the_negated_record_at_the_negative_stage_only() {
+        let slacks = simulated_slacks(
+            [5.0, -4.0, 3.0],
+            CfgInflowMethod::Truncation,
+            INITIAL_STORAGE_HM3,
+        );
+        assert_slacks(slacks, [0.0, 4.0, 0.0]);
+    }
+
+    /// derived: the stored water covers the volume the negative record takes out, and the slack
+    /// has a cost, so it stays at 0.
+    #[test]
+    fn historical_truncation_with_penalty_leaves_the_slack_at_zero_when_storage_absorbs_the_record()
+    {
+        const { assert!(NEGATIVE_RECORD_VOLUME_HM3 < INITIAL_STORAGE_HM3) };
+        let slacks = simulated_slacks(
+            NEGATIVE_AT_STAGE_0,
+            CfgInflowMethod::TruncationWithPenalty,
+            INITIAL_STORAGE_HM3,
+        );
+        assert_slacks(slacks, [0.0; 3]);
+    }
+
+    /// derived: with no stored water only the slack closes the balance, and it is capped at
+    /// `l* = max(−record, 0)`.
+    #[test]
+    fn historical_truncation_with_penalty_slack_is_the_negated_record_without_storage() {
+        let slacks = simulated_slacks(
+            NEGATIVE_AT_STAGE_0,
+            CfgInflowMethod::TruncationWithPenalty,
+            0.0,
+        );
+        assert_slacks(slacks, [4.0, 0.0, 0.0]);
+    }
+
+    /// derived: `l* = max(−record, 0)` is 0 for a non-negative record.
+    #[test]
+    fn historical_truncation_slack_is_zero_for_non_negative_records() {
+        let slacks = simulated_slacks(
+            [5.0, 4.0, 3.0],
+            CfgInflowMethod::Truncation,
+            INITIAL_STORAGE_HM3,
+        );
+        assert_slacks(slacks, [0.0; 3]);
     }
 }
 

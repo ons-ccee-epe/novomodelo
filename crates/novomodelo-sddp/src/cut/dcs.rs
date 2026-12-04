@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use novomodelo_solver::{
-    Basis, ProfiledSolver, RowBatch, SolutionView, SolverError, SolverInterface, StageTemplate,
+    Basis, ProfiledSolver, RowBatch, SolutionView, SolverInterface, StageTemplate,
 };
 
 use crate::basis_reconstruct::{
@@ -26,7 +26,9 @@ use crate::cut_selection::CutSelectionStrategy;
 use crate::error::SddpError;
 use crate::gemm::gemm_block;
 use crate::indexer::{CutStateProjection, StateSpace};
+use crate::lp::builder::GenericConstraintRowEntry;
 use crate::setup::{NodeId, StageIdx};
+use crate::solve::stage_solve::map_solver_error;
 use crate::workspace::CapturedBasis;
 use crate::workspace::workspace::reserve_to;
 
@@ -396,7 +398,7 @@ pub fn score_violated_candidates(
 /// Per-(stage, solve) context for [`lazy_solve_preloaded`], mirroring the error-context
 /// fields `run_stage_solve` uses.
 #[derive(Clone, Copy, Debug)]
-pub struct DcsSolveContext {
+pub struct DcsSolveContext<'a> {
     /// Stage index `t`.
     pub stage_index: StageIdx,
     /// Scenario index `m`.
@@ -421,6 +423,10 @@ pub struct DcsSolveContext {
     /// Declared id of the node being solved (`NodeGraph::node_ids[node]`); a
     /// `stored_basis` whose `node_id` differs is treated as cold.
     pub node_id: NodeId,
+
+    /// Generic-constraint rows of stage `stage_index`, whose constraints without slack are
+    /// logged when the solve is infeasible.
+    pub generic_constraint_entries: &'a [GenericConstraintRowEntry],
 }
 
 /// The folded value `B + W` of every active cut of a compact layout's solve, in
@@ -597,25 +603,20 @@ impl DcsSolveScratch {
 // lazy_solve_preloaded
 // ---------------------------------------------------------------------------
 
-/// Map a [`SolverError`] to an [`SddpError`] with stage/scenario/iteration
-/// context — kept consistent with `stage_solve::run_stage_solve`.
-fn map_solver_error(e: SolverError, ctx: DcsSolveContext) -> SddpError {
-    match e {
-        SolverError::Infeasible => SddpError::Infeasible {
-            stage: ctx.stage_index.0,
-            iteration: ctx.iteration.unwrap_or(0),
-            scenario: ctx.scenario_index,
-        },
-        other => SddpError::Solver(other),
-    }
-}
-
 fn solve_mapped<'a, S: SolverInterface>(
     solver: &'a mut ProfiledSolver<S>,
     basis: Option<&Basis>,
-    ctx: DcsSolveContext,
+    ctx: DcsSolveContext<'_>,
 ) -> Result<SolutionView<'a>, SddpError> {
-    solver.solve(basis).map_err(|e| map_solver_error(e, ctx))
+    solver.solve(basis).map_err(|e| {
+        map_solver_error(
+            e,
+            ctx.generic_constraint_entries,
+            ctx.stage_index.0,
+            ctx.scenario_index,
+            ctx.iteration,
+        )
+    })
 }
 
 /// Solve one (stage, solve) lazily under the `dynamic` method, given an
@@ -656,7 +657,8 @@ fn solve_mapped<'a, S: SolverInterface>(
 ///
 /// Propagates solver failures via the same mapping as `run_stage_solve`:
 /// `SolverError::Infeasible` → [`SddpError::Infeasible`] with stage/scenario/
-/// iteration context; every other variant → [`SddpError::Solver`].
+/// iteration context, after logging the stage's generic constraints without
+/// slack; every other variant → [`SddpError::Solver`].
 ///
 /// # Panics
 ///
@@ -675,7 +677,7 @@ pub fn lazy_solve_preloaded<S: SolverInterface>(
     cut_rhs: ActiveCutRhs<'_>,
     params: &DcsParams,
     scratch: &mut DcsSolveScratch,
-    ctx: DcsSolveContext,
+    ctx: DcsSolveContext<'_>,
 ) -> Result<(), SddpError> {
     let DcsCutView {
         pool,
@@ -2409,13 +2411,14 @@ mod tests {
         ProfiledSolver::new(ActiveSolver::new().expect("ActiveSolver::new()"))
     }
 
-    fn ctx() -> DcsSolveContext {
+    fn ctx() -> DcsSolveContext<'static> {
         DcsSolveContext {
             stage_index: StageIdx(0),
             scenario_index: 0,
             iteration: Some(10),
             continue_carry: false,
             node_id: NodeId(0),
+            generic_constraint_entries: &[],
         }
     }
 

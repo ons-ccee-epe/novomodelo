@@ -1,26 +1,31 @@
 use super::lag_points::classify_lag_points;
 use super::{
-    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, ScenarioLibraries, StudySetup,
-    assert_external_library_widths, build_contract_prices_per_stage, study_horizon_end,
+    BoundaryStateRequirements, NodeId, NodePos, PhaseLibraries, PhaseLibraryRefs,
+    ScenarioLibraries, SimulationCountRequest, StageInterval, StudyParams, StudySetup,
+    assert_external_library_widths, bucket_arrival, build_contract_prices_per_stage,
+    build_extended_arrival_dates, build_extended_delivery_dates, stage_interval, study_horizon_end,
     validate_par_shape,
 };
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
+use crate::build_generic_constraint_echo;
 use crate::hydro_models::{PrepareHydroModelsResult, ProductionModelSet, ResolvedProductionModel};
 use crate::lp::builder::StageGeometry;
 use crate::lp::indexer::{
     AnticipatedPlants, ChainRuleSlots, LagPointMode, LagPointRule, StateSpace, ThermalSys,
 };
+use crate::simulation::SimulationScenarioResult;
 use crate::test_support;
 use crate::test_support::builders::{
     self, BusSpec, ContractSpec, HydroSpec, NcsSpec, StageSpec, ThermalSpec,
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
-use novomodelo_io::test_support::owned_piece_defaults;
-use novomodelo_stochastic::ExternalScenarioLibrary;
+use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
 use novomodelo_stochastic::test_support::WarnRecorder;
+use novomodelo_stochastic::{ExternalScenarioLibrary, HistoricalScenarioLibrary};
 
 use chrono::{Duration, NaiveDate};
 use novomodelo_core::{
@@ -59,12 +64,13 @@ use novomodelo_stochastic::{
 /// `train_generates_cuts_in_fcf`) solve a genuinely optimized LP with real
 /// duals, not a degenerate all-zero one.
 fn minimal_system(n_stages: usize) -> novomodelo_core::System {
-    minimal_system_with_policy_graph(n_stages, HorizonGraph::default())
+    minimal_system_with_policy_graph(n_stages, HorizonGraph::default(), 0.0)
 }
 
 /// [`minimal_system`]'s body, generalized to accept a caller-supplied
 /// `policy_graph` (a node-native or discount-override fixture, e.g.) instead
-/// of always defaulting to a plain chain.
+/// of always defaulting to a plain chain, and the standard deviation
+/// `load_std_mw` of the load of bus 1.
 #[expect(
     clippy::too_many_lines,
     clippy::items_after_statements,
@@ -73,6 +79,7 @@ fn minimal_system(n_stages: usize) -> novomodelo_core::System {
 fn minimal_system_with_policy_graph(
     n_stages: usize,
     policy_graph: HorizonGraph,
+    load_std_mw: f64,
 ) -> novomodelo_core::System {
     let bus = builders::make_bus(
         EntityId(1),
@@ -147,7 +154,7 @@ fn minimal_system_with_policy_graph(
             bus_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
-            std_mw: 0.0,
+            std_mw: load_std_mw,
         })
         .collect();
 
@@ -200,7 +207,6 @@ fn minimal_system_with_policy_graph(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: n_st,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: default_hydro_bounds(),
@@ -350,7 +356,6 @@ fn minimal_fpha_misconfigured_system(n_stages: usize) -> novomodelo_core::System
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -448,10 +453,1476 @@ fn new_minimal_valid_system_returns_ok() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
     assert!(result.is_ok(), "expected Ok, got {result:?}");
     let setup = result.unwrap();
     assert!(!setup.inputs.stage_data.stage_templates.templates.is_empty());
+}
+
+/// [`minimal_config`] training for one iteration and simulating `num_scenarios` scenarios.
+fn simulation_config(num_scenarios: u32) -> Config {
+    let mut config = minimal_config(1, 1);
+    config.simulation = IoSimulationConfig {
+        enabled: true,
+        selection: Some(SimulationSelection::Sampled { num_scenarios }),
+        io_channel_capacity: 8,
+        ..IoSimulationConfig::default()
+    };
+    config
+}
+
+/// `setup` trained and then simulated, returning the scenario results.
+fn train_and_simulate(mut setup: StudySetup) -> Vec<SimulationScenarioResult> {
+    use novomodelo_comm::LocalBackend;
+    use novomodelo_solver::ActiveSolver;
+
+    let comm = LocalBackend;
+    let mut solver = ActiveSolver::new().expect("solver");
+    setup
+        .train(&mut solver, &comm, 1, ActiveSolver::new, None, None)
+        .expect("train");
+    let mut pool = setup
+        .create_workspace_pool(&comm, 1, ActiveSolver::new)
+        .expect("sim pool");
+
+    let io_capacity = setup.simulation_config.io_channel_capacity.max(1);
+    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(io_capacity);
+    let drain_handle = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
+    setup
+        .simulate(&mut pool.workspaces, &comm, &result_tx, None, None, &[])
+        .expect("simulate");
+    drop(result_tx);
+    drain_handle.join().expect("drain thread")
+}
+
+/// The stage-0 template as a solve from the initial state patches it, with the raw noise
+/// `load_eta` on every load bus and zero elsewhere.
+fn patched_stage_0_template(setup: &StudySetup, load_eta: f64) -> novomodelo_solver::StageTemplate {
+    let graph = &setup.inputs.node_graph;
+    let root = (0..graph.nodes.len())
+        .map(NodePos)
+        .find(|&pos| graph.nodes[pos].stage == super::node_graph::StageIdx(0))
+        .expect("a stage-0 node");
+    let mut noise = vec![0.0; setup.inputs.stochastic.dim()];
+    noise[setup.inputs.stochastic.class_dimensions().load_bus_range()].fill(load_eta);
+    test_support::capture_patched_node_template_at(setup, root, &noise, &setup.inputs.initial.state)
+}
+
+/// [`minimal_system`] over two stages with the load of bus 1 at mean 100 MW and standard
+/// deviation 10 MW and hydro 3 generating 1 MW per m³/s it turbines, set up with the generic
+/// constraint 800 `hydro_generation(3) >= 10`, active at every stage with no table endpoint, and
+/// the scenario layer `layer`.
+fn setup_with_a_generic_constraint(layer: novomodelo_io::constraints::ScenarioLayer) -> StudySetup {
+    setup_with_generic_constraint(hydro_3_floor(), layer)
+}
+
+/// The generic constraint 800 `hydro_generation(3) >= 10`.
+fn hydro_3_floor() -> novomodelo_core::GenericConstraint {
+    use novomodelo_core::{ConstraintExpression, GenericConstraint, LinearTerm, ScalarExpr};
+
+    GenericConstraint {
+        id: EntityId(800),
+        name: "gated".to_string(),
+        description: None,
+        expression: ConstraintExpression {
+            terms: vec![LinearTerm::literal(1.0, hydro_3_generation())],
+        },
+        slack: None,
+        bound_lower: Some(ScalarExpr::literal(10.0)),
+        bound_upper: None,
+    }
+}
+
+fn hydro_3_generation() -> novomodelo_core::VariableRef {
+    novomodelo_core::VariableRef::HydroGeneration {
+        hydro_id: EntityId(3),
+        block_id: None,
+        bus_id: None,
+    }
+}
+
+/// [`setup_with_a_generic_constraint`] with `constraint` in place of constraint 800.
+fn setup_with_generic_constraint(
+    constraint: novomodelo_core::GenericConstraint,
+    layer: novomodelo_io::constraints::ScenarioLayer,
+) -> StudySetup {
+    setup_with_generic_constraints(vec![constraint], layer, 1, &minimal_config(1, 10))
+}
+
+/// [`setup_with_generic_constraint`] with every constraint of `constraints`,
+/// `branching_factor` openings per stage, over the study `config`.
+fn setup_with_generic_constraints(
+    constraints: Vec<novomodelo_core::GenericConstraint>,
+    layer: novomodelo_io::constraints::ScenarioLayer,
+    branching_factor: usize,
+    config: &Config,
+) -> StudySetup {
+    setup_over_generic_system(
+        &system_with_generic_constraints(constraints, branching_factor),
+        layer,
+        config,
+    )
+}
+
+/// [`minimal_system`] over two stages with the load of bus 1 at mean 100 MW and standard
+/// deviation 10 MW, `branching_factor` openings per stage and every constraint of `constraints`,
+/// in any order, each with a bounds row without endpoints at block 0 of every one-block stage.
+fn system_with_generic_constraints(
+    constraints: Vec<novomodelo_core::GenericConstraint>,
+    branching_factor: usize,
+) -> System {
+    system_with_generic_constraints_and_load(constraints, branching_factor, (100.0, 10.0))
+}
+
+/// [`system_with_generic_constraints`] with the load of bus 1 at mean `mean_mw` and standard
+/// deviation `std_mw`.
+fn system_with_generic_constraints_and_load(
+    constraints: Vec<novomodelo_core::GenericConstraint>,
+    branching_factor: usize,
+    (mean_mw, std_mw): (f64, f64),
+) -> System {
+    use std::collections::HashMap;
+
+    use novomodelo_core::ResolvedGenericConstraintBounds;
+
+    let base = minimal_system_with_policy_graph(2, HorizonGraph::default(), 10.0);
+    let mut ids: Vec<i32> = constraints
+        .iter()
+        .map(|constraint| constraint.id.0)
+        .collect();
+    ids.sort_unstable();
+    let id_map: HashMap<i32, usize> = ids.iter().copied().zip(0..).collect();
+    let mut stages = base.stages().to_vec();
+    for stage in &mut stages {
+        stage.scenario_config.branching_factor = branching_factor;
+    }
+    SystemBuilder::new()
+        .buses(base.buses().to_vec())
+        .thermals(base.thermals().to_vec())
+        .hydros(base.hydros().to_vec())
+        .stages(stages)
+        .inflow_models(base.inflow_models().to_vec())
+        .load_models(
+            base.load_models()
+                .iter()
+                .map(|model| LoadModel {
+                    bus_id: model.bus_id,
+                    stage_id: model.stage_id,
+                    mean_mw,
+                    std_mw,
+                })
+                .collect(),
+        )
+        .bounds(base.bounds().clone())
+        .penalties(base.penalties().clone())
+        .policy_graph(base.policy_graph().clone())
+        .generic_constraints(constraints)
+        .resolved_generic_bounds(ResolvedGenericConstraintBounds::new(
+            &id_map,
+            ids.iter()
+                .flat_map(|&id| (0..2).map(move |stage_id| (id, stage_id, Some(0), None, None))),
+        ))
+        .build()
+        .expect("adding generic constraints keeps the fixture valid")
+}
+
+/// `system`, with hydro 3 generating 1 MW per m³/s it turbines, set up over the scenario layer
+/// `layer` and the study `config`.
+fn setup_over_generic_system(
+    system: &System,
+    layer: novomodelo_io::constraints::ScenarioLayer,
+    config: &Config,
+) -> StudySetup {
+    use std::path::Path;
+
+    let stochastic = build_stochastic_context(
+        system,
+        42,
+        None,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(SamplingScheme::InSample),
+            load: Some(SamplingScheme::InSample),
+            ncs: Some(SamplingScheme::InSample),
+        },
+    )
+    .expect("stochastic context");
+    let params = super::StudyParams::from_config(config, Vec::new(), layer).expect("from_config");
+    let mut hydro_models = PrepareHydroModelsResult::default_from_system(system);
+    hydro_models.production = ProductionModelSet::new(
+        vec![vec![
+            ResolvedProductionModel::ConstantProductivity {
+                productivity: 1.0
+            };
+            2
+        ]],
+        system.hydros(),
+        2,
+    );
+    let sentinel = Path::new("config.json");
+    StudySetup::from_broadcast_params(
+        system,
+        stochastic,
+        params,
+        hydro_models,
+        &config
+            .training_scenario_source(sentinel)
+            .expect("training source"),
+        &config
+            .simulation_scenario_source(sentinel)
+            .expect("simulation source"),
+    )
+    .expect("setup")
+}
+
+/// The scenario layer of [`setup_with_a_generic_constraint`] gating constraint 800 by
+/// `bus_load_value(1) > 100`.
+fn load_value_gate() -> novomodelo_io::constraints::ScenarioLayer {
+    load_value_gate_at(novomodelo_io::constraints::scenario::CompareOp::Gt, 100.0)
+}
+
+/// The scenario layer gating constraint 800 by `bus_load_value(1) <op> threshold`.
+fn load_value_gate_at(
+    op: novomodelo_io::constraints::scenario::CompareOp,
+    threshold: f64,
+) -> novomodelo_io::constraints::ScenarioLayer {
+    use novomodelo_core::ScalarExpr;
+    use novomodelo_io::constraints::ConstraintScenario;
+    use novomodelo_io::constraints::scenario::{DataAtom, ResolvedCondition};
+
+    novomodelo_io::constraints::ScenarioLayer {
+        data_atoms: vec![(
+            EntityId(1000),
+            DataAtom::BusLoadValue {
+                bus_id: EntityId(1),
+                block_id: None,
+            },
+        )],
+        constraints: vec![ConstraintScenario {
+            constraint_id: EntityId(800),
+            active_when: Some(ResolvedCondition::Compare {
+                lhs: ScalarExpr::param(EntityId(1000)),
+                op,
+                rhs: ScalarExpr::literal(threshold),
+            }),
+            endpoint_shift: None,
+        }],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_stage_context_lends_the_generic_row_owner() {
+    let setup = setup_with_a_generic_constraint(load_value_gate());
+    let ctx = setup.inputs.stage_ctx();
+    assert!(std::ptr::eq(
+        ctx.resolved_generic_coefficients,
+        &raw const setup.inputs.stage_data.resolved_generic_coefficients
+    ));
+    assert_eq!(
+        ctx.resolved_generic_coefficients
+            .per_solve_tables()
+            .conditions
+            .len(),
+        1
+    );
+
+    let setup =
+        setup_with_a_generic_constraint(novomodelo_io::constraints::ScenarioLayer::default());
+    let ctx = setup.inputs.stage_ctx();
+    assert!(
+        ctx.resolved_generic_coefficients
+            .per_solve_tables()
+            .conditions
+            .is_empty()
+    );
+    assert!(
+        ctx.geometry_per_stage
+            .iter()
+            .all(|geometry| geometry.per_solve_rows.is_empty())
+    );
+}
+
+/// derived: bus 1 loads a deterministic 5775 MW, which its load-balance row holds scaled by
+/// `s = 1/sqrt(5·21.07)`, and `5775·s/s` is not 5775; the solve reads the unscaled load, so the
+/// gate `bus_load_value(1) >= 5775` holds and the row takes its operator's bound 10.
+#[test]
+fn a_gate_at_a_deterministic_load_holds_under_a_non_dyadic_row_scale() {
+    use crate::lp::indexer::{BlockIdx, BusSys};
+    use novomodelo_io::constraints::scenario::CompareOp;
+
+    let s = 1.0 / (5.0_f64 * 21.07).sqrt();
+    assert_ne!(5775.0 * s / s, 5775.0);
+    let mut setup = setup_over_generic_system(
+        &system_with_generic_constraints_and_load(vec![hydro_3_floor()], 1, (5775.0, 0.0)),
+        load_value_gate_at(CompareOp::Ge, 5775.0),
+        &minimal_config(1, 10),
+    );
+    let stage_templates = &mut setup.inputs.stage_data.stage_templates;
+    assert_eq!(stage_templates.deterministic_loads_per_stage[0], [5775.0]);
+    let geometry = &stage_templates.geometry_per_stage[0];
+    let [row] = geometry.per_solve_rows.as_slice() else {
+        panic!(
+            "one row per block of the one-block stage: {:?}",
+            geometry.per_solve_rows
+        );
+    };
+    let r = row.row;
+    let load_row = geometry.load_balance_row(BusSys::new(0), BlockIdx::new(0));
+    let template = &mut stage_templates.templates[0];
+    if template.row_scale.is_empty() {
+        template.row_scale = vec![1.0; template.num_rows];
+    }
+    template.row_scale[load_row] = s;
+    template.row_lower[load_row] = 5775.0 * s;
+    template.row_upper[load_row] = 5775.0 * s;
+    template.row_lower[r] = 0.0;
+    template.row_upper[r] = 0.0;
+    let scale = template.row_scale[r];
+
+    let patched = patched_stage_0_template(&setup, 0.0);
+
+    assert_eq!(
+        (patched.row_lower[r], patched.row_upper[r]),
+        (10.0 * scale, f64::INFINITY)
+    );
+}
+
+/// derived: bus 1 loads a deterministic 0 MW, so the upper bound `1000 / bus_load_value(1)` of
+/// constraint 800 is `+inf` at every solve: training stops at its first, the forward solve of
+/// stage 0 at iteration 1 and scenario 0, and a simulation at the solve of stage 0 of scenario 0.
+#[test]
+fn a_bound_a_zero_load_makes_non_finite_stops_the_solve_that_reads_it() {
+    use novomodelo_comm::LocalBackend;
+    use novomodelo_core::{GenericConstraint, ScalarExpr};
+    use novomodelo_io::constraints::scenario::DataAtom;
+    use novomodelo_solver::ActiveSolver;
+
+    use crate::SimulationError;
+
+    let constraint = GenericConstraint {
+        bound_upper: Some(ScalarExpr::literal(1000.0) / ScalarExpr::param(EntityId(1000))),
+        ..hydro_3_floor()
+    };
+    let layer = ScenarioLayer {
+        data_atoms: vec![(
+            EntityId(1000),
+            DataAtom::BusLoadValue {
+                bus_id: EntityId(1),
+                block_id: None,
+            },
+        )],
+        ..ScenarioLayer::default()
+    };
+    let system = system_with_generic_constraints_and_load(vec![constraint], 1, (0.0, 0.0));
+    let setup = |config: &Config| setup_over_generic_system(&system, layer.clone(), config);
+
+    let mut training = setup(&minimal_config(1, 10));
+    assert_eq!(
+        training
+            .inputs
+            .stage_data
+            .stage_templates
+            .deterministic_loads_per_stage[0],
+        [0.0]
+    );
+    let mut solver = ActiveSolver::new().expect("solver");
+    let outcome = training
+        .train(&mut solver, &LocalBackend, 1, ActiveSolver::new, None, None)
+        .expect("train");
+    let Some(err) = outcome.error else {
+        panic!("training must stop at the non-finite bound");
+    };
+    assert_eq!(outcome.result.iterations, 0);
+    assert!(
+        matches!(
+            err,
+            SddpError::NonFiniteGenericConstraint {
+                constraint_id: 800,
+                location: "the upper bound",
+                value,
+                stage: 0,
+                block: 0,
+                iteration: 1,
+                scenario: 0,
+            } if value == f64::INFINITY
+        ),
+        "{err:?}"
+    );
+
+    let simulation = setup(&simulation_config(1));
+    let mut pool = simulation
+        .create_workspace_pool(&LocalBackend, 1, ActiveSolver::new)
+        .expect("sim pool");
+    let (result_tx, _result_rx) = std::sync::mpsc::sync_channel(8);
+    let Err(err) = simulation.simulate(
+        &mut pool.workspaces,
+        &LocalBackend,
+        &result_tx,
+        None,
+        None,
+        &[],
+    ) else {
+        panic!("simulation must stop at the non-finite bound");
+    };
+    let stage_0_id = u32::try_from(system.stages()[0].id).expect("a study stage id");
+    assert!(
+        matches!(
+            err,
+            SimulationError::NonFiniteGenericConstraint {
+                scenario_id: 0,
+                stage_id,
+                block: 0,
+                constraint_id: 800,
+                location: "the upper bound",
+                value,
+            } if stage_id == stage_0_id && value == f64::INFINITY
+        ),
+        "{err:?}"
+    );
+}
+
+/// derived: the load of bus 1 is `100 + 10η`: 120 at `η = +2`, where the condition holds and the
+/// row takes its operator's bound 10, and 80 at `η = -2`, where it is open. The template's own
+/// bounds on the row are cleared first, so only the solve's patch can write them.
+#[test]
+fn the_stage_solve_writes_the_bounds_of_the_generic_rows_it_gates() {
+    let mut setup = setup_with_a_generic_constraint(load_value_gate());
+    let stage_templates = &mut setup.inputs.stage_data.stage_templates;
+    let [row] = stage_templates.geometry_per_stage[0]
+        .per_solve_rows
+        .as_slice()
+    else {
+        panic!(
+            "one row per block of the one-block stage: {:?}",
+            stage_templates.geometry_per_stage[0].per_solve_rows
+        );
+    };
+    let entry = &stage_templates.generic_constraint_row_entries[0][row.entry];
+    assert_eq!((entry.entity_id, entry.block_idx), (800, 0));
+    assert_eq!(row.base_lower, None);
+    let r = row.row;
+    let template = &mut stage_templates.templates[0];
+    let scale = template.row_scale.get(r).copied().unwrap_or(1.0);
+    assert_eq!(
+        (template.row_lower[r], template.row_upper[r]),
+        (10.0 * scale, f64::INFINITY)
+    );
+    template.row_lower[r] = 0.0;
+    template.row_upper[r] = 0.0;
+
+    let active = patched_stage_0_template(&setup, 2.0);
+    let inactive = patched_stage_0_template(&setup, -2.0);
+
+    assert_eq!(
+        (active.row_lower[r], active.row_upper[r]),
+        (10.0 * scale, f64::INFINITY)
+    );
+    assert_eq!(
+        (inactive.row_lower[r], inactive.row_upper[r]),
+        (f64::NEG_INFINITY, f64::INFINITY)
+    );
+    assert_only_the_row_bounds_differ(&active, &inactive);
+}
+
+/// derived: the load of bus 1 is `100 + 10η`, so [`load_value_gate`] holds where a solve draws
+/// `η > 0`: the row of the gated constraint 800 then takes its operator's bound 10, and is open
+/// otherwise. Constraint 801 reads no scenario data, so no solve bounds its row and it reports
+/// nothing. Four openings per stage put the eight scenarios on both sides of the gate.
+#[test]
+fn the_simulation_reports_the_activation_of_the_generic_rows_a_solve_bounds() {
+    use novomodelo_core::{ConstraintExpression, GenericConstraint, LinearTerm, ScalarExpr};
+
+    let capped = |id, cap| GenericConstraint {
+        id: EntityId(id),
+        name: format!("cap {id}"),
+        description: None,
+        expression: ConstraintExpression {
+            terms: vec![LinearTerm::literal(1.0, hydro_3_generation())],
+        },
+        slack: None,
+        bound_lower: None,
+        bound_upper: Some(ScalarExpr::literal(cap)),
+    };
+    let scenarios = train_and_simulate(setup_with_generic_constraints(
+        vec![capped(800, 10.0), capped(801, 1000.0)],
+        load_value_gate(),
+        4,
+        &simulation_config(8),
+    ));
+
+    assert_eq!(scenarios.len(), 8);
+    let mut seen = [false; 2];
+    for scenario in &scenarios {
+        assert_eq!(scenario.stages.len(), 2);
+        for stage in &scenario.stages {
+            let [record] = stage.generic_activation.as_slice() else {
+                panic!(
+                    "one record per stage of one block: {:?}",
+                    stage.generic_activation
+                );
+            };
+            assert_eq!(
+                (record.stage_id, record.block_id, record.constraint_id),
+                (stage.stage_id, Some(0), 800)
+            );
+            let [bus] = stage.buses.as_slice() else {
+                panic!("one bus: {:?}", stage.buses);
+            };
+            assert_eq!(record.active, bus.load_mw > 100.0, "{record:?} {bus:?}");
+            let bounds = if record.active {
+                (None, Some(10.0))
+            } else {
+                (None, None)
+            };
+            assert_eq!((record.bound_lower, record.bound_upper), bounds);
+            seen[usize::from(record.active)] = true;
+        }
+    }
+    assert_eq!(seen, [true, true], "scenarios on both sides of the gate");
+}
+
+/// derived: hydro 3 turbines at most 100 m³/s at 1 MW per m³/s, so the soft constraint 800
+/// `hydro_generation(3) >= 1000` is short wherever [`load_value_gate`] holds, `load > 100`;
+/// where it fails the row is open and its slack, still priced, stays 0. Four openings per stage
+/// put the eight scenarios on both sides of the gate.
+#[test]
+fn the_generic_violation_cost_closes_over_the_rows_a_solve_bounds() {
+    use novomodelo_core::{
+        ConstraintExpression, GenericConstraint, LinearTerm, PenaltyBasis, ScalarExpr, SlackConfig,
+    };
+
+    let scenarios = train_and_simulate(setup_with_generic_constraints(
+        vec![GenericConstraint {
+            id: EntityId(800),
+            name: "short".to_string(),
+            description: None,
+            expression: ConstraintExpression {
+                terms: vec![LinearTerm::literal(1.0, hydro_3_generation())],
+            },
+            slack: Some(SlackConfig {
+                penalty: 100.0,
+                penalty_basis: PenaltyBasis::PerHour,
+            }),
+            bound_lower: Some(ScalarExpr::literal(1000.0)),
+            bound_upper: None,
+        }],
+        load_value_gate(),
+        4,
+        &simulation_config(8),
+    ));
+
+    assert_eq!(scenarios.len(), 8);
+    let mut seen = [false; 2];
+    for scenario in &scenarios {
+        assert_eq!(scenario.stages.len(), 2);
+        for stage in &scenario.stages {
+            let [violation] = stage.generic_violations.as_slice() else {
+                panic!(
+                    "one record per stage of one block: {:?}",
+                    stage.generic_violations
+                );
+            };
+            assert_eq!(
+                (violation.stage_id, violation.constraint_id),
+                (stage.stage_id, 800)
+            );
+            let [bus] = stage.buses.as_slice() else {
+                panic!("one bus: {:?}", stage.buses);
+            };
+            let active = bus.load_mw > 100.0;
+            if active {
+                assert!(
+                    violation.slack_value != 0.0 && violation.slack_cost > 0.0,
+                    "{violation:?} {bus:?}"
+                );
+            } else {
+                assert_eq!(
+                    (violation.slack_value, violation.slack_cost),
+                    (0.0, 0.0),
+                    "{violation:?} {bus:?}"
+                );
+            }
+            seen[usize::from(active)] = true;
+
+            let cost = &stage.costs[0];
+            let slack_cost: f64 = stage.generic_violations.iter().map(|v| v.slack_cost).sum();
+            assert!(
+                (slack_cost - cost.generic_violation_cost).abs()
+                    <= 1e-9 * cost.generic_violation_cost.abs().max(1.0),
+                "Σ slack_cost {slack_cost} must close to {}",
+                cost.generic_violation_cost
+            );
+        }
+    }
+    assert_eq!(seen, [true, true], "scenarios on both sides of the gate");
+}
+
+/// 10 times the 500 $/`MWh` deficit of bus 1, charged per hour of the row.
+const TEN_DEFICITS_PER_HOUR: novomodelo_core::SlackConfig = novomodelo_core::SlackConfig {
+    penalty: 5000.0,
+    penalty_basis: novomodelo_core::PenaltyBasis::PerHour,
+};
+
+/// Generic constraint `id`, named `constraint_<id>`, over `terms`, relaxed by `slack`, within
+/// `lower` and `upper`.
+fn generic_constraint(
+    id: i32,
+    terms: Vec<novomodelo_core::LinearTerm>,
+    slack: Option<novomodelo_core::SlackConfig>,
+    lower: Option<novomodelo_core::ScalarExpr>,
+    upper: Option<novomodelo_core::ScalarExpr>,
+) -> novomodelo_core::GenericConstraint {
+    novomodelo_core::GenericConstraint {
+        id: EntityId(id),
+        name: format!("constraint_{id}"),
+        description: None,
+        expression: novomodelo_core::ConstraintExpression { terms },
+        slack,
+        bound_lower: lower,
+        bound_upper: upper,
+    }
+}
+
+fn only_hydro_3_generation() -> Vec<novomodelo_core::LinearTerm> {
+    vec![novomodelo_core::LinearTerm::literal(
+        1.0,
+        hydro_3_generation(),
+    )]
+}
+
+/// The entry gating constraint `constraint_id` by `bus_load_value(1) <= threshold`, the load
+/// read through data atom 1000.
+fn active_while_load_value_at_most(
+    constraint_id: i32,
+    threshold: f64,
+) -> novomodelo_io::constraints::ConstraintScenario {
+    use novomodelo_core::ScalarExpr;
+    use novomodelo_io::constraints::scenario::{CompareOp, ResolvedCondition};
+
+    novomodelo_io::constraints::ConstraintScenario {
+        constraint_id: EntityId(constraint_id),
+        active_when: Some(ResolvedCondition::Compare {
+            lhs: ScalarExpr::param(EntityId(1000)),
+            op: CompareOp::Le,
+            rhs: ScalarExpr::literal(threshold),
+        }),
+        endpoint_shift: None,
+    }
+}
+
+/// derived: hydro 3 turbines at most 100 m³/s at 1 MW per m³/s, so the soft constraint 800
+/// `hydro_generation(3) >= 1000` is short in every block, and its slack costs its 5000 $/`MWh`
+/// over the 744 h of the stage's single block.
+#[test]
+fn a_generic_slack_reaches_the_simulation_cost_breakdown() {
+    const BLOCK_HOURS: f64 = 744.0;
+    let scenarios = train_and_simulate(setup_with_generic_constraints(
+        vec![generic_constraint(
+            800,
+            only_hydro_3_generation(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            Some(novomodelo_core::ScalarExpr::literal(1000.0)),
+            None,
+        )],
+        novomodelo_io::constraints::ScenarioLayer::default(),
+        1,
+        &simulation_config(2),
+    ));
+
+    assert_eq!(scenarios.len(), 2);
+    for scenario in &scenarios {
+        assert_eq!(scenario.stages.len(), 2);
+        for stage in &scenario.stages {
+            let [violation] = stage.generic_violations.as_slice() else {
+                panic!("one record per stage: {:?}", stage.generic_violations);
+            };
+            assert_eq!(
+                (violation.constraint_id, violation.block_id),
+                (800, Some(0))
+            );
+            assert!(violation.slack_value > 0.0, "{violation:?}");
+            let expected = violation.slack_value * TEN_DEFICITS_PER_HOUR.penalty * BLOCK_HOURS;
+            assert!(
+                (violation.slack_cost - expected).abs() <= 1e-9 * expected,
+                "{violation:?} must cost {expected}"
+            );
+
+            let cost = &stage.costs[0];
+            assert_eq!(cost.generic_violation_cost, violation.slack_cost);
+            let breakdown = cost.thermal_cost
+                + cost.anticipated_thermal_cost
+                + cost.contract_cost
+                + cost.deficit_cost
+                + cost.excess_cost
+                + cost.storage_violation_cost
+                + cost.filling_target_cost
+                + cost.hydro_violation_cost
+                + cost.inflow_penalty_cost
+                + cost.generic_violation_cost
+                + cost.spillage_cost
+                + cost.turbined_cost
+                + cost.curtailment_cost
+                + cost.exchange_cost
+                + cost.pumping_cost;
+            assert!(
+                (breakdown - cost.immediate_cost).abs() <= 1e-9 * cost.immediate_cost.abs(),
+                "Σ(breakdown) {breakdown} must close to immediate_cost {}",
+                cost.immediate_cost
+            );
+        }
+    }
+}
+
+/// Constraints 800 `hydro_generation(3) <= 10`, active while `bus_load_value(1) <= 1e9`, and
+/// 801 `hydro_generation(3) <= 5`, active while `bus_load_value(1) <= 0`, both soft, declared in
+/// reverse when `reversed`, trained and simulated over two scenarios.
+fn simulate_two_gated_generic_rows(reversed: bool) -> Vec<SimulationScenarioResult> {
+    use novomodelo_core::ScalarExpr;
+    use novomodelo_io::constraints::scenario::DataAtom;
+
+    let capped = |id, cap| {
+        generic_constraint(
+            id,
+            only_hydro_3_generation(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            None,
+            Some(ScalarExpr::literal(cap)),
+        )
+    };
+    let mut constraints = vec![capped(800, 10.0), capped(801, 5.0)];
+    if reversed {
+        constraints.reverse();
+    }
+    train_and_simulate(setup_with_generic_constraints(
+        constraints,
+        novomodelo_io::constraints::ScenarioLayer {
+            data_atoms: vec![(
+                EntityId(1000),
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                },
+            )],
+            constraints: vec![
+                active_while_load_value_at_most(800, 1e9),
+                active_while_load_value_at_most(801, 0.0),
+            ],
+            ..Default::default()
+        },
+        1,
+        &simulation_config(2),
+    ))
+}
+
+/// derived: the load of bus 1 is `100 + 10η`, positive and below 1e9 at every draw, so
+/// `bus_load_value(1) <= 1e9` holds and `bus_load_value(1) <= 0` does not, at every stage of
+/// every scenario; an inactive row is open on both sides, an active one keeps the 10 MW of its
+/// constraint.
+#[test]
+fn the_simulation_reports_the_activation_of_every_gated_generic_row() {
+    let scenarios = simulate_two_gated_generic_rows(false);
+
+    assert_eq!(scenarios.len(), 2);
+    for scenario in &scenarios {
+        assert_eq!(scenario.stages.len(), 2);
+        for stage in &scenario.stages {
+            let [bus] = stage.buses.as_slice() else {
+                panic!("one bus: {:?}", stage.buses);
+            };
+            assert!(bus.load_mw > 0.0 && bus.load_mw <= 1e9, "{bus:?}");
+            let [active, inactive] = stage.generic_activation.as_slice() else {
+                panic!("one record per gated row: {:?}", stage.generic_activation);
+            };
+
+            assert_eq!(
+                (active.stage_id, active.block_id, active.constraint_id),
+                (stage.stage_id, Some(0), 800)
+            );
+            assert!(active.active, "{active:?}");
+            assert_eq!((active.bound_lower, active.bound_upper), (None, Some(10.0)));
+
+            assert_eq!(
+                (inactive.stage_id, inactive.block_id, inactive.constraint_id),
+                (stage.stage_id, Some(0), 801)
+            );
+            assert!(!inactive.active, "{inactive:?}");
+            assert_eq!((inactive.bound_lower, inactive.bound_upper), (None, None));
+        }
+    }
+}
+
+#[test]
+fn generic_activation_is_declaration_order_invariant() {
+    let declared = simulate_two_gated_generic_rows(false);
+    let reversed = simulate_two_gated_generic_rows(true);
+
+    assert_eq!(declared.len(), reversed.len());
+    for (declared, reversed) in declared.iter().zip(&reversed) {
+        assert_eq!(declared.scenario_id, reversed.scenario_id);
+        assert_eq!(declared.stages.len(), reversed.stages.len());
+        for (declared, reversed) in declared.stages.iter().zip(&reversed.stages) {
+            assert_eq!(declared.generic_activation.len(), 2);
+            assert_eq!(declared.generic_activation, reversed.generic_activation);
+        }
+    }
+}
+
+/// Constraints 800 `hydro_generation(3) <= hydro_availability(3)`, active while
+/// `bus_load_value(1) <= 1e9`, 801 `hydro_generation(3) <= bus_load_value(1)` without a
+/// condition and 802 `hydro_generation(3) <= 5`, active while `bus_load_value(1) <= 0`, all
+/// soft, declared in reverse when `reversed`, with the system that carries them, set up.
+fn generic_echo_setup(reversed: bool) -> (System, StudySetup) {
+    use novomodelo_core::ScalarExpr;
+    use novomodelo_io::constraints::scenario::{AvailabilityAtom, DataAtom};
+
+    let capped = |id, cap| {
+        generic_constraint(
+            id,
+            only_hydro_3_generation(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            None,
+            Some(cap),
+        )
+    };
+    let mut constraints = vec![
+        capped(800, ScalarExpr::param(EntityId(1002))),
+        capped(801, ScalarExpr::param(EntityId(1001))),
+        capped(802, ScalarExpr::literal(5.0)),
+    ];
+    if reversed {
+        constraints.reverse();
+    }
+    let system = system_with_generic_constraints(constraints, 1);
+    let setup = setup_over_generic_system(
+        &system,
+        novomodelo_io::constraints::ScenarioLayer {
+            data_atoms: vec![
+                (
+                    EntityId(1000),
+                    DataAtom::BusLoadValue {
+                        bus_id: EntityId(1),
+                        block_id: None,
+                    },
+                ),
+                (
+                    EntityId(1001),
+                    DataAtom::BusLoadValue {
+                        bus_id: EntityId(1),
+                        block_id: None,
+                    },
+                ),
+            ],
+            availability_atoms: vec![(
+                EntityId(1002),
+                AvailabilityAtom {
+                    hydro_id: EntityId(3),
+                    block_id: None,
+                },
+            )],
+            selectors: Vec::new(),
+            constraints: vec![
+                active_while_load_value_at_most(800, 1e9),
+                active_while_load_value_at_most(802, 0.0),
+            ],
+        },
+        &minimal_config(1, 10),
+    );
+    (system, setup)
+}
+
+/// derived: the mirror unit group of hydro 3 declares its 250 MW, so `hydro_availability(3)` reads
+/// 250 at both stages (ids 0 and 1, one block each) and is the upper bound of 800; 801 reads the
+/// load of bus 1, which a solve evaluates, so its bound has no static value; every row carries its
+/// constraint's slack of 5000 $/`MWh`, charged per hour.
+#[test]
+fn the_generic_echo_reflects_terms_bounds_conditions_and_plant_capacities() {
+    const CAPACITY: f64 = 250.0;
+    let (system, setup) = generic_echo_setup(false);
+
+    let echo = build_generic_constraint_echo(&setup, &system).unwrap();
+
+    assert_eq!(
+        (echo.rows.len(), echo.terms.len(), echo.data_reads.len()),
+        (6, 6, 2)
+    );
+    let order = |key: &novomodelo_io::GenericConstraintEchoKey| {
+        (key.constraint_id, key.stage_id, key.block_id)
+    };
+    for keys in [
+        echo.rows.iter().map(|r| order(&r.key)).collect::<Vec<_>>(),
+        echo.terms.iter().map(|t| order(&t.key)).collect(),
+        echo.data_reads.iter().map(|d| order(&d.key)).collect(),
+    ] {
+        assert!(keys.is_sorted(), "{keys:?}");
+    }
+    for row in &echo.rows {
+        assert_eq!(
+            row.constraint_name,
+            format!("constraint_{}", row.key.constraint_id)
+        );
+        assert_eq!(row.key.block_id, Some(0));
+        assert_eq!(row.slack, Some(TEN_DEFICITS_PER_HOUR));
+        assert_eq!(row.bound_lower, None);
+        assert!(!row.lower_per_solve);
+        assert_eq!(row.derived_shape, "cap");
+    }
+    for stage_id in 0..2 {
+        let at = |key: &novomodelo_io::GenericConstraintEchoKey, constraint_id| {
+            key.constraint_id == constraint_id && key.stage_id == stage_id
+        };
+        let row = |constraint_id| {
+            echo.rows
+                .iter()
+                .find(|r| at(&r.key, constraint_id))
+                .unwrap()
+        };
+        let terms = |constraint_id| {
+            echo.terms
+                .iter()
+                .filter(|t| at(&t.key, constraint_id))
+                .collect::<Vec<_>>()
+        };
+
+        let [generation] = terms(800)[..] else {
+            panic!("one term: {:?}", terms(800));
+        };
+        assert_eq!(generation.term_index, 0);
+        assert_eq!(generation.variable_kind, "hydro_generation");
+        assert_eq!(
+            generation.variable,
+            "hydro_generation(id=3, bus=all, block=all)"
+        );
+        assert_eq!(
+            (
+                generation.variable_entity_id,
+                generation.variable_block_id,
+                generation.variable_bus_id
+            ),
+            (3, None, None)
+        );
+        assert_eq!(generation.coefficient, 1.0);
+        assert_eq!(row(800).bound_upper, Some(CAPACITY));
+        assert!(!row(800).upper_per_solve);
+        assert!(row(800).has_active_when);
+        let reads: Vec<_> = echo.data_reads.iter().filter(|d| at(&d.key, 800)).collect();
+        let [capacity] = reads[..] else {
+            panic!("one capacity read: {reads:?}");
+        };
+        assert_eq!(
+            (
+                capacity.data_kind.as_str(),
+                capacity.data_entity_id,
+                capacity.data_block_id
+            ),
+            ("hydro_availability", 3, None)
+        );
+        assert_eq!(capacity.value, CAPACITY);
+
+        let [load] = terms(801)[..] else {
+            panic!("one term: {:?}", terms(801));
+        };
+        assert_eq!(load.term_index, 0);
+        assert_eq!(load.coefficient, 1.0);
+        assert_eq!(row(801).bound_upper, None);
+        assert!(row(801).upper_per_solve);
+        assert!(!row(801).has_active_when);
+
+        assert_eq!(terms(802).len(), 1);
+        assert_eq!(row(802).bound_upper, Some(5.0));
+        assert!(!row(802).upper_per_solve);
+        assert!(row(802).has_active_when);
+    }
+}
+
+#[test]
+fn the_generic_echo_is_declaration_order_invariant() {
+    let (system, setup) = generic_echo_setup(false);
+    let declared = build_generic_constraint_echo(&setup, &system).unwrap();
+    let (system, setup) = generic_echo_setup(true);
+    let reversed = build_generic_constraint_echo(&setup, &system).unwrap();
+
+    assert_eq!(
+        (
+            declared.rows.len(),
+            declared.terms.len(),
+            declared.data_reads.len()
+        ),
+        (6, 6, 2)
+    );
+    assert_eq!(format!("{declared:?}"), format!("{reversed:?}"));
+}
+
+#[test]
+fn the_generic_echo_of_a_setup_without_constraints_is_empty() {
+    let system = system_with_generic_constraints(Vec::new(), 1);
+    let setup = setup_over_generic_system(
+        &system,
+        novomodelo_io::constraints::ScenarioLayer::default(),
+        &minimal_config(1, 10),
+    );
+
+    assert_eq!(
+        build_generic_constraint_echo(&setup, &system).unwrap(),
+        novomodelo_io::GenericConstraintEcho::default()
+    );
+}
+
+/// derived: a constraint with no variable and no capacity, `0 <= 5`, holds one row per stage,
+/// bounded above by 5, and no term or data read.
+#[test]
+fn the_generic_echo_of_a_constraint_with_no_term_and_no_capacity_has_only_its_rows() {
+    let system = system_with_generic_constraints(
+        vec![generic_constraint(
+            804,
+            Vec::new(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            None,
+            Some(novomodelo_core::ScalarExpr::literal(5.0)),
+        )],
+        1,
+    );
+    let setup = setup_over_generic_system(
+        &system,
+        novomodelo_io::constraints::ScenarioLayer::default(),
+        &minimal_config(1, 10),
+    );
+
+    let echo = build_generic_constraint_echo(&setup, &system).unwrap();
+
+    assert_eq!(echo.rows.len(), 2);
+    for (row, stage_id) in echo.rows.iter().zip(0..) {
+        assert_eq!(
+            (row.key.constraint_id, row.key.stage_id, row.key.block_id),
+            (804, stage_id, Some(0))
+        );
+        assert_eq!(row.bound_upper, Some(5.0));
+    }
+    assert!(echo.terms.is_empty());
+    assert!(echo.data_reads.is_empty());
+}
+
+/// derived: the load of bus 1 is `100 + 10η`: 100 at `η = 0`, 80 at `η = -2` and 120 at `η = +2`,
+/// so the upper bound of `hydro_generation(3) <= 200 - bus_load_value(1)` is `200 - 100`,
+/// `200 - 80` and `200 - 120`. The template's own bounds on the row are cleared first, so only the
+/// solve's patch can write them.
+#[test]
+fn the_stage_solve_bounds_a_generic_row_by_the_load_value_of_its_bus() {
+    use novomodelo_core::ScalarExpr;
+    use novomodelo_io::constraints::scenario::DataAtom;
+
+    let mut setup = setup_with_generic_constraint(
+        generic_constraint(
+            800,
+            only_hydro_3_generation(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            None,
+            Some(ScalarExpr::literal(200.0) - ScalarExpr::param(EntityId(1000))),
+        ),
+        novomodelo_io::constraints::ScenarioLayer {
+            data_atoms: vec![(
+                EntityId(1000),
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(1),
+                    block_id: None,
+                },
+            )],
+            ..Default::default()
+        },
+    );
+    let stage_templates = &mut setup.inputs.stage_data.stage_templates;
+    let [row] = stage_templates.geometry_per_stage[0]
+        .per_solve_rows
+        .as_slice()
+    else {
+        panic!(
+            "one row per block of the one-block stage: {:?}",
+            stage_templates.geometry_per_stage[0].per_solve_rows
+        );
+    };
+    let r = row.row;
+    stage_templates.templates[0].row_lower[r] = 0.0;
+    stage_templates.templates[0].row_upper[r] = 0.0;
+
+    for (load_eta, load) in [(0.0, 100.0), (-2.0, 80.0), (2.0, 120.0)] {
+        let template = patched_stage_0_template(&setup, load_eta);
+
+        let scale = template.row_scale.get(r).copied().unwrap_or(1.0);
+        assert_eq!(
+            (template.row_lower[r], template.row_upper[r]),
+            (f64::NEG_INFINITY, (200.0 - load) * scale),
+            "load {load}"
+        );
+    }
+}
+
+/// derived: the load of bus 1 is `100 + 10η`, so [`load_value_gate`] holds at `η = +2` and fails
+/// at `η = -2`. A full hydro 3 spills, at a cost, the inflow it cannot turbine under the gated
+/// row, so the row binds the first solve; the second takes the open row's bounds and the first
+/// solve's basis and must reach the optimum a fresh solver finds.
+#[test]
+fn a_flipped_generic_activation_keeps_the_warm_start_valid() {
+    use novomodelo_solver::{ActiveSolver, Basis, SolverInterface};
+
+    let setup = with_hydro_3_full(setup_with_generic_constraint(
+        generic_constraint(
+            800,
+            only_hydro_3_generation(),
+            Some(TEN_DEFICITS_PER_HOUR),
+            None,
+            Some(novomodelo_core::ScalarExpr::literal(10.0)),
+        ),
+        load_value_gate(),
+    ));
+    let [row] = setup.inputs.stage_data.stage_templates.geometry_per_stage[0]
+        .per_solve_rows
+        .as_slice()
+    else {
+        panic!("one gated row");
+    };
+    let r = row.row;
+    let active = patched_stage_0_template(&setup, 2.0);
+    let inactive = patched_stage_0_template(&setup, -2.0);
+    let scale = active.row_scale.get(r).copied().unwrap_or(1.0);
+    assert_eq!(active.row_upper[r], 10.0 * scale);
+    assert_eq!(inactive.row_upper[r], f64::INFINITY);
+
+    let mut solver = ActiveSolver::new().expect("solver");
+    solver.load_model(&active);
+    let gated_dual = solver.solve(None).expect("the gated template solves").dual[r];
+    assert_ne!(gated_dual, 0.0, "the gated row must bind");
+    let mut basis = Basis::new(active.num_cols, active.num_rows);
+    solver.get_basis(&mut basis);
+    let rows: Vec<usize> = (0..inactive.num_rows).collect();
+    solver.set_row_bounds(&rows, &inactive.row_lower, &inactive.row_upper);
+    let warm = solver
+        .solve(Some(&basis))
+        .expect("the flipped template solves warm")
+        .objective;
+
+    let mut fresh = ActiveSolver::new().expect("solver");
+    fresh.load_model(&inactive);
+    let cold = fresh
+        .solve(None)
+        .expect("the flipped template solves")
+        .objective;
+
+    assert!(
+        (warm - cold).abs() <= 1e-9 * cold.abs().max(1.0),
+        "warm {warm}, cold {cold}"
+    );
+}
+
+#[test]
+fn the_load_buses_add_the_noise_members_to_the_load_models() {
+    assert_eq!(
+        super::buses_with_load(&minimal_system(2), &[EntityId(7)]),
+        [EntityId(1), EntityId(7)]
+    );
+}
+
+/// derived: constraint 800 bounds `hydro_generation(3)` below only, so its soft row takes one
+/// slack column.
+#[test]
+fn a_soft_generic_row_takes_one_slack_column_a_hard_one_does_not() {
+    let num_cols = |slack| {
+        setup_with_generic_constraint(
+            generic_constraint(
+                800,
+                only_hydro_3_generation(),
+                slack,
+                Some(novomodelo_core::ScalarExpr::literal(10.0)),
+                None,
+            ),
+            novomodelo_io::constraints::ScenarioLayer::default(),
+        )
+        .inputs
+        .stage_data
+        .stage_templates
+        .templates[0]
+            .num_cols
+    };
+
+    assert_eq!(num_cols(Some(TEN_DEFICITS_PER_HOUR)), num_cols(None) + 1);
+}
+
+/// derived: hydro 3 turbines at most 100 m³/s at 1 MW per m³/s, so no scenario meets
+/// `hydro_generation(3) >= 1e9`: without slack the stage LP is infeasible, and a soft constraint
+/// relaxes the row by a positive slack, the one column whose only entry is in the row.
+#[test]
+fn a_hard_generic_constraint_no_scenario_meets_makes_the_stage_infeasible() {
+    use novomodelo_core::{PenaltyBasis, SlackConfig};
+    use novomodelo_solver::{ActiveSolver, SolverError, SolverInterface};
+
+    let unmeetable = |slack| {
+        setup_with_generic_constraint(
+            generic_constraint(
+                800,
+                only_hydro_3_generation(),
+                slack,
+                Some(novomodelo_core::ScalarExpr::literal(1e9)),
+                None,
+            ),
+            novomodelo_io::constraints::ScenarioLayer::default(),
+        )
+    };
+
+    let hard = patched_stage_0_template(&unmeetable(None), 0.0);
+    let mut solver = ActiveSolver::new().expect("solver");
+    solver.load_model(&hard);
+    let result = solver.solve(None);
+    assert!(matches!(result, Err(SolverError::Infeasible)), "{result:?}");
+
+    let setup = unmeetable(Some(SlackConfig {
+        penalty: 10.0,
+        penalty_basis: PenaltyBasis::PerHour,
+    }));
+    let [entry] = setup
+        .inputs
+        .stage_data
+        .stage_templates
+        .generic_constraint_row_entries[0]
+        .as_slice()
+    else {
+        panic!("one row of constraint 800 at stage 0");
+    };
+    let slack = entry.slack_plus_col.expect("a soft row has a slack column");
+    let soft = patched_stage_0_template(&setup, 0.0);
+    let offset = |k: i32| usize::try_from(k).expect("a CSC offset");
+    let entries = |j: usize| offset(soft.col_starts[j])..offset(soft.col_starts[j + 1]);
+    let [r] = soft.row_indices[entries(slack)] else {
+        panic!("the slack enters one row");
+    };
+    let r = offset(r);
+    let scale = soft.row_scale.get(r).copied().unwrap_or(1.0);
+    assert_eq!(soft.row_lower[r], 1e9 * scale, "the row of constraint 800");
+    let slacks: Vec<usize> = (0..soft.num_cols)
+        .filter(|&j| {
+            soft.row_indices[entries(j)]
+                .iter()
+                .map(|&row| offset(row))
+                .eq([r])
+        })
+        .collect();
+    assert_eq!(slacks, [slack]);
+    let mut solver = ActiveSolver::new().expect("solver");
+    solver.load_model(&soft);
+    let solution = solver.solve(None).expect("the soft template solves");
+    assert!(solution.primal[slack] > 0.0, "{}", solution.primal[slack]);
+}
+
+fn with_hydro_3_full(mut setup: StudySetup) -> StudySetup {
+    let [storage] = setup.inputs.initial.state.as_mut_slice() else {
+        panic!("one state: the storage of hydro 3");
+    };
+    *storage = 200.0;
+    setup
+}
+
+/// Panics unless `a` and `b` differ in their row bounds only: the same matrix, column bounds and
+/// objective, bit for bit.
+fn assert_only_the_row_bounds_differ(
+    a: &novomodelo_solver::StageTemplate,
+    b: &novomodelo_solver::StageTemplate,
+) {
+    assert_eq!(a.col_starts, b.col_starts);
+    assert_eq!(a.row_indices, b.row_indices);
+    let bits = |values: &[f64]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for (name, a, b) in [
+        ("values", &a.values, &b.values),
+        ("col_lower", &a.col_lower, &b.col_lower),
+        ("col_upper", &a.col_upper, &b.col_upper),
+        ("objective", &a.objective, &b.objective),
+    ] {
+        assert_eq!(bits(a), bits(b), "{name}");
+    }
+}
+
+/// The `error` events `run` logs on this thread, as `fmt` lines; `with_default` is thread-local,
+/// so `run` must solve on the calling thread.
+fn error_log_of(run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::ERROR)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    String::from_utf8(sink.0.lock().unwrap().clone()).unwrap()
+}
+
+/// The `error` log of the production stage solve of stage 0, scenario 0 over the patched stage-0
+/// template of `setup`, which must stop with the `SddpError::Infeasible` of that stage and
+/// scenario.
+fn infeasible_stage_solve_log(setup: &StudySetup) -> String {
+    use novomodelo_comm::LocalBackend;
+    use novomodelo_solver::{ActiveSolver, SolverInterface};
+
+    use crate::solve::stage_solve::{StageInputs, run_stage_solve};
+
+    let graph = &setup.inputs.node_graph;
+    let root = (0..graph.nodes.len())
+        .map(NodePos)
+        .find(|&pos| graph.nodes[pos].stage == super::node_graph::StageIdx(0))
+        .expect("a stage-0 node");
+    let mut workspaces = setup
+        .create_workspace_pool(&LocalBackend, 1, ActiveSolver::new)
+        .expect("workspace pool");
+    let ws = &mut workspaces.workspaces[0];
+    ws.solver.load_model(&patched_stage_0_template(setup, 0.0));
+    let ctx = setup.stage_ctx();
+
+    error_log_of(|| {
+        let result = run_stage_solve(
+            ws,
+            &StageInputs {
+                stage_context: &ctx,
+                pool: &setup.fcf.pools[0],
+                stored_basis: None,
+                stage_index: super::node_graph::StageIdx(0),
+                scenario_index: 0,
+                iteration: None,
+                node_id: graph.node_ids[root],
+            },
+        );
+        assert!(
+            matches!(
+                result,
+                Err(SddpError::Infeasible {
+                    stage: 0,
+                    iteration: 0,
+                    scenario: 0
+                })
+            ),
+            "{result:?}"
+        );
+    })
+}
+
+/// [`infeasible_stage_solve_log`] through the lazy (`dynamic`) forward stage solve.
+fn infeasible_lazy_stage_solve_log(setup: &StudySetup) -> String {
+    use novomodelo_comm::LocalBackend;
+    use novomodelo_solver::ActiveSolver;
+
+    use crate::dcs::DcsParams;
+    use crate::training::TrajectoryRecord;
+    use crate::training::forward::{StageKey, run_forward_stage};
+    use crate::workspace::BasisStore;
+
+    let graph = &setup.inputs.node_graph;
+    let root = (0..graph.nodes.len())
+        .map(NodePos)
+        .find(|&pos| graph.nodes[pos].stage == super::node_graph::StageIdx(0))
+        .expect("a stage-0 node");
+    let mut workspaces = setup
+        .create_workspace_pool(&LocalBackend, 1, ActiveSolver::new)
+        .expect("workspace pool");
+    let ws = &mut workspaces.workspaces[0];
+    ws.current_state.clear();
+    ws.current_state
+        .extend_from_slice(&setup.inputs.initial.state);
+    let ctx = setup.stage_ctx();
+    let training_ctx = setup.training_ctx();
+    let raw_noise = vec![0.0; setup.inputs.stochastic.dim()];
+    let key = StageKey {
+        t: super::node_graph::StageIdx(0),
+        m: 0,
+        local_m: 0,
+        iteration: 0,
+        raw_noise: &raw_noise,
+        basis_row_capacity: ctx.templates[0].num_rows,
+        pool: &setup.fcf.pools[graph.nodes[root].pool_id],
+        dcs: Some(DcsParams {
+            candidate_recency: None,
+            seed_window: 2,
+            max_added_per_round: 10,
+            violation_tolerance: 1e-9,
+            start_iteration: 0,
+            max_inner_iterations: 50,
+        }),
+        node: root,
+    };
+    let mut basis_store = BasisStore::new(1, graph.nodes.len());
+    let mut slices = Vec::new();
+    basis_store.split_workers_into(1, 1, &mut slices);
+    let mut records = TrajectoryRecord::allocate(1, &training_ctx);
+    records[0].node_id = graph.node_ids[root];
+
+    error_log_of(|| {
+        let result = run_forward_stage(ws, &mut slices[0], &ctx, &training_ctx, &key, &mut records);
+        assert!(
+            matches!(
+                result,
+                Err(SddpError::Infeasible {
+                    stage: 0,
+                    iteration: 0,
+                    scenario: 0
+                })
+            ),
+            "{result:?}"
+        );
+    })
+}
+
+/// [`setup_with_generic_constraint`] with constraint 701 `hydro_generation(3) >= 1e9` without
+/// slack, which no scenario meets.
+fn setup_with_an_unmeetable_generic_constraint() -> StudySetup {
+    setup_with_generic_constraint(
+        generic_constraint(
+            701,
+            only_hydro_3_generation(),
+            None,
+            Some(novomodelo_core::ScalarExpr::literal(1e9)),
+            None,
+        ),
+        novomodelo_io::constraints::ScenarioLayer::default(),
+    )
+}
+
+fn assert_logs_the_generic_constraint_701_of_stage_0(log: &str) {
+    assert_eq!(log.lines().count(), 1, "{log}");
+    for needle in [
+        "ERROR",
+        "generic constraints without slack: [701]",
+        "stage=0",
+        "scenario=0",
+        "iteration=0",
+        "constraints=[701]",
+    ] {
+        assert!(log.contains(needle), "{needle} missing from: {log}");
+    }
+}
+
+/// The production stage solve of a stage whose constraint 701 has no slack stops with the
+/// `SddpError::Infeasible` of stage 0, scenario 0 and logs constraint 701 at `error`.
+#[test]
+fn an_infeasible_stage_solve_logs_the_generic_constraints_without_slack() {
+    let log = infeasible_stage_solve_log(&setup_with_an_unmeetable_generic_constraint());
+    assert_logs_the_generic_constraint_701_of_stage_0(&log);
+}
+
+/// The lazy (`dynamic`) forward stage solve of the same stage stops with the same
+/// `SddpError::Infeasible` and logs the same constraint.
+#[test]
+fn an_infeasible_lazy_stage_solve_logs_the_generic_constraints_without_slack() {
+    let log = infeasible_lazy_stage_solve_log(&setup_with_an_unmeetable_generic_constraint());
+    assert_logs_the_generic_constraint_701_of_stage_0(&log);
 }
 
 #[test]
@@ -479,6 +1950,7 @@ fn new_zero_stages_returns_validation_error() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
     assert!(result.is_err(), "expected Err, got Ok");
     let err = result.unwrap_err();
@@ -494,29 +1966,7 @@ fn accessor_methods_return_expected_values() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 50);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.inputs.stage_data.stage_templates.templates.len(),
@@ -595,29 +2045,7 @@ fn stage_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.stage_ctx();
 
     assert_eq!(
@@ -642,29 +2070,7 @@ fn training_ctx_fields_match_study_setup() {
     let n_stages = 3;
     let system = minimal_system(n_stages);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.training_ctx();
 
     assert_eq!(
@@ -702,29 +2108,7 @@ fn simulation_ctx_propagates_dynamic_dcs_from_setup() {
         }),
         ..RowSelectionConfig::default()
     };
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
     let ctx = setup.simulation_ctx();
 
     let expected = DcsConfig {
@@ -747,29 +2131,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
     let system = minimal_system(3);
     let mut config = minimal_config(2, 10);
     config.modeling.inflow_residual.distribution = InflowResidualDistribution::Lognormal3p;
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -785,29 +2147,7 @@ fn training_and_simulation_contexts_carry_the_inflow_residual() {
 fn training_and_simulation_contexts_default_the_inflow_residual_to_normal() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_eq!(
         setup.training_ctx().inflow_residual,
@@ -826,29 +2166,7 @@ fn train_completes_within_iteration_limit() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -875,29 +2193,7 @@ fn train_generates_cuts_in_fcf() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -1020,7 +2316,7 @@ fn node_native_binary_tree_loads_and_constructs_node_graph() {
         season_map: None,
     };
 
-    let system = minimal_system_with_policy_graph(3, policy_graph);
+    let system = minimal_system_with_policy_graph(3, policy_graph, 0.0);
     let config = minimal_config(1, 1);
     let stochastic = build_stochastic_context(
         &system,
@@ -1043,6 +2339,7 @@ fn node_native_binary_tree_loads_and_constructs_node_graph() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup: node-native binary tree must load end-to-end");
 
@@ -1113,6 +2410,7 @@ fn chain_fcf_pools_len_equals_num_stages_with_pool_id_identity() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup: chain must load end-to-end");
 
@@ -1139,29 +2437,7 @@ fn simulation_config_reflects_setup_fields() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let sim_cfg = setup.simulation_config();
     assert_eq!(sim_cfg.n_scenarios, setup.simulation_config.n_scenarios);
@@ -1178,29 +2454,7 @@ fn create_workspace_pool_returns_correct_size() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -1217,29 +2471,7 @@ fn simulation_pool_scratch_is_sized_from_the_study_owners() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 3);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let pool = setup
@@ -1275,29 +2507,7 @@ fn build_training_output_non_empty() {
 
     let system = minimal_system(2);
     let config = minimal_config(1, 2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
 
@@ -1336,29 +2546,7 @@ fn simulate_after_train_returns_nonempty_costs() {
     };
 
     let system = minimal_system(2);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let mut setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let mut setup = setup_with_config(&system, &config);
 
     let comm = LocalBackend;
     let mut solver = ActiveSolver::new().expect("solver");
@@ -1425,7 +2613,8 @@ fn study_params_from_config_defaults() {
         estimation: EstimationConfig::default(),
     };
 
-    let params = StudyParams::from_config(&config, Vec::new()).expect("from_config");
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+        .expect("from_config");
 
     assert_eq!(
         params.seed, DEFAULT_SEED,
@@ -1535,7 +2724,8 @@ fn study_params_from_config_explicit() {
         estimation: EstimationConfig::default(),
     };
 
-    let params = StudyParams::from_config(&config, Vec::new()).expect("from_config");
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+        .expect("from_config");
 
     // Seed: i64::unsigned_abs(1234) == 1234
     assert_eq!(params.seed, 1234, "seed mismatch");
@@ -1634,8 +2824,16 @@ fn prepare_stochastic_no_history_no_tree_returns_none_report_and_generated_prove
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed with no optional files");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed with no optional files");
 
     assert!(
         result.estimation_report.is_none(),
@@ -1677,8 +2875,16 @@ fn prepare_stochastic_with_stats_file_present_skips_estimation() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, seed, &source, None)
-        .expect("prepare_stochastic should succeed when stats file is present");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        seed,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic should succeed when stats file is present");
 
     assert!(
         result.estimation_report.is_none(),
@@ -1710,8 +2916,16 @@ fn prepare_stochastic_no_opening_tree_gives_non_user_supplied_provenance() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 0, &source, None)
-        .expect("prepare_stochastic must succeed with no opening tree file");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        0,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with no opening tree file");
 
     assert_ne!(
         result.stochastic.provenance().opening_tree,
@@ -1837,7 +3051,6 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -1860,8 +3073,16 @@ fn test_prepare_stochastic_historical_residuals_noise_method() {
         seed: None,
         historical_years: None,
     };
-    let result = prepare_stochastic(system, root, &config, 42, &source, None)
-        .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
+    let result = prepare_stochastic(
+        system,
+        root,
+        &case_artifacts_for_partial_case(root),
+        &config,
+        42,
+        &source,
+        None,
+    )
+    .expect("prepare_stochastic must succeed with HistoricalResiduals noise method");
 
     assert_eq!(
         result.stochastic.opening_tree().n_stages(),
@@ -1935,8 +3156,15 @@ fn hydro_models_accessor_returns_stored_result() {
     .expect("stochastic context");
     let hydro_result = PrepareHydroModelsResult::default_from_system(&system);
 
-    let setup =
-        StudySetup::new(&system, &config, stochastic, hydro_result, Vec::new()).expect("setup");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_result,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("setup");
 
     let models = &setup.hydro_models;
     assert_eq!(
@@ -1997,6 +3225,7 @@ fn energy_conversion_accessor_returns_built_set() {
         stochastic,
         hydro_models_result,
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -2036,6 +3265,7 @@ fn study_setup_propagates_fpha_missing_equivalent_productivity() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect_err("setup must reject misconfigured FPHA hydro");
 
@@ -2181,7 +3411,6 @@ fn minimal_system_2_hydros_with_history(
                     past_defluences: vec![],
                 })
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -2539,7 +3768,6 @@ fn staggered_dates_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, _, penalties| {
             for hydro in 0..2 {
                 for stage in 0..n_stages {
@@ -2765,7 +3993,6 @@ fn filling_system_2_hydros(
                 .load_models(load_models.clone())
                 .initial_conditions(initial_conditions.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..n_stages {
                 bounds.hydro_bounds_mut(1, stage).filling_min_rate_m3s = 0.0;
@@ -3004,6 +4231,7 @@ fn study_setup_initial_state_has_nonzero_lags_from_derived_inflow_history() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with inflow_history");
 
@@ -3192,8 +4420,6 @@ fn system_with_anticipated_thermals(
         })
         .collect();
 
-    let k_max_bounds = k_values.iter().copied().max().unwrap_or(0) as usize;
-
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -3211,10 +4437,9 @@ fn system_with_anticipated_thermals(
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -3358,10 +4583,9 @@ fn system_with_two_anticipated_thermals_staggered_dates(
                     past_defluences: vec![],
                 })
         },
-        3,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -3863,12 +5087,11 @@ fn bug_doc_reproduction_system() -> novomodelo_core::System {
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     minimal_system_with_anticipated_and_commitments(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
         bug_doc_reproduction_past_commits(),
     )
@@ -4028,29 +5251,7 @@ fn initial_state_rejects_a_covered_stage_beyond_the_plants_own_lead() {
 fn historical_library_none_for_insample() {
     let system = minimal_system(2);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert!(
         setup
@@ -4200,7 +5401,6 @@ fn system_with_historical_inflow(n_stages: usize) -> novomodelo_core::System {
                 .load_models(load_models.clone())
                 .inflow_history(inflow_history.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4237,6 +5437,7 @@ fn historical_library_built_when_scheme_is_historical() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -4368,7 +5569,6 @@ fn external_inflow_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_scenarios(external_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4401,6 +5601,7 @@ fn external_inflow_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -4527,7 +5728,6 @@ fn external_load_library_built_when_scheme_is_external() {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4560,6 +5760,7 @@ fn external_load_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -4716,7 +5917,6 @@ fn zero_sigma_external_load_system() -> System {
                 .load_models(load_models.clone())
                 .external_load_scenarios(external_load_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -4763,6 +5963,7 @@ fn external_load_library_includes_zero_sigma_bus_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup must accept a sigma=0 External-scheme load bus");
 
@@ -4835,6 +6036,7 @@ fn sim_external_load_with_sigma_zero_bus_rejects_width_mismatch() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     match result {
@@ -4978,7 +6180,6 @@ fn external_ncs_library_built_when_scheme_is_external() {
                 .ncs_models(ncs_models.clone())
                 .external_ncs_scenarios(external_ncs_rows.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -5012,6 +6213,7 @@ fn external_ncs_library_built_when_scheme_is_external() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup");
 
@@ -5123,7 +6325,6 @@ fn historical_library_fails_when_no_valid_windows() {
                 .inflow_models(inflow_models.clone())
                 .load_models(load_models.clone())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -5156,6 +6357,7 @@ fn historical_library_fails_when_no_valid_windows() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     assert!(result.is_err(), "expected Err when no historical data");
@@ -5182,29 +6384,7 @@ fn test_simulate_uses_simulation_scheme() {
         openings: None,
     });
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let train_ctx = setup.training_ctx();
     assert_eq!(
@@ -5253,6 +6433,7 @@ fn simulation_config_carries_the_simulation_sources_forward_seed() {
             stochastic,
             PrepareHydroModelsResult::default_from_system(&system),
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("setup")
         .simulation_config()
@@ -5281,6 +6462,125 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
     });
 
     // The stochastic context is built for the training scheme (InSample).
+    let setup = setup_with_config(&system, &config);
+
+    assert!(
+        setup.training_ctx().historical_library.is_none(),
+        "training context must NOT have a historical library when scheme is InSample"
+    );
+    assert!(
+        setup.simulation_ctx().historical_library.is_some(),
+        "simulation context must have a historical library when sim scheme is Historical"
+    );
+}
+
+fn study_with_historical_training(simulation_inflow: Option<RawSamplingScheme>) -> StudySetup {
+    let system = system_with_historical_inflow(2);
+    let mut config =
+        minimal_config_with_schemes(1, 5, Some(RawSamplingScheme::Historical), None, None);
+    config.simulation.scenario_source = simulation_inflow.map(|scheme| RawScenarioSourceConfig {
+        inflow: Some(RawClassConfigEntry { scheme }),
+        ..Default::default()
+    });
+    let stochastic = build_stochastic_context(
+        &system,
+        42,
+        None,
+        &[],
+        &[],
+        OpeningTreeInputs::default(),
+        ClassSchemes {
+            inflow: Some(SamplingScheme::Historical),
+            load: Some(SamplingScheme::InSample),
+            ncs: Some(SamplingScheme::InSample),
+        },
+    )
+    .expect("stochastic context");
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        PrepareHydroModelsResult::default_from_system(&system),
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("setup")
+}
+
+#[test]
+fn simulation_view_reads_the_training_library_when_the_schemes_match() {
+    let setup = study_with_historical_training(None);
+    let libraries = &setup.inputs.scenario_libraries;
+    let training = libraries
+        .training
+        .historical
+        .as_ref()
+        .expect("training historical library");
+
+    assert!(libraries.simulation.historical.is_none());
+    assert!(std::ptr::eq(
+        libraries
+            .simulation_view()
+            .historical
+            .expect("viewed historical library"),
+        training
+    ));
+    assert!(std::ptr::eq(
+        setup
+            .simulation_ctx()
+            .historical_library
+            .expect("simulation historical library"),
+        training
+    ));
+}
+
+#[test]
+fn simulation_view_holds_no_library_for_a_class_the_simulation_samples_in_sample() {
+    let setup = study_with_historical_training(Some(RawSamplingScheme::InSample));
+    let libraries = &setup.inputs.scenario_libraries;
+
+    assert!(libraries.training.historical.is_some());
+    assert!(libraries.simulation_view().historical.is_none());
+    assert!(setup.simulation_ctx().historical_library.is_none());
+}
+
+fn replay_count(
+    historical_windows: Option<usize>,
+    external_load_members: Option<usize>,
+) -> Result<u32, SddpError> {
+    let historical = historical_windows
+        .map(|windows| HistoricalScenarioLibrary::new(windows, 2, 1, 0, vec![1990; windows]));
+    let external_load = external_load_members
+        .map(|members| ExternalScenarioLibrary::new(2, members, 1, "load", vec![members; 2]));
+    super::resolve_replay_simulation_count(PhaseLibraryRefs {
+        historical: historical.as_ref(),
+        external_inflow: None,
+        external_load: external_load.as_ref(),
+        external_ncs: None,
+    })
+}
+
+fn historical_simulation_setup(
+    inflow_residual: InflowResidualDistribution,
+    edit_params: impl FnOnce(&mut StudyParams),
+) -> Result<StudySetup, SddpError> {
+    let system = system_with_historical_inflow(2);
+    let mut config = minimal_config(1, 5);
+    config.simulation = IoSimulationConfig {
+        enabled: true,
+        selection: Some(SimulationSelection::Sampled { num_scenarios: 5 }),
+        scenario_source: Some(RawScenarioSourceConfig {
+            seed: Some(42),
+            inflow: Some(RawClassConfigEntry {
+                scheme: RawSamplingScheme::Historical,
+            }),
+            ..Default::default()
+        }),
+        ..IoSimulationConfig::default()
+    };
+    config.modeling.inflow_residual.distribution = inflow_residual;
+    let mut params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())?;
+    edit_params(&mut params);
     let stochastic = build_stochastic_context(
         &system,
         42,
@@ -5295,24 +6595,94 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
         },
     )
     .expect("stochastic context");
-
-    let setup = StudySetup::new(
+    StudySetup::new_from_params(
         &system,
         &config,
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
+        BoundaryStateRequirements::none(),
+        params,
     )
-    .expect("setup");
+}
 
-    assert!(
-        setup.training_ctx().historical_library.is_none(),
-        "training context must NOT have a historical library when scheme is InSample"
+#[test]
+fn replay_count_is_the_size_of_the_shared_library() {
+    assert_eq!(
+        replay_count(Some(4), Some(4)).expect("libraries of one size"),
+        4
     );
-    assert!(
-        setup.simulation_ctx().historical_library.is_some(),
-        "simulation context must have a historical library when sim scheme is Historical"
-    );
+}
+
+#[test]
+fn replay_count_refuses_a_study_with_no_library() {
+    match replay_count(None, None) {
+        Err(SddpError::Validation(msg)) => {
+            assert!(msg.contains("simulation.selection"), "names the key: {msg}");
+            assert!(msg.contains("replay"), "names the method: {msg}");
+            assert!(
+                msg.contains("historical") && msg.contains("external"),
+                "names the admitting schemes: {msg}"
+            );
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn replay_count_refuses_libraries_of_different_sizes_naming_each_class() {
+    match replay_count(Some(4), Some(3)) {
+        Err(SddpError::Validation(msg)) => {
+            assert!(
+                msg.contains("inflow historical = 4"),
+                "names a class: {msg}"
+            );
+            assert!(msg.contains("load external = 3"), "names a class: {msg}");
+        }
+        other => panic!("expected a Validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn replay_request_sets_the_simulation_count_to_the_window_count() {
+    let replay = historical_simulation_setup(InflowResidualDistribution::Normal, |params| {
+        params.simulation_count = SimulationCountRequest::Replay;
+    })
+    .expect("replay setup");
+    let windows = replay
+        .inputs
+        .scenario_libraries
+        .simulation_view()
+        .historical
+        .expect("simulation historical library")
+        .n_windows();
+    assert_eq!(windows, 2, "the history covers the two stages in two years");
+    assert_eq!(replay.simulation_config().n_scenarios, 2);
+
+    let sampled = historical_simulation_setup(InflowResidualDistribution::Normal, |_| {})
+        .expect("sampled setup");
+    assert_eq!(sampled.simulation_config().n_scenarios, 5);
+}
+
+#[test]
+fn replay_under_lognormal_3p_refuses_the_historical_simulation_scheme() {
+    let replay_without_count = |params: &mut StudyParams| {
+        params.n_scenarios = 0;
+        params.simulation_count = SimulationCountRequest::Replay;
+    };
+    historical_simulation_setup(InflowResidualDistribution::Normal, replay_without_count)
+        .expect("the same study under normal");
+
+    match historical_simulation_setup(
+        InflowResidualDistribution::Lognormal3p,
+        replay_without_count,
+    ) {
+        Err(SddpError::Validation(msg)) => assert!(
+            msg.contains("simulation.scenario_source.inflow.scheme = \"historical\""),
+            "names the simulation scheme: {msg}"
+        ),
+        Ok(_) => panic!("expected the lognormal_3p refusal, got a setup"),
+        Err(other) => panic!("expected a Validation error, got {other:?}"),
+    }
 }
 
 /// [`minimal_system_with_anticipated_and_commitments`] with no
@@ -5321,21 +6691,18 @@ fn test_sim_historical_library_built_when_sim_scheme_is_historical() {
 fn minimal_system_with_anticipated(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
 ) -> novomodelo_core::System {
     minimal_system_with_anticipated_and_commitments(
         stage_hours,
         anticipated_config,
-        k_max_bounds,
         post_study_stages,
         Vec::new(),
     )
 }
 
 /// Like [`minimal_system`] but the thermal carries `anticipated_config` and each
-/// stage's block runs for the matching `stage_hours` entry. `k_max_bounds`
-/// widens the thermal stage-bounds axis for delivery-stage padding.
+/// stage's block runs for the matching `stage_hours` entry.
 /// `post_study_stages` threads straight onto the built system for post-horizon
 /// commitment-window fixtures. `past_commits` seeds
 /// `initial_conditions.past_anticipated_commitments` directly.
@@ -5346,7 +6713,6 @@ fn minimal_system_with_anticipated(
 fn minimal_system_with_anticipated_and_commitments(
     stage_hours: &[f64],
     anticipated_config: AnticipatedConfig,
-    k_max_bounds: usize,
     post_study_stages: Option<PostStudyStages>,
     past_commits: Vec<novomodelo_core::AnticipatedCommitmentHistory>,
 ) -> novomodelo_core::System {
@@ -5457,10 +6823,9 @@ fn minimal_system_with_anticipated_and_commitments(
                 })
                 .post_study_stages(post_study_stages.clone())
         },
-        k_max_bounds,
         |system, bounds, penalties| {
             for thermal in 0..system.thermals().len() {
-                for stage in 0..bounds.thermal_stage_axis_len() {
+                for stage in 0..bounds.n_stages() {
                     bounds.thermal_block_base_mut(thermal, stage).cost_per_mwh = 0.0;
                 }
             }
@@ -5480,7 +6845,6 @@ fn minimal_system_with_anticipated_lead_stages(
     minimal_system_with_anticipated(
         &vec![744.0; n_stages],
         AnticipatedConfig::LeadStages(lead_stages),
-        lead_stages as usize,
         None,
     )
 }
@@ -5566,7 +6930,6 @@ fn test_anticipated_resolve_point_pmo_calendar() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 168.0, 720.0, 720.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -5595,7 +6958,7 @@ fn test_anticipated_resolve_point_pmo_calendar() {
 #[test]
 fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -5616,7 +6979,7 @@ fn lead_time_three_stage_lead_resolves_a_pre_study_prefix() {
 #[test]
 fn ring_depth_counts_pre_study_occupancy() {
     let system =
-        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), 1, None);
+        minimal_system_with_anticipated(&[100.0; 4], AnticipatedConfig::LeadTime(350.0), None);
     let (resolution, _) = super::resolve_anticipated_commitments_core(
         &system,
         &DeliveryCalendar::thermal(&system),
@@ -5656,7 +7019,6 @@ fn test_anticipated_resolve_point_fanout_calendar() {
     let system = minimal_system_with_anticipated(
         &[720.0, 168.0, 168.0, 168.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(720.0),
-        6,
         None,
     );
     let (resolution, _) = super::resolve_anticipated_commitments(
@@ -5685,12 +7047,11 @@ fn resolve_anticipated_commitments_widens_lead_time_plant_lead_to_the_ring_depth
             duration_hours: 648.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 648.0],
         AnticipatedConfig::LeadTime(1160.0),
-        4,
         Some(post_study),
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments_core(
@@ -5843,29 +7204,7 @@ fn state_space_build_matches_the_loose_constructor() {
 fn stage_data_state_matches_indexer_role_a_uniform() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     assert_state_layout_finalized(&setup.inputs.stage_data.state);
 }
@@ -5905,6 +7244,7 @@ fn resolve_state_layout_widens_dense_stride_and_mask_to_declared_depth() {
         PrepareHydroModelsResult::default_from_system(&system),
         BoundaryStateRequirements::present(24),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with a boundary depth exceeding the AR order");
 
@@ -5957,6 +7297,7 @@ fn resolve_state_layout_floors_declared_depth_at_ar_order() {
         PrepareHydroModelsResult::default_from_system(&system),
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup with a boundary depth below the AR order");
 
@@ -5978,50 +7319,26 @@ fn resolve_state_layout_floors_declared_depth_at_ar_order() {
     );
 }
 
-/// Cross-crate coherence: novomodelo-io's seed lag depth
-/// (`novomodelo_io::seed_lag_state_depth`, the formula `max_seed_lag_depth` uses) and
-/// novomodelo-sddp's `resolve_state_layout` dense stride (`state.max_par_order`) must
-/// return the identical `L_state` for a study with no loaded boundary — both are
-/// the PAR-derived depth. A drift desyncs the load-time seed derivation from the
-/// runtime state layout. A loaded boundary may widen the runtime deeper (its own
-/// lags are supplied by the boundary cuts, not seeded), so this coherence is the
-/// no-boundary case. The fixture's fitted AR order is 2 with no annual component.
+/// Cross-crate coherence: the validation's seed lag depth
+/// (`novomodelo_stochastic::par::lag_state_depth`, which `max_seed_lag_depth` calls)
+/// and `resolve_state_layout`'s dense stride (`state.max_par_order`) agree without a
+/// loaded boundary. A loaded boundary may widen the runtime deeper (its own lags are
+/// supplied by the boundary cuts, not seeded), so this coherence is the no-boundary
+/// case. The fixture's fitted AR order is 2 with no annual component.
 #[test]
-fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
+fn lag_state_depth_matches_resolve_state_layout_depth() {
     const FIXTURE_AR_ORDER: usize = 2;
 
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
 
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
+    let setup = setup_with_config(&system, &config);
 
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
-
-    let io_depth = novomodelo_io::seed_lag_state_depth(FIXTURE_AR_ORDER, false);
+    let seed_depth = novomodelo_stochastic::par::lag_state_depth(FIXTURE_AR_ORDER, false);
     assert_eq!(
-        setup.inputs.stage_data.state.max_par_order, io_depth,
-        "novomodelo-io seed depth and resolve_state_layout dense stride must agree \
-         (both the PAR-derived depth) without a loaded boundary"
+        setup.inputs.stage_data.state.max_par_order, seed_depth,
+        "the validation's seed lag depth and resolve_state_layout's dense stride must \
+         agree without a loaded boundary"
     );
 }
 
@@ -6033,29 +7350,7 @@ fn novomodelo_io_seed_depth_matches_resolve_state_layout_depth() {
 fn stage_id_resolver_agrees_with_study_stage_ids() {
     let system = minimal_system_2_hydros_with_history(3, None, vec![]);
     let config = minimal_config(1, 5);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     // Resolver built independently from the System's study stages.
     let ids: Vec<i32> = system
@@ -6084,29 +7379,7 @@ fn stage_id_resolver_agrees_with_study_stage_ids() {
 fn stage_data_geometry_role_b_matches_reference_build() {
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let geometry = &setup.inputs.stage_data.stage_templates.geometry_per_stage[0];
     let study_dims = &setup.inputs.stage_data.study_dims;
@@ -6197,29 +7470,7 @@ fn cut_row_from_state_matches_reference_loop() {
 
     let system = minimal_system(3);
     let config = minimal_config(2, 10);
-    let stochastic = build_stochastic_context(
-        &system,
-        42,
-        None,
-        &[],
-        &[],
-        OpeningTreeInputs::default(),
-        ClassSchemes {
-            inflow: Some(SamplingScheme::InSample),
-            load: Some(SamplingScheme::InSample),
-            ncs: Some(SamplingScheme::InSample),
-        },
-    )
-    .expect("stochastic context");
-
-    let setup = StudySetup::new(
-        &system,
-        &config,
-        stochastic,
-        PrepareHydroModelsResult::default_from_system(&system),
-        Vec::new(),
-    )
-    .expect("setup");
+    let setup = setup_with_config(&system, &config);
 
     let state = &setup.inputs.stage_data.state;
     let n_state = state.n_state;
@@ -6416,7 +7667,6 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
                 .load_models(load_models.clone())
                 .initial_conditions(InitialConditions::default())
         },
-        0,
         |_, bounds, penalties| {
             for stage in 0..bounds.n_stages() {
                 bounds.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
@@ -6428,8 +7678,7 @@ fn par2_system_with_state_configs(state_configs: &[StageStateConfig]) -> novomod
     )
 }
 
-fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
-    let config = minimal_config(1, 10);
+fn setup_with_config(system: &novomodelo_core::System, config: &Config) -> StudySetup {
     let stochastic = build_stochastic_context(
         system,
         42,
@@ -6446,12 +7695,17 @@ fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
     .expect("stochastic context");
     StudySetup::new(
         system,
-        &config,
+        config,
         stochastic,
         PrepareHydroModelsResult::default_from_system(system),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("setup")
+}
+
+fn setup_from_system(system: &novomodelo_core::System) -> StudySetup {
+    setup_with_config(system, &minimal_config(1, 10))
 }
 
 /// The `t + 1` governance rule: with `stages[1].state_config.inflow_lags =
@@ -6619,7 +7873,6 @@ fn test_anticipated_resolve_point_k0_uniform_calendar() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
     let (resolution, lead_stages) = super::resolve_anticipated_commitments(
@@ -6657,7 +7910,6 @@ fn resolve_anticipated_commitments_warns_on_k0_sub_stage_lead() {
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0, 744.0],
         AnticipatedConfig::LeadTime(720.0),
-        0,
         None,
     );
 
@@ -6725,7 +7977,6 @@ fn warn_on_sub_stage_lead_emits_once_per_self_delivered_stage() {
     let system = minimal_system_with_anticipated(
         &[168.0, 168.0, 168.0, 744.0],
         AnticipatedConfig::LeadTime(200.0),
-        0,
         None,
     );
 
@@ -6783,12 +8034,11 @@ fn resolve_anticipated_commitments_core_reports_the_extended_delivery_width() {
             },
         ],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
 
@@ -6813,7 +8063,6 @@ fn resolve_anticipated_commitments_core_matches_study_only_width_without_post_st
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
     );
 
@@ -6842,12 +8091,11 @@ fn warn_on_boundary_absent_post_study_delivery_fires_once_when_boundary_absent()
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -6894,12 +8142,11 @@ fn warn_on_boundary_absent_post_study_delivery_silent_when_boundary_present() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
     );
     let (resolution, _) = super::resolve_anticipated_commitments_core(
@@ -6938,7 +8185,6 @@ fn warn_on_boundary_absent_fires_for_nonzero_fixed_value_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -6991,7 +8237,6 @@ fn warn_on_boundary_absent_silent_for_all_zero_stub_without_boundary() {
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         None,
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -7038,12 +8283,11 @@ fn warn_on_boundary_absent_names_dual_cause_plant_once() {
             duration_hours: 744.0,
         }],
         thermal_bounds: Vec::new(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     };
     let system = minimal_system_with_anticipated_and_commitments(
         &[744.0, 744.0],
         AnticipatedConfig::LeadStages(1),
-        1,
         Some(post_study),
         vec![AnticipatedCommitmentHistory {
             thermal_id: EntityId(2),
@@ -7106,7 +8350,6 @@ fn lead_time_fanout_rejected_at_setup() {
     let system = minimal_system_with_anticipated(
         &[744.0, 168.0, 168.0],
         AnticipatedConfig::LeadTime(900.0),
-        2,
         None,
     );
 
@@ -7144,6 +8387,7 @@ fn lead_time_fanout_rejected_at_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err = result.expect_err("a fan-out LeadTime study must be rejected at setup, not panic");
@@ -7240,7 +8484,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 2usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -7256,7 +8499,6 @@ fn system_with_two_thermals_one_fanning() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }
@@ -7292,6 +8534,7 @@ fn lead_time_fanout_rejection_is_declaration_order_invariant() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err = result.expect_err(
@@ -7371,7 +8614,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
         })
         .collect();
 
-    let k_max_bounds = 1usize;
     test_support::build_with_resolved_tables(
         || {
             SystemBuilder::new()
@@ -7387,7 +8629,6 @@ fn system_with_interleaved_anticipated_thermals() -> novomodelo_core::System {
                     past_defluences: vec![],
                 })
         },
-        k_max_bounds,
         |_, _, _| {},
     )
 }
@@ -7524,7 +8765,6 @@ fn test_contract_prices_per_block_are_uniform_without_overlay() {
             n_pumping: 0,
             n_contracts,
             n_stages: blocks_per_stage.len(),
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );
@@ -7573,7 +8813,6 @@ fn test_contract_price_table_carries_per_block_override() {
             n_pumping: 0,
             n_contracts: 2,
             n_stages: 1,
-            k_max: 0,
         },
         &zero_bounds_defaults(80.0),
     );
@@ -7609,7 +8848,7 @@ fn test_contract_price_table_carries_per_block_override() {
     );
 }
 
-// ── G2 (rule 49): external-library width assertion ───────────────────────────
+// ── External-library width assertion ─────────────────────────────────────────
 
 /// Build a `ScenarioLibraries` whose training phase carries `inflow` as its
 /// external inflow library and no other external libraries.
@@ -8890,9 +10129,9 @@ fn post_study_stage_hours(hours: &[f64]) -> Vec<PostStudyStage> {
         .collect()
 }
 
-/// Hydro 2 declares a 336 h arc into hydro 1. The thermal calendar is
-/// [`SHORT_POST_STUDY_HOURS`], one hour short of it; the water calendar is
-/// `declared_water_hours` when given, else the thermal one.
+/// Hydro 2 declares a 336 h arc into hydro 1. The water calendar is
+/// `declared_water_hours` when given; otherwise the deck carries no post-study
+/// input and the water calendar is the padded study calendar.
 fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
     SystemBuilder::new()
         .buses(vec![builders::make_bus(
@@ -8911,13 +10150,10 @@ fn system_with_water_arc(declared_water_hours: Option<&[f64]>) -> System {
             bucket_seed_hydro(2, Some(1), Some(336.0)),
         ])
         .stages(bucket_seed_study_stages(4, 168.0))
-        .post_study_stages(Some(PostStudyStages {
-            thermal_stages: post_study_stage_hours(&SHORT_POST_STUDY_HOURS),
+        .post_study_stages(declared_water_hours.map(|hours| PostStudyStages {
+            thermal_stages: Vec::new(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: declared_water_hours
-                .map_or(WaterBucketStages::FromThermalStages, |hours| {
-                    WaterBucketStages::Declared(post_study_stage_hours(hours))
-                }),
+            water_bucket_stages: WaterBucketStages::Declared(post_study_stage_hours(hours)),
         }))
         .build()
         .expect("valid system")
@@ -8958,10 +10194,11 @@ fn resolve_state_and_topology_accepts_covering_declared_water_calendar() {
 }
 
 #[test]
-fn resolve_state_and_topology_pads_a_short_thermal_water_calendar() {
+fn resolve_state_and_topology_pads_a_deck_without_a_declared_water_calendar() {
     let system = system_with_water_arc(None);
 
-    resolve_water_arc_system(&system).expect("the thermal water calendar is padded, not refused");
+    resolve_water_arc_system(&system)
+        .expect("a deck without a declared water calendar is padded, not refused");
 }
 
 // ── study_horizon_end ───────────────────────────────────────────────────────
@@ -9146,6 +10383,7 @@ fn lag_seed(weight: &[f64], accum: &[f64]) -> DerivedInflowSeeds {
         lag_values: vec![0.0; weight.len()],
         accum: accum.to_vec(),
         weight: weight.to_vec(),
+        ..DerivedInflowSeeds::zero(weight.len(), 1)
     }
 }
 
@@ -9247,4 +10485,155 @@ fn lag_point_mode_of_a_rebuild_stage_warns_once_naming_the_stage() {
     let recorded = messages.lock().unwrap();
     assert_eq!(recorded.len(), 1, "got: {recorded:?}");
     assert!(recorded[0].contains("stage 7"), "got: {}", recorded[0]);
+}
+
+#[test]
+fn bucket_arrival_dates_stage_t_plus_lag() {
+    let extended = [10, 20, 30, 40];
+
+    assert_eq!(bucket_arrival(&extended, 1, 2), Some(40));
+    assert_eq!(bucket_arrival(&extended, 2, 2), None);
+}
+
+#[test]
+fn stage_interval_end_is_exclusive() {
+    let stage = builders::make_stage(
+        0,
+        StageSpec {
+            start_date: test_support::ymd(2024, 7, 1),
+            end_date: test_support::ymd(2024, 8, 1),
+            ..StageSpec::default()
+        },
+    );
+
+    assert_eq!(
+        stage_interval(&stage),
+        StageInterval {
+            start: test_support::ymd(2024, 7, 1),
+            end: test_support::ymd(2024, 8, 1),
+        }
+    );
+}
+
+#[test]
+fn extended_delivery_dates_carry_exact_stage_interval() {
+    let system = SystemBuilder::new()
+        .buses(vec![builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        )])
+        .hydros(vec![bucket_seed_hydro(1, None, None)])
+        .stages(bucket_seed_study_stages(2, 744.0))
+        .post_study_stages(Some(PostStudyStages {
+            thermal_stages: vec![PostStudyStage {
+                start_date: test_support::ymd(2024, 7, 15),
+                duration_hours: 744.0,
+            }],
+            thermal_bounds: Vec::new(),
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
+        }))
+        .build()
+        .expect("valid system");
+
+    let dates = build_extended_delivery_dates(&system, &DeliveryCalendar::thermal(&system));
+
+    assert_eq!(
+        dates,
+        [
+            StageInterval {
+                start: test_support::ymd(2024, 1, 1),
+                end: test_support::ymd(2024, 1, 2),
+            },
+            StageInterval {
+                start: test_support::ymd(2024, 1, 2),
+                end: test_support::ymd(2024, 1, 3),
+            },
+            StageInterval {
+                start: test_support::ymd(2024, 7, 15),
+                end: test_support::ymd(2024, 8, 15),
+            },
+        ]
+    );
+}
+
+fn monthly_arrival_system(post_study: Option<PostStudyStages>) -> System {
+    let stages = [(1, 2), (2, 3)]
+        .into_iter()
+        .enumerate()
+        .map(|(id, (from, to))| {
+            builders::make_stage(
+                id,
+                StageSpec {
+                    start_date: test_support::ymd(2024, from, 1),
+                    end_date: test_support::ymd(2024, to, 1),
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
+    SystemBuilder::new()
+        .buses(vec![builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        )])
+        .hydros(vec![bucket_seed_hydro(1, None, None)])
+        .stages(stages)
+        .post_study_stages(post_study)
+        .build()
+        .expect("valid system")
+}
+
+fn month_interval(from_month: u32, to_month: u32) -> StageInterval {
+    StageInterval {
+        start: test_support::ymd(2024, from_month, 1),
+        end: test_support::ymd(2024, to_month, 1),
+    }
+}
+
+#[test]
+fn arrival_dates_follow_the_declared_water_calendar() {
+    let system = monthly_arrival_system(Some(PostStudyStages {
+        thermal_stages: vec![PostStudyStage {
+            start_date: test_support::ymd(2024, 3, 5),
+            duration_hours: 720.0,
+        }],
+        thermal_bounds: Vec::new(),
+        water_bucket_stages: WaterBucketStages::Declared(vec![PostStudyStage {
+            start_date: test_support::ymd(2024, 3, 1),
+            duration_hours: 744.0,
+        }]),
+    }));
+
+    assert_eq!(
+        build_extended_arrival_dates(&system),
+        [
+            month_interval(1, 2),
+            month_interval(2, 3),
+            month_interval(3, 4)
+        ]
+    );
+}
+
+#[test]
+fn padded_basis_arrival_dates_use_unpadded_calendar() {
+    let system = monthly_arrival_system(None);
+
+    assert_eq!(
+        build_extended_arrival_dates(&system),
+        [month_interval(1, 2), month_interval(2, 3)]
+    );
 }

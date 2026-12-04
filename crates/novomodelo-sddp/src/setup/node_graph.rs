@@ -1400,7 +1400,7 @@ pub(crate) fn enumerate_forward_paths(node_graph: &NodeGraph) -> EnumeratedForwa
 
 /// The resolved forward-traversal axis — sampled or exhaustive — for one
 /// selection declaration (training's `training_enumerated`, or simulation's
-/// `simulation_enumerated`). Resolved once, from the graph and an
+/// `simulation_count`). Resolved once, from the graph and an
 /// already-admissibility-checked selection flag, via [`Traversal::resolve`];
 /// never re-derived per iteration. Enum dispatch (never `Box<dyn Trait>`) so
 /// "selected exhaustive but carries no plan" is unrepresentable — the plan
@@ -1408,7 +1408,7 @@ pub(crate) fn enumerate_forward_paths(node_graph: &NodeGraph) -> EnumeratedForwa
 /// `Option`.
 ///
 /// Distinct from the config wire forms (`training_enumerated: bool`,
-/// [`crate::setup::SimulationEnumeratedRequest`]), which stay on the MPI
+/// [`crate::setup::SimulationCountRequest`]), which stay on the MPI
 /// broadcast unchanged; `Traversal` is the runtime resolution of them and is
 /// never itself broadcast.
 #[derive(Debug)]
@@ -1875,7 +1875,6 @@ mod tests {
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |_, _, penalties| {
                 for h in 0..n_hydros {
                     for s in 0..n_stages {

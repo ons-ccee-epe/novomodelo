@@ -145,7 +145,7 @@ fn post_study_stages(v: f64) -> PostStudyStages {
             min_mw: v,
             max_mw: v,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 
@@ -177,7 +177,6 @@ fn build_system_right(with_window: bool, v: f64) -> System {
             }
             builder
         },
-        1,
         |_, _, _| {},
     )
 }
@@ -217,7 +216,6 @@ fn build_system_left(v: f64) -> System {
                 .stages(stages())
                 .initial_conditions(initial_conditions.clone())
         },
-        1,
         |_, _, _| {},
     )
 }

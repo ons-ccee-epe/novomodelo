@@ -48,6 +48,8 @@ pub enum InputFile {
     InitialConditionsJson,
     /// `post_study_stages.json`.
     PostStudyStagesJson,
+    /// `boundary_conditions.json`.
+    BoundaryConditionsJson,
 
     /// `system/buses.json`.
     SystemBusesJson,
@@ -127,6 +129,8 @@ pub enum InputFile {
     ConstraintsNcsBoundsParquet,
     /// `constraints/hydro_unit_group_bounds.parquet`.
     ConstraintsHydroUnitGroupBoundsParquet,
+    /// `constraints/penalty_overrides_bus_deficit.parquet`.
+    ConstraintsPenaltyOverridesBusDeficitParquet,
 }
 
 /// One row of the input-file registry: the compiler-checked key, its path
@@ -157,15 +161,20 @@ const INPUT_FILES: &[FileEntry] = &[
         relative: "stages.json",
         required: true,
     },
+    // Root-level — optional; `resolve_boundary_source` requires one boundary-condition file set
     FileEntry {
         key: InputFile::InitialConditionsJson,
         relative: "initial_conditions.json",
-        required: true,
+        required: false,
     },
-    // Root-level — optional
     FileEntry {
         key: InputFile::PostStudyStagesJson,
         relative: "post_study_stages.json",
+        required: false,
+    },
+    FileEntry {
+        key: InputFile::BoundaryConditionsJson,
+        relative: "boundary_conditions.json",
         required: false,
     },
     // system/ — required
@@ -362,11 +371,28 @@ const INPUT_FILES: &[FileEntry] = &[
         relative: "constraints/hydro_unit_group_bounds.parquet",
         required: false,
     },
+    FileEntry {
+        key: InputFile::ConstraintsPenaltyOverridesBusDeficitParquet,
+        relative: "constraints/penalty_overrides_bus_deficit.parquet",
+        required: false,
+    },
 ];
 
 const INPUT_FILE_COUNT: usize = INPUT_FILES.len();
 
 // ── FileManifest ─────────────────────────────────────────────────────────────
+
+/// Which boundary-condition file set a case supplies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoundaryInputSource {
+    /// `boundary_conditions.json`.
+    Current,
+    /// The deprecated `initial_conditions.json`, with `post_study_stages.json` when present.
+    Legacy {
+        /// Whether `post_study_stages.json` is present.
+        post_study_file: bool,
+    },
+}
 
 /// Records which [`InputFile`]s are present in the case directory.
 ///
@@ -375,12 +401,14 @@ const INPUT_FILE_COUNT: usize = INPUT_FILES.len();
 #[derive(Debug, Clone)]
 pub struct FileManifest {
     flags: [bool; INPUT_FILE_COUNT],
+    boundary_source: Option<BoundaryInputSource>,
 }
 
 impl Default for FileManifest {
     fn default() -> Self {
         Self {
             flags: [false; INPUT_FILE_COUNT],
+            boundary_source: None,
         }
     }
 }
@@ -390,6 +418,13 @@ impl FileManifest {
     #[must_use]
     pub fn present(&self, file: InputFile) -> bool {
         self.flags[file as usize]
+    }
+
+    /// The boundary-condition file set the case supplies; `None` when
+    /// [`validate_structure`] found none, or both sets.
+    #[must_use]
+    pub fn boundary_source(&self) -> Option<BoundaryInputSource> {
+        self.boundary_source
     }
 
     /// Records that `file` was found on disk.
@@ -433,6 +468,11 @@ const REMOVED_FILES: &[RemovedFile] = &[
 /// adds an `ErrorKind::FileNotFound` error; an absent **optional** file leaves
 /// its flag `false` with no error. A present file listed in `REMOVED_FILES`
 /// adds an `ErrorKind::BusinessRuleViolation` error naming its replacement.
+/// The boundary-condition file set is then resolved into
+/// [`FileManifest::boundary_source`]: a case without
+/// `boundary_conditions.json` or `initial_conditions.json` adds a `FileNotFound`
+/// error, and one with `boundary_conditions.json` beside either deprecated file
+/// adds a `BusinessRuleViolation` error.
 /// This function does **not** read or parse any file content.
 #[must_use]
 pub fn validate_structure(case_root: &Path, ctx: &mut ValidationContext) -> FileManifest {
@@ -468,7 +508,73 @@ pub fn validate_structure(case_root: &Path, ctx: &mut ValidationContext) -> File
         }
     }
 
+    manifest.boundary_source = resolve_boundary_source(&manifest, ctx);
+
     manifest
+}
+
+fn resolve_boundary_source(
+    manifest: &FileManifest,
+    ctx: &mut ValidationContext,
+) -> Option<BoundaryInputSource> {
+    let initial_conditions = manifest.present(InputFile::InitialConditionsJson);
+    let post_study = manifest.present(InputFile::PostStudyStagesJson);
+
+    if manifest.present(InputFile::BoundaryConditionsJson) {
+        if !initial_conditions && !post_study {
+            return Some(BoundaryInputSource::Current);
+        }
+        let legacy_present: Vec<&str> = [
+            (initial_conditions, "'initial_conditions.json'"),
+            (post_study, "'post_study_stages.json'"),
+        ]
+        .into_iter()
+        .filter_map(|(present, name)| present.then_some(name))
+        .collect();
+        ctx.emit(
+            &rules::STRUCTURAL_BOUNDARY_FILE_SETS_MIXED,
+            "boundary_conditions.json",
+            None::<&str>,
+            format!(
+                "'boundary_conditions.json' is present together with the deprecated {}; \
+                 keep one set: 'boundary_conditions.json', or the deprecated \
+                 'initial_conditions.json' with an optional 'post_study_stages.json'",
+                legacy_present.join(" and ")
+            ),
+        );
+        return None;
+    }
+
+    if initial_conditions {
+        let legacy_files = if post_study {
+            "'initial_conditions.json' and 'post_study_stages.json'"
+        } else {
+            "'initial_conditions.json'"
+        };
+        ctx.emit(
+            &rules::STRUCTURAL_LEGACY_BOUNDARY_FILE_SET,
+            "initial_conditions.json",
+            None::<&str>,
+            format!(
+                "the case reads its boundary conditions from the deprecated {legacy_files}; \
+                 'boundary_conditions.json' replaces them: move each plant's initial and \
+                 post-study values into it, and any post-study calendar to \
+                 `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'"
+            ),
+        );
+        return Some(BoundaryInputSource::Legacy {
+            post_study_file: post_study,
+        });
+    }
+
+    ctx.emit(
+        &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        "boundary_conditions.json",
+        None::<&str>,
+        "required file 'boundary_conditions.json' (or the deprecated \
+         'initial_conditions.json') not found in case directory",
+    );
+    None
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -484,6 +590,7 @@ pub(crate) fn input_file_relative_paths() -> impl Iterator<Item = &'static str> 
 mod tests {
     use super::*;
     use crate::validation::ErrorKind;
+    use crate::validation::rules::ValidationRule;
     use std::fs;
     use tempfile::TempDir;
 
@@ -547,6 +654,175 @@ mod tests {
         assert!(
             manifest.present(InputFile::SystemThermalsJson),
             "system/thermals.json should be present"
+        );
+    }
+
+    #[test]
+    fn legacy_initial_conditions_only_resolves_to_legacy_without_error() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert_eq!(
+            manifest.boundary_source(),
+            Some(BoundaryInputSource::Legacy {
+                post_study_file: false
+            })
+        );
+    }
+
+    #[test]
+    fn boundary_source_truth_table() {
+        use BoundaryInputSource::{Current, Legacy};
+
+        let missing = &rules::STRUCTURAL_REQUIRED_FILE_MISSING;
+        let mixed = &rules::STRUCTURAL_BOUNDARY_FILE_SETS_MIXED;
+        let rows: [(
+            &[&str],
+            Option<BoundaryInputSource>,
+            Option<&ValidationRule>,
+        ); 7] = [
+            (&["boundary_conditions.json"], Some(Current), None),
+            (
+                &["initial_conditions.json"],
+                Some(Legacy {
+                    post_study_file: false,
+                }),
+                None,
+            ),
+            (
+                &["initial_conditions.json", "post_study_stages.json"],
+                Some(Legacy {
+                    post_study_file: true,
+                }),
+                None,
+            ),
+            (
+                &["boundary_conditions.json", "initial_conditions.json"],
+                None,
+                Some(mixed),
+            ),
+            (
+                &["boundary_conditions.json", "post_study_stages.json"],
+                None,
+                Some(mixed),
+            ),
+            (&["post_study_stages.json"], None, Some(missing)),
+            (&[], None, Some(missing)),
+        ];
+
+        for (files, expected_source, expected_rule) in rows {
+            let dir = TempDir::new().unwrap();
+            make_case_with_required(&dir);
+            fs::remove_file(dir.path().join("initial_conditions.json")).unwrap();
+            for file in files {
+                fs::write(dir.path().join(file), b"{}").unwrap();
+            }
+
+            let mut ctx = ValidationContext::new();
+            let manifest = validate_structure(dir.path(), &mut ctx);
+
+            assert_eq!(
+                manifest.boundary_source(),
+                expected_source,
+                "files: {files:?}"
+            );
+            let emitted = ctx.errors();
+            match expected_rule {
+                None => assert!(emitted.is_empty(), "files: {files:?}, got: {emitted:?}"),
+                Some(rule) => {
+                    assert_eq!(emitted.len(), 1, "files: {files:?}, got: {emitted:?}");
+                    assert_eq!(emitted[0].kind, rule.kind, "files: {files:?}");
+                    assert_eq!(emitted[0].severity, rule.severity, "files: {files:?}");
+                    assert_eq!(
+                        emitted[0].file.to_string_lossy(),
+                        "boundary_conditions.json",
+                        "files: {files:?}"
+                    );
+                }
+            }
+
+            let warnings = ctx.warnings();
+            if matches!(expected_source, Some(Legacy { .. })) {
+                assert_eq!(warnings.len(), 1, "files: {files:?}, got: {warnings:?}");
+                assert_eq!(
+                    warnings[0].kind,
+                    ErrorKind::ModelQuality,
+                    "files: {files:?}"
+                );
+                assert_eq!(
+                    warnings[0].file.to_string_lossy(),
+                    "initial_conditions.json",
+                    "files: {files:?}"
+                );
+            } else {
+                assert!(warnings.is_empty(), "files: {files:?}, got: {warnings:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_boundary_file_set_warning_names_the_replacement_and_each_legacy_file() {
+        for post_study_present in [false, true] {
+            let dir = TempDir::new().unwrap();
+            make_case_with_required(&dir);
+            if post_study_present {
+                fs::write(dir.path().join("post_study_stages.json"), b"{}").unwrap();
+            }
+
+            let mut ctx = ValidationContext::new();
+            let _manifest = validate_structure(dir.path(), &mut ctx);
+
+            let message = &ctx.warnings()[0].message;
+            assert!(message.contains("'boundary_conditions.json'"), "{message}");
+            assert!(message.contains("`post_study_water_stages`"), "{message}");
+            assert!(!message.contains("scripts/"), "{message}");
+            assert!(message.contains("'initial_conditions.json'"), "{message}");
+            assert_eq!(
+                message.contains("post_study_stages.json"),
+                post_study_present,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_boundary_sets_message_names_each_legacy_file_present() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+        fs::write(dir.path().join("boundary_conditions.json"), b"{}").unwrap();
+        fs::write(dir.path().join("post_study_stages.json"), b"{}").unwrap();
+
+        let mut ctx = ValidationContext::new();
+        let _manifest = validate_structure(dir.path(), &mut ctx);
+
+        let entry = ctx.errors()[0];
+        assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
+        assert!(
+            entry
+                .message
+                .contains("'initial_conditions.json' and 'post_study_stages.json'")
+        );
+    }
+
+    #[test]
+    fn missing_boundary_files_message_names_both_sets() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+        fs::remove_file(dir.path().join("initial_conditions.json")).unwrap();
+
+        let mut ctx = ValidationContext::new();
+        let _manifest = validate_structure(dir.path(), &mut ctx);
+
+        let entry = ctx.errors()[0];
+        assert_eq!(entry.kind, ErrorKind::FileNotFound);
+        assert_eq!(
+            entry.message,
+            "required file 'boundary_conditions.json' (or the deprecated \
+             'initial_conditions.json') not found in case directory"
         );
     }
 
@@ -670,7 +946,7 @@ mod tests {
 
     /// Registry invariants: every row's relative path is unique, the table
     /// covers every [`InputFile`] variant exactly once in declaration order,
-    /// and the required set is exactly the six files documented above.
+    /// and the required set is exactly the five files documented above.
     #[test]
     fn test_input_files_registry_invariants() {
         assert_eq!(
@@ -705,7 +981,6 @@ mod tests {
             "config.json",
             "penalties.json",
             "stages.json",
-            "initial_conditions.json",
             "system/buses.json",
             "system/hydros.json",
         ]
@@ -713,7 +988,7 @@ mod tests {
         .collect();
         assert_eq!(
             required_paths, expected_required,
-            "the required set must be exactly the six files documented today"
+            "the required set must be exactly the five files documented today"
         );
     }
 
@@ -938,6 +1213,48 @@ mod tests {
         );
     }
 
+    /// `constraints/penalty_overrides_bus_deficit.parquet` present -> manifest
+    /// flag `true`; absent (a separate case directory) -> `false`, no error either way.
+    #[test]
+    fn test_manifest_penalty_overrides_bus_deficit() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+        let constraints_dir = dir.path().join("constraints");
+        fs::create_dir_all(&constraints_dir).unwrap();
+        fs::write(
+            constraints_dir.join("penalty_overrides_bus_deficit.parquet"),
+            b"",
+        )
+        .unwrap();
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+
+        assert!(
+            !ctx.has_errors(),
+            "present optional file should not produce errors"
+        );
+        assert!(
+            manifest.present(InputFile::ConstraintsPenaltyOverridesBusDeficitParquet),
+            "constraints/penalty_overrides_bus_deficit.parquet should be true when file is present"
+        );
+
+        let absent_dir = TempDir::new().unwrap();
+        make_case_with_required(&absent_dir);
+
+        let mut absent_ctx = ValidationContext::new();
+        let absent_manifest = validate_structure(absent_dir.path(), &mut absent_ctx);
+
+        assert!(
+            !absent_ctx.has_errors(),
+            "absent optional file should not produce errors"
+        );
+        assert!(
+            !absent_manifest.present(InputFile::ConstraintsPenaltyOverridesBusDeficitParquet),
+            "constraints/penalty_overrides_bus_deficit.parquet should be false when file is absent"
+        );
+    }
+
     #[test]
     fn removed_exchange_factors_file_is_rejected() {
         let dir = TempDir::new().unwrap();
@@ -1105,6 +1422,7 @@ mod tests {
         assert!(!manifest.present(InputFile::ConstraintsPenaltyOverridesNcsParquet));
         assert!(!manifest.present(InputFile::ConstraintsNcsBoundsParquet));
         assert!(!manifest.present(InputFile::ConstraintsHydroUnitGroupBoundsParquet));
+        assert!(!manifest.present(InputFile::ConstraintsPenaltyOverridesBusDeficitParquet));
     }
 
     #[test]

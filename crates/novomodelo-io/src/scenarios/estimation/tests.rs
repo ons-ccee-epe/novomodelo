@@ -11,7 +11,9 @@
 )]
 
 use super::*;
-use crate::test_support::{date, make_bus_with_deficit, penalties_all};
+use crate::test_support::{
+    case_artifacts_for_partial_case, date, make_bus_with_deficit, penalties_all,
+};
 use novomodelo_core::scenario::{CorrelationModel, InflowModel};
 use novomodelo_core::{Bus, EntityId, Hydro, SeasonMap, Stage, SystemBuilder};
 use novomodelo_stochastic::PrecomputedPar;
@@ -144,7 +146,7 @@ fn test_estimate_explicit_stats_returns_unchanged() {
         system: result,
         report,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
 
     assert_eq!(
         result.inflow_models().len(),
@@ -183,7 +185,7 @@ fn test_estimate_no_history_returns_unchanged() {
         system: result,
         report,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
 
     assert_eq!(
         result.inflow_models().len(),
@@ -347,7 +349,12 @@ fn assembled_seasonal_stats_keep_the_first_row_of_each_season() {
     assert_eq!(kept, vec![(-1, 2.0), (0, 5.0)]);
 }
 
-fn write_inflow_history_parquet(path: &std::path::Path, rows: &[InflowHistoryRow]) {
+/// Returns the rows as `parse_inflow_history` reads them back, the history
+/// `load_case` gives the `System`.
+fn write_inflow_history_parquet(
+    path: &std::path::Path,
+    rows: &[InflowHistoryRow],
+) -> Vec<InflowHistoryRow> {
     use arrow::array::{Date32Array, Float64Array, Int32Array};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
@@ -386,6 +393,8 @@ fn write_inflow_history_parquet(path: &std::path::Path, rows: &[InflowHistoryRow
     let mut writer = ArrowWriter::try_new(file, schema, None).expect("ArrowWriter");
     writer.write(&batch).expect("write batch");
     writer.close().expect("close writer");
+
+    crate::parse_inflow_history(path).expect("written history parses")
 }
 
 fn single_day_row(hydro_id: EntityId, start: NaiveDate, value: f64) -> InflowHistoryRow {
@@ -415,11 +424,15 @@ fn two_season_stages(n_years: usize) -> Vec<Stage> {
 }
 
 /// Precondition for `PartialEstimation` path: user stats loaded, no AR coefficients.
-fn build_system_with_user_stats(n_years: usize) -> System {
-    build_system_with_user_std(n_years, 10.0)
+fn build_system_with_user_stats(n_years: usize, inflow_history: Vec<InflowHistoryRow>) -> System {
+    build_system_with_user_std(n_years, 10.0, inflow_history)
 }
 
-fn build_system_with_user_std(n_years: usize, std_m3s: f64) -> System {
+fn build_system_with_user_std(
+    n_years: usize,
+    std_m3s: f64,
+    inflow_history: Vec<InflowHistoryRow>,
+) -> System {
     let hydro_id = EntityId(1);
     let bus = infinite_deficit_bus(10, 3000.0);
     let stages = two_season_stages(n_years);
@@ -444,19 +457,25 @@ fn build_system_with_user_std(n_years: usize, std_m3s: f64) -> System {
         .hydros(vec![hydro])
         .stages(stages)
         .inflow_models(inflow_models)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid system with user stats")
 }
 
-fn setup_partial_estimation_case(case_dir: &std::path::Path, n_years: usize) {
+fn setup_partial_estimation_case(
+    case_dir: &std::path::Path,
+    n_years: usize,
+) -> Vec<InflowHistoryRow> {
     create_required_files(case_dir);
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
 
-    write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], n_years);
+    let history =
+        write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], n_years);
 
     std::fs::write(scenarios.join("inflow_seasonal_stats.parquet"), b"sentinel")
         .expect("write sentinel");
+    history
 }
 
 #[test]
@@ -467,8 +486,8 @@ fn test_partial_estimation_preserves_user_stats() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_partial_estimation_case(case_dir, N_YEARS);
-    let system = build_system_with_user_stats(N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
+    let system = build_system_with_user_stats(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -476,7 +495,8 @@ fn test_partial_estimation_preserves_user_stats() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     assert_eq!(
         path,
@@ -522,15 +542,15 @@ fn estimated_correlation_keeps_every_history_record() {
     const N_YEARS: usize = 30;
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
-    setup_partial_estimation_case(case_dir, N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
 
     let HistoryEstimate {
         system: updated,
         path,
         ..
     } = estimate_from_history(
-        build_system_with_user_stats(N_YEARS),
-        case_dir,
+        build_system_with_user_stats(N_YEARS, history),
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -570,22 +590,26 @@ fn estimation_keeps_the_correlation_when_correlation_json_is_present() {
     const N_YEARS: usize = 30;
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
-    setup_partial_estimation_case(case_dir, N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
     std::fs::write(
         case_dir.join("scenarios/correlation.json"),
         CORRELATION_JSON,
     )
     .unwrap();
 
-    let system = build_system_with_user_stats(N_YEARS);
+    let system = build_system_with_user_stats(N_YEARS, history);
     let input_correlation = system.correlation().clone();
 
     let HistoryEstimate {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &default_config())
-        .expect("partial estimation must succeed");
+    } = estimate_from_history(
+        system,
+        &case_artifacts_for_partial_case(case_dir),
+        &default_config(),
+    )
+    .expect("partial estimation must succeed");
 
     assert_eq!(path, EstimationPath::PartialEstimation);
     assert_eq!(updated.correlation(), &input_correlation);
@@ -605,7 +629,7 @@ fn correlation_origin_follows_the_manifest_the_path_and_the_hydros() {
         EstimationPath::PartialEstimation,
         EstimationPath::UserProvidedAll,
     ];
-    let with_hydros = build_system_with_user_stats(1);
+    let with_hydros = build_system_with_user_stats(1, Vec::new());
     let without_hydros = minimal_system_with_inflow_models(vec![]);
     let mut with_file = FileManifest::default();
     with_file.set_present(InputFile::ScenariosCorrelationJson);
@@ -659,7 +683,7 @@ fn correlation_origin_is_user_file_when_correlation_json_is_present_on_an_estima
     const N_YEARS: usize = 30;
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
-    setup_partial_estimation_case(case_dir, N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
     std::fs::write(
         case_dir.join("scenarios/correlation.json"),
         CORRELATION_JSON,
@@ -671,8 +695,8 @@ fn correlation_origin_is_user_file_when_correlation_json_is_present_on_an_estima
         correlation_origin,
         ..
     } = estimate_from_history(
-        build_system_with_user_stats(N_YEARS),
-        case_dir,
+        build_system_with_user_stats(N_YEARS, history),
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -698,8 +722,12 @@ fn correlation_origin_is_user_file_when_correlation_json_is_present_on_the_deter
         path,
         correlation_origin,
         ..
-    } = estimate_from_history(build_system_with_user_stats(1), case_dir, &default_config())
-        .expect("deterministic pass-through must succeed");
+    } = estimate_from_history(
+        build_system_with_user_stats(1, Vec::new()),
+        &case_artifacts_for_partial_case(case_dir),
+        &default_config(),
+    )
+    .expect("deterministic pass-through must succeed");
 
     assert_eq!(path, EstimationPath::Deterministic);
     assert_eq!(correlation_origin, CorrelationOrigin::UserFile);
@@ -712,15 +740,15 @@ fn correlation_origin_is_estimated_without_correlation_json_on_an_estimating_pat
     const N_YEARS: usize = 30;
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
-    setup_partial_estimation_case(case_dir, N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
 
     let HistoryEstimate {
         path,
         correlation_origin,
         ..
     } = estimate_from_history(
-        build_system_with_user_stats(N_YEARS),
-        case_dir,
+        build_system_with_user_stats(N_YEARS, history),
+        &case_artifacts_for_partial_case(case_dir),
         &default_config(),
     )
     .expect("partial estimation must succeed");
@@ -741,8 +769,12 @@ fn correlation_origin_is_not_applicable_without_correlation_or_history() {
         path,
         correlation_origin,
         ..
-    } = estimate_from_history(build_system_with_user_stats(1), case_dir, &default_config())
-        .expect("deterministic pass-through must succeed");
+    } = estimate_from_history(
+        build_system_with_user_stats(1, Vec::new()),
+        &case_artifacts_for_partial_case(case_dir),
+        &default_config(),
+    )
+    .expect("deterministic pass-through must succeed");
 
     assert_eq!(path, EstimationPath::Deterministic);
     assert_eq!(correlation_origin, CorrelationOrigin::NotApplicable);
@@ -758,15 +790,16 @@ fn test_partial_estimation_populates_closure_derived_ratio() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_partial_estimation_case(case_dir, N_YEARS);
-    let system = build_system_with_user_stats(N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
+    let system = build_system_with_user_stats(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
     assert_eq!(
         path,
         EstimationPath::PartialEstimation,
@@ -811,8 +844,8 @@ fn test_partial_estimation_returns_report() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_partial_estimation_case(case_dir, N_YEARS);
-    let system = build_system_with_user_stats(N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
+    let system = build_system_with_user_stats(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -820,7 +853,8 @@ fn test_partial_estimation_returns_report() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     let report = report.expect("PartialEstimation must return Some(EstimationReport)");
 
@@ -842,7 +876,7 @@ fn test_partial_estimation_returns_report() {
 }
 
 /// Partial-year system (seasons 8-11) with `SeasonMap` and user stats (exercises prestudy synthesis).
-fn build_partial_year_system_with_user_stats() -> System {
+fn build_partial_year_system_with_user_stats(inflow_history: Vec<InflowHistoryRow>) -> System {
     use novomodelo_core::{HorizonGraph, PolicyGraphType};
 
     let hydro_id = EntityId(1);
@@ -889,6 +923,7 @@ fn build_partial_year_system_with_user_stats() -> System {
         .stages(stages)
         .policy_graph(policy_graph)
         .inflow_models(inflow_models)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid partial-year system with user stats")
 }
@@ -905,7 +940,7 @@ fn test_partial_estimation_partial_year_study_orders_canonically() {
     create_required_files(case_dir);
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
-    write_full_month_history_one_hydro(
+    let history = write_full_month_history_one_hydro(
         &scenarios.join("inflow_history.parquet"),
         EntityId(1),
         N_YEARS,
@@ -913,7 +948,7 @@ fn test_partial_estimation_partial_year_study_orders_canonically() {
     std::fs::write(scenarios.join("inflow_seasonal_stats.parquet"), b"sentinel")
         .expect("write sentinel");
 
-    let system = build_partial_year_system_with_user_stats();
+    let system = build_partial_year_system_with_user_stats(history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -921,7 +956,7 @@ fn test_partial_estimation_partial_year_study_orders_canonically() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("partial estimation over a genuine partial-year study must succeed");
 
     assert_eq!(
@@ -1365,15 +1400,8 @@ fn write_unit_test_ar_coefficients(
 }
 
 /// System with empty inflow_models (UserArHistoryStats precondition).
-fn build_system_empty_models(n_years: usize) -> System {
-    build_system_empty_models_with_history(n_years, Vec::new())
-}
-
 #[allow(clippy::cast_possible_wrap)]
-fn build_system_empty_models_with_history(
-    n_years: usize,
-    inflow_history: Vec<InflowHistoryRow>,
-) -> System {
+fn build_system_empty_models(n_years: usize, inflow_history: Vec<InflowHistoryRow>) -> System {
     let hydro_id = EntityId(1);
     let bus = infinite_deficit_bus(10, 3000.0);
     let stages = two_season_stages(n_years);
@@ -1390,12 +1418,17 @@ fn build_system_empty_models_with_history(
 }
 
 /// Sets up UserArHistoryStats: history + AR coefficients, no seasonal stats.
-fn setup_user_ar_case(case_dir: &std::path::Path, n_years: usize, ar_coefficient: f64) {
+fn setup_user_ar_case(
+    case_dir: &std::path::Path,
+    n_years: usize,
+    ar_coefficient: f64,
+) -> Vec<InflowHistoryRow> {
     create_required_files(case_dir);
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
 
-    write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], n_years);
+    let history =
+        write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], n_years);
 
     let stages = two_season_stages(n_years);
 
@@ -1405,6 +1438,7 @@ fn setup_user_ar_case(case_dir: &std::path::Path, n_years: usize, ar_coefficient
         &stages,
         ar_coefficient,
     );
+    history
 }
 
 /// User AR coefficients preserved bitwise; residual_std_ratio derived by closure.
@@ -1418,8 +1452,8 @@ fn test_user_ar_estimation_preserves_ar_coefficients() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_user_ar_case(case_dir, N_YEARS, KNOWN_COEFF);
-    let system = build_system_empty_models(N_YEARS);
+    let history = setup_user_ar_case(case_dir, N_YEARS, KNOWN_COEFF);
+    let system = build_system_empty_models(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -1427,7 +1461,7 @@ fn test_user_ar_estimation_preserves_ar_coefficients() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1480,8 +1514,8 @@ fn test_user_ar_estimation_estimates_stats_from_history() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_user_ar_case(case_dir, N_YEARS, 0.55);
-    let system = build_system_empty_models(N_YEARS);
+    let history = setup_user_ar_case(case_dir, N_YEARS, 0.55);
+    let system = build_system_empty_models(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -1489,7 +1523,7 @@ fn test_user_ar_estimation_estimates_stats_from_history() {
         report: _report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     let models = updated.inflow_models();
@@ -1526,9 +1560,8 @@ fn history_years_limit_the_estimation_and_leave_the_system_history_whole() {
     let case_dir = dir.path();
     create_required_files(case_dir);
     let history_path = case_dir.join("scenarios/inflow_history.parquet");
-    write_history_for_hydros(&history_path, &[1], N_YEARS);
-    let history = crate::parse_inflow_history(&history_path).unwrap();
-    let system = build_system_empty_models_with_history(N_YEARS, history.clone());
+    let history = write_history_for_hydros(&history_path, &[1], N_YEARS);
+    let system = build_system_empty_models(N_YEARS, history.clone());
 
     let mut config = default_config();
     config.estimation.history_years = Some(HistoricalYearRange {
@@ -1540,7 +1573,7 @@ fn history_years_limit_the_estimation_and_leave_the_system_history_whole() {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).unwrap();
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config).unwrap();
     assert_eq!(path, EstimationPath::FullEstimation);
 
     let (obs_s0, _) = simulate_two_season_par2(0.7, 0.15, N_YEARS, 99);
@@ -1576,8 +1609,8 @@ fn test_user_ar_estimation_returns_user_provided_report() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_user_ar_case(case_dir, N_YEARS, 0.55);
-    let system = build_system_empty_models(N_YEARS);
+    let history = setup_user_ar_case(case_dir, N_YEARS, 0.55);
+    let system = build_system_empty_models(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -1585,7 +1618,7 @@ fn test_user_ar_estimation_returns_user_provided_report() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     let report = report.expect("UserArHistoryStats must return Some(EstimationReport)");
@@ -1619,6 +1652,7 @@ fn build_two_hydro_system_selective_stats(
     n_years: usize,
     all_hydro_ids: &[EntityId],
     stats_hydro_ids: &[EntityId],
+    inflow_history: Vec<InflowHistoryRow>,
 ) -> System {
     let bus_id = EntityId(10);
     let bus = infinite_deficit_bus(bus_id.0, 3000.0);
@@ -1650,12 +1684,17 @@ fn build_two_hydro_system_selective_stats(
         .hydros(hydros)
         .stages(stages)
         .inflow_models(inflow_models)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid two-hydro system")
 }
 
 /// Observation dates must fall within `make_two_season_stage` stages (map to seasons 0/1).
-fn write_history_for_hydros(path: &std::path::Path, hydro_ids: &[i32], n_years: usize) {
+fn write_history_for_hydros(
+    path: &std::path::Path,
+    hydro_ids: &[i32],
+    n_years: usize,
+) -> Vec<InflowHistoryRow> {
     let (obs_s0, obs_s1) = simulate_two_season_par2(0.7, 0.15, n_years, 99);
 
     let mut rows = Vec::with_capacity(hydro_ids.len() * n_years * 2);
@@ -1676,7 +1715,7 @@ fn write_history_for_hydros(path: &std::path::Path, hydro_ids: &[i32], n_years: 
             ));
         }
     }
-    write_inflow_history_parquet(path, &rows);
+    write_inflow_history_parquet(path, &rows)
 }
 
 /// Direction A: hydro 2 has history (so AR is estimated) but no user stats —
@@ -1693,7 +1732,8 @@ fn test_partial_estimation_direction_a_missing_stats() {
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
 
-    write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1, 2], N_YEARS);
+    let history =
+        write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1, 2], N_YEARS);
 
     std::fs::write(scenarios.join("inflow_seasonal_stats.parquet"), b"sentinel")
         .expect("write sentinel");
@@ -1702,10 +1742,11 @@ fn test_partial_estimation_direction_a_missing_stats() {
         N_YEARS,
         &[EntityId(1), EntityId(2)],
         &[EntityId(1)], // stats only for hydro 1
+        history,
     );
 
     let config = default_config();
-    let result = estimate_from_history(system, case_dir, &config);
+    let result = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config);
 
     assert!(
         result.is_err(),
@@ -1734,7 +1775,8 @@ fn test_partial_estimation_direction_b_white_noise_fallback() {
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
 
-    write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], N_YEARS);
+    let history =
+        write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], N_YEARS);
 
     std::fs::write(scenarios.join("inflow_seasonal_stats.parquet"), b"sentinel")
         .expect("write sentinel");
@@ -1743,6 +1785,7 @@ fn test_partial_estimation_direction_b_white_noise_fallback() {
         N_YEARS,
         &[EntityId(1), EntityId(2)],
         &[EntityId(1), EntityId(2)], // stats for both
+        history,
     );
 
     let config = default_config();
@@ -1751,7 +1794,7 @@ fn test_partial_estimation_direction_b_white_noise_fallback() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("Direction B must succeed (not an error)");
 
     assert_eq!(
@@ -1795,8 +1838,8 @@ fn test_partial_estimation_exact_coverage_no_fallback() {
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
 
-    setup_partial_estimation_case(case_dir, N_YEARS);
-    let system = build_system_with_user_stats(N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
+    let system = build_system_with_user_stats(N_YEARS, history);
     let config = default_config();
 
     let HistoryEstimate {
@@ -1804,7 +1847,8 @@ fn test_partial_estimation_exact_coverage_no_fallback() {
         report,
         path: _path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("exact coverage must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("exact coverage must succeed");
 
     let report = report.expect("PartialEstimation must return Some(EstimationReport)");
 
@@ -1827,17 +1871,20 @@ fn test_full_estimation_report_has_empty_fallbacks() {
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
 
-    write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], N_YEARS);
+    let history =
+        write_history_for_hydros(&scenarios.join("inflow_history.parquet"), &[1], N_YEARS);
 
     let system = build_two_hydro_system_selective_stats(
         N_YEARS,
         &[EntityId(1)],
         &[], // no user stats
+        history,
     );
 
     let config = default_config();
     let HistoryEstimate { report, path, .. } =
-        estimate_from_history(system, case_dir, &config).expect("FullEstimation must succeed");
+        estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+            .expect("FullEstimation must succeed");
 
     assert_eq!(
         path,
@@ -2018,7 +2065,7 @@ fn synthetic_monthly_obs(
 }
 
 /// Two-hydro 12-season monthly system (empty inflow_models for FullEstimation path).
-fn build_two_hydro_monthly_system(n_years: usize) -> System {
+fn build_two_hydro_monthly_system(n_years: usize, inflow_history: Vec<InflowHistoryRow>) -> System {
     let bus_id = EntityId(10);
     let bus = infinite_deficit_bus(bus_id.0, 3000.0);
     let h1 = EntityId(1);
@@ -2028,11 +2075,15 @@ fn build_two_hydro_monthly_system(n_years: usize) -> System {
         .buses(vec![bus])
         .hydros(vec![make_hydro(h1, bus_id), make_hydro(h2, bus_id)])
         .stages(stages)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid two-hydro monthly system")
 }
 
-fn write_monthly_inflow_history_two_hydros(path: &std::path::Path, n_years: usize) {
+fn write_monthly_inflow_history_two_hydros(
+    path: &std::path::Path,
+    n_years: usize,
+) -> Vec<InflowHistoryRow> {
     let obs_h1 = synthetic_monthly_obs(EntityId(1), n_years, 100.0, 5.0, 1.0);
     let obs_h2 = synthetic_monthly_obs(EntityId(2), n_years, 200.0, 3.0, 0.5);
 
@@ -2041,7 +2092,7 @@ fn write_monthly_inflow_history_two_hydros(path: &std::path::Path, n_years: usiz
         .chain(obs_h2)
         .map(|(hydro_id, date, value)| single_day_row(hydro_id, date, value))
         .collect();
-    write_inflow_history_parquet(path, &rows);
+    write_inflow_history_parquet(path, &rows)
 }
 
 #[test]
@@ -2056,9 +2107,10 @@ fn estimate_from_history_pacf_annual_populates_annual_field() {
     create_required_files(case_dir);
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
-    write_monthly_inflow_history_two_hydros(&scenarios.join("inflow_history.parquet"), N_YEARS);
+    let history =
+        write_monthly_inflow_history_two_hydros(&scenarios.join("inflow_history.parquet"), N_YEARS);
 
-    let system = build_two_hydro_monthly_system(N_YEARS);
+    let system = build_two_hydro_monthly_system(N_YEARS, history);
 
     let mut config = default_config();
     config.estimation.order_selection = OrderSelectionMethod::PacfAnnual;
@@ -2068,7 +2120,7 @@ fn estimate_from_history_pacf_annual_populates_annual_field() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full estimation with PacfAnnual must succeed");
 
     assert_eq!(
@@ -2100,9 +2152,10 @@ fn estimate_from_history_pacf_classical_keeps_annual_none() {
     create_required_files(case_dir);
     let scenarios = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios).unwrap();
-    write_monthly_inflow_history_two_hydros(&scenarios.join("inflow_history.parquet"), N_YEARS);
+    let history =
+        write_monthly_inflow_history_two_hydros(&scenarios.join("inflow_history.parquet"), N_YEARS);
 
-    let system = build_two_hydro_monthly_system(N_YEARS);
+    let system = build_two_hydro_monthly_system(N_YEARS, history);
 
     let config = default_config();
 
@@ -2111,7 +2164,7 @@ fn estimate_from_history_pacf_classical_keeps_annual_none() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full estimation with Pacf must succeed");
 
     assert_eq!(
@@ -2618,6 +2671,7 @@ fn test_estimation_partial_does_not_affect_sigma() {
 fn build_monthly_system_with_conditioning(
     n_years: usize,
     recent_observations: Vec<novomodelo_core::RecentObservation>,
+    inflow_history: Vec<InflowHistoryRow>,
 ) -> System {
     use novomodelo_core::{HorizonGraph, InitialConditions, PolicyGraphType, SystemBuilder};
 
@@ -2644,11 +2698,16 @@ fn build_monthly_system_with_conditioning(
         .stages(stages)
         .policy_graph(policy_graph)
         .initial_conditions(initial_conditions)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid monthly system with conditioning")
 }
 
-fn write_full_month_history_one_hydro(path: &std::path::Path, hydro_id: EntityId, n_years: usize) {
+fn write_full_month_history_one_hydro(
+    path: &std::path::Path,
+    hydro_id: EntityId,
+    n_years: usize,
+) -> Vec<InflowHistoryRow> {
     let mut rows = Vec::with_capacity(n_years * 12);
     for year in 0..n_years {
         for month in 1..=12u32 {
@@ -2657,7 +2716,7 @@ fn write_full_month_history_one_hydro(path: &std::path::Path, hydro_id: EntityId
             rows.push(full_month_row(hydro_id, y, month, value));
         }
     }
-    write_inflow_history_parquet(path, &rows);
+    write_inflow_history_parquet(path, &rows)
 }
 
 /// Owner gate: recent_observations must not affect fitted statistics (grep-verified: estimation.rs never reads it).
@@ -2673,16 +2732,25 @@ fn test_conditioning_window_does_not_change_fitted_statistics() {
     create_required_files(case_dir_a);
     let scenarios_a = case_dir_a.join("scenarios");
     std::fs::create_dir_all(&scenarios_a).unwrap();
-    write_full_month_history_one_hydro(&scenarios_a.join("inflow_history.parquet"), h1, N_YEARS);
+    let history_a = write_full_month_history_one_hydro(
+        &scenarios_a.join("inflow_history.parquet"),
+        h1,
+        N_YEARS,
+    );
 
     let dir_b = TempDir::new().unwrap();
     let case_dir_b = dir_b.path();
     create_required_files(case_dir_b);
     let scenarios_b = case_dir_b.join("scenarios");
     std::fs::create_dir_all(&scenarios_b).unwrap();
-    write_full_month_history_one_hydro(&scenarios_b.join("inflow_history.parquet"), h1, N_YEARS);
+    let history_b = write_full_month_history_one_hydro(
+        &scenarios_b.join("inflow_history.parquet"),
+        h1,
+        N_YEARS,
+    );
 
-    let system_without_conditioning = build_monthly_system_with_conditioning(N_YEARS, vec![]);
+    let system_without_conditioning =
+        build_monthly_system_with_conditioning(N_YEARS, vec![], history_a);
 
     // Wildly different from the record series: if it leaked into estimation,
     // it would obviously shift the fitted mean/std for whichever season it
@@ -2693,7 +2761,8 @@ fn test_conditioning_window_does_not_change_fitted_statistics() {
         end_date: NaiveDate::from_ymd_opt(2000, 2, 1).unwrap(),
         value_m3s: 1.0e6,
     }];
-    let system_with_conditioning = build_monthly_system_with_conditioning(N_YEARS, conditioning);
+    let system_with_conditioning =
+        build_monthly_system_with_conditioning(N_YEARS, conditioning, history_b);
 
     let config = default_config();
 
@@ -2701,14 +2770,22 @@ fn test_conditioning_window_does_not_change_fitted_statistics() {
         system: updated_without,
         path: path_a,
         ..
-    } = estimate_from_history(system_without_conditioning, case_dir_a, &config)
-        .expect("estimation without conditioning must succeed");
+    } = estimate_from_history(
+        system_without_conditioning,
+        &case_artifacts_for_partial_case(case_dir_a),
+        &config,
+    )
+    .expect("estimation without conditioning must succeed");
     let HistoryEstimate {
         system: updated_with,
         path: path_b,
         ..
-    } = estimate_from_history(system_with_conditioning, case_dir_b, &config)
-        .expect("estimation with conditioning must succeed");
+    } = estimate_from_history(
+        system_with_conditioning,
+        &case_artifacts_for_partial_case(case_dir_b),
+        &config,
+    )
+    .expect("estimation with conditioning must succeed");
 
     assert_eq!(path_a, EstimationPath::FullEstimation);
     assert_eq!(path_b, EstimationPath::FullEstimation);
@@ -2840,15 +2917,16 @@ fn partial_annual_estimation_checks_the_residual_variance_with_the_supplied_stds
     const N_YEARS: usize = 30;
     let dir = TempDir::new().unwrap();
     let case_dir = dir.path();
-    setup_partial_estimation_case(case_dir, N_YEARS);
+    let history = setup_partial_estimation_case(case_dir, N_YEARS);
     // Against a history std near 1.5, a supplied std of 100 widens the annual
     // term enough that the history-std model and the assembled model disagree.
-    let system = build_system_with_user_std(N_YEARS, 100.0);
+    let system = build_system_with_user_std(N_YEARS, 100.0, history);
     let mut config = default_config();
     config.estimation.order_selection = OrderSelectionMethod::PacfAnnual;
 
-    let estimate = estimate_from_history(system, case_dir, &config)
-        .expect("the fit must reduce a season the assembled model would reject");
+    let estimate =
+        estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+            .expect("the fit must reduce a season the assembled model would reject");
 
     let report = estimate.report.expect("partial estimation reports");
     assert!(

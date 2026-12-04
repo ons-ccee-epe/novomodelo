@@ -532,14 +532,18 @@ fn write_deck(
             deck["pre_study_stages"] = serde_json::Value::Array(pre_study);
         }
     });
-    edit_json(&dir.join("initial_conditions.json"), |ic| {
-        ic["recent_observations"] = fixture
+    edit_json(&dir.join("boundary_conditions.json"), |bc| {
+        let hydro = bc["hydros"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|h| h["hydro_id"] == 0)
+            .unwrap();
+        hydro["recent_inflows"] = fixture
             .observations
             .iter()
             .map(|&(start, end, q)| {
-                serde_json::json!({
-                    "hydro_id": 0, "start_date": start, "end_date": end, "value_m3s": q
-                })
+                serde_json::json!({"start_date": start, "end_date": end, "value_m3s": q})
             })
             .collect();
     });

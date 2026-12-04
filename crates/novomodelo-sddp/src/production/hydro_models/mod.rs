@@ -66,8 +66,9 @@ pub use types::{
 
 /// Run the full hydro model preprocessing pipeline for a case directory.
 ///
-/// Runs on all MPI ranks independently (each rank loads the optional files from a
-/// shared filesystem). `collect_deviation_points` is the
+/// Non-root MPI ranks call it, each loading the optional files from a shared
+/// filesystem; rank 0 passes its load's artifacts to
+/// [`prepare_hydro_models_from_artifacts`]. `collect_deviation_points` is the
 /// `config.exports.fpha_deviation_points` opt-in: `false` leaves
 /// [`PrepareHydroModelsResult::fpha_deviation_point_rows`] empty and the fit
 /// bit-identical.
@@ -190,8 +191,8 @@ fn load_artifacts_for_hydro_models(case_dir: &Path) -> Result<CaseArtifacts, Sdd
         plane_reduction: production_file.plane_reduction,
         hydro_energy_productivity: load_hydro_energy_productivity(prod_eff_path_opt)?,
         fpha_hyperplanes: load_fpha_hyperplanes(fpha_path.as_deref())?,
-        scalar_parameters: Vec::new(),
         tailrace_curves: load_tailrace_curves(tailrace_path.as_deref())?,
+        ..CaseArtifacts::default()
     })
 }
 

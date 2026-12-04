@@ -23,7 +23,8 @@ pub use novomodelo_stochastic::test_support::{
 use novomodelo_stochastic::{
     ClassDimensions, ClassSchemes, ForwardNoiseTables, ForwardSampler, ForwardSamplerConfig,
     OpeningTree, OpeningTreeInputs, StochasticContext, build_stochastic_context,
-    correlation::resolve::DecomposedCorrelation, tree::generate::unmatched_stage_noise,
+    correlation::resolve::DecomposedCorrelation, norm_quantile,
+    tree::generate::unmatched_stage_noise,
 };
 
 /// The first stage's openings as drawn and correlated, before moment matching.
@@ -177,4 +178,21 @@ pub fn tables_for(
         .rebuild_noise_tables(iteration, total, groups, &mut tables)
         .expect("test fixtures never exceed the Sobol dimension cap");
     tables
+}
+
+/// The value `norm_quantile` returns for `u = 0`.
+pub fn quantile_clamp() -> f64 {
+    norm_quantile(f64::MIN_POSITIVE)
+}
+
+/// How many of `values` fall in each of the `m` equal-probability strata of the
+/// standard normal, `[norm_quantile(i/m), norm_quantile((i+1)/m))`.
+#[allow(clippy::cast_precision_loss)]
+pub fn normal_stratum_counts(values: &[f64], m: usize) -> Vec<usize> {
+    let bounds: Vec<f64> = (1..m).map(|i| norm_quantile(i as f64 / m as f64)).collect();
+    let mut counts = vec![0; m];
+    for &z in values {
+        counts[bounds.partition_point(|&b| b <= z)] += 1;
+    }
+    counts
 }

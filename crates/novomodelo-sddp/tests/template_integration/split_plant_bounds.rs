@@ -7,6 +7,7 @@
 //! values and plant-axis `hydro_bounds.parquet` override, and must never
 //! collapse to the fold-after-sum plant product.
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::path::Path;
 
 use novomodelo_core::EntityId;
@@ -27,11 +28,13 @@ fn build_d51_templates() -> (novomodelo_core::System, StageTemplates) {
 fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageTemplates) {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("d51 config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("d51 load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("d51 load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -43,7 +46,7 @@ fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageT
 
     let hydro_models = prepare_hydro_models(&system, case_dir, false)
         .expect("prepare_hydro_models must succeed for d51");
-    let params = StudyParams::from_config(&config, Vec::new())
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
         .expect("StudyParams::from_config must succeed");
 
     let templates = build_stage_templates_resolving_layout(

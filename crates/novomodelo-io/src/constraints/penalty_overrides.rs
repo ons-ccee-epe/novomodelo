@@ -14,8 +14,8 @@
 //! | `stage_id`     | INT32  | Yes      | Stage ID                          |
 //! | `excess_cost`  | DOUBLE | No       | Excess injection cost (USD/`MWh`) |
 //!
-//! Note: Bus deficit segments are NOT stage-varying (Penalty System spec SS3).
-//! Only `excess_cost` is overrideable per stage for buses.
+//! Bus deficit-segment depths are overridden per stage in
+//! [`penalty_overrides_bus_deficit`](super::penalty_overrides_bus_deficit), not here.
 //!
 //! ### `penalty_overrides_line`
 //!
@@ -74,7 +74,8 @@
 //! Deferred validations (not performed here):
 //!
 //! - Entity ID existence in registries — Layer 3.
-//! - Duplicate `(entity_id, stage_id)` pairs — deferred.
+//! - Two rows of one `(entity_id, stage_id)` pair that set the same column — Layer 5,
+//!   `SEMANTIC_BOUND_ROW_DUPLICATE`.
 //! - Semantic cross-validation (e.g., penalty ordering constraints) — deferred.
 
 use arrow::array::{Array, Float64Array};
@@ -95,9 +96,6 @@ fn optional_value(col: Option<&Float64Array>, row: usize) -> Option<f64> {
 /// Carries a stage-varying penalty cost override for a bus. The `excess_cost`
 /// field is `None` when the column is absent or null in the Parquet file
 /// (sparse storage: absent means "use entity-level or global default").
-///
-/// Note: Bus deficit segment costs are NOT stage-varying per the Penalty System
-/// spec (SS3). Only `excess_cost` is overrideable per stage.
 ///
 /// # Examples
 ///

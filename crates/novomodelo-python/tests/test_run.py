@@ -11,11 +11,14 @@ pytest's tmp_path fixture. The 1dtoy case is small enough that tests complete
 in a few seconds.
 """
 
+import json
 import pathlib
+import shutil
 
 import pytest
 
 VALID_CASE = "examples/1dtoy"
+D28_EXTERNAL_INFLOW_CASE = "examples/deterministic/d28-decomp-weekly-monthly"
 D56_EXTERNAL_AUTHORITATIVE_CASE = "examples/deterministic/d56-external-authoritative"
 D12_PAR_ANNUAL_CASE = "examples/deterministic/d12-par-annual"
 MISSING_CASE = "/tmp/nonexistent_novomodelo_case_xzy123"
@@ -79,6 +82,78 @@ def test_run_d56_external_authoritative_converges(tmp_path: pathlib.Path) -> Non
 
     success_marker = tmp_path / "training" / "_SUCCESS"
     assert success_marker.exists(), "training/_SUCCESS must exist after run()"
+
+
+def test_run_replay_selection_simulates_each_external_scenario_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    """simulation.selection.method = "replay" simulates every member of the
+    external inflow library once, so the count is the library size."""
+    import pyarrow.parquet as pq
+
+    import novomodelo.results
+    import novomodelo.run
+
+    case = tmp_path / "case"
+    shutil.copytree(D28_EXTERNAL_INFLOW_CASE, case)
+    config_path = case / "config.json"
+    config = json.loads(config_path.read_text())
+    config["simulation"]["selection"] = {"method": "replay"}
+    config_path.write_text(json.dumps(config))
+    library = pq.read_table(case / "scenarios" / "external_inflow_scenarios.parquet")
+    library_size = len(set(library["scenario_id"].to_pylist()))
+    output_dir = tmp_path / "out"
+
+    result = novomodelo.run.run(case, output_dir=str(output_dir))
+
+    assert result["simulation"] == {
+        "n_scenarios": library_size,
+        "completed": library_size,
+        "failed": 0,
+    }
+    costs = novomodelo.results.load_simulation(output_dir)["costs"]
+    assert {row["scenario_id"] for row in costs} == set(range(library_size))
+
+
+def test_run_accepts_a_supplied_opening_tree_with_historical_residuals_stages(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A study that supplies its opening tree from a file runs although its
+    historical_residuals stages have no inflow history to build a library from."""
+    import novomodelo.run
+
+    one_iteration = {
+        "training.stopping_rules": [{"type": "iteration_limit", "limit": 1}],
+        "simulation.enabled": False,
+    }
+    case = tmp_path / "case"
+    shutil.copytree(VALID_CASE, case)
+    export = tmp_path / "export"
+    novomodelo.run.run(
+        case,
+        output_dir=str(export),
+        config_overrides={**one_iteration, "exports.stochastic": True},
+    )
+    shutil.copy(
+        export / "stochastic" / "noise_openings.parquet",
+        case / "scenarios" / "noise_openings.parquet",
+    )
+    stages_path = case / "stages.json"
+    stages = json.loads(stages_path.read_text())
+    for stage in stages["stages"]:
+        stage["sampling_method"] = "historical_residuals"
+    stages_path.write_text(json.dumps(stages))
+
+    result = novomodelo.run.run(
+        case,
+        output_dir=str(tmp_path / "out"),
+        config_overrides={
+            **one_iteration,
+            "training.scenario_source.openings": {"source": "file"},
+        },
+    )
+
+    assert result["iterations"] == 1
 
 
 def test_run_simulation_disabled_by_config(tmp_path: pathlib.Path) -> None:
@@ -211,9 +286,11 @@ def test_run_dict_keys_stable(tmp_path: pathlib.Path) -> None:
         f"run() dict key set must be exactly {expected_keys}, got {set(result.keys())}"
     )
 
-    assert result["simulation"] == {"n_scenarios": 100, "completed": 100}, (
-        "simulation block must report all 100 scenarios completed"
-    )
+    assert result["simulation"] == {
+        "n_scenarios": 100,
+        "completed": 100,
+        "failed": 0,
+    }, "simulation block must report all 100 scenarios completed"
 
 
 def test_correlation_source_is_reported_for_an_estimated_correlation(

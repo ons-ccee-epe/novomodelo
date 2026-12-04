@@ -613,6 +613,7 @@ fn single_workspace<S: SolverInterface + Send>(
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
@@ -643,6 +644,7 @@ fn transit_bucket_only_workspace(
         current_state: Vec::new(),
         scratch: ScratchBuffers::for_test(0),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
@@ -1277,87 +1279,6 @@ fn no_cuts_generated_at_last_stage() {
     }
     // The last stage (4) must have no cuts.
     assert_eq!(fcf.active_cuts(4).count(), 0, "stage 4 must have no cuts");
-}
-
-#[test]
-fn elapsed_ms_is_non_negative() {
-    let n_stages = 2_usize;
-    let stochastic = make_stochastic_context(n_stages, 2);
-    let state = test_support::state_layout(1, 0);
-    let templates = vec![minimal_template_1_0(); n_stages];
-
-    let n_state = state.n_state;
-    let forward_passes = 1_u32;
-    let mut fcf =
-        FutureCostFunction::new(n_stages, n_state, forward_passes, 10, &vec![0; n_stages]);
-    let (mut exchange, records) = exchange_and_records(n_state, &[vec![5.0]], n_stages);
-
-    let horizon = HorizonMode::Finite {
-        num_stages: n_stages,
-    };
-    let risk_measures = vec![RiskMeasure::Expectation; n_stages];
-
-    let solution = solution_1_0(10.0, 0.0);
-    let solver = MockSolver::always_ok(solution);
-    let comm = StubComm;
-    let mut workspaces = single_workspace(solver, n_state);
-    let mut basis_store = empty_basis_store(exchange.local_count(), n_stages);
-
-    let mut csb = CutSyncBuffers::with_distribution(n_state, 64, 1, exchange.local_count());
-    let state_boxes = permissive_state_boxes(n_state, n_stages);
-    let result = run_backward_pass(&mut BackwardPassInputs {
-        workspaces: &mut workspaces,
-        basis_store: &mut basis_store,
-        ctx: &StageContextFixture::new(
-            &templates,
-            &state_boxes,
-            &equipment_free_geometry(&vec![0; templates.len()]),
-        )
-        .without_inflow_entries(1)
-        .ctx(),
-        frozen: &mut templates.clone(),
-        fcf: &mut fcf,
-        cut_batches: &mut empty_cut_batches(templates.len()),
-        training_ctx: &TrainingContext {
-            node_graph: &crate::test_support::chain_node_graph(&stochastic),
-            horizon: &horizon,
-            state: &state,
-            cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
-            study_dims: &test_support::study_dims(),
-            inflow_method: &InflowNonNegativityMethod::None,
-            inflow_residual: InflowResidualDistribution::Normal,
-            stochastic: &stochastic,
-            initial_state: &[],
-            inflow_scheme: SamplingScheme::InSample,
-            load_scheme: SamplingScheme::InSample,
-            ncs_scheme: SamplingScheme::InSample,
-            stages: &[],
-            historical_library: None,
-            external_inflow_library: None,
-            external_load_library: None,
-            external_ncs_library: None,
-            lag_accum_seed: &[],
-            lag_weight_seed: &[],
-            dcs: None,
-        },
-        comm: &comm,
-        records: &records,
-        iteration: 0,
-        local_work: exchange.local_count(),
-        fwd_offset: 0,
-        risk_measures: &risk_measures,
-        exchange: &mut exchange,
-        cut_activity_tolerance: 0.0,
-        cut_sync_bufs: &mut csb,
-        event_sender: None,
-
-        traversal: &Traversal::default(),
-        enumerated_state: &EnumeratedForwardScratch::default(),
-    })
-    .unwrap();
-
-    // elapsed_ms is u64, so it is always >= 0.
-    let _ = result.elapsed_ms;
 }
 
 #[test]
@@ -2278,7 +2199,6 @@ fn test_backward_pass_parallel_cut_determinism() {
     #[allow(clippy::cast_possible_truncation)]
     let forward_passes = n_trial_states as u32;
 
-    // Build 8 distinct trial-point states.
     let states: Vec<Vec<f64>> = (0..n_trial_states).map(|i| vec![i as f64 + 1.0]).collect();
     let (mut exchange, records) = exchange_and_records(n_state, &states, n_stages);
 
@@ -2301,6 +2221,7 @@ fn test_backward_pass_parallel_cut_determinism() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }];
@@ -2368,6 +2289,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -2664,6 +2586,7 @@ fn backward_pass_load_patches_applied() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2792,6 +2715,7 @@ fn backward_pass_no_load_buses_patches_only_inflow_rows() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2921,6 +2845,7 @@ fn backward_pass_cut_coefficients_unaffected() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -3107,11 +3032,6 @@ fn per_stage_cut_sync_runs_inside_the_backward_loop() {
         "terminal stage must have 0 cuts"
     );
 
-    // Verify cut_sync_time_ms was captured (structural evidence that
-    // sync_level_records was called inside the backward loop).
-    // For single-rank LocalBackend, sync is a no-op, so time should be
-    // very small but the field must be populated (not default/garbage).
-    // We just verify it's a valid non-negative value.
     assert!(
         result.cut_sync_time_ms < 10_000,
         "cut_sync_time_ms should be reasonable, got {}",
@@ -3607,6 +3527,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -3668,7 +3589,6 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
     })
     .unwrap();
 
-    // Confirm all 6 trial points produced cuts at stage 0.
     assert_eq!(
         result.cuts_generated, local_work,
         "n_workers={n_workers}: expected {local_work} cuts, got {}",
@@ -3927,6 +3847,7 @@ fn allgatherv_single_rank_two_workers_stage_stats_has_per_worker_entries() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4111,6 +4032,7 @@ fn allgatherv_dual_rank_stub_stage_stats_contains_both_ranks() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4806,6 +4728,7 @@ fn handshake_passes_with_local_backend() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })

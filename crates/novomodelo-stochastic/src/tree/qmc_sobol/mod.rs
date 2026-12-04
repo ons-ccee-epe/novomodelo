@@ -277,7 +277,7 @@ pub(crate) fn scrambled_sobol_point_reference(spec: &NoisePointSpec, output: &mu
 mod tests {
     use super::{
         INV_2_32, MAX_SOBOL_DIM, NoisePointSpec, SobolPrecomputed, build_direction_matrix,
-        generate_qmc_sobol, scrambled_sobol_point, scrambled_sobol_point_reference,
+        generate_qmc_sobol, norm_quantile, scrambled_sobol_point, scrambled_sobol_point_reference,
     };
 
     /// Generate unscrambled Gray-code Sobol points in `[0,1)` for regression testing.
@@ -454,9 +454,9 @@ mod tests {
         }
     }
 
-    /// The BSM approximation clamps at ±8.22.
     #[test]
     fn test_sobol_batch_values_in_range() {
+        let clamp = -norm_quantile(f64::MIN_POSITIVE);
         let n_openings = 64;
         let dim = 2;
         let mut output = vec![0.0_f64; n_openings * dim];
@@ -464,8 +464,8 @@ mod tests {
         for (i, &v) in output.iter().enumerate() {
             assert!(v.is_finite(), "non-finite at index {i}");
             assert!(
-                v > -8.22 && v < 8.22,
-                "value {v} out of range [-8.22, 8.22] at index {i}"
+                v > -clamp && v < clamp,
+                "value {v} at index {i} reaches the quantile clamp ±{clamp}"
             );
         }
     }

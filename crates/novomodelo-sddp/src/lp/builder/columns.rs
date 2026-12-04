@@ -13,7 +13,7 @@ use super::delivery_ring::{ColumnBufs, DeliveryRing};
 use super::hydro_state::{
     GroupBoundLookup, MinFloor, cell_max_generation, cell_max_turbined,
     evaporation_slot_reachable_storage, evaporation_target, evaporation_target_range, hydro_phase,
-    is_suspended, storage_ceiling,
+    is_suspended, outflow_bounds_apply, storage_ceiling,
 };
 use super::layout::{
     StageLayout, TemplateBuildCtx, contract_direction_counts, contract_family_slot,
@@ -369,7 +369,7 @@ pub(super) fn fill_thermal_columns(
 /// `[min, max]` and `cost_per_mwh`. Post study,
 /// `ctx.time_value.post_study().anticipated_bound` supplies `(cost, min_mw,
 /// max_mw)` from the post-study table ALONE — no intersection with a second
-/// declaration, since `post_study_stages.json` is the sole post-horizon bound
+/// declaration, since the post-study bound table is the sole post-horizon bound
 /// surface. Both branches read delivery hours from the EXTENDED
 /// `ctx.time_value.delivery_total_hours` vector, price via
 /// `ctx.time_value.relative_delivery_discount(stage_idx, delivery_stage)`, and
@@ -530,8 +530,8 @@ fn fill_line_columns(
 /// Deficit and excess columns per bus per block.
 ///
 /// The deficit region uses a uniform per-bus stride of `max_deficit_segments`
-/// (column address owned by `deficit_col`). Buses with fewer segments leave the
-/// trailing slots at the `[0, 0]` vec default, presolve-eliminated.
+/// (column address owned by `deficit_col`). A bus's spare slots are pinned to
+/// `[0, 0]` because the `BusDeficit` generic-constraint term spans every slot.
 fn fill_deficit_and_excess_columns(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -543,10 +543,21 @@ fn fill_deficit_and_excess_columns(
         let bp = ctx.resolved.penalties.bus_penalties(b_idx, stage_idx);
         for (seg_idx, segment) in bus.deficit_segments.iter().enumerate() {
             for blk in 0..layout.clock.n_blks() {
+                let depth_mw = ctx
+                    .resolved
+                    .penalties
+                    .bus_deficit_depth_at_block(b_idx, stage_idx, blk, seg_idx)
+                    .depth_or(segment.depth_mw);
                 let col_def = layout.deficit_col(BusSys::new(b_idx), seg_idx, BlockIdx::new(blk));
                 let block_hours = stage.blocks[blk].duration_hours;
-                bufs.col_upper[col_def] = segment.depth_mw.unwrap_or(f64::INFINITY);
+                bufs.col_upper[col_def] = depth_mw.unwrap_or(f64::INFINITY);
                 bufs.objective[col_def] = segment.cost_per_mwh * block_hours;
+            }
+        }
+        for seg_idx in bus.deficit_segments.len()..layout.equipment.max_deficit_segments {
+            for blk in 0..layout.clock.n_blks() {
+                let col_def = layout.deficit_col(BusSys::new(b_idx), seg_idx, BlockIdx::new(blk));
+                bufs.col_upper[col_def] = 0.0;
             }
         }
         for blk in 0..layout.clock.n_blks() {
@@ -807,6 +818,8 @@ fn fill_withdrawal_slack_columns(
 /// The power-side families (min-turbine, min-generation) are CELL-keyed, plus
 /// a residual per plant-floor hydro — see [`fill_cell_floor_slacks`] and
 /// [`fill_plant_floor_slacks`]; only the two flow families stay hydro-keyed here.
+/// Where [`outflow_bounds_apply`] is false both families are pinned `[0, 0]` at
+/// every block, whatever the bound, and keep their price.
 #[derive(Clone, Copy)]
 enum BlockSlackFamily {
     /// Active iff resolved `min_outflow_m3s > 0.0`.
@@ -855,15 +868,17 @@ fn fill_block_family(
             BlockSlackFamily::OutflowBelow => hp.outflow_violation_below_cost,
             BlockSlackFamily::OutflowAbove => hp.outflow_violation_above_cost,
         };
+        let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage.id);
         for blk in 0..layout.clock.n_blks() {
             let hb = ctx
                 .resolved
                 .bounds
                 .hydro_bounds_at_block(h_idx, stage_idx, blk);
-            let active = match family {
-                BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
-                BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
-            };
+            let active = bounds_apply
+                && match family {
+                    BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
+                    BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
+                };
             let col = match family {
                 BlockSlackFamily::OutflowBelow => layout
                     .geometry
@@ -1200,7 +1215,7 @@ mod interior_storage_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// All-zero penalties for one hydro across `N_STAGES` stages so no fixture-side
@@ -1393,6 +1408,7 @@ mod interior_storage_bound_tests {
         let layout = StageLayout::new(&ctx, &chrono_stage, STAGE_IDX);
         let template =
             super::super::template::build_single_stage_template(&ctx, &chrono_stage, STAGE_IDX)
+                .expect("the stage LP fits the solver i32 indices")
                 .template;
         let col_scale = super::super::compute_col_scale(
             template.num_cols,
@@ -1431,6 +1447,7 @@ mod interior_storage_bound_tests {
                 &parallel_stage,
                 STAGE_IDX,
             )
+            .expect("the stage LP fits the solver i32 indices")
             .template
         };
         let tpl_a = build_parallel();
@@ -1585,7 +1602,7 @@ mod diversion_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn penalties_one_hydro() -> ResolvedPenalties {
@@ -1905,7 +1922,7 @@ mod filling_phase_gating_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         bounds.hydro_block_base_mut(0, STAGE_IDX).max_diversion_m3s = Some(MAX_DIVERSION_M3S);
         bounds
     }
@@ -2970,7 +2987,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: K_MAX,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3097,7 +3113,6 @@ mod anticipated_objective_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -3259,10 +3274,9 @@ mod anticipated_objective_tests {
         base: CtxFixture,
     }
 
-    /// The fixture's `ResolvedBounds` table, sized `n_stages + k_max` per
-    /// [`BoundsCountsSpec::k_max`]'s contract; only `PSA_IN_STUDY`'s in-study
+    /// The fixture's `ResolvedBounds` table; only `PSA_IN_STUDY`'s in-study
     /// cells are populated.
-    fn psa_bounds(k_max: usize) -> ResolvedBounds {
+    fn psa_bounds() -> ResolvedBounds {
         let mut bounds = ResolvedBounds::new(
             &BoundsCountsSpec {
                 n_hydros: 0,
@@ -3271,7 +3285,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: PSA_N_STAGES,
-                k_max,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3344,7 +3357,7 @@ mod anticipated_objective_tests {
                     },
                 )
                 .collect(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let post_study_stages = post_study_calendar_stages(&post_study.thermal_stages);
         resolve_post_study_artifacts(
@@ -3382,8 +3395,7 @@ mod anticipated_objective_tests {
                     post_study_stage_hours: &post_study_stage_hours,
                 },
             );
-            let k_max = resolution.anchored_depth();
-            let bounds = psa_bounds(k_max);
+            let bounds = psa_bounds();
 
             let study_hours = [PSA_STUDY_HOURS; PSA_N_STAGES];
             let mut study_discount = Vec::with_capacity(PSA_N_STAGES);
@@ -3750,7 +3762,6 @@ mod block_family_slack_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: zero_hydro_stage_bounds(),
@@ -4067,7 +4078,7 @@ mod evaporation_slack_objective_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// One hydro's penalties with distinct nonzero evaporation-violation costs so a
@@ -4338,7 +4349,6 @@ mod contract_column_tests {
                 n_pumping: 0,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -4542,7 +4552,6 @@ mod thermal_block_bound_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5035,7 +5044,6 @@ mod line_contract_pumping_block_bound_tests {
                 n_pumping,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5578,7 +5586,7 @@ mod hydro_block_bound_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, Hydro,
+        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, FillingConfig, Hydro,
         HydroBlockBounds, HydroBlockOverride, HydroPenalties, HydroUnitGroupBoundsCountsSpec,
         HydroUnitGroupOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
         PenaltiesDefaults, ResolvedBlockBounds, ResolvedBounds, ResolvedHydroUnitGroupBounds,
@@ -5696,7 +5704,7 @@ mod hydro_block_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        let (mut bounds, _) = crate::test_support::resolved_tables(&probe, 0);
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         for h in 0..n_hydros {
             for s in 0..N_STAGES {
                 bounds.hydro_block_base_mut(h, s).max_diversion_m3s = None;
@@ -6390,6 +6398,158 @@ mod hydro_block_bound_tests {
         }
     }
 
+    const OUTFLOW_MIN_M3S: f64 = 20.0;
+    const OUTFLOW_MAX_M3S: f64 = 100.0;
+    const OUTFLOW_BELOW_COST: f64 = 5000.0;
+    const OUTFLOW_ABOVE_COST: f64 = 7000.0;
+
+    struct OutflowFamilies {
+        min_row_lower: Vec<f64>,
+        min_row_upper: Vec<f64>,
+        max_row_lower: Vec<f64>,
+        max_row_upper: Vec<f64>,
+        below_upper: Vec<f64>,
+        above_upper: Vec<f64>,
+        below_objective_bits: Vec<u64>,
+        above_objective_bits: Vec<u64>,
+    }
+
+    fn fill_outflow_families(hydro: Hydro) -> OutflowFamilies {
+        let mut fixtures = HydroBlockFixtures::new(vec![hydro], &[1.0]);
+        fixtures.set_hydro_bounds(
+            0,
+            STAGE_IDX,
+            hydro_block_bounds(
+                0.0,
+                50.0,
+                OUTFLOW_MIN_M3S,
+                Some(OUTFLOW_MAX_M3S),
+                0.0,
+                45.0,
+                None,
+            ),
+        );
+        fixtures.set_hydro_penalties(
+            0,
+            STAGE_IDX,
+            hydro_stage_penalties(0.0, 0.0, OUTFLOW_BELOW_COST, OUTFLOW_ABOVE_COST, 0.0, 0.0),
+        );
+        let result = run_fill(&mut fixtures, STAGE_IDX);
+        let off = &result.offsets;
+        let bits = |start| {
+            per_block(&result.objective, off, start)
+                .into_iter()
+                .map(f64::to_bits)
+                .collect()
+        };
+        OutflowFamilies {
+            min_row_lower: per_block(&result.row_lower, off, off.min_outflow_row),
+            min_row_upper: per_block(&result.row_upper, off, off.min_outflow_row),
+            max_row_lower: per_block(&result.row_lower, off, off.max_outflow_row),
+            max_row_upper: per_block(&result.row_upper, off, off.max_outflow_row),
+            below_upper: per_block(&result.col_upper, off, off.outflow_below),
+            above_upper: per_block(&result.col_upper, off, off.outflow_above),
+            below_objective_bits: bits(off.outflow_below),
+            above_objective_bits: bits(off.outflow_above),
+        }
+    }
+
+    fn filling_hydro(start_stage_id: i32, entry_stage_id: i32) -> Hydro {
+        let mut hydro = fixture_hydro(1, Some(entry_stage_id));
+        hydro.filling = Some(FillingConfig {
+            start_stage_id,
+            filling_min_rate_m3s: 10.0,
+        });
+        hydro
+    }
+
+    /// Each case is `PreFilling` at stage id 0, where turbining and spillage are pinned.
+    #[test]
+    fn test_prefilling_frees_both_outflow_rows_and_pins_their_slacks() {
+        let operating = fill_outflow_families(fixture_hydro(1, None));
+        let mut after_exit = fixture_hydro(1, None);
+        after_exit.exit_stage_id = Some(0);
+        let cases = [
+            ("before entry, no filling", fixture_hydro(1, Some(1))),
+            ("after exit", after_exit),
+            ("before the filling start", filling_hydro(1, 2)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(
+                families.below_objective_bits, operating.below_objective_bits,
+                "{case}: below-slack price"
+            );
+            assert_eq!(
+                families.above_objective_bits, operating.above_objective_bits,
+                "{case}: above-slack price"
+            );
+        }
+        assert!(
+            operating
+                .below_objective_bits
+                .iter()
+                .chain(&operating.above_objective_bits)
+                .all(|&bits| f64::from_bits(bits) > 0.0),
+            "the priced fixture gives every outflow slack a positive price"
+        );
+    }
+
+    #[test]
+    fn test_filling_and_operating_keep_the_outflow_rows() {
+        let cases = [
+            ("filling", filling_hydro(0, 1)),
+            ("operating", fixture_hydro(1, None)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![OUTFLOW_MIN_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![OUTFLOW_MAX_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![f64::INFINITY; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![f64::INFINITY; N_BLKS], "{case}");
+        }
+    }
+
     /// A hydro with a declared group `min_turbined_m3s = 0.0` and a group
     /// `block_id = 1` override to `75.0` (`hydro_unit_group_bounds.parquet`'s
     /// per-cell floor overlay, the min-turbine row's sole RHS source) binds ONLY block 1's
@@ -6715,7 +6875,7 @@ mod cell_column_bound_tests {
             )
             .build()
             .expect("probe system builds");
-        crate::test_support::resolved_tables(&probe, 0).0
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn zero_penalties(n_hydros: usize, n_stages: usize) -> ResolvedPenalties {
@@ -7019,9 +7179,9 @@ mod cell_column_bound_tests {
     /// pair, the two orders coincide, so this divergent-binding pair is the
     /// only fixture that can tell them apart.
     ///
-    /// Plant C's resolved bound is set to EXACTLY its declared value (rule-41
-    /// equality, no override) — the raw group sum (100+10=110, 50+100=150)
-    /// matches it bit-exactly, yet the folded group side (60) still binds
+    /// Plant C's resolved bound is set to EXACTLY its declared value (equality under
+    /// `UNIT_GROUP_MAXIMA_EXCEED_PLANT`, no override) — the raw group sum (100+10=110,
+    /// 50+100=150) matches it bit-exactly, yet the folded group side (60) still binds
     /// under it. This is the sharper counterexample: a same-bus multi-group
     /// plant has one cell, but "one cell" is not "one group" — the group term
     /// of the outer `min` is load-bearing even here, where declared and
@@ -7052,8 +7212,8 @@ mod cell_column_bound_tests {
         let mut fixtures = Fixtures::new(hydros, models, N_STAGES);
         fixtures.set_hydro_bounds(0, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
         fixtures.set_hydro_bounds(1, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
-        // Exactly Plant C's declared (110.0, 150.0): rule 41 and the no-raising
-        // rule both hold at equality, so this is fully valid, un-overridden input.
+        // Exactly Plant C's declared (110.0, 150.0): `UNIT_GROUP_MAXIMA_EXCEED_PLANT` and
+        // the no-raising rule both hold at equality, so this is fully valid, un-overridden input.
         fixtures.set_hydro_bounds(2, STAGE_IDX, hydro_block_bounds(110.0, 150.0));
 
         let ctx = fixtures.make_ctx();

@@ -18,6 +18,7 @@
 #![allow(clippy::needless_update)]
 
 use novomodelo_io::config::InflowResidualDistribution;
+use novomodelo_io::constraints::ScenarioLayer;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1248,11 +1249,13 @@ fn test_forward_basis_reconstruct_bit_identical_d01() {
     let case_dir = Path::new("../../examples/deterministic/d01-thermal-dispatch");
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -1265,8 +1268,15 @@ fn test_forward_basis_reconstruct_bit_identical_d01() {
     let hydro_models =
         prepare_hydro_models(&system, case_dir, false).expect("prepare_hydro_models must succeed");
 
-    let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("StudySetup must build");
+    let mut setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("StudySetup must build");
 
     let comm = StubComm;
     let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -1400,6 +1410,7 @@ fn par_model_shape_mismatch_is_rejected_at_setup() {
         stochastic,
         PrepareHydroModelsResult::default_from_system(&system),
         Vec::new(),
+        ScenarioLayer::default(),
     );
 
     let err =

@@ -84,10 +84,9 @@ baselines + deterministic case decks), the `mpi_wire.rs` determinism-gate binary
   **includes `slow-tests`**, so the full slow suite runs on **every
   PR**. The `slow-tests` cargo feature therefore functions only as a _local-dev_
   convenience, not as a CI tier. The one lighter job is `Check`.
-- **Order-invariance shuffle matrix** (`invariance-shuffle.yml`) is
-  **`workflow_dispatch`-only** — its nightly cron is commented out — so a
-  _hard-rule_ determinism guarantee is exercised in automation only on manual
-  dispatch.
+- **Order-invariance shuffle matrix** (`invariance-shuffle.yml`) runs on every
+  push to `main` of the internal repository and on manual dispatch, never on a
+  PR.
 - **Coverage** is not measured in CI; `cargo llvm-cov --workspace` measures it
   locally (HiGHS backend).
 - **Real multi-rank MPI** via a SLURM Docker cluster on `examples/4ree`
@@ -150,10 +149,9 @@ baselines + deterministic case decks), the `mpi_wire.rs` determinism-gate binary
    modules inline while their siblings `template.rs`/`layout.rs` use extracted
    `tests.rs`. The homing rule is a coin-flip.
 5. **No CI cadence tiering.** Everything (including the entire slow suite) runs
-   on every PR, while the order-invariance shuffle — a hard-rule guarantee —
-   runs only on manual dispatch. This is backwards: the cheap high-signal gate is
-   under-run and the expensive sweep over-runs. It also contradicts the project's
-   own recorded intent that slow tests not burden routine CI.
+   on every PR; only the order-invariance shuffle runs off the PR path, on every
+   push to `main`. The expensive sweep over-runs, against the project's own
+   recorded intent that slow tests not burden routine CI.
 6. **Runner inconsistency + zero nextest configuration.** `cargo test` vs
    `nextest` across jobs; no profiles, no per-test process isolation guarantees
    documented, no partitioning/sharding, no JUnit dashboard feed, and — most
@@ -503,15 +501,14 @@ improves sustainability):
 | 2 — extended  | `slow-tests` sweep (D-case, FPHA, forward-sampler convergence), golden parity sweep, **order-invariance shuffle matrix**, real multi-rank MPI (`mpi-slurm`) | merge-to-`develop` + nightly |
 | 3 — hardening | miri (pure-Rust unsafe), valgrind/ASan (FFI), fuzz smoke                                                                                                    | nightly / weekly             |
 
-The load-bearing moves: (a) **remove `slow-tests` from the per-PR feature set**
+The load-bearing move: **remove `slow-tests` from the per-PR feature set**
 (`NON_SOLVER_FEATURES`) and run it on the extended tier — PR CI gets dramatically
 faster and the `slow-tests` gate finally _means_ a CI tier, not just a local
-convenience; (b) **put the shuffle matrix on the nightly cadence** (uncomment the
-cron) so the hard order-invariance rule is actually exercised in automation. This
-is a policy change with a tradeoff — a slow-test regression is caught at
-merge/nightly rather than on the PR — and should be ratified explicitly; it
-matches DataFusion/tokio norms and the project's own recorded intent that slow
-tests not gate routine CI.
+convenience. This is a policy change with a tradeoff — a slow-test regression is
+caught at merge/nightly rather than on the PR — and should be ratified
+explicitly; it matches DataFusion/tokio norms and the project's own recorded
+intent that slow tests not gate routine CI. The shuffle matrix already runs in
+automation, on every push to `main` (`invariance-shuffle.yml`).
 
 ### 5.7 Feature/backend matrix policy
 
@@ -584,8 +581,8 @@ leverage:
 3. **Standardize the `test-support` feature** (§5.2): collapse `tests/common/`
    into `novomodelo-sddp`'s `test-support` surface, move the generic comparators into
    `novomodelo-core`'s, and dev-depend `novomodelo-python` on it — no new crate.
-4. **CI cadence tiering** (§5.6): move `slow-tests` off the PR feature set;
-   enable the shuffle-matrix nightly. Ratify the tradeoff first.
+4. **CI cadence tiering** (§5.6): move `slow-tests` off the PR feature set.
+   Ratify the tradeoff first.
 5. **Unit-test homing lint** (§5.1 threshold) + resolve the inline-giant
    asymmetry as files are touched.
 6. **Tier-3 hardening** (miri / sanitizer / fuzz jobs) — additive, off-PR.

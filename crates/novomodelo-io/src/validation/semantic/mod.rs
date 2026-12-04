@@ -15,22 +15,28 @@
 //! The Layer 5a rules are the `semantic.5a.*` and `travel_time.*` entries of [`RULES`](crate::validation::rules::RULES).
 //!
 //! A hydro unit group bounds row's `block_id` range and duplicate-row keying
-//! are covered by `semantic.5a.35` and `semantic.5a.36`; a row referencing a non-existent
+//! are covered by [`SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE`] and
+//! [`SEMANTIC_BOUND_ROW_DUPLICATE`]; a row referencing a non-existent
 //! unit group id is checked by `check_bounds_references` (Layer 3), not
 //! here. Hydro unit group turbined-bound sign (`min_turbined_m3s >= 0` and
 //! `max_turbined_m3s >= 0`, the retired `semantic.5a.42`) is validated at the PARSE
 //! layer (`system/hydros.rs`'s `validate_unit_groups`, `LoadError::SchemaError`),
 //! not the semantic layer.
 //!
+//! [`SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE`]: super::rules::SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE
+//! [`SEMANTIC_BOUND_ROW_DUPLICATE`]: super::rules::SEMANTIC_BOUND_ROW_DUPLICATE
+//!
 //! ## Layer 5b rules (stages, penalties, and scenario domain) — `validate_semantic_stages_penalties_scenarios`
 //!
 //! The Layer 5b rules are the `semantic.5b.*` entries of
-//! [`RULES`](crate::validation::rules::RULES). Rule 49 is checked at study setup,
-//! once the standardized external libraries exist, and has no entry there.
+//! [`RULES`](crate::validation::rules::RULES). The standardized-library width assertion is
+//! checked at study setup, once the standardized external libraries exist, and has no
+//! entry there.
 
 use super::{ValidationContext, schema::ParsedData};
 
 mod block_bounds;
+mod bus_deficit_overrides;
 mod constraints;
 mod correlation;
 mod hydro;
@@ -45,8 +51,6 @@ mod stages;
 mod thermal;
 mod travel_time;
 
-pub use inflow_seeding::seed_lag_state_depth;
-
 pub(crate) fn validate_semantic_hydro_thermal(data: &ParsedData, ctx: &mut ValidationContext) {
     hydro::check_cascade_acyclic(data, ctx);
     hydro::check_hydro_bounds(data, ctx);
@@ -60,6 +64,7 @@ pub(crate) fn validate_semantic_hydro_thermal(data: &ParsedData, ctx: &mut Valid
     hydro::check_initial_storage_array(data, ctx);
     hydro::check_initial_storage_first_stage_bounds(data, ctx);
     hydro::check_rising_hard_storage_floor(data, ctx);
+    hydro::check_prefilling_min_outflow_override(data, ctx);
     hydro::check_geometry_monotonicity(data, ctx);
     hydro::check_evaporation_geometry_coverage(data, ctx);
     hydro::check_fpha_geometry_coverage(data, ctx);
@@ -84,6 +89,8 @@ pub(crate) fn validate_semantic_hydro_thermal(data: &ParsedData, ctx: &mut Valid
     block_bounds::check_bound_raises_declared_capacity(data, ctx);
     block_bounds::check_bound_widens_reservoir_range(data, ctx);
     block_bounds::check_group_bound_raises_declared_capacity(data, ctx);
+    bus_deficit_overrides::check_override_key_completeness(data, ctx);
+    bus_deficit_overrides::check_override_curves(data, ctx);
     pumping::check_pumping_semantics(data, ctx);
     pumping::check_pumping_operating_window(data, ctx);
     travel_time::validate_travel_time(data, ctx);

@@ -235,7 +235,6 @@ fn build_commitment_system(
                     ..Default::default()
                 })
         },
-        k_max as usize,
         |_, bounds, _| {
             if let Some((stage_idx, min_mw, max_mw)) = stage_override {
                 let cell = bounds.thermal_block_base_mut(0, stage_idx);
@@ -412,7 +411,6 @@ fn build_transit_bucket_system(n_stages: usize, travel_time_hours: f64, seed_m3s
                     ..Default::default()
                 })
         },
-        0,
         |_, _, _| {},
     )
 }
@@ -535,7 +533,6 @@ fn build_storage_system_with(
                     ..Default::default()
                 })
         },
-        0,
         |_, bounds, _| {
             let first_stage_bounds = bounds.hydro_bounds_mut(0, 0);
             (

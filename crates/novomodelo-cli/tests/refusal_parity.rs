@@ -143,6 +143,24 @@ const ROWS: &[ParityRow] = &[
         fragment: "takes one row per stage with a null block_id",
     },
     ParityRow {
+        name: "stage_volume_constraint_reading_hydro_availability",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_hydro_availability,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`hydro_availability(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
+        name: "stage_volume_constraint_reading_a_bus_load_without_a_block",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_a_bus_load_without_a_block,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`bus_load_value(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
         name: "input_parquet_with_a_misspelled_column",
         base_case: "1dtoy",
         mutate: misspelled_hydro_bounds_column,
@@ -150,6 +168,15 @@ const ROWS: &[ParityRow] = &[
             kind: "SchemaViolation",
         },
         fragment: "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+    },
+    ParityRow {
+        name: "bus_deficit_override_incomplete_key",
+        base_case: "deterministic/d63-stage-varying-deficit",
+        mutate: incomplete_bus_deficit_override_key,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
     },
     ParityRow {
         name: "policy_path_empty",
@@ -473,6 +500,41 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: "does not cover its storage range",
     },
+    ParityRow {
+        name: "boundary_file_missing",
+        base_case: "1dtoy",
+        mutate: missing_boundary_file,
+        outcome: Outcome::BracketedRefusal {
+            kind: "FileNotFound",
+        },
+        fragment: "not found in case directory",
+    },
+    ParityRow {
+        name: "boundary_file_sets_mixed",
+        base_case: "1dtoy",
+        mutate: boundary_file_beside_legacy_file,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "is present together with the deprecated",
+    },
+    ParityRow {
+        name: "post_study_calendars_with_legacy_files",
+        base_case: "1dtoy",
+        mutate: post_study_calendars_with_legacy_files,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "declares a post_study_* list, but the case reads its boundary data from \
+                   the deprecated",
+    },
+    ParityRow {
+        name: "boundary_conditions_unknown_field",
+        base_case: "1dtoy",
+        mutate: boundary_conditions_unknown_field,
+        outcome: Outcome::BracketedRefusal { kind: "ParseError" },
+        fragment: "unknown field",
+    },
 ];
 
 fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) {
@@ -562,6 +624,14 @@ fn stage_volume_constraint_with_a_block_bounds_row(case: &Path) {
     );
 }
 
+fn stage_volume_constraint_reading_hydro_availability(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= hydro_availability(0)");
+}
+
+fn stage_volume_constraint_reading_a_bus_load_without_a_block(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= bus_load_value(0)");
+}
+
 fn misspelled_hydro_bounds_column(case: &Path) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("hydro_id", DataType::Int32, false),
@@ -579,6 +649,31 @@ fn misspelled_hydro_bounds_column(case: &Path) {
     .unwrap();
     fs::create_dir_all(case.join("constraints")).unwrap();
     let path = case.join("constraints/hydro_bounds.parquet");
+    let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+fn incomplete_bus_deficit_override_key(case: &Path) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("bus_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("segment_index", DataType::Int32, false),
+        Field::new("depth_mw", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![0])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![None::<i32>])),
+            Arc::new(Int32Array::from(vec![0])),
+            Arc::new(Float64Array::from(vec![5.0])),
+        ],
+    )
+    .unwrap();
+    let path = case.join("constraints/penalty_overrides_bus_deficit.parquet");
     let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
@@ -989,6 +1084,41 @@ fn unknown_simulation_cut_set(case: &Path) {
 fn fpha_geometry_short_of_storage_range(case: &Path) {
     edit_json(&case.join("system/hydros.json"), |hydros| {
         hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = json!(250.0);
+    });
+}
+
+fn write_legacy_initial_conditions(case: &Path) {
+    let legacy = json!({
+        "storage": [{"hydro_id": 0, "value_hm3": 83.222}],
+        "filling_storage": []
+    });
+    fs::write(
+        case.join("initial_conditions.json"),
+        serde_json::to_string_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+}
+
+fn missing_boundary_file(case: &Path) {
+    fs::remove_file(case.join("boundary_conditions.json")).unwrap();
+}
+
+fn boundary_file_beside_legacy_file(case: &Path) {
+    write_legacy_initial_conditions(case);
+}
+
+fn post_study_calendars_with_legacy_files(case: &Path) {
+    missing_boundary_file(case);
+    write_legacy_initial_conditions(case);
+    edit_json(&case.join("stages.json"), |stages| {
+        stages["post_study_thermal_stages"] =
+            json!([{"id": 4, "start_date": "2024-05-01", "end_date": "2024-06-01"}]);
+    });
+}
+
+fn boundary_conditions_unknown_field(case: &Path) {
+    edit_json(&case.join("boundary_conditions.json"), |boundary| {
+        boundary["storage"] = json!([]);
     });
 }
 

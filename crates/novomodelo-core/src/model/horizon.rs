@@ -24,7 +24,7 @@ pub struct HorizonGraph {
     pub graph_type: PolicyGraphType,
 
     /// Global annual discount rate; `0.0` disables discounting. Must be `> 0`
-    /// for cyclic graphs to converge (validation rule 7).
+    /// for cyclic graphs to converge (`SEMANTIC_CYCLIC_GRAPH_DISCOUNT_RATE`).
     /// See [Discount Rate §3](../math/discount-rate.md).
     pub annual_discount_rate: f64,
 

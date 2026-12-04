@@ -115,7 +115,7 @@ fn post_study_stages(min_k: f64, max_k: f64) -> PostStudyStages {
             min_mw: min_k,
             max_mw: max_k,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
 }
 
@@ -146,7 +146,6 @@ fn build_system(with_commitment: bool, min_k: f64, max_k: f64) -> System {
             }
             builder
         },
-        1,
         |_, _, _| {},
     )
 }

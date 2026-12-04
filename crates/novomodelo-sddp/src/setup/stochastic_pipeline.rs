@@ -7,15 +7,14 @@ use novomodelo_core::{
     EntityId, System,
     scenario::{SamplingScheme, ScenarioSource},
 };
+use novomodelo_io::CaseArtifacts;
 use novomodelo_io::Config;
 use novomodelo_io::LoadError;
-use novomodelo_io::LoadFactorEntry;
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::config::Openings;
 use novomodelo_io::scenarios::assemble_opening_tree;
 use novomodelo_io::scenarios::estimation::estimate_from_history;
 use novomodelo_io::scenarios::load_noise_openings;
-use novomodelo_io::scenarios::parse_load_factors;
 use novomodelo_io::scenarios::validate_noise_openings;
 use novomodelo_stochastic::BlockFactorPair;
 use novomodelo_stochastic::ClassSchemes;
@@ -178,20 +177,35 @@ pub fn build_ncs_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<Bloc
     entries
 }
 
-/// Load `scenarios/load_factors.json` from the case directory, returning an
-/// empty vec when the file is absent.
-///
-/// # Errors
-///
-/// Returns [`SddpError`] if the file exists but cannot be read or parsed.
-pub fn load_load_factors_for_stochastic(
-    case_dir: &Path,
-) -> Result<Vec<LoadFactorEntry>, SddpError> {
-    let path = case_dir.join("scenarios").join("load_factors.json");
-    if !path.exists() {
-        return Ok(Vec::new());
+/// Load entity factor entries from `System::resolved_load_factors()` for every bus,
+/// never only those with a load model: the load normal's entities are the sampling
+/// scheme's noise members (`System::load_noise_member_bus_ids`).
+fn build_load_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<BlockFactorPair>)> {
+    let study_stages: Vec<_> = system.stages().iter().filter(|s| s.id >= 0).collect();
+
+    let mut entries = Vec::with_capacity(system.buses().len() * study_stages.len());
+    for (bus_idx, bus) in system.buses().iter().enumerate() {
+        for (stage_idx, stage) in study_stages.iter().enumerate() {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_possible_wrap,
+                reason = "block indices are far below i32::MAX"
+            )]
+            let block_pairs: Vec<BlockFactorPair> = stage
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(block_idx, _)| {
+                    let factor = system
+                        .resolved_load_factors()
+                        .factor(bus_idx, stage_idx, block_idx);
+                    (block_idx as i32, factor)
+                })
+                .collect();
+            entries.push((bus.id, stage.id, block_pairs));
+        }
     }
-    parse_load_factors(&path).map_err(SddpError::from)
+    entries
 }
 
 /// Build the `HistoricalScenarioLibrary` for the opening tree when any stage
@@ -303,14 +317,16 @@ fn compute_external_scenario_counts(
     inflow_counts.or(load_counts).or(ncs_counts)
 }
 
-/// Run the stochastic preprocessing pipeline: PAR estimation, block factor
+/// Run the stochastic preprocessing pipeline: PAR estimation, user opening-tree
 /// loading, opening-tree library construction (only when no opening tree is
 /// supplied), and stochastic context build.
 ///
 /// `inflow_lag_depth` is the boundary-inferred lag depth (from
 /// `BoundaryStateRequirements::inflow_lag_depth`), or `None` for a study with no
 /// loaded boundary; it sizes the opening-tree library's lag state to match the
-/// state layout `StudySetup` reserves.
+/// state layout `StudySetup` reserves. `artifacts` are the load's
+/// [`CaseArtifacts`] for `case_dir`, from which the PAR estimation takes its
+/// input path and AR rows.
 ///
 /// # Errors
 ///
@@ -319,6 +335,7 @@ fn compute_external_scenario_counts(
 pub fn prepare_stochastic(
     system: System,
     case_dir: &Path,
+    artifacts: &CaseArtifacts,
     config: &Config,
     seed: u64,
     training_source: &ScenarioSource,
@@ -329,14 +346,13 @@ pub fn prepare_stochastic(
         report: estimation_report,
         path: estimation_path,
         correlation_origin,
-    } = estimate_from_history(system, case_dir, config)?;
+    } = estimate_from_history(system, artifacts, config)?;
 
     let user_opening_tree =
         load_user_opening_tree_inner(case_dir, &system, config, training_source)?;
 
     let stochastic = build_stochastic_context_for_study(
         &system,
-        case_dir,
         seed,
         training_source,
         inflow_lag_depth,
@@ -353,9 +369,9 @@ pub fn prepare_stochastic(
 }
 
 /// Build the study's [`StochasticContext`] from a resolved (post-estimation)
-/// `system` and the run's scenario inputs: the load/NCS factor entries (load
-/// factors re-read from `case_dir`), the opening-tree historical library (only
-/// when `user_tree` is `None`), and the forward seed. Both rank 0 (via
+/// `system` and the run's scenario inputs: the load and NCS factor entries, both
+/// taken from the resolved factor tables of `system`, the opening-tree historical
+/// library (only when `user_tree` is `None`), and the forward seed. Both rank 0 (via
 /// [`prepare_stochastic`], after PAR estimation and user-tree loading) and the CLI
 /// non-root reconstruction call this one builder, so the two paths cannot drift.
 /// `user_tree` is the only input that differs by rank: rank 0 loads it, and a
@@ -363,30 +379,18 @@ pub fn prepare_stochastic(
 ///
 /// # Errors
 ///
-/// Returns [`SddpError::Io`] on load-factor read/parse failure, or
-/// [`SddpError::Stochastic`] on PAR / library-build / context-build failure.
+/// Returns [`SddpError::Stochastic`] on PAR / library-build / context-build failure.
 pub fn build_stochastic_context_for_study(
     system: &System,
-    case_dir: &Path,
     seed: u64,
     training_source: &ScenarioSource,
     inflow_lag_depth: Option<u32>,
     user_tree: Option<OpeningTree>,
 ) -> Result<StochasticContext, SddpError> {
-    let load_factor_entries = load_load_factors_for_stochastic(case_dir)?;
-    let block_pairs: Vec<Vec<BlockFactorPair>> = load_factor_entries
+    let load_factor_entries = build_load_factor_entries(system);
+    let load_entity_factor_entries: Vec<EntityFactorEntry<'_>> = load_factor_entries
         .iter()
-        .map(|e| {
-            e.block_factors
-                .iter()
-                .map(|bf| (bf.block_id, bf.factor))
-                .collect()
-        })
-        .collect();
-    let entity_factor_entries: Vec<EntityFactorEntry<'_>> = load_factor_entries
-        .iter()
-        .zip(block_pairs.iter())
-        .map(|(e, pairs)| (e.bus_id, e.stage_id, pairs.as_slice()))
+        .map(|(bus_id, stage_id, pairs)| (*bus_id, *stage_id, pairs.as_slice()))
         .collect();
 
     let ncs_factor_entries = build_ncs_factor_entries(system);
@@ -405,7 +409,7 @@ pub fn build_stochastic_context_for_study(
         system,
         seed,
         forward_seed_for(training_source),
-        &entity_factor_entries,
+        &load_entity_factor_entries,
         &ncs_entity_factor_entries,
         OpeningTreeInputs {
             user_tree,
@@ -421,6 +425,7 @@ pub fn build_stochastic_context_for_study(
 mod tests {
     use super::*;
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use crate::test_support::decks::committed_decks;
     use crate::test_support::ymd;
     use chrono::NaiveDate;
     use novomodelo_core::{
@@ -434,11 +439,14 @@ mod tests {
             SeasonDefinition, SeasonMap, Stage, StageLagTransition, StageStateConfig,
         },
     };
+    use novomodelo_io::constraints::ScenarioLayer;
+    use novomodelo_io::scenarios::parse_load_factors;
     use novomodelo_stochastic::par::lag_transition::{
         derive_downstream_par_order, precompute_stage_lag_transitions,
     };
     use novomodelo_stochastic::{
-        ComponentProvenance, PrecomputedPar, StochasticError, derive_inflow_seeds,
+        ComponentProvenance, PrecomputedNormal, PrecomputedPar, StochasticError,
+        derive_inflow_seeds,
         par::lag_kernel::{DownstreamLagAccum, LagMajor, PrimaryLagAccum, advance_lag_chain},
         solve_par_noise,
     };
@@ -621,7 +629,6 @@ mod tests {
                         past_defluences: vec![],
                     })
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..n_stages {
@@ -954,17 +961,10 @@ mod tests {
         let config = config_from_json(&format!(
             r#"{{"training": {{{SAMPLED_TRAINING}, "scenario_source": {{"seed": 7, "inflow": {{"scheme": "historical"}}}}}}}}"#
         ));
-        let tmp = tempfile::TempDir::new().expect("tempdir");
 
-        let stochastic = build_stochastic_context_for_study(
-            &system,
-            tmp.path(),
-            42,
-            &training_source,
-            Some(3),
-            None,
-        )
-        .expect("stochastic context must build");
+        let stochastic =
+            build_stochastic_context_for_study(&system, 42, &training_source, Some(3), None)
+                .expect("stochastic context must build");
 
         let setup = crate::setup::StudySetup::new_with_boundary_requirements(
             &system,
@@ -973,6 +973,7 @@ mod tests {
             crate::hydro_models::PrepareHydroModelsResult::default_from_system(&system),
             crate::setup::BoundaryStateRequirements::present(3),
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
 
@@ -1120,16 +1121,9 @@ mod tests {
             seed: Some(7),
             historical_years: None,
         };
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let stochastic = build_stochastic_context_for_study(
-            &system,
-            tmp.path(),
-            42,
-            &training_source,
-            None,
-            None,
-        )
-        .expect("stochastic context must build");
+        let stochastic =
+            build_stochastic_context_for_study(&system, 42, &training_source, None, None)
+                .expect("stochastic context must build");
         let applied = stochastic.par();
 
         assert_eq!(applied.max_order(), 0, "fixture precondition: AR(0)");
@@ -1534,7 +1528,6 @@ mod tests {
                         past_defluences: vec![],
                     })
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..stages.len() {
@@ -1849,7 +1842,6 @@ mod tests {
                     .external_scenarios(external_scenarios.clone())
                     .external_load_scenarios(external_load_scenarios.clone())
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..n_stages {
@@ -2095,10 +2087,8 @@ mod tests {
     }
 
     fn assert_supplied_tree_reaches_context(system: &System) {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
         let ctx = build_stochastic_context_for_study(
             system,
-            tmp.path(),
             42,
             &ScenarioSource::default(),
             None,
@@ -2119,11 +2109,9 @@ mod tests {
 
     #[test]
     fn a_user_tree_is_not_moment_matched() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
         let data = vec![0.1, 0.3, 0.2, 0.6, 0.3, 0.9, 0.4, 1.2, 0.5, 1.5];
         let ctx = build_stochastic_context_for_study(
             &ring_without_inflow_history(),
-            tmp.path(),
             42,
             &ScenarioSource::default(),
             None,
@@ -2147,10 +2135,8 @@ mod tests {
 
     #[test]
     fn generated_opening_tree_has_zero_noise_at_a_zero_deviation_season() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
         let ctx = build_stochastic_context_for_study(
             &ring_with_zero_deviation_inflow(),
-            tmp.path(),
             42,
             &ScenarioSource::default(),
             None,
@@ -2169,10 +2155,8 @@ mod tests {
 
     #[test]
     fn generated_opening_tree_still_refuses_a_case_without_historical_windows() {
-        let tmp = tempfile::TempDir::new().expect("tempdir");
         let result = build_stochastic_context_for_study(
             &ring_without_inflow_history(),
-            tmp.path(),
             42,
             &ScenarioSource::default(),
             None,
@@ -2188,5 +2172,106 @@ mod tests {
             Err(other) => panic!("expected the no-windows refusal, got: {other:?}"),
             Ok(_) => panic!("a generated tree without historical windows must be refused"),
         }
+    }
+
+    #[test]
+    fn load_factor_entries_reproduce_load_factors_json_on_every_committed_deck() {
+        let mut compared = 0_usize;
+        let mut saw_non_unit_factor = false;
+        let mut failures: Vec<String> = Vec::new();
+
+        for deck in committed_decks() {
+            let path = deck.dir.join("scenarios").join("load_factors.json");
+            if !path.is_file() {
+                continue;
+            }
+            let system = novomodelo_io::load_case(&deck.dir)
+                .unwrap_or_else(|e| panic!("{}: the case must load: {e}", deck.key));
+
+            let file_entries = parse_load_factors(&path)
+                .unwrap_or_else(|e| panic!("{}: load_factors.json must parse: {e}", deck.key));
+            let file_pairs: Vec<Vec<BlockFactorPair>> = file_entries
+                .iter()
+                .map(|e| {
+                    e.block_factors
+                        .iter()
+                        .map(|bf| (bf.block_id, bf.factor))
+                        .collect()
+                })
+                .collect();
+            let from_file: Vec<EntityFactorEntry<'_>> = file_entries
+                .iter()
+                .zip(&file_pairs)
+                .map(|(e, pairs)| (e.bus_id, e.stage_id, pairs.as_slice()))
+                .collect();
+
+            let table_entries = build_load_factor_entries(&system);
+            let from_table: Vec<EntityFactorEntry<'_>> = table_entries
+                .iter()
+                .map(|(bus_id, stage_id, pairs)| (*bus_id, *stage_id, pairs.as_slice()))
+                .collect();
+
+            let study_stages: Vec<Stage> = system
+                .stages()
+                .iter()
+                .filter(|s| s.id >= 0)
+                .cloned()
+                .collect();
+            let bus_ids: Vec<EntityId> = system.buses().iter().map(|b| b.id).collect();
+            let max_blocks = study_stages
+                .iter()
+                .map(|s| s.blocks.len())
+                .max()
+                .unwrap_or(0);
+            let table_normal = PrecomputedNormal::build(
+                system.load_models(),
+                &from_table,
+                &study_stages,
+                &bus_ids,
+                max_blocks,
+            )
+            .expect("the load normal must build from the table entries");
+            let file_normal = PrecomputedNormal::build(
+                system.load_models(),
+                &from_file,
+                &study_stages,
+                &bus_ids,
+                max_blocks,
+            )
+            .expect("the load normal must build from the file entries");
+
+            compared += 1;
+            'deck: for stage in 0..study_stages.len() {
+                for bus in 0..bus_ids.len() {
+                    for block in 0..max_blocks {
+                        let table_factor = table_normal.block_factor(stage, bus, block);
+                        let file_factor = file_normal.block_factor(stage, bus, block);
+                        saw_non_unit_factor |= file_factor.to_bits() != 1.0_f64.to_bits();
+                        if table_factor.to_bits() != file_factor.to_bits() {
+                            failures.push(format!(
+                                "{}: stage {stage}, bus {bus}, block {block}: table {table_factor}, file {file_factor}",
+                                deck.key
+                            ));
+                            break 'deck;
+                        }
+                    }
+                }
+            }
+        }
+
+        assert!(
+            compared > 0,
+            "no committed deck has scenarios/load_factors.json"
+        );
+        assert!(
+            saw_non_unit_factor,
+            "no committed deck has a load factor other than 1.0, so nothing was compared"
+        );
+        assert!(
+            failures.is_empty(),
+            "the table entries diverge from load_factors.json on {} deck(s):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
     }
 }

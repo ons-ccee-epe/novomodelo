@@ -22,7 +22,10 @@ use std::collections::HashMap;
 
 use novomodelo_core::{EntityId, scenario::LoadModel, temporal::Stage};
 
-use crate::StochasticError;
+use crate::{
+    StochasticError,
+    fnv1a::{FNV1A_OFFSET, fnv1a_fold},
+};
 
 // ---------------------------------------------------------------------------
 // Helper types
@@ -261,6 +264,24 @@ impl PrecomputedNormal {
     #[must_use]
     pub fn max_blocks(&self) -> usize {
         self.max_blocks
+    }
+
+    /// 64-bit FNV-1a hash of the stage, entity and block counts and the bit
+    /// patterns of the mean, standard-deviation and block-factor tables, in that
+    /// order; equal tables give equal values.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let hash = [self.n_stages, self.n_entities, self.max_blocks]
+            .into_iter()
+            .fold(FNV1A_OFFSET, |hash, count| {
+                fnv1a_fold(hash, &(count as u64).to_le_bytes())
+            });
+        [&self.mean, &self.std, &self.factors]
+            .into_iter()
+            .flat_map(|table| table.iter())
+            .fold(hash, |hash, value| {
+                fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+            })
     }
 }
 
@@ -648,6 +669,37 @@ mod tests {
         let stage = saa_stage(0, 0, 10);
         let lp = PrecomputedNormal::build(&[], &[], &[stage], &[EntityId(1)], 1).unwrap();
         let _ = lp.block_factor(0, 0, 1);
+    }
+
+    fn fingerprint_fixture() -> PrecomputedNormal {
+        let stages = [saa_stage(0, 0, 10), saa_stage(1, 1, 10)];
+        let entity_ids = [EntityId(1), EntityId(2)];
+        let models = [make_model(1, 0, 100.0, 15.0), make_model(2, 1, 210.0, 35.0)];
+        let block_factors: &[BlockFactorPair] = &[(0, 0.85), (1, 1.15)];
+        let factors: &[EntityFactorEntry<'_>] = &[(EntityId(2), 1, block_factors)];
+        PrecomputedNormal::build(&models, factors, &stages, &entity_ids, 2).unwrap()
+    }
+
+    fn bump_last_ulp(table: &mut [f64]) {
+        let last = table.len() - 1;
+        table[last] = f64::from_bits(table[last].to_bits() + 1);
+    }
+
+    #[test]
+    fn fingerprint_changes_with_one_ulp_in_each_table() {
+        let base = fingerprint_fixture().fingerprint();
+        assert_eq!(base, fingerprint_fixture().fingerprint());
+
+        let mut mean_bumped = fingerprint_fixture();
+        bump_last_ulp(&mut mean_bumped.mean);
+        let mut std_bumped = fingerprint_fixture();
+        bump_last_ulp(&mut std_bumped.std);
+        let mut factors_bumped = fingerprint_fixture();
+        bump_last_ulp(&mut factors_bumped.factors);
+
+        assert_ne!(base, mean_bumped.fingerprint());
+        assert_ne!(base, std_bumped.fingerprint());
+        assert_ne!(base, factors_bumped.fingerprint());
     }
 
     #[test]

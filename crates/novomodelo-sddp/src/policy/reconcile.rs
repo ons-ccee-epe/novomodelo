@@ -277,24 +277,20 @@ fn resolve_target_slot(
     match slot.family() {
         Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
         Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
-        Some(family @ (StateFamily::HydroTransitBucket | StateFamily::AnticipatedThermalState)) => {
-            match quantity_class(family) {
-                Some(class) => {
-                    let on_source_miss = match family {
-                        StateFamily::HydroTransitBucket => receiver_storage_fill(slot, by_identity),
-                        _ => RebindOp::Zero,
-                    };
-                    resolve_by_interval_overlap(
-                        slot,
-                        boundary_date,
-                        source_index,
-                        class,
-                        on_source_miss,
-                    )
-                }
-                None => resolve_by_identity(i, slot, by_identity),
-            }
-        }
+        Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Volume,
+            receiver_storage_fill(slot, by_identity),
+        ),
+        Some(StateFamily::AnticipatedThermalState) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Rate,
+            RebindOp::Zero,
+        ),
         None => resolve_by_identity(i, slot, by_identity),
     }
 }
@@ -309,16 +305,6 @@ pub(crate) enum QuantityClass {
     /// A held quantity (hm3): the target's coefficient is the hours-average
     /// of the source values it overlaps, weighted `overlap / H_target`.
     Volume,
-}
-
-/// The [`QuantityClass`] of a dated forward family; `None` for a family that
-/// never joins by interval.
-fn quantity_class(family: StateFamily) -> Option<QuantityClass> {
-    match family {
-        StateFamily::AnticipatedThermalState => Some(QuantityClass::Rate),
-        StateFamily::HydroTransitBucket => Some(QuantityClass::Volume),
-        StateFamily::HydroStorage | StateFamily::HydroInflowLag => None,
-    }
 }
 
 /// `HydroStorage` resolution, by `(entity_type, entity_id)` identity. Through
@@ -647,7 +633,8 @@ pub struct FamilyTally {
     pub straddling: usize,
     /// Target slots resolved by [`RebindOp::FillFromStorage`].
     pub filled_from_storage: usize,
-    /// Target-only [`RebindOp::Zero`] slots (excludes a sentinel-anticipated pad).
+    /// Target-only [`RebindOp::Zero`] slots, excluding a sentinel-dated anticipated or
+    /// transit-bucket pad.
     pub default_zero: usize,
     /// This family's source positions no op references.
     pub dropped_source: usize,
@@ -720,6 +707,44 @@ pub struct ParOrderDifference {
     pub destination_order: u32,
 }
 
+/// How a target transit bucket's coefficient was resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitBucketResolution {
+    /// An hours-weighted blend of source buckets; a bucket carried over
+    /// unchanged is one source at weight `1.0`.
+    FanOut,
+    /// A blend renormalized over a partially covered target bucket.
+    Straddling,
+    /// Taken from the receiving hydro's source storage slot.
+    FilledFromStorage,
+    /// No source applies; the coefficient is `0.0`.
+    DefaultZero,
+}
+
+/// One source slot feeding a [`TransitBucketMappingEntry`], with the weight
+/// applied to its coefficient.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransitBucketSource {
+    /// The source slot.
+    pub slot: SlotDetail,
+    /// The applied weight.
+    pub weight: f64,
+}
+
+/// One target transit bucket's resolution, as rendered into
+/// [`BoundaryReconciliationReport::transit_bucket_mapping`].
+#[derive(Debug, Clone, Serialize)]
+pub struct TransitBucketMappingEntry {
+    /// The target bucket.
+    pub target: SlotDetail,
+    /// How its coefficient was resolved.
+    pub resolution: TransitBucketResolution,
+    /// The source slots and weights applied, in the op's term order; empty
+    /// for [`TransitBucketResolution::DefaultZero`].
+    pub sources: Vec<TransitBucketSource>,
+}
+
 /// The "which boundary policy we have + what got reconciled" diagnostic:
 /// [`build_reconciliation_report`]'s pure per-family tally of one
 /// `load_boundary_cuts` reconciliation.
@@ -758,6 +783,9 @@ pub struct BoundaryReconciliationReport {
     /// such as a peer rank's broadcast report) or on a direct `load_boundary_cuts`
     /// caller whose request names no scheme.
     pub destination_inflow_scheme: Option<RawSamplingScheme>,
+    /// One entry per non-pad `HydroTransitBucket` target slot, in ascending
+    /// target position.
+    pub transit_bucket_mapping: Vec<TransitBucketMappingEntry>,
 }
 
 impl BoundaryReconciliationReport {
@@ -986,6 +1014,53 @@ fn classify_op(op: &RebindOp, slot: &EntitySlot, tally: &mut FamilyTally) {
     }
 }
 
+fn source_entry(source: &[EntitySlot], pos: usize, weight: f64) -> TransitBucketSource {
+    TransitBucketSource {
+        slot: slot_detail(&source[pos]),
+        weight,
+    }
+}
+
+fn transit_mapping_entry(
+    slot: &EntitySlot,
+    op: &RebindOp,
+    source: &[EntitySlot],
+) -> TransitBucketMappingEntry {
+    let (resolution, sources) = match op {
+        RebindOp::Copy(_) => unreachable!(
+            "build_rebind resolves a transit bucket by interval overlap, which never yields Copy"
+        ),
+        RebindOp::Blend(terms) => (
+            TransitBucketResolution::FanOut,
+            terms
+                .iter()
+                .map(|&(pos, weight)| source_entry(source, pos, weight))
+                .collect(),
+        ),
+        RebindOp::Renormalize(terms) => (
+            TransitBucketResolution::Straddling,
+            terms
+                .iter()
+                .map(|&(pos, weight)| source_entry(source, pos, weight))
+                .collect(),
+        ),
+        RebindOp::FillFromStorage(pos) => (
+            TransitBucketResolution::FilledFromStorage,
+            vec![source_entry(source, *pos, 1.0)],
+        ),
+        RebindOp::Zero => (TransitBucketResolution::DefaultZero, Vec::new()),
+        RebindOp::Reject { reason } => unreachable!(
+            "build_rebind must convert Reject into an error before build_reconciliation_report \
+             sees it: {reason}"
+        ),
+    };
+    TransitBucketMappingEntry {
+        target: slot_detail(slot),
+        resolution,
+        sources,
+    }
+}
+
 /// Build a [`BoundaryReconciliationReport`] over one `load_boundary_cuts`
 /// reconciliation: a pure pass over the aligned `target`/`rebind` vectors,
 /// against the same [`build_source_interval_index`] output [`build_rebind`]
@@ -1017,6 +1092,11 @@ pub(crate) fn build_reconciliation_report(
             }
             _ => {}
         }
+        if family == Some(StateFamily::HydroTransitBucket) && !is_structural_pad(slot) {
+            report
+                .transit_bucket_mapping
+                .push(transit_mapping_entry(slot, op, source));
+        }
         classify_op(op, slot, report.tally_mut(family));
     }
 
@@ -1043,10 +1123,10 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, ParOrderDifference, QuantityClass, RebindOp,
-        SlotDetail, build_boundary_fold, build_identity_index, build_rebind,
+        BoundaryReconciliationReport, FamilyTally, ParOrderDifference, RebindOp, SlotDetail,
+        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
         build_reconciliation_report, build_source_interval_index, dropped_source_positions,
-        quantity_class, rebind_cut, slot_detail,
+        rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -1679,23 +1759,6 @@ mod tests {
         }
     }
 
-    /// Given every `StateFamily`, when it is classified, then the anticipated
-    /// lane is a `Rate`, the transit bucket a `Volume`, and the two
-    /// identity-joined families have no class.
-    #[test]
-    fn quantity_class_covers_every_state_family() {
-        assert_eq!(
-            quantity_class(StateFamily::AnticipatedThermalState),
-            Some(QuantityClass::Rate)
-        );
-        assert_eq!(
-            quantity_class(StateFamily::HydroTransitBucket),
-            Some(QuantityClass::Volume)
-        );
-        assert_eq!(quantity_class(StateFamily::HydroStorage), None);
-        assert_eq!(quantity_class(StateFamily::HydroInflowLag), None);
-    }
-
     /// Given a target transit-bucket slot whose arrival interval does not
     /// overlap the source's, and a source that prices the receiver's storage,
     /// when `build_rebind` runs, then it resolves to `Zero` — the source has
@@ -1998,6 +2061,71 @@ mod tests {
         );
         assert_eq!(report.transit_bucket.copy, 0);
         assert_eq!(report.transit_bucket.fan_out, 0);
+    }
+
+    /// Given transit-bucket targets reaching every resolution branch — the
+    /// sentinel pad, an in-study arrival, full and partial coverage, no
+    /// overlap, a zero-hour arrival, and a receiver with no live source
+    /// interval with and without priced storage — each sharing its identity
+    /// with a source slot, when `build_rebind` runs, then no transit target
+    /// resolves to `Copy` while the storage target beside them still does.
+    #[test]
+    fn transit_bucket_never_resolves_to_copy_on_any_branch() {
+        let date = |month, day| encode_slot_date(ymd(2026, month, day));
+        let source = vec![
+            transit_bucket_slot_over(1, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(2, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(5, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot(6, 1),
+            storage_slot(6),
+            transit_bucket_slot(7, 1),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(6, 1)),
+        ];
+        let target = vec![
+            transit_bucket_slot(1, 1),
+            transit_bucket_slot_over(2, 1, date(3, 1), date(4, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(6, 1)),
+            transit_bucket_slot_over(5, 1, date(5, 1), date(6, 1)),
+            transit_bucket_slot_over(6, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(7, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(5, 1)),
+            storage_slot(6),
+        ];
+
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+
+        for (slot, op) in target.iter().zip(&rebind) {
+            if slot.family() == Some(StateFamily::HydroTransitBucket) {
+                assert!(
+                    !matches!(op, RebindOp::Copy(_)),
+                    "transit bucket {}/{} resolved to {op:?}",
+                    slot.entity_id,
+                    slot.subindex
+                );
+            }
+        }
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Blend(vec![(2, 1.0)]),
+                RebindOp::Renormalize(vec![(3, 1.0)]),
+                RebindOp::Zero,
+                RebindOp::FillFromStorage(6),
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Copy(6),
+            ],
+            "the fixture must keep reaching every transit resolution branch"
+        );
+
+        let report = report_via_index(&source, &target, &rebind);
+        assert_eq!(report.transit_bucket.copy, 0);
+        assert_eq!(report.storage.copy, 1);
     }
 
     /// Given a target slot whose `entity_type` is a byte no `StateFamily`
@@ -2656,6 +2784,274 @@ mod tests {
         assert_eq!(detail.family, "transit-bucket");
         assert_eq!(detail.entity_id, 2);
         assert_eq!(detail.interval, Some((ymd(2026, 4, 8), ymd(2026, 4, 15))));
+    }
+
+    fn filled_transit_report() -> BoundaryReconciliationReport {
+        let source = vec![storage_slot(2)];
+        let target = vec![transit_bucket_slot_over(
+            2,
+            1,
+            encode_slot_date(ymd(2026, 4, 8)),
+            encode_slot_date(ymd(2026, 4, 15)),
+        )];
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+        report_via_index(&source, &target, &rebind)
+    }
+
+    /// Given a source pricing hydro 2's storage and a target holding hydro
+    /// 2's post-boundary transit bucket, when the report is serialized, then
+    /// the entry is `filled_from_storage` with the receiver's storage slot as
+    /// its one source at weight `1.0`.
+    #[test]
+    fn transit_bucket_mapping_fill_names_the_receiver_storage() {
+        let report = filled_transit_report();
+        assert_eq!(
+            report.transit_bucket_mapping[0].resolution,
+            TransitBucketResolution::FilledFromStorage
+        );
+
+        let value = serde_json::to_value(&report).unwrap();
+        let entry = &value["transit_bucket_mapping"][0];
+        assert_eq!(entry["resolution"], "filled_from_storage");
+        assert_eq!(entry["target"]["family"], "transit-bucket");
+        assert_eq!(
+            entry["target"]["interval"],
+            serde_json::json!(["2026-04-08", "2026-04-15"])
+        );
+        let sources = entry["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["slot"]["family"], "storage");
+        assert_eq!(sources[0]["slot"]["entity_id"], 2);
+        assert_eq!(sources[0]["slot"]["subindex"], 0);
+        assert_eq!(sources[0]["weight"], 1.0);
+    }
+
+    /// Given a sentinel-interval transit-bucket target (a structural pad),
+    /// when the report is built, then the mapping holds no entry for it.
+    #[test]
+    fn transit_bucket_mapping_skips_structural_pads() {
+        let source = vec![transit_bucket_slot_over(
+            2,
+            1,
+            encode_slot_date(ymd(2026, 4, 1)),
+            encode_slot_date(ymd(2026, 5, 1)),
+        )];
+        let target = vec![transit_bucket_slot(2, 1)];
+        let rebind = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap();
+        assert_eq!(rebind, vec![RebindOp::Zero]);
+
+        let report = report_via_index(&source, &target, &rebind);
+
+        assert!(report.transit_bucket_mapping.is_empty());
+    }
+
+    /// Given a storage target resolved by `Copy`, when the report is built,
+    /// then the mapping holds no entry for it.
+    #[test]
+    fn transit_bucket_mapping_skips_non_transit_targets() {
+        let source = vec![storage_slot(1)];
+        let target = vec![storage_slot(1)];
+        let rebind = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap();
+        assert_eq!(rebind, vec![RebindOp::Copy(0)]);
+
+        let report = report_via_index(&source, &target, &rebind);
+
+        assert!(report.transit_bucket_mapping.is_empty());
+    }
+
+    /// Every resolution serializes as its `snake_case` name.
+    #[test]
+    fn transit_bucket_mapping_resolutions_serialize_in_snake_case() {
+        let names = [
+            TransitBucketResolution::FanOut,
+            TransitBucketResolution::Straddling,
+            TransitBucketResolution::FilledFromStorage,
+            TransitBucketResolution::DefaultZero,
+        ]
+        .map(|resolution| serde_json::to_value(resolution).unwrap());
+
+        assert_eq!(
+            names,
+            [
+                "fan_out",
+                "straddling",
+                "filled_from_storage",
+                "default_zero"
+            ]
+            .map(serde_json::Value::from)
+        );
+    }
+
+    fn mapping_fixture() -> (Vec<EntitySlot>, Vec<EntitySlot>) {
+        let transit = |hydro, lag, start: NaiveDate, end: NaiveDate| {
+            transit_bucket_slot_over(hydro, lag, encode_slot_date(start), encode_slot_date(end))
+        };
+        let source = vec![
+            storage_slot(1),
+            storage_slot(2),
+            transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+            transit(1, 2, ymd(2027, 1, 8), ymd(2027, 1, 22)),
+        ];
+        let target = vec![
+            storage_slot(1),
+            transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 11)),
+            transit(1, 2, ymd(2027, 1, 4), ymd(2027, 1, 25)),
+            transit(2, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+            transit(3, 1, ymd(2027, 2, 1), ymd(2027, 2, 8)),
+            transit_bucket_slot(1, 4),
+        ];
+        (source, target)
+    }
+
+    #[test]
+    fn transit_bucket_mapping_pins_hand_derived_weights() {
+        type Slot = (&'static str, i32, u32, Option<(NaiveDate, NaiveDate)>);
+        type Entry<'a> = (Slot, TransitBucketResolution, &'a [(Slot, f64)]);
+        let transit = |hydro, lag, start: NaiveDate, end: NaiveDate| -> Slot {
+            ("transit-bucket", hydro, lag, Some((start, end)))
+        };
+        let slot_key = |d: &SlotDetail| (d.family, d.entity_id, d.subindex, d.interval);
+
+        let (source, target) = mapping_fixture();
+        let rebind = rebind_via_index(&source, &target, ymd(2027, 1, 1)).unwrap();
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Copy(0),
+                RebindOp::Blend(vec![(2, 168.0 / 240.0), (3, 72.0 / 240.0)]),
+                RebindOp::Renormalize(vec![(2, 96.0 / 432.0), (3, 336.0 / 432.0)]),
+                RebindOp::FillFromStorage(1),
+                RebindOp::Zero,
+                RebindOp::Zero,
+            ]
+        );
+
+        let first_week = transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 8));
+        let next_fortnight = transit(1, 2, ymd(2027, 1, 8), ymd(2027, 1, 22));
+        let expected: [Entry; 4] = [
+            (
+                transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 11)),
+                TransitBucketResolution::FanOut,
+                &[(first_week, 168.0 / 240.0), (next_fortnight, 72.0 / 240.0)],
+            ),
+            (
+                transit(1, 2, ymd(2027, 1, 4), ymd(2027, 1, 25)),
+                TransitBucketResolution::Straddling,
+                &[(first_week, 96.0 / 432.0), (next_fortnight, 336.0 / 432.0)],
+            ),
+            (
+                transit(2, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+                TransitBucketResolution::FilledFromStorage,
+                &[(("storage", 2, 0, None), 1.0)],
+            ),
+            (
+                transit(3, 1, ymd(2027, 2, 1), ymd(2027, 2, 8)),
+                TransitBucketResolution::DefaultZero,
+                &[],
+            ),
+        ];
+
+        let report = report_via_index(&source, &target, &rebind);
+        let entries = &report.transit_bucket_mapping;
+        assert_eq!(entries.len(), expected.len());
+        for (i, (entry, (want_target, want_resolution, want_sources))) in
+            entries.iter().zip(expected).enumerate()
+        {
+            assert_eq!(
+                slot_key(&entry.target),
+                want_target,
+                "mapping entry {i}: target"
+            );
+            assert_eq!(
+                entry.resolution, want_resolution,
+                "mapping entry {i}: resolution"
+            );
+            assert_eq!(
+                entry.sources.len(),
+                want_sources.len(),
+                "mapping entry {i}: source count"
+            );
+            for (j, (got, &(want_slot, want_weight))) in
+                entry.sources.iter().zip(want_sources).enumerate()
+            {
+                assert_eq!(
+                    slot_key(&got.slot),
+                    want_slot,
+                    "mapping entry {i} source {j}: slot"
+                );
+                assert_eq!(
+                    got.weight.to_bits(),
+                    want_weight.to_bits(),
+                    "mapping entry {i} source {j}: weight {} != {want_weight}",
+                    got.weight
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transit_bucket_mapping_rebuilds_the_applied_coefficients() {
+        fn position_of(manifest: &[EntitySlot], detail: &SlotDetail) -> usize {
+            manifest
+                .iter()
+                .position(|slot| {
+                    let candidate = slot_detail(slot);
+                    candidate.family == detail.family
+                        && candidate.entity_id == detail.entity_id
+                        && candidate.subindex == detail.subindex
+                        && candidate.interval == detail.interval
+                })
+                .unwrap_or_else(|| panic!("mapping names a slot the manifest lacks: {detail:?}"))
+        }
+
+        let (source, target) = mapping_fixture();
+        let rebind = rebind_via_index(&source, &target, ymd(2027, 1, 1)).unwrap();
+        let report = report_via_index(&source, &target, &rebind);
+        let cut = owned_cut(vec![-11.5, -7.25, -3.125, -1.0625]);
+        let applied = rebind_cut(&cut, &rebind);
+
+        assert_eq!(report.transit_bucket_mapping.len(), 4);
+        for entry in &report.transit_bucket_mapping {
+            let target_pos = position_of(&target, &entry.target);
+            let listed: Vec<usize> = entry
+                .sources
+                .iter()
+                .map(|s| position_of(&source, &s.slot))
+                .collect();
+
+            // a two-term f64 sum is commutative bit for bit; only this check sees a term reversal
+            let op_positions: Vec<usize> = match &rebind[target_pos] {
+                RebindOp::Copy(pos) | RebindOp::FillFromStorage(pos) => vec![*pos],
+                RebindOp::Blend(terms) | RebindOp::Renormalize(terms) => {
+                    terms.iter().map(|&(pos, _)| pos).collect()
+                }
+                RebindOp::Zero | RebindOp::Reject { .. } => Vec::new(),
+            };
+            assert_eq!(
+                listed, op_positions,
+                "target {target_pos}: mapped source positions must follow the op's term order"
+            );
+
+            let rebuilt: f64 = listed
+                .iter()
+                .zip(&entry.sources)
+                .map(|(&pos, s)| cut.coefficients[pos] * s.weight)
+                .sum();
+            let actual = applied[target_pos];
+            if entry.resolution == TransitBucketResolution::DefaultZero {
+                // an empty f64 sum can be -0.0, which to_bits tells apart from 0.0
+                assert!(
+                    rebuilt == 0.0 && actual == 0.0,
+                    "target {target_pos}: default_zero rebuilt {rebuilt}, applied {actual}"
+                );
+            } else {
+                assert_eq!(
+                    rebuilt.to_bits(),
+                    actual.to_bits(),
+                    "target {target_pos}: rebuilt {rebuilt}, applied {actual}"
+                );
+            }
+        }
     }
 
     /// A source manifest's two dropped slots (a transit bucket and an

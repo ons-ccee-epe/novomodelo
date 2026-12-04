@@ -44,7 +44,12 @@ use novomodelo_core::{
 use siphasher::sip::SipHasher13;
 use std::hash::Hasher as _;
 
-use crate::{StochasticError, par::precompute::PrecomputedPar, seeds::DerivedSeed};
+use crate::{
+    StochasticError,
+    fnv1a::{FNV1A_OFFSET, fnv1a_fold},
+    par::precompute::PrecomputedPar,
+    seeds::DerivedSeed,
+};
 
 use super::{eta_inversion::run_eta_inversion, window::history_row_key};
 
@@ -224,6 +229,26 @@ impl HistoricalScenarioLibrary {
         let offset = (window * self.n_stages + stage) * self.n_hydros;
         &mut self.eta[offset..offset + self.n_hydros]
     }
+
+    /// 64-bit FNV-1a hash of the window, stage, hydro and lag-depth counts, the
+    /// window years, the bit patterns of the η table and the seed digest, in that
+    /// order; equal libraries give equal values.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let hash = [self.n_windows, self.n_stages, self.n_hydros, self.max_order]
+            .into_iter()
+            .fold(FNV1A_OFFSET, |hash, count| {
+                fnv1a_fold(hash, &(count as u64).to_le_bytes())
+            });
+        let hash = self
+            .window_years
+            .iter()
+            .fold(hash, |hash, year| fnv1a_fold(hash, &year.to_le_bytes()));
+        let hash = self.eta.iter().fold(hash, |hash, value| {
+            fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+        });
+        fnv1a_fold(hash, &self.seed_digest.to_le_bytes())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -319,6 +344,12 @@ pub fn check_historical_structure<'a>(
 ///   was set up with — recomputing it independently here can size the sampler's
 ///   ring differently and desync the replay from the forward lag chain.
 ///
+/// # Errors
+///
+/// Returns [`StochasticError::InsufficientData`], before writing any η, when a
+/// window reads an observation `inflow_history` lacks or when no row falls in a
+/// study season.
+///
 /// # Panics
 ///
 /// Panics in debug builds if dimension mismatches between `library`, `par`,
@@ -336,7 +367,7 @@ pub fn standardize_historical_windows(
     seed: DerivedSeed<'_>,
     stage_lag_transitions: &[StageLagTransition],
     downstream_par_order: usize,
-) {
+) -> Result<(), StochasticError> {
     let &HistoricalStructureProof { stages, hydro_ids } = structure;
     debug_assert_eq!(
         library.n_windows(),
@@ -380,7 +411,7 @@ pub fn standardize_historical_windows(
     let max_order = library.max_order();
 
     if n_hydros == 0 || n_stages == 0 || window_years.is_empty() {
-        return;
+        return Ok(());
     }
 
     let n_seasons = stages
@@ -407,7 +438,9 @@ pub fn standardize_historical_windows(
         .collect();
     let key_years = || row_keys.iter().flatten().map(|&(_, year)| year);
     let (Some(min_year), Some(max_year)) = (key_years().min(), key_years().max()) else {
-        return;
+        return Err(StochasticError::InsufficientData {
+            context: "no inflow_history row falls in a study season".to_string(),
+        });
     };
     #[allow(clippy::cast_sign_loss)]
     let n_years = (max_year - min_year + 1) as usize;
@@ -415,32 +448,49 @@ pub fn standardize_historical_windows(
     let table_size = n_hydros * n_years * n_seasons;
     let mut obs_table = vec![f64::NAN; table_size];
 
-    let table_idx = |h: usize, year: i32, s: usize| -> Option<usize> {
-        if year < min_year || year > max_year || s >= n_seasons {
-            return None;
-        }
+    let in_table = |year: i32, s: usize| (min_year..=max_year).contains(&year) && s < n_seasons;
+    let slot = |h: usize, year: i32, s: usize| -> usize {
         #[allow(clippy::cast_sign_loss)]
         let y = (year - min_year) as usize;
-        Some(h * n_years * n_seasons + y * n_seasons + s)
+        h * n_years * n_seasons + y * n_seasons + s
     };
 
     for (r, &key) in inflow_history.iter().zip(&row_keys) {
         if let Some((sid, year)) = key
             && let Some(&h) = hydro_id_to_idx.get(&r.hydro_id)
-            && let Some(idx) = table_idx(h, year, sid)
+            && in_table(year, sid)
         {
-            obs_table[idx] = r.value_m3s;
+            obs_table[slot(h, year, sid)] = r.value_m3s;
         }
     }
 
-    let lookup = |h: usize, year: i32, season_id: usize| -> f64 {
-        table_idx(h, year, season_id).map_or(0.0, |idx| {
-            let v = obs_table[idx];
-            if v.is_nan() { 0.0 } else { v }
-        })
-    };
-
     let full_sequence: Vec<(i32, usize)> = super::build_observation_sequence(stages, season_map);
+
+    let mut n_missing = 0_usize;
+    let mut first_missing = None;
+    for &(year_offset, season_id) in &full_sequence {
+        for &window_year in window_years {
+            let obs_year = window_year + year_offset;
+            for h in 0..n_hydros {
+                if !in_table(obs_year, season_id)
+                    || !obs_table[slot(h, obs_year, season_id)].is_finite()
+                {
+                    n_missing += 1;
+                    first_missing.get_or_insert((h, obs_year, season_id, window_year));
+                }
+            }
+        }
+    }
+    if let Some((h, obs_year, season_id, window_year)) = first_missing {
+        return Err(StochasticError::InsufficientData {
+            context: format!(
+                "missing inflow_history observation for hydro {}, year {obs_year}, \
+                 season {season_id} (window {window_year}); {n_missing} observation(s) of \
+                 the windows are missing",
+                hydro_ids[h].0,
+            ),
+        });
+    }
 
     // Digest over little-endian f64 bytes so it is reproducible across runs.
     {
@@ -462,23 +512,11 @@ pub fn standardize_historical_windows(
         downstream_par_order,
         |t, w, h| {
             let (year_offset, season_id) = full_sequence[t];
-            let obs_year = window_years[w] + year_offset;
-            debug_assert!(
-                table_idx(0, obs_year, season_id).is_some(),
-                "missing study observation for year={obs_year}, season={season_id}; \
-                 window discovery should have excluded this window",
-            );
-            debug_assert!(
-                max_order == 0
-                    || table_idx(h, obs_year, season_id).is_some_and(|i| !obs_table[i].is_nan()),
-                "missing study observation for hydro={}, year={obs_year}, \
-                 season={season_id}; window discovery should have excluded this window",
-                hydro_ids[h].0,
-            );
-            lookup(h, obs_year, season_id)
+            obs_table[slot(h, window_years[w] + year_offset, season_id)]
         },
         |t, w, h, eta| library.eta_slice_mut(w, t)[h] = eta,
     );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -691,6 +729,31 @@ mod tests {
         assert_send_sync::<HistoricalScenarioLibrary>();
     }
 
+    fn fingerprint_fixture() -> HistoricalScenarioLibrary {
+        let mut lib = HistoricalScenarioLibrary::new(2, 3, 2, 1, vec![1990, 1995]);
+        lib.eta_slice_mut(1, 2).copy_from_slice(&[0.5, -0.25]);
+        lib.seed_digest = 7;
+        lib
+    }
+
+    #[test]
+    fn fingerprint_changes_with_each_field() {
+        let base = fingerprint_fixture().fingerprint();
+        assert_eq!(base, fingerprint_fixture().fingerprint());
+
+        let mut eta_bumped = fingerprint_fixture();
+        let last = eta_bumped.eta.len() - 1;
+        eta_bumped.eta[last] = f64::from_bits(eta_bumped.eta[last].to_bits() + 1);
+        let mut year_bumped = fingerprint_fixture();
+        year_bumped.window_years[1] += 1;
+        let mut digest_changed = fingerprint_fixture();
+        digest_changed.seed_digest += 1;
+
+        assert_ne!(base, eta_bumped.fingerprint());
+        assert_ne!(base, year_bumped.fingerprint());
+        assert_ne!(base, digest_changed.fingerprint());
+    }
+
     // -----------------------------------------------------------------------
     // Helpers for standardize_historical_windows tests
     // -----------------------------------------------------------------------
@@ -800,7 +863,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let expected_0 = (120.0 - 100.0) / 30.0;
         let expected_1 = (90.0 - 100.0) / 30.0;
@@ -891,7 +955,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         // Stage 0: lag_state seeded from the derived seed → lag = 110.0.
         let eta_0 = lib.eta_slice(0, 0)[0];
@@ -967,7 +1032,8 @@ mod tests {
                 },
                 &[],
                 0,
-            );
+            )
+            .expect("complete inflow history");
             lib
         };
         let lib_full = standardize(&full_history);
@@ -1068,7 +1134,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         for w in 0..2 {
             for t in 0..2 {
@@ -1126,12 +1193,204 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let eta = lib.eta_slice(0, 0)[0];
         assert_eq!(eta.to_bits(), 0.0_f64.to_bits(), "got {eta}");
         validate_historical_library(&structure, &lib, 0, None, 1)
             .expect("a sigma=0 cell must not refuse the library");
+    }
+
+    const TWO_HYDRO_MOMENTS: [(f64, f64); 2] = [(100.0, 10.0), (200.0, 20.0)];
+
+    /// derived: hydro `h` observes `mean + 3·(year − 1990) + 5·month0`, so its
+    /// η is `(3·(year − 1990) + 5·month0) / std`.
+    fn two_hydro_observation(h: usize, year: i32, month0: u32) -> f64 {
+        TWO_HYDRO_MOMENTS[h].0 + 3.0 * f64::from(year - 1990) + 5.0 * f64::from(month0)
+    }
+
+    fn two_hydro_history() -> Vec<InflowHistoryRow> {
+        [EntityId(1), EntityId(2)]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(h, hydro)| {
+                (1990..=1991).flat_map(move |year| {
+                    (0..2_u32).map(move |month0| {
+                        make_row(hydro, year, month0, two_hydro_observation(h, year, month0))
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// Two hydros under PAR(0), two monthly stages, windows 1990 and 1991.
+    fn standardize_two_hydro_windows(
+        history: &[InflowHistoryRow],
+    ) -> (HistoricalScenarioLibrary, Result<(), StochasticError>) {
+        let hydro_ids = [EntityId(1), EntityId(2)];
+        let stages = vec![make_monthly_stage(0, 0), make_monthly_stage(1, 1)];
+        let models: Vec<InflowModel> = hydro_ids
+            .iter()
+            .zip(TWO_HYDRO_MOMENTS)
+            .flat_map(|(&hydro_id, (mean_m3s, std_m3s))| {
+                (0..2).map(move |stage_id| InflowModel {
+                    hydro_id,
+                    stage_id,
+                    mean_m3s,
+                    std_m3s,
+                    ar_coefficients: vec![],
+                    residual_std_ratio: 1.0,
+                    annual: None,
+                })
+            })
+            .collect();
+        let par = PrecomputedPar::build(&models, &stages, &hydro_ids, None).unwrap();
+        let mut lib = HistoricalScenarioLibrary::new(2, 2, 2, 0, vec![1990, 1991]);
+        let structure = check_historical_structure(&lib, &hydro_ids, &stages).unwrap();
+        let result = standardize_historical_windows(
+            &structure,
+            &mut lib,
+            history,
+            &par,
+            &[1990, 1991],
+            None,
+            DerivedSeed {
+                lag_values: &[],
+                l_state: 0,
+                accum: &[],
+                weight: &[],
+            },
+            &[],
+            0,
+        );
+        (lib, result)
+    }
+
+    #[test]
+    fn standardize_refuses_a_missing_observation_naming_hydro_year_and_season() {
+        let (h1, h2) = (EntityId(1), EntityId(2));
+        let stages = twelve_monthly_stages();
+        let models: Vec<InflowModel> = [h1, h2]
+            .into_iter()
+            .flat_map(|hydro_id| {
+                std::iter::once(-1_i32)
+                    .chain(0..12_i32)
+                    .map(move |stage_id| InflowModel {
+                        hydro_id,
+                        stage_id,
+                        mean_m3s: 160.0,
+                        std_m3s: 25.0,
+                        ar_coefficients: vec![0.5],
+                        residual_std_ratio: 1.0,
+                        annual: None,
+                    })
+            })
+            .collect();
+        let par = PrecomputedPar::build(&models, &stages, &[h1, h2], None).unwrap();
+        assert_eq!(par.max_order(), 1);
+
+        let window_years = [1991, 1992];
+        let absent = [(1991, 7), (1992, 3), (1992, 9)];
+        let history: Vec<InflowHistoryRow> = [h1, h2]
+            .into_iter()
+            .flat_map(|hydro| {
+                (1990..=1992).flat_map(move |year| {
+                    (0..12_u32)
+                        .map(move |month0| make_row(hydro, year, month0, 100.0 + f64::from(month0)))
+                })
+            })
+            .filter(|r| {
+                !(r.hydro_id == h2
+                    && absent.contains(&(r.start_date.year(), r.start_date.month0())))
+            })
+            .collect();
+
+        let mut lib = HistoricalScenarioLibrary::new(2, 12, 2, 1, window_years.to_vec());
+        let hydro_ids = [h1, h2];
+        let structure = check_historical_structure(&lib, &hydro_ids, &stages).unwrap();
+        let result = standardize_historical_windows(
+            &structure,
+            &mut lib,
+            &history,
+            &par,
+            &window_years,
+            None,
+            DerivedSeed {
+                lag_values: &[110.0],
+                l_state: 1,
+                accum: &[],
+                weight: &[],
+            },
+            &[],
+            0,
+        );
+
+        match result {
+            Err(StochasticError::InsufficientData { context }) => assert_eq!(
+                context,
+                "missing inflow_history observation for hydro 2, year 1992, season 3 \
+                 (window 1992); 3 observation(s) of the windows are missing"
+            ),
+            other => panic!("expected Err(InsufficientData), got: {other:?}"),
+        }
+        for w in 0..window_years.len() {
+            for t in 0..stages.len() {
+                assert_eq!(lib.eta_slice(w, t), [0.0, 0.0], "window {w}, stage {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn standardize_refuses_a_missing_observation_at_par_order_zero() {
+        let mut history = two_hydro_history();
+        history.retain(|r| {
+            !(r.hydro_id == EntityId(2)
+                && r.start_date.year() == 1991
+                && r.start_date.month0() == 1)
+        });
+
+        let (_, result) = standardize_two_hydro_windows(&history);
+
+        match result {
+            Err(StochasticError::InsufficientData { context }) => assert_eq!(
+                context,
+                "missing inflow_history observation for hydro 2, year 1991, season 1 \
+                 (window 1991); 1 observation(s) of the windows are missing"
+            ),
+            other => panic!("expected Err(InsufficientData), got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn standardize_keeps_the_eta_of_a_complete_history() {
+        let (lib, result) = standardize_two_hydro_windows(&two_hydro_history());
+
+        result.expect("a complete history is standardized");
+        for (w, year) in [1990, 1991].into_iter().enumerate() {
+            for (t, month0) in [0_u32, 1].into_iter().enumerate() {
+                for (h, (mean, std)) in TWO_HYDRO_MOMENTS.into_iter().enumerate() {
+                    let expected = (two_hydro_observation(h, year, month0) - mean) / std;
+                    assert_eq!(
+                        lib.eta_slice(w, t)[h],
+                        expected,
+                        "window {year}, stage {t}, hydro {h}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn standardize_refuses_an_empty_history_with_windows() {
+        let (_, result) = standardize_two_hydro_windows(&[]);
+
+        match result {
+            Err(StochasticError::InsufficientData { context }) => {
+                assert_eq!(context, "no inflow_history row falls in a study season");
+            }
+            other => panic!("expected Err(InsufficientData), got: {other:?}"),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1346,7 +1605,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let mut lib_sm = HistoricalScenarioLibrary::new(1, 2, 1, 0, vec![2000]);
         let structure = check_historical_structure(&lib_sm, &hydro_ids, &stages).unwrap();
@@ -1365,7 +1625,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         for t in 0..2 {
             assert_eq!(
@@ -1462,7 +1723,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         // eta = (obs - mean) / std for each season (AR(0)):
         // Q1: (120 - 100) / 10 = 2.0
@@ -1588,7 +1850,8 @@ mod tests {
             &transitions,
             1,
             // downstream_par_order: one completed quarter needed to rebuild,
-        );
+        )
+        .expect("complete inflow history");
 
         let det_base = par.deterministic_base(4, 0);
         let psi = par.psi_slice(4, 0)[0];
@@ -1672,7 +1935,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let eta = lib.eta_slice(0, 0)[0];
         let expected = (110.0 - 90.0) / 10.0;
@@ -1765,7 +2029,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let h1_expected = [1.0_f64, 2.0, 1.5, 1.0];
         let h2_expected = [0.5_f64, 0.5, 0.5, 1.5];
@@ -1914,7 +2179,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let expected_h1 = solve_par_noise(
             par.deterministic_base(0, 0),
@@ -2128,7 +2394,8 @@ mod tests {
             },
             &stage_lag_transitions,
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         // Replay from the SAME seeded lag chain the production forward pass
         // would carry, inverting the stored eta; z must equal v.
@@ -2232,7 +2499,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         let mut lib_b = HistoricalScenarioLibrary::new(1, 2, 1, 1, vec![2024]);
         let structure = check_historical_structure(&lib_b, &hydro_ids, &stages).unwrap();
@@ -2251,7 +2519,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         assert_ne!(
             lib_a.seed_digest(),
@@ -2327,7 +2596,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
 
         for (w, &year) in windows.iter().enumerate() {
             let expected = 1000.0 + f64::from(year - 1990);
@@ -2385,7 +2655,8 @@ mod tests {
             },
             &[],
             0,
-        );
+        )
+        .expect("complete inflow history");
         let eta = (0..windows.len())
             .map(|w| (0..stages.len()).map(|t| lib.eta_slice(w, t)[0]).collect())
             .collect();

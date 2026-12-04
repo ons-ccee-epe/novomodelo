@@ -10,7 +10,7 @@ use novomodelo_solver::{RowBatch, StageTemplate};
 use crate::{
     context::{StageContext, TrainingContext},
     cut::CutRowMap,
-    forward::NestedUbScratch,
+    forward::{ForwardGatherScratch, NestedUbScratch},
     lower_bound::LbEvalScratch,
     lp::builder::PatchBuffer,
     setup::node_graph::StageIdx,
@@ -54,6 +54,8 @@ pub(crate) struct IterationScratch {
     /// the nested risk-adjusted upper bound. Filled only on an enumerated forward
     /// under an effective `CVaR`; empty otherwise.
     pub(crate) ub_stage_costs: Vec<f64>,
+    /// Gather scratch of the sampled and the exact upper-bound estimators.
+    pub(crate) ub_gather: ForwardGatherScratch,
     /// Nested risk-adjusted upper-bound scratch; used only on an enumerated
     /// forward under an effective `CVaR`.
     pub(crate) nested_ub: NestedUbScratch,
@@ -132,6 +134,7 @@ impl IterationScratch {
             freeze_scratch,
             ub_path_weights: Vec::with_capacity(max_local_fwd),
             ub_stage_costs: Vec::with_capacity(max_local_fwd * num_stages),
+            ub_gather: ForwardGatherScratch::default(),
             nested_ub: NestedUbScratch::default(),
             fwd_stats_pack_local: Vec::new(),
             fwd_stats_pack_global: Vec::new(),
@@ -397,7 +400,6 @@ mod tests {
             "patch_buf upper length must equal M*B + shifted rows regardless of A*K",
         );
 
-        // forward_patch_count is 0 before any load or inflow-shift patch has been filled.
         assert_eq!(
             scratch.patch_buf.forward_patch_count(),
             0,

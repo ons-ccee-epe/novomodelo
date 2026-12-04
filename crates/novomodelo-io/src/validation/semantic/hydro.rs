@@ -1,19 +1,23 @@
 //! Layer 5a — hydro-domain semantic validation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use novomodelo_core::commissioning::{
-    IncomingStorageFloor, commissioning_active, hard_storage_floor, incoming_storage_floor,
+    IncomingStorageFloor, Phase, commissioning_active, filling_phase, hard_storage_floor,
+    incoming_storage_floor,
 };
 use novomodelo_core::{EntityId, Hydro, ResolvedBounds, TailraceFlow};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext, rules,
+    schema::{BoundaryFormat, ParsedData},
+};
 use super::{envelope_tolerance, range_covers};
 use crate::StageIdResolver;
 use crate::config::InflowNonNegativityMethod;
 use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
 
-/// Rule 1: the hydro cascade graph must be acyclic.
+/// The hydro cascade graph must be acyclic.
 pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.hydros.is_empty() {
         return;
@@ -81,7 +85,7 @@ pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationConte
     }
 }
 
-/// Rules 2-5 and 68: `min <= max` for a hydro's storage, turbined, outflow (when
+/// `min <= max` for a hydro's storage, turbined, outflow (when
 /// `Some`), generation, and spillage (when both `Some`) bounds.
 pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
@@ -153,10 +157,10 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
     }
 }
 
-/// Rule 2 at each study stage, on the storage range [`resolve_bounds`] puts in
-/// force: two `hydro_bounds` rows may set a stage's minimum and maximum
-/// separately, and an override may cross the hydro's own opposite bound. A
-/// hydro whose own range is inverted is left to the plant-level check.
+/// [`rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED`] at each study stage, on the storage
+/// range [`resolve_bounds`] puts in force: two `hydro_bounds` rows may set a stage's
+/// minimum and maximum separately, and an override may cross the hydro's own opposite
+/// bound. A hydro whose own range is inverted is left to the plant-level check.
 pub(super) fn check_stage_storage_bounds_inverted(data: &ParsedData, ctx: &mut ValidationContext) {
     let (ids, bounds) = resolve_study_hydro_bounds(data);
     let mut inverted: Vec<(i32, i32, f64, f64)> = Vec::new();
@@ -195,7 +199,7 @@ pub(super) fn check_stage_storage_bounds_inverted(data: &ParsedData, ctx: &mut V
     );
 }
 
-/// Rule 46: rejects a positive `min_diversion_m3s` or `max_diversion_m3s` override
+/// Rejects a positive `min_diversion_m3s` or `max_diversion_m3s` override
 /// on a hydro that declares no `diversion` channel. Without a channel
 /// [`resolve_bounds`] seeds the diversion column
 /// at `[0, 0]`, and an override replaces that seed: a positive floor is infeasible,
@@ -266,8 +270,8 @@ fn check_entry_precedes_exit(
     }
 }
 
-/// Rule 6: `entry_stage_id < exit_stage_id` (when both `Some`), for hydros,
-/// lines, and thermals.
+/// [`rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT`]: `entry_stage_id < exit_stage_id` (when both
+/// `Some`), for hydros, lines, and thermals.
 pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
         check_entry_precedes_exit(
@@ -303,7 +307,7 @@ pub(super) fn check_lifecycle_consistency(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 6 (remaining entity types): extends the `entry < exit` ordering check
+/// Extends the `entry < exit` ordering check ([`rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT`])
 /// in [`check_lifecycle_consistency`] to the entity types it does not cover:
 /// pumping stations, non-controllable sources, and energy contracts. An
 /// unchecked window-bearing entity would pass validation while the others
@@ -346,7 +350,7 @@ pub(super) fn check_lifecycle_consistency_remaining(
     }
 }
 
-/// Rule 7: a filling hydro's `filling.start_stage_id` must be a declared
+/// A filling hydro's `filling.start_stage_id` must be a declared
 /// study stage.
 pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContext) {
     let study_stage_ids: HashSet<i32> = data
@@ -375,7 +379,7 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
     }
 }
 
-/// Rules 7a-7b: enforces the structural guards a filling hydro must satisfy beyond the
+/// Enforces the structural guards a filling hydro must satisfy beyond the
 /// start-stage-validity check in [`check_filling_config`]. Each rejects an
 /// ill-formed combination that would otherwise yield a meaningless or infeasible
 /// `PreFilling`/`Filling`/`Operating` lifecycle, except guard 3, which warns:
@@ -400,6 +404,7 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
 ///    exists, so a nonzero seed asserts impounded water in a reservoir not yet
 ///    built. A nonzero seed is valid only mid-filling (`start_stage_id == 0`).
 pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContext) {
+    let format = data.boundary_format;
     let horizon =
         i32::try_from(data.stages.stages.iter().filter(|s| s.id >= 0).count()).unwrap_or(i32::MAX);
 
@@ -464,10 +469,11 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
                     "system/hydros.json",
                     Some(&entity_str),
                     format!(
-                        "{entity_str}: filling_storage seed ({}) must lie in \
+                        "{entity_str}: {} must lie in \
                          [0, min_storage_hm3) = [0, {}); the seed must be strictly below \
                          the dead volume",
-                        seed.value_hm3, hydro.min_storage_hm3
+                        filling_seed_label(format, seed.value_hm3),
+                        hydro.min_storage_hm3
                     ),
                 );
             }
@@ -494,10 +500,11 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
                     "system/hydros.json",
                     Some(&entity_str),
                     format!(
-                        "{entity_str}: filling_storage seed ({}) must be 0 (empty pit) \
+                        "{entity_str}: {} must be 0 (empty pit) \
                          when start_stage_id ({}) > 0; a PreFilling phase freezes storage \
                          at the seed before the dam exists",
-                        seed.value_hm3, filling.start_stage_id
+                        filling_seed_label(format, seed.value_hm3),
+                        filling.start_stage_id
                     ),
                 );
             }
@@ -505,12 +512,13 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
     }
 }
 
-/// Rule 53: the `storage` seed of a hydro without a `filling` configuration
+/// The `storage` seed of a hydro without a `filling` configuration
 /// lies in its `[min_storage_hm3, max_storage_hm3]`, within
 /// [`envelope_tolerance`], a late-entry hydro included. Rejected, never
 /// clamped: clamping would change the declared water without a diagnostic. A
-/// hydro with inverted bounds is left to rule 2.
+/// hydro with inverted bounds is left to [`rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED`].
 pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut ValidationContext) {
+    let format = data.boundary_format;
     let seed_by_hydro = storage_seed_by_hydro(data);
     for hydro in &data.hydros {
         let Some(&seed) = seed_by_hydro.get(&hydro.id) else {
@@ -525,22 +533,27 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
             let entity_str = format!("Hydro {}", hydro.id.0);
             ctx.emit(
                 &rules::SEMANTIC_INITIAL_STORAGE_OUT_OF_RANGE,
-                "initial_conditions.json",
+                format.plant_values_file(),
                 Some(&entity_str),
                 format!(
-                    "{entity_str}: initial storage ({seed}) must lie in \
-                     [min_storage_hm3, max_storage_hm3] = [{floor}, {ceiling}]"
+                    "{entity_str}: {} must lie in \
+                     [min_storage_hm3, max_storage_hm3] = [{floor}, {ceiling}]",
+                    initial_storage_label(format, seed)
                 ),
             );
         }
     }
 }
 
-/// Rule 54: a seed sits in the array that holds its hydro's range check —
+/// A seed sits in the array that holds its hydro's range check —
 /// `filling_storage` for a hydro with a `filling` configuration, `storage` for
 /// one without. Setup reads both arrays into the same storage state, so a seed
-/// in the other array would escape both checks.
+/// in the other array would escape both checks. The current-format reader routes
+/// each seed by `filling`, so only the legacy format can disagree.
 pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut ValidationContext) {
+    if data.boundary_format == BoundaryFormat::Current {
+        return;
+    }
     let has_filling: HashMap<EntityId, bool> = data
         .hydros
         .iter()
@@ -577,7 +590,7 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 55 (warning): a `storage` seed lies outside the storage bounds in force
+/// Warning: a `storage` seed lies outside the storage bounds in force
 /// at the end of the hydro's first operating study stage (the `hydro_bounds`
 /// override, else the hydro's own). The seed is kept, so that stage must reach
 /// the bound from its own inflow or release the excess; a minimum it cannot
@@ -586,6 +599,7 @@ pub(super) fn check_initial_storage_first_stage_bounds(
     data: &ParsedData,
     ctx: &mut ValidationContext,
 ) {
+    let format = data.boundary_format;
     let seed_by_hydro = storage_seed_by_hydro(data);
     let (study_stage_ids, bounds) = resolve_study_hydro_bounds(data);
 
@@ -622,10 +636,27 @@ pub(super) fn check_initial_storage_first_stage_bounds(
         let entity_str = format!("Hydro {}", hydro.id.0);
         ctx.emit(
             &rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS,
-            "initial_conditions.json",
+            format.plant_values_file(),
             Some(&entity_str),
-            format!("{entity_str}: initial storage ({seed}) lies {gap}"),
+            format!(
+                "{entity_str}: {} lies {gap}",
+                initial_storage_label(format, seed)
+            ),
         );
+    }
+}
+
+fn initial_storage_label(format: BoundaryFormat, seed: f64) -> String {
+    match format {
+        BoundaryFormat::Legacy(_) => format!("initial storage ({seed})"),
+        BoundaryFormat::Current => format!("initial storage (storage_hm3 = {seed})"),
+    }
+}
+
+fn filling_seed_label(format: BoundaryFormat, seed: f64) -> String {
+    match format {
+        BoundaryFormat::Legacy(_) => format!("filling_storage seed ({seed})"),
+        BoundaryFormat::Current => format!("boundary_conditions.json storage_hm3 seed ({seed})"),
     }
 }
 
@@ -658,7 +689,6 @@ fn resolve_study_hydro_bounds(data: &ParsedData) -> (Vec<i32>, ResolvedBounds) {
             contracts: &[],
         },
         ids.len(),
-        0,
         StageIdResolver::from_study_stage_ids(&ids).index_map(),
         &BoundsOverrides {
             hydro: &data.hydro_bounds,
@@ -672,10 +702,11 @@ fn resolve_study_hydro_bounds(data: &ParsedData) -> (Vec<i32>, ResolvedBounds) {
     (ids, bounds)
 }
 
-/// Rule 57 (warning): a hydro's hard storage floor rises above the floor of the
+/// Warning: a hydro's hard storage floor rises above the floor of the
 /// storage it receives from the previous study stage. Skipped under `penalty`,
 /// whose unbounded inflow slack always covers the rise; a stage receiving the
-/// seed is rule 55's, which warns under every method.
+/// seed belongs to [`rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS`], which
+/// warns under every method.
 pub(super) fn check_rising_hard_storage_floor(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.config.modeling.inflow_non_negativity.method == InflowNonNegativityMethod::Penalty {
         return;
@@ -720,7 +751,57 @@ pub(super) fn check_rising_hard_storage_floor(data: &ParsedData, ctx: &mut Valid
     );
 }
 
-/// Rules 8-10: `hydro_geometry.parquet`'s `volume_hm3` is strictly increasing,
+/// Warns on a positive `hydro_bounds` `min_outflow_m3s` at a `PreFilling` stage, which
+/// the model ignores.
+pub(super) fn check_prefilling_min_outflow_override(
+    data: &ParsedData,
+    ctx: &mut ValidationContext,
+) {
+    let declared: HashMap<EntityId, &Hydro> = data.hydros.iter().map(|h| (h.id, h)).collect();
+    let mut ignored: BTreeMap<(i32, i32), f64> = BTreeMap::new();
+    for row in &data.hydro_bounds {
+        let Some(min_outflow) = row.min_outflow_m3s.filter(|&value| value > 0.0) else {
+            continue;
+        };
+        let Some(hydro) = declared.get(&row.hydro_id) else {
+            continue;
+        };
+        let phase = filling_phase(
+            hydro.filling.as_ref(),
+            hydro.entry_stage_id,
+            hydro.exit_stage_id,
+            row.stage_id,
+        );
+        if phase == Phase::PreFilling {
+            let largest = ignored
+                .entry((row.hydro_id.0, row.stage_id))
+                .or_insert(min_outflow);
+            *largest = largest.max(min_outflow);
+        }
+    }
+    if ignored.is_empty() {
+        return;
+    }
+    let pairs = ignored
+        .iter()
+        .map(|((hydro_id, stage_id), min_outflow)| {
+            format!("Hydro {hydro_id} at stage {stage_id} ({min_outflow})")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    ctx.emit(
+        &rules::SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED,
+        "constraints/hydro_bounds.parquet",
+        None::<String>,
+        format!(
+            "A minimum outflow has no effect before a hydro enters operation or starts \
+             filling, or after it leaves operation, at {} (hydro, stage) pair(s): {pairs}",
+            ignored.len()
+        ),
+    );
+}
+
+/// `hydro_geometry.parquet`'s `volume_hm3` is strictly increasing,
 /// and `height_m`/`area_km2` are non-decreasing (within a relative tolerance),
 /// per hydro.
 pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -794,7 +875,7 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
     }
 }
 
-/// Rule 50: hydros with `evaporation_coefficients_mm` require geometry rows in
+/// Hydros with `evaporation_coefficients_mm` require geometry rows in
 /// `hydro_geometry.parquet` (area-volume curve for linearization).
 pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut ValidationContext) {
     let geometry_hydro_ids: HashSet<i32> =
@@ -818,7 +899,7 @@ pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut V
     }
 }
 
-/// Rule 56: each computed-FPHA hydro's geometry volumes cover its storage range.
+/// Each computed-FPHA hydro's geometry volumes cover its storage range.
 pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut ValidationContext) {
     let computed_hydro_ids: HashSet<i32> = data
         .production_models
@@ -866,7 +947,7 @@ pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut Validati
     }
 }
 
-/// Rules 11-12: every (hydro, stage) has at least 1 FPHA plane, and each
+/// Every (hydro, stage) has at least 1 FPHA plane, and each
 /// plane's `gamma_v >= 0` / `gamma_s <= 0`.
 pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationContext) {
     if data.fpha_hyperplanes.is_empty() {
@@ -939,7 +1020,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
     }
 }
 
-/// Rule 68 (warning): a non-default `tailrace_flow` on a hydro that selects
+/// Warning: a non-default `tailrace_flow` on a hydro that selects
 /// FPHA at no study stage.
 pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
@@ -974,15 +1055,17 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
     }
 }
 
-/// Rules 39-41, 44: unit group `id` uniqueness within its own plant (rule 39,
+/// Unit group `id` uniqueness within its own plant ([`rules::UNIT_GROUP_DUPLICATE_ID`],
 /// ids are plant-scoped — a `HashSet` rebuilt per hydro, never hoisted above
-/// the loop); per-group turbined/generation bound consistency (rule 40); the
-/// sum of group maxima against the plant's own declared value (rule 41,
+/// the loop); per-group turbined/generation bound consistency
+/// ([`rules::UNIT_GROUP_BOUNDS_INVERTED`]); the sum of group maxima against the
+/// plant's own declared value ([`rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT`],
 /// entity declaration only — a per-stage `hydro_bounds` override is not
 /// checked here); and, in the OPPOSITE direction, the sum of group minima
-/// against the plant's own declared value (rule 44 — the plant's declared
-/// floor must be reachable by summing its groups' own floors, `Σ ≥ declared`,
-/// never `Σ ≤ declared` as rule 41 checks for the ceiling). Per-group
+/// against the plant's own declared value ([`rules::UNIT_GROUP_MINIMA_BELOW_PLANT`] —
+/// the plant's declared floor must be reachable by summing its groups' own
+/// floors, `Σ ≥ declared`, never `Σ ≤ declared` as
+/// [`rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT`] checks for the ceiling). Per-group
 /// turbined bound sign is rejected earlier, at parse time, by
 /// `hydros.rs::validate_unit_groups` — `validate_schema` aborts
 /// all-or-nothing before a negative value ever reaches this Layer-5 check, so
@@ -1078,10 +1161,10 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
             );
         }
 
-        // Rule 44 (flipped direction vs rule 41 above): the plant's declared
+        // Flipped direction vs the maxima check above: the plant's declared
         // MINIMUM is a floor its unit groups must be able to reach, `Σ ≥
         // declared`, so the violation condition is `sum < declared - tolerance`
-        // — the mirror of rule 41's `sum > declared + tolerance` ceiling check.
+        // — the mirror of that check's `sum > declared + tolerance` ceiling.
         let min_turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_turbined_m3s).sum();
         let min_turbined_tolerance = envelope_tolerance(hydro.min_turbined_m3s);
         if min_turbined_sum < hydro.min_turbined_m3s - min_turbined_tolerance {
@@ -1130,10 +1213,12 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
 )]
 mod tests {
     use super::super::validate_semantic_hydro_thermal;
-    use super::check_hydro_bounds;
+    use super::{check_filling_guards, check_hydro_bounds, check_initial_storage_array};
     use crate::FphaHyperplaneRow;
     use crate::constraints::HydroBoundsRow;
+    use crate::legacy::post_study_stages::PostStudyFormat;
     use crate::test_support::*;
+    use crate::validation::schema::{BoundaryFormat, ParsedData};
     use crate::validation::{ErrorKind, ValidationContext, ValidationEntry};
     use novomodelo_core::DiversionChannel;
 
@@ -1253,13 +1338,15 @@ mod tests {
     // ── Hydro turbine bounds tests ────────────────────────────────────────────
 
     /// min_turbined > max_turbined produces exactly one PLANT-LEVEL InvalidValue
-    /// error. Declares an explicit unit group with bounds that satisfy rules
-    /// 40/41 on their own and carries no `hydro_unit_group_bounds` override row,
-    /// so rule 45 (the only rule that checks the GROUP's own bounds against an
-    /// override) has nothing to inspect and does not fire. Rule 44 (Σ group min
-    /// ≥ plant min) still fires as a mathematical consequence, not a fixture
-    /// bug: rule 41 caps the group's own max at the plant's max (100), rule 40
-    /// caps the group's own min at its own max, so the group's min can never
+    /// error. Declares an explicit unit group with bounds that satisfy
+    /// `UNIT_GROUP_BOUNDS_INVERTED` and `UNIT_GROUP_MAXIMA_EXCEED_PLANT` on their own and
+    /// carries no `hydro_unit_group_bounds` override row, so
+    /// `SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY` (the only rule that checks the GROUP's
+    /// own bounds against an override) has nothing to inspect and does not fire.
+    /// `UNIT_GROUP_MINIMA_BELOW_PLANT` (Σ group min ≥ plant min) still fires as a
+    /// mathematical consequence, not a fixture bug: `UNIT_GROUP_MAXIMA_EXCEED_PLANT` caps
+    /// the group's own max at the plant's max (100), `UNIT_GROUP_BOUNDS_INVERTED` caps
+    /// the group's own min at its own max, so the group's min can never
     /// reach the plant's inconsistent min (500) — both findings are
     /// legitimately true of this deliberately-broken plant.
     #[test]
@@ -1309,7 +1396,7 @@ mod tests {
         assert_eq!(
             group_level.len(),
             1,
-            "rule 44 must also fire — the group's own bounds provably cannot \
+            "UNIT_GROUP_MINIMA_BELOW_PLANT must also fire — the group's own bounds provably cannot \
              reach the plant's inconsistent minimum, got: {:?}",
             turbine_errors
                 .iter()
@@ -2812,7 +2899,7 @@ mod tests {
         );
     }
 
-    /// Empty FPHA slice produces no errors (rules 11-12 are skipped).
+    /// Empty FPHA slice produces no errors (the FPHA checks are skipped).
     #[test]
     fn test_fpha_empty_no_error() {
         let data = make_data(
@@ -2965,7 +3052,7 @@ mod tests {
         assert!(msg.contains("volume"), "must contain 'volume': {msg}");
     }
 
-    /// Empty geometry and FPHA produce no errors from rules 8-12.
+    /// Empty geometry and FPHA produce no errors.
     #[test]
     fn test_empty_geometry_and_fpha_no_false_positives() {
         let data = make_data(
@@ -2985,9 +3072,9 @@ mod tests {
         );
     }
 
-    // ── Unit group rules (39-42) ──────────────────────────────────────────────
+    // ── Unit group rules ──────────────────────────────────────────────────────
 
-    /// Rule 39: hydro 1 declares unit group ids `[4, 4]` (a duplicate) and hydro
+    /// Hydro 1 declares unit group ids `[4, 4]` (a duplicate) and hydro
     /// 2 declares `[4, 9]` (reusing hydro 1's id 4, but locally unique). Exactly
     /// one `DuplicateId` is emitted, naming Hydro 1 and group id 4; no finding
     /// names Hydro 2 — a per-plant `HashSet` accepts the same id recurring on a
@@ -3045,7 +3132,7 @@ mod tests {
         );
     }
 
-    /// Rule 40: one hydro declares three unit groups — group 3 violates only
+    /// One hydro declares three unit groups — group 3 violates only
     /// `min_turbined_m3s <= max_turbined_m3s`, group 5 violates only
     /// `min_generation_mw <= max_generation_mw`, group 13 is consistent on both
     /// columns. Exactly 2 `InvalidValue` findings are emitted (each column
@@ -3121,7 +3208,7 @@ mod tests {
         );
     }
 
-    /// Rule 41: hydro 9 (`max_generation_mw = 7000`, `max_turbined_m3s = 5250`)
+    /// Hydro 9 (`max_generation_mw = 7000`, `max_turbined_m3s = 5250`)
     /// declares two groups whose `max_generation_mw` sums to 8000 (exceeds) and
     /// whose `max_turbined_m3s` sums to exactly 5250 (equals — must be
     /// accepted, since containment is "must not exceed"). Hydro 11 declares no
@@ -3193,7 +3280,7 @@ mod tests {
         );
     }
 
-    /// Rule 44 (the flipped-inequality mirror of rule 41 above): hydro 9
+    /// The flipped-inequality mirror of the maxima test above: hydro 9
     /// (`min_generation_mw = 100`, `min_turbined_m3s = 50`) declares two groups
     /// whose `min_generation_mw` sums to 80 (below — rejected, the floor is
     /// unreachable) and whose `min_turbined_m3s` sums to exactly 50 (equals —
@@ -3276,14 +3363,14 @@ mod tests {
         hydro
     }
 
-    /// Validate `hydro` over study stages 0-3 with `storage` and
-    /// `filling_storage` seeds and `hydro_bounds` rows; return the context.
-    fn validate_initial_storage(
+    /// `hydro` over study stages 0-3 with `storage` and `filling_storage`
+    /// seeds and `hydro_bounds` rows.
+    fn initial_storage_data(
         hydro: Hydro,
         storage: &[f64],
         filling_storage: &[f64],
         hydro_bounds: Vec<HydroBoundsRow>,
-    ) -> ValidationContext {
+    ) -> ParsedData {
         let hydro_id = hydro.id;
         let seeds = |values: &[f64]| {
             values
@@ -3305,6 +3392,17 @@ mod tests {
         data.initial_conditions.storage = seeds(storage);
         data.initial_conditions.filling_storage = seeds(filling_storage);
         data.hydro_bounds = hydro_bounds;
+        data
+    }
+
+    /// Validate `initial_storage_data`; return the context.
+    fn validate_initial_storage(
+        hydro: Hydro,
+        storage: &[f64],
+        filling_storage: &[f64],
+        hydro_bounds: Vec<HydroBoundsRow>,
+    ) -> ValidationContext {
+        let data = initial_storage_data(hydro, storage, filling_storage, hydro_bounds);
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx
@@ -3413,6 +3511,152 @@ mod tests {
             vec![
                 "Hydro 1: has no filling configuration, so its initial storage belongs in \
                  storage, not filling_storage"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn current_format_storage_out_of_range_names_boundary_file() {
+        let mut data = initial_storage_data(make_ranged_hydro(1), &[50.0], &[], vec![]);
+        data.boundary_format = BoundaryFormat::Current;
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        let range: Vec<_> = errors
+            .iter()
+            .filter(|e| e.message.contains("must lie in"))
+            .collect();
+        assert_eq!(range.len(), 1, "got: {errors:?}");
+        assert_eq!(range[0].file.to_string_lossy(), "boundary_conditions.json");
+        assert_eq!(range[0].entity.as_deref(), Some("Hydro 1"));
+        assert_eq!(
+            range[0].message,
+            "Hydro 1: initial storage (storage_hm3 = 50) must lie in \
+             [min_storage_hm3, max_storage_hm3] = [100, 1000]"
+        );
+    }
+
+    #[test]
+    fn current_format_first_stage_bounds_warning_names_boundary_file() {
+        let below = HydroBoundsRow {
+            hydro_id: EntityId::from(1),
+            stage_id: 0,
+            min_storage_hm3: Some(800.0),
+            ..Default::default()
+        };
+        let mut data = initial_storage_data(make_ranged_hydro(1), &[500.0], &[], vec![below]);
+        data.boundary_format = BoundaryFormat::Current;
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(&data, &mut ctx);
+
+        let warnings = ctx.warnings();
+        let first_stage: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.message.contains("first operating stage"))
+            .collect();
+        assert_eq!(first_stage.len(), 1, "got: {warnings:?}");
+        assert_eq!(
+            first_stage[0].file.to_string_lossy(),
+            "boundary_conditions.json"
+        );
+        assert!(
+            first_stage[0]
+                .message
+                .starts_with("Hydro 1: initial storage (storage_hm3 = 500) lies below"),
+            "got: {}",
+            first_stage[0].message
+        );
+    }
+
+    #[test]
+    fn current_format_skips_the_wrong_array_check() {
+        let mut data =
+            initial_storage_data(make_filling_hydro(1, 0, 2, 50.0), &[50.0], &[], vec![]);
+        let mut legacy_ctx = ValidationContext::new();
+        check_initial_storage_array(&data, &mut legacy_ctx);
+        assert_eq!(legacy_ctx.errors().len(), 1, "control: legacy must emit");
+
+        data.boundary_format = BoundaryFormat::Current;
+        let mut ctx = ValidationContext::new();
+        check_initial_storage_array(&data, &mut ctx);
+        assert!(ctx.errors().is_empty(), "got: {:?}", ctx.errors());
+    }
+
+    /// `check_filling_guards` messages for a filling hydro (dead volume 200)
+    /// seeded with `seed`, under `format`.
+    fn filling_seed_guard_messages(
+        start_stage_id: i32,
+        entry_stage_id: i32,
+        seed: f64,
+        format: BoundaryFormat,
+    ) -> Vec<String> {
+        let mut hydro = make_filling_hydro(1, start_stage_id, entry_stage_id, 50.0);
+        hydro.min_storage_hm3 = 200.0;
+        let mut data = initial_storage_data(hydro, &[], &[seed], vec![]);
+        data.boundary_format = format;
+        let mut ctx = ValidationContext::new();
+        check_filling_guards(&data, &mut ctx);
+        ctx.errors().iter().map(|e| e.message.clone()).collect()
+    }
+
+    #[test]
+    fn legacy_filling_seed_range_guard_names_filling_storage() {
+        assert_eq!(
+            filling_seed_guard_messages(
+                0,
+                2,
+                200.0,
+                BoundaryFormat::Legacy(PostStudyFormat::Absent)
+            ),
+            vec![
+                "Hydro 1: filling_storage seed (200) must lie in [0, min_storage_hm3) = \
+                 [0, 200); the seed must be strictly below the dead volume"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn current_filling_seed_range_guard_names_boundary_file() {
+        assert_eq!(
+            filling_seed_guard_messages(0, 2, 200.0, BoundaryFormat::Current),
+            vec![
+                "Hydro 1: boundary_conditions.json storage_hm3 seed (200) must lie in \
+                 [0, min_storage_hm3) = [0, 200); the seed must be strictly below the \
+                 dead volume"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_filling_empty_pit_guard_names_filling_storage() {
+        assert_eq!(
+            filling_seed_guard_messages(
+                1,
+                3,
+                50.0,
+                BoundaryFormat::Legacy(PostStudyFormat::Absent)
+            ),
+            vec![
+                "Hydro 1: filling_storage seed (50) must be 0 (empty pit) when \
+                 start_stage_id (1) > 0; a PreFilling phase freezes storage at the seed \
+                 before the dam exists"
+                    .to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn current_filling_empty_pit_guard_names_boundary_file() {
+        assert_eq!(
+            filling_seed_guard_messages(1, 3, 50.0, BoundaryFormat::Current),
+            vec![
+                "Hydro 1: boundary_conditions.json storage_hm3 seed (50) must be 0 \
+                 (empty pit) when start_stage_id (1) > 0; a PreFilling phase freezes \
+                 storage at the seed before the dam exists"
                     .to_string()
             ]
         );
@@ -3703,6 +3947,93 @@ mod tests {
             )]
         );
         assert_eq!(forward, reversed);
+    }
+
+    // ── Pre-filling minimum outflow tests ─────────────────────────────────────
+
+    fn min_outflow_row(
+        hydro_id: i32,
+        stage_id: i32,
+        block_id: Option<i32>,
+        min_outflow_m3s: f64,
+    ) -> HydroBoundsRow {
+        HydroBoundsRow {
+            hydro_id: EntityId::from(hydro_id),
+            stage_id,
+            block_id,
+            min_outflow_m3s: Some(min_outflow_m3s),
+            ..Default::default()
+        }
+    }
+
+    /// Validate `hydros` over study stages 0-3 with `hydro_bounds` rows; return
+    /// the pre-filling minimum-outflow warning messages.
+    fn prefilling_min_outflow_warnings(
+        hydros: Vec<Hydro>,
+        hydro_bounds: Vec<HydroBoundsRow>,
+    ) -> Vec<String> {
+        let mut data = make_data(
+            hydros,
+            vec![],
+            vec![],
+            make_stages(vec![0, 1, 2, 3]),
+            vec![],
+            vec![],
+        );
+        data.hydro_bounds = hydro_bounds;
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(&data, &mut ctx);
+        ctx.warnings()
+            .into_iter()
+            .filter(|e| e.message.contains("A minimum outflow has no effect"))
+            .map(|e| {
+                assert_eq!(e.kind, ErrorKind::ModelQuality);
+                assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
+                assert_eq!(e.entity, None);
+                e.message.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn prefilling_min_outflow_override_warns_once_naming_each_pair() {
+        let mut hydro = make_hydro(1, None);
+        hydro.entry_stage_id = Some(2);
+        let rows = vec![
+            min_outflow_row(1, 0, None, 20.0),
+            min_outflow_row(1, 1, Some(0), 20.0),
+            min_outflow_row(1, 1, Some(1), 12.0),
+            min_outflow_row(1, 2, None, 20.0),
+        ];
+        let expected = vec![
+            "A minimum outflow has no effect before a hydro enters operation or starts \
+             filling, or after it leaves operation, at 2 (hydro, stage) pair(s): \
+             Hydro 1 at stage 0 (20), Hydro 1 at stage 1 (20)"
+                .to_string(),
+        ];
+        let forward = prefilling_min_outflow_warnings(vec![hydro.clone()], rows.clone());
+        let reversed =
+            prefilling_min_outflow_warnings(vec![hydro], rows.into_iter().rev().collect());
+        assert_eq!(forward, expected);
+        assert_eq!(reversed, expected);
+    }
+
+    #[test]
+    fn prefilling_min_outflow_inherited_from_the_entity_is_silent() {
+        let mut hydro = make_hydro(1, None);
+        hydro.entry_stage_id = Some(2);
+        hydro.min_outflow_m3s = 20.0;
+        let msgs = prefilling_min_outflow_warnings(vec![hydro], vec![]);
+        assert!(msgs.is_empty(), "got: {msgs:?}");
+    }
+
+    #[test]
+    fn prefilling_min_outflow_at_a_filling_stage_is_silent() {
+        let msgs = prefilling_min_outflow_warnings(
+            vec![make_filling_hydro(1, 1, 3, 50.0)],
+            vec![min_outflow_row(1, 1, None, 20.0)],
+        );
+        assert!(msgs.is_empty(), "got: {msgs:?}");
     }
 
     // ── Stage storage bound inversion tests ───────────────────────────────────

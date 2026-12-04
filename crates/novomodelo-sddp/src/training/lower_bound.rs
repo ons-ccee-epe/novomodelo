@@ -9,7 +9,7 @@
 //! latest cuts when the LPs are solved.
 
 use novomodelo_comm::Communicator;
-use novomodelo_solver::{RowBatch, SolverError, SolverInterface};
+use novomodelo_solver::{RowBatch, SolverInterface};
 
 use crate::cut::row::append_new_cuts_to_lp;
 use crate::cut::{CutPool, CutRowMap};
@@ -28,6 +28,7 @@ use crate::{
         node_graph::{NodePos, StageIdx, assemble_outcome_weights},
     },
     solve::StageOpeningSolver,
+    solve::stage_solve::map_solver_error,
     training::stage_solve_prep::{
         BracketSource, LoadedCutRows, NoiseTermSource, PartialSumSource, StageSolvePrep,
         StateSource,
@@ -180,7 +181,8 @@ fn lb_cut_slots_into(map: Option<&CutRowMap>, pool: &CutPool, out: &mut Vec<usiz
 ///
 /// # Errors
 ///
-/// Returns [`SddpError::Infeasible`] if any opening LP is infeasible, or
+/// Returns [`SddpError::NonFiniteGenericConstraint`] if a generic-constraint row of an opening
+/// evaluates to a non-finite value, [`SddpError::Infeasible`] if any opening LP is infeasible, or
 /// [`SddpError::Solver`] for other LP solve failures.
 fn lb_evaluate_stage_0<S: SolverInterface>(
     solver: &mut S,
@@ -266,15 +268,17 @@ fn lb_evaluate_stage_0<S: SolverInterface>(
             &rows,
             NoiseTermSource::OnTheFly,
             &StageOpeningSolver::Frozen,
-        );
+        )
+        .map_err(|fault| fault.at_solve(0, 0, opening_idx))?;
 
-        let view = solver.solve(None).map_err(|e| match e {
-            SolverError::Infeasible => SddpError::Infeasible {
-                stage: 0,
-                iteration: 0,
-                scenario: opening_idx,
-            },
-            other => SddpError::Solver(other),
+        let view = solver.solve(None).map_err(|e| {
+            map_solver_error(
+                e,
+                &ctx.generic_constraint_row_entries[0],
+                0,
+                opening_idx,
+                None,
+            )
         })?;
         objectives_buf.push(view.objective);
     }
@@ -2172,7 +2176,6 @@ mod tests {
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
             },
-            0,
             |system, _, penalties| {
                 for h in 0..system.hydros().len() {
                     for s in 0..n_stages {

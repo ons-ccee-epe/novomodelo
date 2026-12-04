@@ -8,7 +8,7 @@ use novomodelo_core::{
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 
-use super::{TransitBucketTopology, build_transit_bucket_topology};
+use super::{TransitBucketTopology, build_transit_bucket_topology, padded_stage_count};
 use crate::lead_time::SpreadResolution;
 use crate::test_support::builders::{
     BusSpec, HydroSpec, StageSpec, make_bus, make_hydro, make_stage,
@@ -27,7 +27,6 @@ struct StageShape {
 struct Case {
     study: Vec<StageShape>,
     travel_times: Vec<f64>,
-    water: Vec<f64>,
     boundary_present: bool,
 }
 
@@ -73,29 +72,16 @@ fn stage_shape() -> impl Strategy<Value = StageShape> {
         })
 }
 
-fn extend_until_covering(seed: &[f64], travel_time_hours: f64) -> Vec<f64> {
-    let mut water = seed.to_vec();
-    while water.iter().sum::<f64>() < travel_time_hours {
-        water.push(seed[water.len() % seed.len()]);
-    }
-    water
-}
-
-fn covering_case() -> impl Strategy<Value = Case> {
+fn any_case() -> impl Strategy<Value = Case> {
     (
         prop::collection::vec(stage_shape(), 1..=4),
         prop::collection::vec(1.0..=2000.0_f64, 1..=2),
-        prop::collection::vec(duration_hours(), 1..=4),
         any::<bool>(),
     )
-        .prop_map(|(study, travel_times, water_seed, boundary_present)| {
-            let deepest = travel_times.iter().copied().fold(0.0, f64::max);
-            Case {
-                water: extend_until_covering(&water_seed, deepest),
-                study,
-                travel_times,
-                boundary_present,
-            }
+        .prop_map(|(study, travel_times, boundary_present)| Case {
+            study,
+            travel_times,
+            boundary_present,
         })
 }
 
@@ -151,13 +137,14 @@ fn water_stages(study_end: NaiveDate, hours: &[f64]) -> Vec<PostStudyStage> {
 
 fn system(case: &Case, declared: bool) -> System {
     let stages = study_stages(&case.study);
-    let study_end = stages.last().expect("at least one study stage").end_date;
-    let water = water_stages(study_end, &case.water);
-    let (thermal_stages, water_bucket_stages) = if declared {
-        (Vec::new(), WaterBucketStages::Declared(water))
-    } else {
-        (water, WaterBucketStages::FromThermalStages)
-    };
+    let last = stages.last().expect("at least one study stage");
+    let deepest = case.travel_times.iter().copied().fold(0.0, f64::max);
+    let pad = vec![last.total_hours(); padded_stage_count(last.total_hours(), deepest)];
+    let post_study_stages = declared.then(|| PostStudyStages {
+        thermal_stages: Vec::new(),
+        thermal_bounds: Vec::new(),
+        water_bucket_stages: WaterBucketStages::Declared(water_stages(last.end_date, &pad)),
+    });
 
     let hydro = |id: i32, downstream_id: Option<i32>| {
         make_hydro(
@@ -203,11 +190,7 @@ fn system(case: &Case, declared: bool) -> System {
         )])
         .hydros(hydros)
         .stages(stages)
-        .post_study_stages(Some(PostStudyStages {
-            thermal_stages,
-            thermal_bounds: Vec::new(),
-            water_bucket_stages,
-        }))
+        .post_study_stages(post_study_stages)
         .build()
         .expect("valid system")
 }
@@ -281,7 +264,7 @@ proptest! {
     })]
 
     #[test]
-    fn declared_and_padded_bases_agree_on_covering_water_calendars(case in covering_case()) {
+    fn declared_and_padded_bases_agree_on_covering_water_calendars(case in any_case()) {
         assert_neutral(&case);
     }
 }
@@ -299,7 +282,6 @@ fn declared_and_padded_bases_agree_at_equality_coverage() {
                 3
             ],
             travel_times: vec![336.0],
-            water: vec![168.0, 168.0],
             boundary_present,
         };
 

@@ -33,7 +33,7 @@ use console::Term;
 
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
-use crate::error::CliError;
+use crate::error::{CliError, ExitCode};
 
 /// Communication backend selected by `--comm-backend`.
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -114,10 +114,6 @@ pub(super) struct RunContext<C: Communicator> {
     pub(super) solver_version: String,
 }
 
-/// The code a panicking rank aborts an MPI job with: the one a panic exits a
-/// single process with.
-const PANIC_EXIT_CODE: i32 = 101;
-
 /// How a `novomodelo run` that returned no error ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
@@ -133,8 +129,8 @@ impl RunOutcome {
     #[must_use]
     pub const fn exit_code(self) -> i32 {
         match self {
-            Self::Completed => 0,
-            Self::StoppedOnRequest => 5,
+            Self::Completed => ExitCode::Success.code(),
+            Self::StoppedOnRequest => ExitCode::StoppedOnRequest.code(),
         }
     }
 }
@@ -158,7 +154,7 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
                 "rank {}: panicked; aborting the MPI job",
                 ctx.comm.rank()
             ));
-            ctx.comm.abort(PANIC_EXIT_CODE);
+            ctx.comm.abort(ExitCode::Panic.code());
         }
         Err(payload) => panic::resume_unwind(payload),
     };

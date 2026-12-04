@@ -809,6 +809,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "zlib-rs",
+]
+
+[[package]]
 name = "float-cmp"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1107,6 +1116,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1154,11 +1172,11 @@ checksum = "61807f77802ff30975e01f4f071c8ba10c022052f98b3294119f3e615d13e5be"
 
 [[package]]
 name = "novomodelo"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "novomodelo-cli"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "arrow",
  "assert_cmd",
@@ -1188,7 +1206,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-comm"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "ferrompi",
  "gethostname",
@@ -1197,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-core"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "chrono",
  "novomodelo-core",
@@ -1210,21 +1228,22 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-emt"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "novomodelo-flow"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "novomodelo-io"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "arrow",
  "chrono",
  "csv",
  "flatbuffers",
  "gethostname",
+ "lz4_flex",
  "novomodelo-core",
  "novomodelo-io",
  "novomodelo-stochastic",
@@ -1241,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-sddp"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "arrow",
  "cc",
@@ -1270,7 +1289,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-solver"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "cc",
  "cmake",
@@ -1278,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-stochastic"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "chrono",
  "novomodelo-core",
@@ -1295,11 +1314,11 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-tui"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "novomodelo-uc"
-version = "0.22.0"
+version = "0.23.0"
 
 [[package]]
 name = "nu-ansi-term"
@@ -1424,12 +1443,15 @@ dependencies = [
  "base64",
  "bytes",
  "chrono",
+ "flate2",
  "half",
  "hashbrown",
+ "lz4_flex",
  "num-bigint",
  "num-integer",
  "num-traits",
  "seq-macro",
+ "snap",
  "twox-hash",
  "zstd",
 ]
@@ -1945,6 +1967,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9395f0f0eee849a9b707b2f06bb92a6a422090e2123bb2ef8e87a0e61892a8e"
 
 [[package]]
+name = "snap"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
+
+[[package]]
 name = "strsim"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2389,6 +2417,12 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zmij"

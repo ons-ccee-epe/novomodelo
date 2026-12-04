@@ -1,7 +1,7 @@
-//! Layer 5a — bound-override-family validation: block-axis rules for the seven
-//! Parquet families, plus block_id-agnostic stage-wide envelope rules (e.g.
-//! `check_bound_raises_declared_capacity`, rule 43, and its group-axis mirror
-//! `check_group_bound_raises_declared_capacity`, rule 45).
+//! Layer 5a — validation of the bound-override families and the bus deficit
+//! override: block-axis rules for the Parquet families, plus block_id-agnostic
+//! stage-wide envelope rules (e.g. `check_bound_raises_declared_capacity` and its
+//! group-axis mirror `check_group_bound_raises_declared_capacity`).
 //!
 //! [`resolve_bounds`](crate::resolution::resolve_bounds) resolves each family's
 //! `block_id` through the four-layer bound-precedence law described alongside
@@ -78,6 +78,41 @@ const GENERIC_CONSTRAINT: FamilyMeta = FamilyMeta {
     file: "constraints/generic_constraint_bounds.parquet",
 };
 
+const BUS_DEFICIT: FamilyMeta = FamilyMeta {
+    family: "Bus",
+    entity_label: "bus_id",
+    row_label: "penalty_overrides_bus_deficit",
+    file: "constraints/penalty_overrides_bus_deficit.parquet",
+};
+
+const BUS_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Bus",
+    entity_label: "bus_id",
+    row_label: "penalty_overrides_bus",
+    file: "constraints/penalty_overrides_bus.parquet",
+};
+
+const LINE_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Line",
+    entity_label: "line_id",
+    row_label: "penalty_overrides_line",
+    file: "constraints/penalty_overrides_line.parquet",
+};
+
+const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
+    family: "Hydro",
+    entity_label: "hydro_id",
+    row_label: "penalty_overrides_hydro",
+    file: "constraints/penalty_overrides_hydro.parquet",
+};
+
+const NCS_PENALTY: FamilyMeta = FamilyMeta {
+    family: "NonControllableSource",
+    entity_label: "ncs_id",
+    row_label: "penalty_overrides_ncs",
+    file: "constraints/penalty_overrides_ncs.parquet",
+};
+
 /// `", hydro_unit_group_id={g}"` for `Some(g)`, else empty — the extra key
 /// axis a group row's `entity` field carries that the five plant-level
 /// families never set.
@@ -106,10 +141,12 @@ fn block_id_clause(block_id: Option<i32>) -> String {
     }
 }
 
-/// Rule 35: rejects a bound-override row whose `block_id` is negative or outside
-/// `[0, n_blocks)` for the stage it names, across all seven block-eligible
-/// bound families in the fixed order thermal, hydro, line, pumping, contract,
-/// hydro unit group, generic constraint.
+/// [`rules::SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE`]: rejects an override row whose
+/// `block_id` is negative or outside `[0, n_blocks)` for the stage it names, across the
+/// block-eligible bound families in the fixed order thermal, hydro, line, pumping,
+/// contract, hydro unit group, generic constraint, then the bus deficit override family.
+/// A bus deficit key carries one row per curve segment and is reported once per
+/// `(bus_id, stage_id, block_id)`.
 ///
 /// A row whose `stage_id` is not a study stage is skipped without a finding —
 /// that is a stage-axis defect this rule does not own.
@@ -199,6 +236,24 @@ pub(super) fn check_bound_block_id_range(data: &ParsedData, ctx: &mut Validation
             ctx,
         );
     }
+
+    let mut previous = None;
+    for row in &data.penalty_overrides_bus_deficit {
+        let key = (row.bus_id.0, row.stage_id, row.block_id);
+        if previous == Some(key) {
+            continue;
+        }
+        previous = Some(key);
+        check_row(
+            &BUS_DEFICIT,
+            row.bus_id.0,
+            None,
+            row.stage_id,
+            row.block_id,
+            &stage_block_counts,
+            ctx,
+        );
+    }
 }
 
 fn check_row(
@@ -237,11 +292,16 @@ fn check_row(
     }
 }
 
-/// Rule 49: rejects a bound-override row whose `stage_id` names no declared study
-/// stage, across the six bound families. Admission is membership in the
-/// declared id set — the same map [`resolve_bounds`](crate::resolution::resolve_bounds) keys on — never a
+/// [`rules::SEMANTIC_BOUND_ROW_STAGE_UNKNOWN`]: rejects an override row whose `stage_id`
+/// names no declared study stage, across the thermal, hydro, line, pumping, contract and
+/// hydro unit group bound families and the bus deficit override family. Admission is
+/// membership in the declared id set — the same map
+/// [`resolve_bounds`](crate::resolution::resolve_bounds) keys on — never a
 /// `[0, n)` position test: study ids may be gapped or start at 1. NCS is
 /// excluded because the Layer-3 referential check already owns its stage axis.
+///
+/// A bus deficit stage carries one row per curve segment and block, and is
+/// reported once per `(bus_id, stage_id)`.
 pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut ValidationContext) {
     let study_stage_ids: HashSet<i32> = data
         .stages
@@ -311,6 +371,23 @@ pub(super) fn check_bound_stage_id_range(data: &ParsedData, ctx: &mut Validation
             ctx,
         );
     }
+
+    let mut previous = None;
+    for row in &data.penalty_overrides_bus_deficit {
+        let key = (row.bus_id.0, row.stage_id);
+        if previous == Some(key) {
+            continue;
+        }
+        previous = Some(key);
+        check_row_stage_range(
+            &BUS_DEFICIT,
+            row.bus_id.0,
+            None,
+            row.stage_id,
+            &study_stage_ids,
+            ctx,
+        );
+    }
 }
 
 fn check_row_stage_range(
@@ -342,9 +419,9 @@ fn check_row_stage_range(
     );
 }
 
-/// Rule 36: rejects two bound rows in the same family that set the same column for
-/// the same `(entity_id, stage_id, block_id)` — [`resolve_bounds`] resolves
-/// the second such row over the first (last write wins) with no diagnostic,
+/// [`rules::SEMANTIC_BOUND_ROW_DUPLICATE`]: rejects two bound rows in the same family that
+/// set the same column for the same `(entity_id, stage_id, block_id)` — [`resolve_bounds`]
+/// resolves the second such row over the first (last write wins) with no diagnostic,
 /// so this rule is what makes that collision loud. The key's `block_id` is
 /// `None`-vs-`Some(b)` sensitive: a stage-wide row and a block row sharing an
 /// `(entity, stage)` is designed usage, not a duplicate, and two rows setting
@@ -352,7 +429,19 @@ fn check_row_stage_range(
 /// sparse input, never a collision — the key is scoped per column, not per
 /// row.
 ///
+/// The bus deficit override family is keyed on `(bus_id, stage_id, block_id,
+/// segment_index)` and is checked apart from [`check_row_columns`]: a null
+/// `depth_mw` is a real value there, so a repeated key collides whatever its
+/// depths. A key repeated any number of times is reported once.
+///
+/// The four stage-level penalty override files have no `block_id` and are keyed
+/// on `(entity_id, stage_id, column)`, the cell [`resolve_penalties`] merges
+/// column by column. A hydro row's symmetric evaporation or withdrawal cost also
+/// sets the two directional costs the row leaves null, so it collides with a
+/// directional cost of another row for the same key.
+///
 /// [`resolve_bounds`]: crate::resolution::resolve_bounds
+/// [`resolve_penalties`]: crate::resolution::resolve_penalties
 pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut ValidationContext) {
     let mut thermal_seen = HashSet::new();
     for row in &data.thermal_bounds {
@@ -482,6 +571,154 @@ pub(super) fn check_duplicate_bound_rows(data: &ParsedData, ctx: &mut Validation
             ctx,
         );
     }
+
+    check_duplicate_bus_deficit_rows(data, ctx);
+    check_duplicate_penalty_override_rows(data, ctx);
+}
+
+fn check_duplicate_penalty_override_rows(data: &ParsedData, ctx: &mut ValidationContext) {
+    let mut bus_seen = HashSet::new();
+    for row in &data.penalty_overrides_bus {
+        check_row_columns(
+            &BUS_PENALTY,
+            row.bus_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("excess_cost", row.excess_cost)],
+            &mut bus_seen,
+            ctx,
+        );
+    }
+
+    let mut line_seen = HashSet::new();
+    for row in &data.penalty_overrides_line {
+        check_row_columns(
+            &LINE_PENALTY,
+            row.line_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("exchange_cost", row.exchange_cost)],
+            &mut line_seen,
+            ctx,
+        );
+    }
+
+    let mut hydro_seen = HashSet::new();
+    for row in &data.penalty_overrides_hydro {
+        check_row_columns(
+            &HYDRO_PENALTY,
+            row.hydro_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[
+                ("spillage_cost", row.spillage_cost),
+                ("turbined_cost", row.turbined_cost),
+                ("diversion_cost", row.diversion_cost),
+                (
+                    "storage_violation_below_cost",
+                    row.storage_violation_below_cost,
+                ),
+                (
+                    "filling_target_violation_cost",
+                    row.filling_target_violation_cost,
+                ),
+                (
+                    "turbined_violation_below_cost",
+                    row.turbined_violation_below_cost,
+                ),
+                (
+                    "outflow_violation_below_cost",
+                    row.outflow_violation_below_cost,
+                ),
+                (
+                    "outflow_violation_above_cost",
+                    row.outflow_violation_above_cost,
+                ),
+                (
+                    "generation_violation_below_cost",
+                    row.generation_violation_below_cost,
+                ),
+                ("fpha_violation_cost", row.fpha_violation_cost),
+                ("evaporation_violation_cost", row.evaporation_violation_cost),
+                (
+                    "evaporation_violation_pos_cost",
+                    row.evaporation_violation_pos_cost
+                        .or(row.evaporation_violation_cost),
+                ),
+                (
+                    "evaporation_violation_neg_cost",
+                    row.evaporation_violation_neg_cost
+                        .or(row.evaporation_violation_cost),
+                ),
+                (
+                    "water_withdrawal_violation_cost",
+                    row.water_withdrawal_violation_cost,
+                ),
+                (
+                    "water_withdrawal_violation_pos_cost",
+                    row.water_withdrawal_violation_pos_cost
+                        .or(row.water_withdrawal_violation_cost),
+                ),
+                (
+                    "water_withdrawal_violation_neg_cost",
+                    row.water_withdrawal_violation_neg_cost
+                        .or(row.water_withdrawal_violation_cost),
+                ),
+                ("inflow_nonnegativity_cost", row.inflow_nonnegativity_cost),
+            ],
+            &mut hydro_seen,
+            ctx,
+        );
+    }
+
+    let mut ncs_seen = HashSet::new();
+    for row in &data.penalty_overrides_ncs {
+        check_row_columns(
+            &NCS_PENALTY,
+            row.source_id.0,
+            None,
+            row.stage_id,
+            None,
+            &[("curtailment_cost", row.curtailment_cost)],
+            &mut ncs_seen,
+            ctx,
+        );
+    }
+}
+
+fn check_duplicate_bus_deficit_rows(data: &ParsedData, ctx: &mut ValidationContext) {
+    let keys = data
+        .penalty_overrides_bus_deficit
+        .iter()
+        .map(|r| (r.bus_id.0, r.stage_id, r.block_id, r.segment_index));
+    let mut last_reported = None;
+    for (previous, key) in keys.clone().zip(keys.skip(1)) {
+        if key != previous || last_reported == Some(key) {
+            continue;
+        }
+        last_reported = Some(key);
+        let (bus_id, stage_id, block_id, segment_index) = key;
+        let block_str = match block_id {
+            Some(b) => format!("block_id={b}"),
+            None => "stage-wide".to_string(),
+        };
+        ctx.emit(
+            &rules::SEMANTIC_BOUND_ROW_DUPLICATE,
+            BUS_DEFICIT.file,
+            Some(format!(
+                "{}={bus_id}, stage_id={stage_id}",
+                BUS_DEFICIT.entity_label
+            )),
+            format!(
+                "{} {bus_id}: {} sets depth_mw of segment_index={segment_index} twice for \
+                 stage_id={stage_id}, {block_str}",
+                BUS_DEFICIT.family, BUS_DEFICIT.row_label
+            ),
+        );
+    }
 }
 
 /// `(entity_id, group_id, stage_id, block_id, column)` — `group_id` is `None`
@@ -560,9 +797,9 @@ const INELIGIBLE_HYDRO_COLUMNS: [IneligibleColumn; 4] = [
     },
 ];
 
-/// Rule 37: rejects a `block_id` on a hydro bound column with no per-block
-/// LP variable: [`resolve_bounds`] never reads the column for a block row at
-/// all (`HydroBlockOverride` carries no field for it), so
+/// [`rules::SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN`]: rejects a `block_id` on a hydro
+/// bound column with no per-block LP variable: [`resolve_bounds`] never reads the column
+/// for a block row at all (`HydroBlockOverride` carries no field for it), so
 /// today the value is dropped without a diagnostic; this rule turns that into
 /// a hard error. A row mixing an ineligible column with an eligible one under
 /// the same `block_id` is rejected — one finding per ineligible column
@@ -612,7 +849,7 @@ fn emit_ineligible_column_error(
     );
 }
 
-/// Rule 38: rejects any non-null `block_id` on a `thermal_bounds` row targeting a
+/// Rejects any non-null `block_id` on a `thermal_bounds` row targeting a
 /// thermal with `anticipated_config` set, whatever columns the row carries.
 ///
 /// The anticipated commitment decision is a stage-level column, but
@@ -662,9 +899,9 @@ pub(super) fn check_block_id_on_anticipated_thermal(
     }
 }
 
-/// Rule 43: rejects a `hydro_bounds` row that raises `max_turbined_m3s` or
-/// `max_generation_mw` above the hydro's own declared value, each column
-/// checked independently. A row on an unknown `hydro_id` is skipped — Layer 3
+/// [`rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`]: rejects a `hydro_bounds` row that
+/// raises `max_turbined_m3s` or `max_generation_mw` above the hydro's own declared value,
+/// each column checked independently. A row on an unknown `hydro_id` is skipped — Layer 3
 /// referential validation already owns that rejection. The comparison is
 /// strict `>`, not `>=`: restating a plant's declared maximum on an override
 /// row is legitimate.
@@ -740,11 +977,11 @@ fn emit_raises_declared_capacity_error(
     );
 }
 
-/// Rule 68, the storage mirror of rule 43: rejects a `hydro_bounds` row whose
-/// `max_storage_hm3` exceeds the reservoir's or whose `min_storage_hm3` lies
-/// below the reservoir's dead volume, since the hydro's geometry, production
-/// and evaporation models only cover the reservoir's range. A row on an unknown
-/// `hydro_id` is skipped, as in rule 43.
+/// The storage mirror of [`rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`]: rejects a
+/// `hydro_bounds` row whose `max_storage_hm3` exceeds the reservoir's or whose
+/// `min_storage_hm3` lies below the reservoir's dead volume, since the hydro's geometry,
+/// production and evaporation models only cover the reservoir's range. A row on an
+/// unknown `hydro_id` is skipped, as there.
 pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut ValidationContext) {
     let declared: HashMap<EntityId, &Hydro> = data.hydros.iter().map(|h| (h.id, h)).collect();
 
@@ -784,10 +1021,10 @@ pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut Va
     }
 }
 
-/// Rule 45: rejects a `hydro_unit_group_bounds` row that raises `max_turbined_m3s` or
-/// `max_generation_mw` above that GROUP's own declared value — not the
-/// plant's — each column checked independently; the group-axis mirror of
-/// [`check_bound_raises_declared_capacity`] (rule 43). A row on an unknown
+/// [`rules::SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY`]: rejects a `hydro_unit_group_bounds`
+/// row that raises `max_turbined_m3s` or `max_generation_mw` above that GROUP's own
+/// declared value — not the plant's — each column checked independently; the group-axis
+/// mirror of [`check_bound_raises_declared_capacity`]. A row on an unknown
 /// `(hydro_id, hydro_unit_group_id)` pair is skipped — Layer 3 referential
 /// validation already owns that rejection. The comparison is strict `>`, not
 /// `>=`: restating a group's declared maximum on an override row is legitimate.
@@ -883,7 +1120,8 @@ mod tests {
 
     use novomodelo_core::temporal::PolicyGraphType;
     use novomodelo_core::{
-        AnticipatedCommitmentHistory, AnticipatedConfig, EntityId, HorizonGraph, Hydro,
+        AnticipatedCommitmentHistory, AnticipatedConfig, DeficitSegment, EntityId, HorizonGraph,
+        Hydro,
     };
 
     use chrono::NaiveDate;
@@ -891,10 +1129,12 @@ mod tests {
     use super::super::validate_semantic_hydro_thermal;
     use crate::ValidationEntry;
     use crate::constraints::{
-        ContractBoundsRow, GenericConstraintBoundsRow, HydroBoundsRow, HydroUnitGroupBoundsRow,
-        LineBoundsRow, PumpingBoundsRow, ThermalBoundsRow,
+        BusDeficitOverrideRow, BusPenaltyOverrideRow, ContractBoundsRow,
+        GenericConstraintBoundsRow, HydroBoundsRow, HydroPenaltyOverrideRow,
+        HydroUnitGroupBoundsRow, LineBoundsRow, LinePenaltyOverrideRow, NcsPenaltyOverrideRow,
+        PumpingBoundsRow, ThermalBoundsRow,
     };
-    use crate::stages::StagesData;
+    use crate::stages::{PostStudyCalendars, StagesData};
     use crate::test_support::*;
     use crate::validation::schema::ParsedData;
     use crate::validation::{ErrorKind, ValidationContext};
@@ -921,6 +1161,7 @@ mod tests {
         stage_1.end_date = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
         StagesData {
             openings_declared: std::collections::HashSet::new(),
+            post_study: PostStudyCalendars::default(),
             stages: vec![stage_0, stage_1],
             policy_graph: HorizonGraph {
                 stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -1056,6 +1297,65 @@ mod tests {
             .collect()
     }
 
+    fn deficit_row(
+        bus_id: i32,
+        stage_id: i32,
+        block_id: Option<i32>,
+        segment_index: i32,
+        depth_mw: Option<f64>,
+    ) -> BusDeficitOverrideRow {
+        BusDeficitOverrideRow {
+            bus_id: EntityId::from(bus_id),
+            stage_id,
+            block_id,
+            segment_index,
+            depth_mw,
+        }
+    }
+
+    /// Two-segment bus 1 over [`two_stage_study_stages`]; `rows` must already be
+    /// in the parser's `(bus, stage, block, segment)` order.
+    fn bus_deficit_data(rows: Vec<BusDeficitOverrideRow>) -> ParsedData {
+        let mut bus = make_bus_with_deficit(1, 500.0);
+        bus.deficit_segments = vec![
+            DeficitSegment {
+                depth_mw: Some(100.0),
+                cost_per_mwh: 500.0,
+            },
+            DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 5000.0,
+            },
+        ];
+        ParsedData {
+            penalty_overrides_bus_deficit: rows,
+            ..base_parsed_data(two_stage_study_stages(), vec![bus])
+        }
+    }
+
+    /// Runs the full Layer 5a dispatch and returns every finding, of any kind
+    /// and severity, raised against
+    /// `constraints/penalty_overrides_bus_deficit.parquet`.
+    fn bus_deficit_findings(data: &ParsedData) -> Vec<ValidationEntry> {
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(data, &mut ctx);
+        ctx.errors()
+            .into_iter()
+            .chain(ctx.warnings())
+            .filter(|e| {
+                e.file == std::path::Path::new("constraints/penalty_overrides_bus_deficit.parquet")
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn bus_deficit_errors_of_kind(data: &ParsedData, kind: ErrorKind) -> Vec<ValidationEntry> {
+        bus_deficit_findings(data)
+            .into_iter()
+            .filter(|e| e.kind == kind)
+            .collect()
+    }
+
     /// Runs the full Layer 5a dispatch and returns only the findings of `kind`
     /// raised against one of the six flat-family bound parquets ([`BOUND_FILES`]).
     fn bound_errors_of_kind(data: &ParsedData, kind: ErrorKind) -> Vec<ValidationEntry> {
@@ -1076,16 +1376,18 @@ mod tests {
         bound_errors_of_kind(data, ErrorKind::DuplicateId)
     }
 
-    /// Rules 43 and 68 and rule 2's stage-level check are the Layer 5a rules
-    /// emitting `InvalidValue` against a bound parquet; a fixture setting no
+    /// `SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY`, `SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE`
+    /// and the stage-level `SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED` check are the Layer 5a
+    /// rules emitting `InvalidValue` against a bound parquet; a fixture setting no
     /// storage bound isolates `check_bound_raises_declared_capacity` from the
     /// other two and from the plant-level `InvalidValue` rules that target
-    /// `system/hydros.json` instead (e.g. rule 3's turbine-bound ordering).
+    /// `system/hydros.json` instead (e.g. `SEMANTIC_HYDRO_TURBINED_BOUNDS_INVERTED`'s
+    /// turbine-bound ordering).
     fn capacity_raise_errors(data: &ParsedData) -> Vec<ValidationEntry> {
         bound_errors_of_kind(data, ErrorKind::InvalidValue)
     }
 
-    /// The rule 68 findings among [`capacity_raise_errors`]'s.
+    /// The `SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE` findings among [`capacity_raise_errors`]'s.
     fn reservoir_range_errors(data: &ParsedData) -> Vec<ValidationEntry> {
         capacity_raise_errors(data)
             .into_iter()
@@ -1094,7 +1396,7 @@ mod tests {
     }
 
     /// The group-family counterpart of [`capacity_raise_errors`]: isolates
-    /// `check_group_bound_raises_declared_capacity` (rule 45) from the
+    /// `check_group_bound_raises_declared_capacity` from the
     /// `BusinessRuleViolation`/`DuplicateId` findings the other group-family
     /// rules raise against the same file.
     fn group_capacity_raise_errors(data: &ParsedData) -> Vec<ValidationEntry> {
@@ -1171,6 +1473,7 @@ mod tests {
             vec![],
             StagesData {
                 openings_declared: std::collections::HashSet::new(),
+                post_study: PostStudyCalendars::default(),
                 stages: vec![make_stage_with_blocks(0, 1), make_stage_with_blocks(1, 3)],
                 policy_graph: HorizonGraph {
                     stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -1289,7 +1592,7 @@ mod tests {
         );
     }
 
-    // ── stage-axis rule (check_bound_stage_id_range, rule 49) ────────────────
+    // ── stage-axis rule (check_bound_stage_id_range) ─────────────────────────
 
     #[test]
     fn test_all_six_bound_families_in_horizon_stage_accepted() {
@@ -1625,6 +1928,60 @@ mod tests {
     }
 
     #[test]
+    fn test_generic_constraint_bounds_duplicate_column_rejected() {
+        let mut data = make_data(
+            vec![],
+            vec![],
+            vec![],
+            two_stage_study_stages(),
+            vec![],
+            vec![],
+        );
+        data.generic_constraint_bounds = vec![
+            generic_constraint_row(1, 0, Some(1)),
+            GenericConstraintBoundsRow {
+                bound_upper: Some(20.0),
+                ..generic_constraint_row(1, 0, Some(1))
+            },
+            GenericConstraintBoundsRow {
+                bound_lower: Some(0.0),
+                bound_upper: None,
+                ..generic_constraint_row(2, 1, None)
+            },
+            GenericConstraintBoundsRow {
+                bound_lower: Some(5.0),
+                bound_upper: None,
+                ..generic_constraint_row(2, 1, None)
+            },
+        ];
+
+        let errors: Vec<(String, Option<String>, String)> = duplicate_errors(&data)
+            .into_iter()
+            .map(|e| (e.file.to_string_lossy().into_owned(), e.entity, e.message))
+            .collect();
+        let file = "constraints/generic_constraint_bounds.parquet".to_owned();
+        assert_eq!(
+            errors,
+            [
+                (
+                    file.clone(),
+                    Some("constraint_id=1, stage_id=0".to_owned()),
+                    "GenericConstraint 1: generic_constraint_bounds sets bound_upper twice for \
+                     stage_id=0, block_id=1"
+                        .to_owned()
+                ),
+                (
+                    file,
+                    Some("constraint_id=2, stage_id=1".to_owned()),
+                    "GenericConstraint 2: generic_constraint_bounds sets bound_lower twice for \
+                     stage_id=1, stage-wide"
+                        .to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn test_stage_wide_and_block_row_on_same_column_accepted() {
         let mut data = make_data(
             vec![],
@@ -1795,6 +2152,7 @@ mod tests {
             vec![],
             StagesData {
                 openings_declared: std::collections::HashSet::new(),
+                post_study: PostStudyCalendars::default(),
                 stages: vec![make_stage_with_blocks(0, 2)],
                 policy_graph: HorizonGraph {
                     stage_discount_rate_overrides: std::collections::BTreeMap::new(),
@@ -1935,6 +2293,404 @@ mod tests {
                     && e.message.contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
+    }
+
+    // ── bus deficit override family (penalty_overrides_bus_deficit) ──────────
+
+    #[test]
+    fn test_bus_deficit_override_block_id_out_of_range_reported_once_per_key() {
+        let data = bus_deficit_data(vec![
+            deficit_row(1, 1, Some(4), 0, Some(100.0)),
+            deficit_row(1, 1, Some(4), 1, None),
+        ]);
+
+        let errors = bus_deficit_errors_of_kind(&data, ErrorKind::BusinessRuleViolation);
+        assert_eq!(
+            errors.len(),
+            1,
+            "expected exactly one error, got: {errors:?}"
+        );
+        assert!(
+            errors[0].message.contains(
+                "Bus 1: penalty_overrides_bus_deficit row at stage_id=1 has block_id=4 but \
+                 stage 1 declares only 2 block(s)"
+            ),
+            "message: {}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn test_bus_deficit_override_undeclared_stage_reported_once() {
+        let data = bus_deficit_data(vec![
+            deficit_row(1, 7, None, 0, Some(100.0)),
+            deficit_row(1, 7, None, 1, None),
+            deficit_row(1, 7, Some(0), 0, Some(100.0)),
+            deficit_row(1, 7, Some(0), 1, None),
+        ]);
+
+        let errors = bus_deficit_errors_of_kind(&data, ErrorKind::BusinessRuleViolation);
+        assert_eq!(
+            errors.len(),
+            1,
+            "expected exactly one error, got: {errors:?}"
+        );
+        assert!(
+            errors[0].message.contains(
+                "Bus 1: penalty_overrides_bus_deficit override names stage_id=7, which is not a \
+                 declared study stage"
+            ),
+            "message: {}",
+            errors[0].message
+        );
+    }
+
+    #[test]
+    fn test_bus_deficit_override_duplicate_segment_index_rejected() {
+        let data = bus_deficit_data(vec![
+            deficit_row(1, 0, None, 0, Some(100.0)),
+            deficit_row(1, 0, None, 1, None),
+            deficit_row(1, 0, None, 1, None),
+            deficit_row(1, 0, None, 1, None),
+        ]);
+
+        let errors = bus_deficit_errors_of_kind(&data, ErrorKind::DuplicateId);
+        assert_eq!(
+            errors.len(),
+            1,
+            "expected exactly one error, got: {errors:?}"
+        );
+        assert_eq!(
+            errors[0].message,
+            "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=1 twice for \
+             stage_id=0, stage-wide"
+        );
+    }
+
+    #[test]
+    fn test_bus_deficit_override_stage_and_block_rows_are_not_duplicates() {
+        let data = bus_deficit_data(vec![
+            deficit_row(1, 0, None, 0, Some(100.0)),
+            deficit_row(1, 0, None, 1, None),
+            deficit_row(1, 0, Some(0), 0, Some(100.0)),
+            deficit_row(1, 0, Some(0), 1, None),
+        ]);
+
+        let findings = bus_deficit_findings(&data);
+        assert!(
+            findings.is_empty(),
+            "a stage-wide key and a block key of one (bus, stage) are distinct: {findings:?}"
+        );
+    }
+
+    fn bus_penalty_row(id: i32, stage_id: i32, excess_cost: Option<f64>) -> BusPenaltyOverrideRow {
+        BusPenaltyOverrideRow {
+            bus_id: EntityId::from(id),
+            stage_id,
+            excess_cost,
+        }
+    }
+
+    fn line_penalty_row(
+        id: i32,
+        stage_id: i32,
+        exchange_cost: Option<f64>,
+    ) -> LinePenaltyOverrideRow {
+        LinePenaltyOverrideRow {
+            line_id: EntityId::from(id),
+            stage_id,
+            exchange_cost,
+        }
+    }
+
+    fn ncs_penalty_row(
+        id: i32,
+        stage_id: i32,
+        curtailment_cost: Option<f64>,
+    ) -> NcsPenaltyOverrideRow {
+        NcsPenaltyOverrideRow {
+            source_id: EntityId::from(id),
+            stage_id,
+            curtailment_cost,
+        }
+    }
+
+    fn hydro_penalty_row(id: i32, stage_id: i32) -> HydroPenaltyOverrideRow {
+        HydroPenaltyOverrideRow {
+            hydro_id: EntityId::from(id),
+            stage_id,
+            spillage_cost: None,
+            turbined_cost: None,
+            diversion_cost: None,
+            storage_violation_below_cost: None,
+            filling_target_violation_cost: None,
+            turbined_violation_below_cost: None,
+            outflow_violation_below_cost: None,
+            outflow_violation_above_cost: None,
+            generation_violation_below_cost: None,
+            fpha_violation_cost: None,
+            evaporation_violation_cost: None,
+            water_withdrawal_violation_cost: None,
+            water_withdrawal_violation_pos_cost: None,
+            water_withdrawal_violation_neg_cost: None,
+            evaporation_violation_pos_cost: None,
+            evaporation_violation_neg_cost: None,
+            inflow_nonnegativity_cost: None,
+        }
+    }
+
+    fn penalty_data(
+        bus: Vec<BusPenaltyOverrideRow>,
+        line: Vec<LinePenaltyOverrideRow>,
+        hydro: Vec<HydroPenaltyOverrideRow>,
+        ncs: Vec<NcsPenaltyOverrideRow>,
+    ) -> ParsedData {
+        ParsedData {
+            penalty_overrides_bus: bus,
+            penalty_overrides_line: line,
+            penalty_overrides_hydro: hydro,
+            penalty_overrides_ncs: ncs,
+            ..base_parsed_data(two_stage_study_stages(), vec![])
+        }
+    }
+
+    fn hydro_penalty_data(rows: Vec<HydroPenaltyOverrideRow>) -> ParsedData {
+        penalty_data(vec![], vec![], rows, vec![])
+    }
+
+    /// Runs the full Layer 5a dispatch and returns `(file, entity, message)` of
+    /// every `DuplicateId` finding raised against a penalty override parquet other
+    /// than the bus deficit one, in emission order.
+    fn penalty_duplicate_errors(data: &ParsedData) -> Vec<(String, Option<String>, String)> {
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(data, &mut ctx);
+        ctx.errors()
+            .into_iter()
+            .filter(|e| e.kind == ErrorKind::DuplicateId)
+            .map(|e| {
+                (
+                    e.file.to_string_lossy().into_owned(),
+                    e.entity.clone(),
+                    e.message.clone(),
+                )
+            })
+            .filter(|(file, _, _)| {
+                file.starts_with("constraints/penalty_overrides_") && !file.contains("bus_deficit")
+            })
+            .collect()
+    }
+
+    fn penalty_finding(
+        file: &str,
+        entity: &str,
+        message: &str,
+    ) -> (String, Option<String>, String) {
+        (
+            format!("constraints/{file}.parquet"),
+            Some(entity.to_owned()),
+            message.to_owned(),
+        )
+    }
+
+    #[test]
+    fn test_penalty_override_same_column_duplicate_rejected_in_each_file() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 0, Some(20.0)),
+            ],
+            vec![
+                line_penalty_row(2, 1, Some(1.0)),
+                line_penalty_row(2, 1, Some(2.0)),
+            ],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    diversion_cost: Some(5.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(2.0),
+                    turbined_cost: Some(7.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+            ],
+            vec![
+                ncs_penalty_row(4, 1, Some(100.0)),
+                ncs_penalty_row(4, 1, Some(200.0)),
+            ],
+        );
+
+        assert_eq!(
+            penalty_duplicate_errors(&data),
+            [
+                penalty_finding(
+                    "penalty_overrides_bus",
+                    "bus_id=1, stage_id=0",
+                    "Bus 1: penalty_overrides_bus sets excess_cost twice for stage_id=0, stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_line",
+                    "line_id=2, stage_id=1",
+                    "Line 2: penalty_overrides_line sets exchange_cost twice for stage_id=1, \
+                     stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_hydro",
+                    "hydro_id=3, stage_id=0",
+                    "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, \
+                     stage-wide",
+                ),
+                penalty_finding(
+                    "penalty_overrides_ncs",
+                    "ncs_id=4, stage_id=1",
+                    "NonControllableSource 4: penalty_overrides_ncs sets curtailment_cost twice \
+                     for stage_id=1, stage-wide",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_disjoint_columns_of_one_entity_and_stage_accepted() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 0, None),
+            ],
+            vec![line_penalty_row(2, 1, None), line_penalty_row(2, 1, None)],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    diversion_cost: Some(2.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    evaporation_violation_pos_cost: Some(3.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    evaporation_violation_neg_cost: Some(4.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+            ],
+            vec![],
+        );
+
+        let findings = penalty_duplicate_errors(&data);
+        assert!(
+            findings.is_empty(),
+            "rows setting disjoint columns merge, and a null column is not set: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_same_entity_at_another_stage_accepted() {
+        let data = penalty_data(
+            vec![
+                bus_penalty_row(1, 0, Some(10.0)),
+                bus_penalty_row(1, 1, Some(20.0)),
+                bus_penalty_row(2, 0, Some(30.0)),
+            ],
+            vec![
+                line_penalty_row(2, 0, Some(1.0)),
+                line_penalty_row(2, 1, Some(2.0)),
+            ],
+            vec![
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(1.0),
+                    ..hydro_penalty_row(3, 0)
+                },
+                HydroPenaltyOverrideRow {
+                    spillage_cost: Some(2.0),
+                    ..hydro_penalty_row(3, 1)
+                },
+            ],
+            vec![
+                ncs_penalty_row(4, 0, Some(100.0)),
+                ncs_penalty_row(4, 1, Some(200.0)),
+            ],
+        );
+
+        let findings = penalty_duplicate_errors(&data);
+        assert!(
+            findings.is_empty(),
+            "a repeated entity at another stage is not a duplicate: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn test_penalty_override_duplicate_refusal_is_independent_of_row_order() {
+        let at_stage_0 = |cost| HydroPenaltyOverrideRow {
+            spillage_cost: Some(cost),
+            ..hydro_penalty_row(3, 0)
+        };
+        let rows = [
+            at_stage_0(1.0),
+            HydroPenaltyOverrideRow {
+                spillage_cost: Some(2.0),
+                ..hydro_penalty_row(3, 1)
+            },
+            at_stage_0(3.0),
+        ];
+        let expected = [penalty_finding(
+            "penalty_overrides_hydro",
+            "hydro_id=3, stage_id=0",
+            "Hydro 3: penalty_overrides_hydro sets spillage_cost twice for stage_id=0, stage-wide",
+        )];
+
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let data = hydro_penalty_data(order.iter().map(|&i| rows[i].clone()).collect());
+            assert_eq!(penalty_duplicate_errors(&data), expected, "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn test_penalty_override_symmetric_cost_collides_with_directional_cost_of_another_row() {
+        let symmetric = HydroPenaltyOverrideRow {
+            evaporation_violation_cost: Some(1.0),
+            water_withdrawal_violation_cost: Some(2.0),
+            ..hydro_penalty_row(3, 0)
+        };
+        let directional = HydroPenaltyOverrideRow {
+            evaporation_violation_pos_cost: Some(3.0),
+            water_withdrawal_violation_neg_cost: Some(4.0),
+            ..hydro_penalty_row(3, 0)
+        };
+        let expected = [
+            penalty_finding(
+                "penalty_overrides_hydro",
+                "hydro_id=3, stage_id=0",
+                "Hydro 3: penalty_overrides_hydro sets evaporation_violation_pos_cost twice for \
+                 stage_id=0, stage-wide",
+            ),
+            penalty_finding(
+                "penalty_overrides_hydro",
+                "hydro_id=3, stage_id=0",
+                "Hydro 3: penalty_overrides_hydro sets water_withdrawal_violation_neg_cost twice \
+                 for stage_id=0, stage-wide",
+            ),
+        ];
+
+        for rows in [
+            vec![symmetric.clone(), directional.clone()],
+            vec![directional, symmetric],
+        ] {
+            assert_eq!(
+                penalty_duplicate_errors(&hydro_penalty_data(rows)),
+                expected
+            );
+        }
     }
 
     // ── check_block_id_on_ineligible_column ──────────────────────────────────
@@ -2425,7 +3181,7 @@ mod tests {
         );
     }
 
-    // ── check_bound_widens_reservoir_range (rule 68) ────────────────────────
+    // ── check_bound_widens_reservoir_range ──────────────────────────────────
 
     /// Hydro 1's reservoir spans [50, 400] and hydro 2's [10, 900], so a
     /// positional `data.hydros[id]` lookup (ids 1-based, positions 0-based)
@@ -2541,7 +3297,7 @@ mod tests {
         assert!(errors.is_empty(), "got: {errors:?}");
     }
 
-    // ── check_group_bound_raises_declared_capacity (rule 45) ────────────────
+    // ── check_group_bound_raises_declared_capacity ──────────────────────────
 
     /// Two hydros; hydro 1 carries two unit groups (2 and 5) whose declared
     /// `max_turbined_m3s`/`max_generation_mw` differ from each other, from
@@ -2549,9 +3305,10 @@ mod tests {
     /// a lookup bug comparing against the wrong group, the sibling group, or
     /// the plant's own declared value instead of the target group's would
     /// pass or fail these tests for the wrong reason. Each hydro's group
-    /// maxima sum to exactly its own declared value so rule 41 never fires
-    /// alongside rule 45 in these fixtures; each hydro's `min_*` is 0 and
-    /// matched by its groups' `min_*`, so rule 44 stays silent too.
+    /// maxima sum to exactly its own declared value so `UNIT_GROUP_MAXIMA_EXCEED_PLANT`
+    /// never fires alongside `SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY` in these fixtures;
+    /// each hydro's `min_*` is 0 and matched by its groups' `min_*`, so
+    /// `UNIT_GROUP_MINIMA_BELOW_PLANT` stays silent too.
     fn two_group_capacity_study() -> Vec<Hydro> {
         vec![
             {

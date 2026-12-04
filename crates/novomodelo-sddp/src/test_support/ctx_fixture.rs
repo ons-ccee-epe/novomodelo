@@ -100,7 +100,7 @@ impl Default for CtxFixture {
             AnticipatedResolution::default(),
         );
         Self {
-            positions: EntityPositions::from_slices([], [], [], [], [], []),
+            positions: EntityPositions::from_slices([], [], [], [], [], [], []),
             hydros: Vec::new(),
             thermals: Vec::new(),
             lines: Vec::new(),
@@ -180,6 +180,7 @@ impl CtxFixture {
             self.buses.iter().map(|b| b.id),
             self.pumping_stations.iter().map(|p| p.id),
             self.contracts.iter().map(|c| c.id),
+            self.non_controllable_sources.iter().map(|n| n.id),
         );
         let resolution = if self.anticipated_resolution == AnticipatedResolution::default() {
             constant_lead_resolution(&self.anticipated_lead_stages, self.bounds.n_stages())
@@ -288,5 +289,32 @@ impl CtxFixture {
             self.anticipated_lead_stages.clone(),
             resolution,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use novomodelo_core::{DeficitDepthOverride, ResolvedDeficitDepths};
+
+    use super::CtxFixture;
+
+    #[test]
+    fn ctx_passes_an_installed_deficit_override_through_unchanged() {
+        let mut depths = ResolvedDeficitDepths::new(&[2], 1, 1);
+        *depths.stage_override_mut(0, 0, 1).unwrap() = DeficitDepthOverride::Capped(55.0);
+        let mut fixture = CtxFixture::default();
+        fixture.penalties.set_bus_deficit_depths(depths.clone());
+
+        let penalties = &fixture.ctx().resolved.penalties;
+
+        assert_eq!(penalties.bus_deficit_depths(), &depths);
+        assert!(matches!(
+            penalties.bus_deficit_depth_at_block(0, 0, 0, 1),
+            DeficitDepthOverride::Capped(d) if d == 55.0
+        ));
+        assert!(matches!(
+            penalties.bus_deficit_depth_at_block(0, 0, 0, 0),
+            DeficitDepthOverride::Inherit
+        ));
     }
 }

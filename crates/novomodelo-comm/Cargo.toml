@@ -18,8 +18,10 @@ ferrompi = { version = "0.6", optional = true }
 gethostname = "1.1.0"
 
 [features]
-mpi = ["dep:ferrompi"]
-numa = ["mpi", "ferrompi/numa"]
+# `ferrompi/numa` is what fills the SLURM job metadata of the topology.
+mpi = ["dep:ferrompi", "ferrompi/numa"]
+# Alias of `mpi`, kept so builds that enable `numa` keep working.
+numa = ["mpi"]
 # Experimental intra-node shared-memory region API. Off by default — the
 # current implementation is a heap-backed placeholder (HeapRegion) with no
 # true memory sharing across ranks. Enable to access SharedMemoryProvider,

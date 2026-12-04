@@ -201,7 +201,8 @@ pub(crate) fn solve_replicated_outcome_slice<S: SolverInterface + Send>(
 ///
 /// # Errors
 ///
-/// Propagates `SddpError::Infeasible`/`SddpError::Solver` from the solve.
+/// Propagates `SddpError::NonFiniteGenericConstraint` from the prep and
+/// `SddpError::Infeasible`/`SddpError::Solver` from the solve.
 fn solve_replicated_opening<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
     training_ctx: &TrainingContext<'_>,
@@ -227,7 +228,8 @@ fn solve_replicated_opening<S: SolverInterface + Send>(
         rows,
         NoiseTermSource::OnTheFly,
         &StageOpeningSolver::Frozen,
-    );
+    )
+    .map_err(|fault| fault.at_solve(s.0, succ.iteration, inputs.scenario_index))?;
     let mut chain_scratch = std::mem::take(&mut ws.backward_accum.chain_scratch);
     let view = run_stage_solve(ws, inputs)?;
     let template = ctx.template(s);

@@ -70,6 +70,35 @@ tracked enum on this basis; the discriminant pin plus the full round-trip is
 the complete discipline for an append-only, non-versioned, non-persisted wire
 enum.
 
+## Broadcast enums outside the table
+
+`ScenarioLayer` (`crates/novomodelo-io/src/constraints/scenario.rs`) crosses
+the run-setup broadcast as postcard, and so do the enums it carries:
+`DataAtom`, `ResolvedCondition` and `CompareOp`. They have no row in the
+table and no discriminant pin. Unlike the scalar parameters, which cross as
+`BroadcastScalarParameter`, the layer has no wire mirror: it crosses as the io
+type.
+
+They are exempt because nothing outside one run reads their bytes. Rank 0
+builds the layer from the case's constraint files on every run, and the other
+ranks of that run decode it with the same binary. The layer is never written
+to disk or into a policy checkpoint, and no committed digest or golden holds
+its bytes. A variant reordered or inserted mid-enum therefore changes the
+encoder and the decoder together.
+
+Two round-trip tests guard the broadcast:
+
+- `a_layer_with_any_list_filled_is_not_empty_and_round_trips`, in the same
+  file, round-trips each list of the layer.
+- `non_root_rebuild_matches_rank_0_template_facts_on_every_committed_deck`
+  (`crates/novomodelo-cli/src/commands/run/setup.rs`) builds a non-root rank
+  from a postcard round trip of the layer, as the broadcast delivers it, and
+  checks that its stage-LP templates equal rank 0's.
+
+If one of these enums becomes part of a persisted value, it joins the table
+with a pin, as [How to append a new variant](#how-to-append-a-new-variant)
+describes.
+
 ## How to append a new variant
 
 Add the variant at the enum's tail — never mid-enum. Add a first-byte

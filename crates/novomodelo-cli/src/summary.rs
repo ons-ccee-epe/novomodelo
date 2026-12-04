@@ -1960,6 +1960,7 @@ mod tests {
                 historical_library_seed_digest: None,
             },
             hydro_production: HydroProductionProvenance::default(),
+            post_study: None,
         }
     }
 
@@ -1978,6 +1979,7 @@ mod tests {
                 historical_library_seed_digest: None,
             },
             hydro_production: HydroProductionProvenance::default(),
+            post_study: None,
         }
     }
 
@@ -2071,6 +2073,7 @@ mod tests {
                 historical_library_seed_digest: None,
             },
             hydro_production: HydroProductionProvenance::default(),
+            post_study: None,
         };
         let s = provenance_summary_lines(&report).join("\n");
         assert!(
@@ -2123,6 +2126,7 @@ mod tests {
                 historical_library_seed_digest: None,
             },
             hydro_production,
+            post_study: None,
         }
     }
 
@@ -2196,6 +2200,7 @@ mod tests {
             filled_from_storage_slots: Vec::new(),
             par_order_differences: Vec::new(),
             destination_inflow_scheme: None,
+            transit_bucket_mapping: Vec::new(),
         }
     }
 

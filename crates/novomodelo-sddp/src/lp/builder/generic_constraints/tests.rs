@@ -32,7 +32,7 @@ use novomodelo_core::{
     AnticipatedConfig, Block, BlockMode, BoundsCountsSpec, BoundsDefaults, Bus, CascadeTopology,
     ConstraintExpression, ContractBlockBounds, ContractType, DeficitSegment, EnergyContract,
     EntityId, GenericConstraint, Hydro, HydroBlockBounds, HydroStageBounds, Line, LineBlockBounds,
-    LinearTerm, PumpingBlockBounds, PumpingStation, ResolvedBounds,
+    LinearTerm, NonControllableSource, PumpingBlockBounds, PumpingStation, ResolvedBounds,
     ResolvedGenericConstraintBounds, Stage, StageStateConfig, Thermal, ThermalBlockBounds,
     VariableRef,
 };
@@ -111,7 +111,6 @@ impl ResolverFixture {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -1456,6 +1455,7 @@ fn pumping_no_stations_returns_empty() {
         ctx.buses.iter().map(|b| b.id),
         [],
         ctx.contracts.iter().map(|c| c.id),
+        ctx.non_controllable_sources.iter().map(|n| n.id),
     );
     ctx.positions = &positions_no_stations;
 
@@ -1582,17 +1582,70 @@ fn contract_unknown_id_returns_empty() {
     assert!(result.is_empty());
 }
 
-// ── Stub entity tests ─────────────────────────────────────────────────────
+// ── NonControllableGeneration tests ───────────────────────────────────────
+
+/// N=0 hydros, B=1 bus, K=2 blocks, two non-controllable sources: id 3 at
+/// position 0 and id 7 at position 1.
+fn ncs_fixture() -> ResolverFixture {
+    let mut fx = ResolverFixture::new(
+        vec![],
+        vec![],
+        vec![],
+        vec![make_bus(100, 1)],
+        2,
+        ProductionModelSet::new(vec![], &[], 1),
+        EvaporationModelSet::new(vec![]),
+        vec![],
+        vec![],
+        vec![],
+    );
+    let source = |id| NonControllableSource {
+        id: EntityId(id),
+        name: String::new(),
+        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+        bus_id: EntityId(100),
+        entry_stage_id: None,
+        exit_stage_id: None,
+        max_generation_mw: 0.0,
+        allow_curtailment: false,
+        curtailment_cost: 0.0,
+    };
+    fx.base.non_controllable_sources = vec![source(3), source(7)];
+    fx
+}
+
+/// Source 7 is NCS position 1 of a K=2 stage: `ncs_start + 1*2 + blk`, at the
+/// current block for `block_id = None` and at block 0 for `Some(0)`.
+#[test]
+fn non_controllable_generation_resolves_to_its_generation_column() {
+    let mut fx = ncs_fixture();
+    let ctx = fx.base.ctx();
+    let layout = StageLayout::new(&ctx, &fx.stage, 0);
+    let ncs_start = layout.geometry.ncs_generation.start;
+    let source_7 = |block_id| VariableRef::NonControllableGeneration {
+        source_id: EntityId(7),
+        block_id,
+    };
+
+    assert_eq!(
+        call(source_7(None), 1, &ctx, &layout),
+        vec![(ncs_start + 1 * 2 + 1, 1.0)]
+    );
+    assert_eq!(
+        call(source_7(Some(0)), 1, &ctx, &layout),
+        vec![(ncs_start + 1 * 2 + 0, 1.0)]
+    );
+}
 
 #[test]
-fn non_controllable_generation_returns_empty() {
-    let mut fx = default_fixture();
+fn unknown_non_controllable_source_resolves_to_nothing() {
+    let mut fx = ncs_fixture();
     let ctx = fx.base.ctx();
     let layout = StageLayout::new(&ctx, &fx.stage, 0);
 
     let result = call(
         VariableRef::NonControllableGeneration {
-            source_id: EntityId(7),
+            source_id: EntityId(999),
             block_id: None,
         },
         0,
@@ -1602,6 +1655,8 @@ fn non_controllable_generation_returns_empty() {
 
     assert!(result.is_empty());
 }
+
+// ── Stub entity tests ─────────────────────────────────────────────────────
 
 /// `HydroWithdrawal` resolves to an empty vec: withdrawal carries no LP
 /// decision column (a schedule fixed by bounds, not a decision variable), so
@@ -1632,10 +1687,10 @@ fn hydro_withdrawal_returns_empty() {
     );
 }
 
-/// `NonControllableCurtailment` resolves to an empty vec: non-controllable
-/// sources carry no decision column, so a generic-constraint term referencing
-/// curtailment contributes no `(column, coefficient)` pair — the same
-/// deliberate stub contract as `NonControllableGeneration`. `EntityId(999)` is
+/// `NonControllableCurtailment` resolves to an empty vec: curtailment has no
+/// decision column of its own, so a generic-constraint term referencing it
+/// contributes no `(column, coefficient)` pair — the same deliberate stub
+/// contract as `HydroWithdrawal`. `EntityId(999)` is
 /// in no position map, confirming the empty return is unconditional, not a
 /// missing-id fall-through.
 #[test]

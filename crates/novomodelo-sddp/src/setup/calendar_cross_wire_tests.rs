@@ -1,12 +1,15 @@
 use std::collections::BTreeMap;
 
+use chrono::TimeDelta;
 use novomodelo_core::{
     AnticipatedConfig, Block, DeficitSegment, EntityId, PostStudyStage, PostStudyStages,
     PostStudyThermalBound, Stage, System, SystemBuilder, WaterBucketStages,
 };
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 
-use super::{ResolvedStateLayout, build_extended_delivery_anchors, resolve_state_and_topology};
+use super::{
+    ResolvedStateLayout, StageInterval, build_extended_delivery_dates, resolve_state_and_topology,
+};
 use crate::bucket_topology::TransitBucketTopology;
 use crate::lp::builder::{FactGroups, encode_time_value_facts};
 use crate::lp::indexer::AnticipatedPlants;
@@ -27,7 +30,17 @@ const THERMAL_ID: EntityId = EntityId(7);
 const ARC_TRAVEL_HOURS: f64 = 2300.0;
 const LEAD_TIME_HOURS: f64 = 1000.0;
 
-fn system_with_post_study(n_post: usize) -> System {
+fn water_stages(stage_hours: f64) -> Vec<PostStudyStage> {
+    let n_stages = ((ARC_TRAVEL_HOURS + 744.0) / stage_hours).ceil() as i64;
+    (0..n_stages)
+        .map(|k| PostStudyStage {
+            start_date: ymd(2024, 7, 1) + TimeDelta::days(k * (stage_hours / 24.0) as i64),
+            duration_hours: stage_hours,
+        })
+        .collect()
+}
+
+fn system_with_post_study(n_post: usize, water_stage_hours: f64) -> System {
     let stages: Vec<Stage> = STUDY_MONTHS
         .iter()
         .enumerate()
@@ -64,7 +77,7 @@ fn system_with_post_study(n_post: usize) -> System {
                 max_mw: 500.0,
             })
             .collect(),
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(water_stages(water_stage_hours)),
     };
     let mut upstream = geometry_hydro(1);
     upstream.downstream_id = Some(EntityId(0));
@@ -99,11 +112,11 @@ fn system_with_post_study(n_post: usize) -> System {
 }
 
 fn system_a() -> System {
-    system_with_post_study(1)
+    system_with_post_study(1, 720.0)
 }
 
 fn system_b() -> System {
-    system_with_post_study(POST_STUDY_MONTHS.len())
+    system_with_post_study(POST_STUDY_MONTHS.len(), 336.0)
 }
 
 fn resolve(
@@ -128,7 +141,7 @@ struct ThermalFacts {
     time_value: FactGroups,
     n_delivery: usize,
     max_fanout: usize,
-    anchors: Vec<i32>,
+    delivery: Vec<StageInterval>,
 }
 
 fn thermal_facts(
@@ -147,7 +160,7 @@ fn thermal_facts(
         time_value,
         n_delivery: layout.state.n_delivery(),
         max_fanout: layout.state.anticipated_resolution.max_fanout(),
-        anchors: build_extended_delivery_anchors(system, thermal),
+        delivery: build_extended_delivery_dates(system, thermal),
     }
 }
 
@@ -219,5 +232,5 @@ fn thermal_consumers_follow_the_thermal_calendar() {
 
     assert!(from_b.n_delivery > from_a.n_delivery);
     assert_ne!(from_b.time_value, from_a.time_value);
-    assert!(from_b.anchors.len() > from_a.anchors.len());
+    assert!(from_b.delivery.len() > from_a.delivery.len());
 }

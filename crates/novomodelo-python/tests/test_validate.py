@@ -211,9 +211,11 @@ def test_validate_warns_on_arc_deck_without_post_study_file() -> None:
     """validate() surfaces a travel-time deck without a post-study file as one warning."""
     import novomodelo.io
 
-    case_dir = copy_case_to_tempdir("examples/deterministic/d44-travel-time-substage")
+    case_dir = copy_case_to_tempdir(
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc"
+    )
     try:
-        (case_dir / "post_study_stages.json").unlink(missing_ok=True)
+        (case_dir / "post_study_stages.json").unlink()
 
         result = novomodelo.io.validate(str(case_dir))
 
@@ -221,10 +223,69 @@ def test_validate_warns_on_arc_deck_without_post_study_file() -> None:
         deprecations = [
             w
             for w in result["warnings"]
-            if "thermal_stages" in w["message"]
-            and "scripts/migrate/post_study_stages.py" in w["message"]
+            if "padded to cover the travel time" in w["message"]
+            and "post_study_water_stages" in w["message"]
         ]
         assert len(deprecations) == 1, result["warnings"]
+    finally:
+        shutil.rmtree(case_dir.parent, ignore_errors=True)
+
+
+def test_validate_warns_on_legacy_boundary_file_set() -> None:
+    """validate() reports the deprecated boundary file set once, and a current deck never."""
+    import novomodelo.io
+
+    replacement = "'boundary_conditions.json' replaces them"
+
+    legacy = novomodelo.io.validate(
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc"
+    )
+    assert legacy["valid"] is True, legacy["errors"]
+    legacy_hits = [w for w in legacy["warnings"] if replacement in w["message"]]
+    assert len(legacy_hits) == 1, legacy["warnings"]
+
+    current = novomodelo.io.validate(VALID_CASE_1DTOY)
+    current_hits = [w for w in current["warnings"] if replacement in w["message"]]
+    assert current_hits == [], current["warnings"]
+
+
+def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None:
+    """validate() warns once about a minimum outflow set before the hydro enters operation."""
+    import novomodelo.io
+
+    case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
+    try:
+        hydros_path = case_dir / "system" / "hydros.json"
+        hydros = json.loads(hydros_path.read_text())
+        hydros["hydros"][0]["entry_stage_id"] = 2
+        hydros_path.write_text(json.dumps(hydros, indent=2))
+        (case_dir / "constraints").mkdir()
+        pq.write_table(
+            pa.table(
+                {
+                    "hydro_id": pa.array([0, 0], pa.int32()),
+                    "stage_id": pa.array([0, 2], pa.int32()),
+                    "min_outflow_m3s": pa.array([20.0, 30.0], pa.float64()),
+                }
+            ),
+            case_dir / "constraints" / "hydro_bounds.parquet",
+        )
+
+        result = novomodelo.io.validate(str(case_dir))
+
+        assert result["valid"] is True, result["errors"]
+        ignored = [
+            w
+            for w in result["warnings"]
+            if w["file"] == "constraints/hydro_bounds.parquet"
+        ]
+        assert len(ignored) == 1, result["warnings"]
+        assert ignored[0]["kind"] == "ModelQuality"
+        assert ignored[0]["message"] == (
+            "A minimum outflow has no effect before a hydro enters operation or "
+            "starts filling, or after it leaves operation, at 1 (hydro, stage) "
+            "pair(s): Hydro 0 at stage 0 (20)"
+        )
     finally:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
 

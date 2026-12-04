@@ -16,7 +16,7 @@ use crate::{
     context::StageContext,
     cut::pool::CutPool,
     error::SddpError,
-    lp::builder::StateBox,
+    lp::builder::{GenericConstraintRowEntry, StateBox},
     lp::indexer::{REGION_ORDER, StateRegion, StateSpace},
     setup::{NodeId, StageIdx},
     workspace::{CapturedBasis, SolverWorkspace},
@@ -116,8 +116,7 @@ pub(crate) fn run_stage_solve_over<'ws, 'c, S: SolverInterface>(
             num_row_for_invariant,
             base_row_for_invariant,
         )?;
-
-        ws.solver.record_reconstruction_stats();
+        ws.basis_reconstructions += 1;
 
         ws.solver.solve(Some(&ws.scratch_basis))
     } else {
@@ -205,6 +204,7 @@ fn finish_solve<'ws>(
     solved.map_err(|e| {
         map_solver_error(
             e,
+            &inputs.stage_context.generic_constraint_row_entries[inputs.stage_index.0],
             inputs.stage_index.0,
             inputs.scenario_index,
             inputs.iteration,
@@ -215,22 +215,66 @@ fn finish_solve<'ws>(
 /// Map a [`SolverError`] to a [`SddpError`] with stage/scenario context.
 ///
 /// `Infeasible` is wrapped with the full context fields so the caller can
-/// report which stage/scenario triggered the infeasibility.  All other
-/// variants are wrapped by the `From<SolverError>` impl (i.e. `SddpError::Solver`).
-fn map_solver_error(
+/// report which stage/scenario triggered the infeasibility, after logging the
+/// generic constraints without slack of `generic_constraint_entries`, the
+/// stage's generic-constraint rows, through [`report_hard_generic_constraints`].
+/// All other variants become `SddpError::Solver`.
+pub(crate) fn map_solver_error(
     e: SolverError,
+    generic_constraint_entries: &[GenericConstraintRowEntry],
     stage: usize,
     scenario: usize,
     iteration: Option<u64>,
 ) -> SddpError {
     match e {
-        SolverError::Infeasible => SddpError::Infeasible {
-            stage,
-            iteration: iteration.unwrap_or(0),
-            scenario,
-        },
+        SolverError::Infeasible => {
+            let iteration = iteration.unwrap_or(0);
+            report_hard_generic_constraints(generic_constraint_entries, stage, scenario, iteration);
+            SddpError::Infeasible {
+                stage,
+                iteration,
+                scenario,
+            }
+        }
         other => SddpError::Solver(other),
     }
+}
+
+/// Log at `error` the ids of the generic constraints without slack of `entries`, the
+/// generic-constraint rows of study stage `stage`, whose LP is infeasible at `scenario` and
+/// `iteration`; nothing when every row has slack.
+///
+/// A constraint without slack is the study's choice, so a scenario that cannot meet it stops the
+/// study. The solver does not isolate the row at fault, so the log names every such constraint
+/// of the stage as a candidate. Runs only on the error path.
+fn report_hard_generic_constraints(
+    entries: &[GenericConstraintRowEntry],
+    stage: usize,
+    scenario: usize,
+    iteration: u64,
+) {
+    let ids = hard_constraint_ids(entries);
+    if !ids.is_empty() {
+        tracing::error!(
+            stage,
+            scenario,
+            iteration,
+            constraints = ?ids,
+            "the infeasible stage LP holds generic constraints without slack: {ids:?}"
+        );
+    }
+}
+
+/// The ids of the constraints of `entries` without slack, ascending, each once.
+fn hard_constraint_ids(entries: &[GenericConstraintRowEntry]) -> Vec<i32> {
+    let mut ids: Vec<i32> = entries
+        .iter()
+        .filter(|entry| entry.slack.is_none())
+        .map(|entry| entry.entity_id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
 }
 
 /// Unscale a primal vector into `out`: `x_original[i] = col_scale[i] *
@@ -411,6 +455,7 @@ fn debug_assert_bucket_copy_gap_intact(
 #[cfg(test)]
 mod tests {
     use novomodelo_core::temporal::StageLagTransition;
+    use novomodelo_core::{PenaltyBasis, SlackConfig};
     use novomodelo_solver::BasisStatus::{Basic as B, Lower as L};
     use novomodelo_solver::{
         ActiveSolver, Basis, RowBatch, SolutionView, SolverError, SolverInterface,
@@ -427,7 +472,7 @@ mod tests {
     use crate::{
         SddpError,
         cut::pool::CutPool,
-        lp::builder::{PatchBuffer, StageGeometry, StateBox},
+        lp::builder::{GenericConstraintRowEntry, PatchBuffer, StageGeometry, StateBox},
         lp::indexer::{HydroSys, StateSpace},
         setup::{NodeId, StageIdx},
         test_support::{
@@ -825,9 +870,8 @@ mod tests {
     /// The terminal-static entry applies a node-matching stored basis
     /// verbatim — `ws.scratch_basis` ends up byte-identical to the stored
     /// `col_status`/`row_status` — and never calls `reconstruct_basis`:
-    /// `basis_reconstructions` (incremented only by `record_reconstruction_stats`,
-    /// which `run_stage_solve`'s reconstruct branch calls and
-    /// `run_stage_solve_terminal_static` does not) stays at zero.
+    /// `SolverWorkspace::basis_reconstructions` (incremented only in
+    /// `run_stage_solve`'s reconstruct branch) stays at zero.
     #[test]
     fn run_stage_solve_terminal_static_applies_basis_1to1_without_reconstruct_basis() {
         let template = make_template();
@@ -863,15 +907,8 @@ mod tests {
             node_id: NodeId(5),
         };
 
-        // `basis_reconstructions` is HiGHS-only telemetry (CLP's
-        // `SolverInterface` never overrides `record_reconstruction_stats`), so
-        // it is meaningful only under the `highs` backend; the backend-agnostic
-        // proof that no reconstruction happened is the byte-for-byte copy
-        // assertion below, which runs under both backends.
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "sanity: a fresh workspace starts with no reconstructions"
         );
 
@@ -888,20 +925,15 @@ mod tests {
             ws.scratch_basis.row_status, captured.basis.row_status,
             "terminal-static must copy row_status verbatim, never reconstruct it"
         );
-        #[cfg(feature = "highs")]
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            0,
+            ws.basis_reconstructions, 0,
             "run_stage_solve_terminal_static must never invoke reconstruct_basis"
         );
     }
 
     /// Interior (non-terminal) warm starts still go through `reconstruct_basis`:
-    /// `basis_reconstructions` increments by exactly one, unlike the
-    /// terminal-static entry above. HiGHS-only: CLP's `SolverInterface` never
-    /// overrides `record_reconstruction_stats`, so the counter would stay `0`
-    /// there regardless of whether `reconstruct_basis` ran.
-    #[cfg(feature = "highs")]
+    /// `SolverWorkspace::basis_reconstructions` increments by exactly one, unlike
+    /// the terminal-static entry above.
     #[test]
     fn run_stage_solve_interior_warm_start_invokes_reconstruct_basis() {
         let template = make_template();
@@ -944,19 +976,17 @@ mod tests {
             "interior warm start should succeed: {result:?}"
         );
         assert_eq!(
-            ws.solver.statistics().basis_reconstructions,
-            1,
+            ws.basis_reconstructions, 1,
             "run_stage_solve's slot-identity path must invoke reconstruct_basis"
         );
     }
 
     /// Wraps [`ActiveSolver`] with a fixed `warm_starts()` answer, recording each
-    /// `solve`'s basis argument and each `record_reconstruction_stats` call.
+    /// `solve`'s basis argument.
     struct WarmStartProbe {
         inner: ActiveSolver,
         warm: bool,
         offered: Vec<bool>,
-        reconstructions_recorded: usize,
     }
 
     impl WarmStartProbe {
@@ -965,7 +995,6 @@ mod tests {
                 inner: ActiveSolver::new().expect("ActiveSolver::new()"),
                 warm,
                 offered: Vec::new(),
-                reconstructions_recorded: 0,
             }
         }
     }
@@ -1012,10 +1041,6 @@ mod tests {
         fn solver_name_version(&self) -> String {
             self.inner.solver_name_version()
         }
-        fn record_reconstruction_stats(&mut self) {
-            self.reconstructions_recorded += 1;
-            self.inner.record_reconstruction_stats();
-        }
     }
 
     /// A node-matching, well-formed stored basis for `make_template()`.
@@ -1036,8 +1061,8 @@ mod tests {
 
     /// Solves once through the interior entry and once through the
     /// terminal-static entry with a valid same-node stored basis, returning
-    /// the probe's recorded `(offered, reconstructions_recorded)`.
-    fn probe_both_entries(warm: bool) -> (Vec<bool>, usize, SolverWorkspace<WarmStartProbe>) {
+    /// the probe's recorded `offered` and the workspace.
+    fn probe_both_entries(warm: bool) -> (Vec<bool>, SolverWorkspace<WarmStartProbe>) {
         let template = make_template();
         let templates = std::slice::from_ref(&template);
         let geometry = equipment_free_geometry(&[0]);
@@ -1064,19 +1089,19 @@ mod tests {
             .expect("terminal-static solve must succeed");
 
         let probe = ws.solver.inner();
-        (probe.offered.clone(), probe.reconstructions_recorded, ws)
+        (probe.offered.clone(), ws)
     }
 
     #[test]
     fn run_stage_solve_cold_profile_skips_reconstruction() {
-        let (offered, reconstructions, ws) = probe_both_entries(false);
+        let (offered, ws) = probe_both_entries(false);
         assert_eq!(
             offered,
             vec![false, false],
             "a cold solver must receive solve(None) on both entries"
         );
         assert_eq!(
-            reconstructions, 0,
+            ws.basis_reconstructions, 0,
             "a cold solver must never record a reconstruction"
         );
         assert!(
@@ -1087,10 +1112,10 @@ mod tests {
 
     #[test]
     fn run_stage_solve_warm_profile_offers_the_stored_basis() {
-        let (offered, reconstructions, _) = probe_both_entries(true);
+        let (offered, ws) = probe_both_entries(true);
         assert_eq!(offered, vec![true, true]);
         assert_eq!(
-            reconstructions, 1,
+            ws.basis_reconstructions, 1,
             "only the interior entry reconstructs; terminal-static copies 1:1"
         );
     }
@@ -1193,6 +1218,7 @@ mod tests {
                 col_basic: 4000,
                 row_basic: 383,
             },
+            &[],
             0,
             3,
             Some(5),
@@ -1204,6 +1230,46 @@ mod tests {
             ),
             "expected SddpError::Solver(BasisInconsistent), got {mapped:?}"
         );
+    }
+
+    /// A generic-constraint row of constraint `entity_id` with slack `slack`.
+    fn generic_row(entity_id: i32, slack: Option<SlackConfig>) -> GenericConstraintRowEntry {
+        GenericConstraintRowEntry {
+            constraint_idx: 0,
+            entity_id,
+            block_idx: 0,
+            is_stage_level: false,
+            bound_lower: Some(1.0),
+            bound_upper: None,
+            slack,
+            slack_plus_col: None,
+            slack_minus_col: None,
+        }
+    }
+
+    /// derived: constraint 5 has no slack and a row at each of two blocks, constraint 3 has
+    /// slack, so the stage names 5 once and not 3.
+    #[test]
+    fn an_infeasible_stage_names_each_generic_constraint_without_slack_once() {
+        let soft = SlackConfig {
+            penalty: 10.0,
+            penalty_basis: PenaltyBasis::PerHour,
+        };
+
+        let ids = super::hard_constraint_ids(&[
+            generic_row(5, None),
+            generic_row(5, None),
+            generic_row(3, Some(soft)),
+        ]);
+
+        assert_eq!(ids, [5]);
+    }
+
+    #[test]
+    fn an_infeasible_stage_names_its_generic_constraints_without_slack_in_ascending_id_order() {
+        let ids = super::hard_constraint_ids(&[generic_row(9, None), generic_row(4, None)]);
+
+        assert_eq!(ids, [4, 9]);
     }
 
     // -----------------------------------------------------------------------

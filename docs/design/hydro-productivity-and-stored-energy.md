@@ -121,8 +121,8 @@ product — not MWh. `max_stored_energy_mwh(h)` is the same quantity in MWh, and
 `integrated_accumulated_productivity_mwh_per_hm3(h)` is its matching
 coefficient. A security-curve constraint stays consistent as long as every
 stored-energy tag in it comes from one family: all raw, or all MWh. Mixing the
-families puts a factor of `10^6/3600` between the two sides, which rule 51
-flags.
+families puts a factor of `10^6/3600` between the two sides, which
+`SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH` flags.
 
 The MWh family makes a constraint's amounts absolute energy: a left-hand side
 `integrated_accumulated_productivity_mwh_per_hm3(h) *
@@ -207,10 +207,10 @@ amount on each row. The constraint reads as a useful-volume
 the absolute storage value; a negative coefficient lowers the bound by the
 same rule.
 
-The folded bound is publicly observable: `build_generic_constraint_echo_rows`
+The folded bound is publicly observable: `build_generic_constraint_echo`
 (`crates/novomodelo-sddp/src/generic_constraint_echo.rs`) reports the
-post-fold value on `GenericConstraintEchoRow.bound_lower`, written to
-`generic_constraints/resolved_echo.parquet` by both the CLI and the Python
+post-fold value on `GenericConstraintRowEcho.bound_lower`, written to
+`generic_constraints/rows.parquet` by both the CLI and the Python
 bindings. This echo output is the intended way to observe the folded bound —
 reading the declared bound directly from the input constraint would show the
 pre-fold value.
@@ -264,7 +264,7 @@ the way the authoring recipe above relies on. The matching (cancelling)
 coefficient for `max_stored_energy` is `integrated_accumulated_productivity`,
 and for `max_stored_energy_mwh` it is
 `integrated_accumulated_productivity_mwh_per_hm3` — same unit, cascade scope,
-mean evaluator. Rule 51
+mean evaluator. `SEMANTIC_GENERIC_PRODUCTIVITY_TAG_MISMATCH`
 (`crates/novomodelo-io/src/validation/semantic/constraints.rs`) warns when a
 ceiling sits beside another same-unit productivity tag for the same hydro
 (another scope or evaluator), and when one constraint mixes raw and MWh
@@ -272,7 +272,8 @@ stored-energy tags on any hydros. It is a non-blocking warning — it never
 rejects the constraint outright, since a study author may have a reason to
 combine them that the checker cannot see.
 
-Separately, rule 52 (`crates/novomodelo-io/src/validation/semantic/stages.rs`)
+Separately, `SEMANTIC_STAGE_BLOCKS`
+(`crates/novomodelo-io/src/validation/semantic/stages.rs`)
 requires every study stage to declare at least one block, and every declared
 block's duration to be finite and strictly positive. This is the invariant
 the `stored_energy_*_mw` division (`_mwh` divided by the stage's summed block

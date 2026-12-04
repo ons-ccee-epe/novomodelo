@@ -444,6 +444,37 @@ fn clp_set_row_bounds_accepts_infinite_upper() {
     );
 }
 
+// ─── Retry-histogram conformance tests ────────────────────────────────────────
+
+fn case_retry_histogram_is_sized_at_construction<S: SolverInterface>(mut solver: S) {
+    solver.load_model(&make_fixture_stage_template());
+    solver
+        .solve(None)
+        .expect("solve() must succeed on the feasible fixture");
+    let stats = solver.statistics();
+    assert!(!stats.retry_level_histogram.is_empty());
+    assert_eq!(
+        stats.retry_level_histogram.iter().sum::<u64>(),
+        stats.success_count - stats.first_try_successes
+    );
+}
+
+#[cfg(feature = "highs")]
+#[test]
+fn highs_retry_histogram_is_sized_at_construction() {
+    case_retry_histogram_is_sized_at_construction(
+        HighsSolver::new().expect("HighsSolver::new() must succeed"),
+    );
+}
+
+#[cfg(feature = "clp")]
+#[test]
+fn clp_retry_histogram_is_sized_at_construction() {
+    case_retry_histogram_is_sized_at_construction(
+        ClpSolver::new().expect("ClpSolver::new() must succeed"),
+    );
+}
+
 // ─── Basic-row dual conformance tests ─────────────────────────────────────────
 
 /// Minimise `0.3·x0 + 1.7·x1 + 0.9·x2 + t` over `x0, x1, x2 ∈ [0, 10]` and a free

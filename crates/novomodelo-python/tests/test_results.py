@@ -11,6 +11,7 @@ pytest's tmp_path fixture. The 1dtoy case is small enough that tests complete
 in a few seconds.
 """
 
+import datetime
 import json
 import pathlib
 import shutil
@@ -405,6 +406,43 @@ def test_load_stochastic_opening_tree_shape(
     assert arr.shape[0] >= 1, "stage 0 must have at least one opening"
 
 
+def test_historical_residuals_openings_of_a_stage_take_different_windows(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Each opening of a historical_residuals stage is a different historical year."""
+    numpy = pytest.importorskip("numpy")
+    import novomodelo
+    import novomodelo.results
+
+    case = tmp_path / "case"
+    shutil.copytree(
+        _REPO_ROOT / "examples" / "deterministic" / "d26-estimated-par2", case
+    )
+    stages_path = case / "stages.json"
+    stages = json.loads(stages_path.read_text())
+    for stage in stages["stages"]:
+        stage["sampling_method"] = "historical_residuals"
+        stage["num_openings"] = 5
+    stages_path.write_text(json.dumps(stages))
+    output_dir = tmp_path / "out"
+    novomodelo.Study(
+        case,
+        output_dir=str(output_dir),
+        config_overrides={
+            "training.stopping_rules": [{"type": "iteration_limit", "limit": 1}],
+            "simulation.enabled": False,
+            "exports.stochastic": True,
+        },
+    ).train()
+
+    stochastic = novomodelo.results.load_stochastic(str(output_dir))
+
+    for stage in stages["stages"]:
+        openings = stochastic.opening_tree(stage["id"])
+        assert openings.shape[0] == 5
+        assert len(numpy.unique(openings, axis=0)) == 5, f"stage {stage['id']}"
+
+
 def test_load_stochastic_missing_artifacts_raises(tmp_path: pathlib.Path) -> None:
     """load_stochastic() raises FileNotFoundError on a default (no-exports) run.
 
@@ -542,3 +580,75 @@ def test_load_simulation_keys_cover_every_present_family(
             f"load_simulation omitted present family directories {sorted(missing)} "
             f"under {simulation_dir}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Date columns
+# ---------------------------------------------------------------------------
+
+
+def test_load_simulation_returns_dates_for_date_columns(
+    travel_time_output: pathlib.Path,
+) -> None:
+    """A Parquet date column loads as ``datetime.date`` holding the stored day.
+
+    The fixture's monthly stages start on the first of January, February and
+    March 2024, and the seed windows are bounded by those stage dates.
+    """
+    import novomodelo.results
+
+    seed = novomodelo.results.load_simulation(
+        str(travel_time_output), entity_type="transit_seed"
+    )
+    assert seed, "the travel-time deck must write a transit_seed window"
+    stage_dates = {datetime.date(2024, month, 1) for month in (1, 2, 3, 4)}
+    for row in seed:
+        assert type(row["start_date"]) is datetime.date
+        assert type(row["end_date"]) is datetime.date
+        assert row["start_date"] < row["end_date"]
+        assert {row["start_date"], row["end_date"]} <= stage_dates
+
+
+def test_load_simulation_returns_arrival_dates_by_stage_and_lag(
+    travel_time_output: pathlib.Path,
+) -> None:
+    """The in-transit arrival columns load as ``datetime.date`` per bucket.
+
+    A bucket at ``(stage_id, lag)`` arrives at stage ``stage_id + lag`` of the
+    monthly calendar starting 2024-01-01, whatever the scenario.
+    """
+    import novomodelo.results
+
+    rows = novomodelo.results.load_simulation(
+        str(travel_time_output), entity_type="in_transit"
+    )
+    assert rows, "the travel-time deck must write in_transit rows"
+    dates_by_bucket: dict[tuple[int, int], set[tuple[object, object]]] = {}
+    for row in rows:
+        dates_by_bucket.setdefault((row["stage_id"], row["lag"]), set()).add(
+            (row["arrival_start_date"], row["arrival_end_date"])
+        )
+    assert dates_by_bucket[(0, 1)] == {
+        (datetime.date(2024, 2, 1), datetime.date(2024, 3, 1))
+    }
+    assert dates_by_bucket[(0, 2)] == {
+        (datetime.date(2024, 3, 1), datetime.date(2024, 4, 1))
+    }
+    assert all(len(pairs) == 1 for pairs in dates_by_bucket.values())
+
+
+def test_load_simulation_arrow_types_date_columns_as_date32(
+    travel_time_output: pathlib.Path,
+) -> None:
+    """The Arrow loader hands the date columns over as ``date32``."""
+    import pyarrow as pa
+
+    import novomodelo.results
+
+    tables = novomodelo.results.load_simulation_arrow(str(travel_time_output))
+    for family, columns in (
+        ("transit_seed", ("start_date", "end_date")),
+        ("in_transit", ("arrival_start_date", "arrival_end_date")),
+    ):
+        for column in columns:
+            assert tables[family].schema.field(column).type == pa.date32()
