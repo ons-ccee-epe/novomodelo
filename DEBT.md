@@ -94,6 +94,8 @@ blast:     crates/novomodelo-stochastic (par/lag_transition.rs, season_cast, par
 origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, found by the stamp-to-kernel cross-link on d28; reproduction: the d28 row of the test with the slot-content check (exact shares and contributing periods) enabled
 note:      the same `candidate_year + 1` fallback in `find_season_year_monthly` also resolves a label that disagrees with its stage dates to the next year, which blocks shifted-label decks: a stage declaring another month than its dates give is refused at load, and a stage shortened to pass that check puts the declared month, which has no day in the stage, a year late and out of reach of the lag-seed observations (the load refusal is pinned by `destination_with_season_id_disagreeing_with_start_date_is_refused_at_load` in crates/novomodelo-sddp/tests/cut_basis/boundary_period_dated_load.rs)
 
+## Paid
+
 ### DEBT-007
 what:      the novomodelo-python wheel at the boundary-lag-period-dating wheel point was never built nor import-smoked: `(cd crates/novomodelo-python && maturin build --release)` and the fresh-venv `python -c "import novomodelo, novomodelo.io; print(novomodelo.__version__)"` (ticket-013 AC1 and AC2) were skipped; only the Rust crate was checked (`cargo build` and clippy of crates/novomodelo-python exit 0)
 why-now:   deliberate — maturin is not installed and the operator forbade installs for this run; the operator tests manually on 2026-12-02
@@ -104,5 +106,4 @@ trigger:   the operator's manual test on 2026-12-02, or any consumer installing 
 owner:     operator, with python-native-extension-developer
 blast:     crates/novomodelo-python packaging only; no source change expected
 origin:    recorded on branch test/lag-fronteira-mes-civil by the boundary-lag-period-dating plan, ticket-013 (decision 9); if the epic-02 commit is amended or rebased, re-pin the SHA
-
-## Paid
+paid:      operator manual test of 2026-12-04 at 5135d890: `maturin build --release` produced novomodelo_python-0.22.0+lag-cp312-abi3-manylinux_2_38_x86_64.whl (local version tag, never committed) and `import novomodelo, novomodelo.io` succeeded in a fresh venv; the novomodelo-bridge suite (5547 passed) and a real-deck run (decomp-10min) passed against that wheel
