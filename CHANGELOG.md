@@ -43,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `source_bus` to `target_bus` in that direction only, not the net flow
   `line_exchange` gives.
 - Input Parquet files compressed with Snappy, gzip or LZ4 are now read.
-  `novomodelo version` lists the accepted codecs in a new `codecs` line.
+  `novomodelo version` lists the accepted codecs in a `codecs` line, which
+  replaces the `zstd` line.
 - `constraints/penalty_overrides_bus_deficit.parquet` sets a bus's deficit
   segment depths per stage, or per block with `block_id`. Each override lists
   every `segment_index` of the bus's curve; costs stay the curve's.

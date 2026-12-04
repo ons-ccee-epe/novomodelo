@@ -26,7 +26,6 @@ pub fn execute() -> Result<(), CliError> {
     } else {
         println!("comm:   local");
     }
-    println!("zstd:   enabled");
     println!("codecs: {}", INPUT_PARQUET_CODECS.join(", "));
     println!(
         "arch:   {}-{}",
