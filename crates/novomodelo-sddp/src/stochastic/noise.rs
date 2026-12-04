@@ -79,6 +79,7 @@ pub(crate) fn realize_inflow(
     if training_ctx.inflow_method.truncates() {
         fill_inflow_slack_bounds(
             *training_ctx.inflow_method,
+            &training_ctx.study_dims.natural_inflow_cascade,
             &scratch.realized_inflow_buf,
             &mut scratch.inflow_slack_lower_buf,
             &mut scratch.inflow_slack_upper_buf,
@@ -86,23 +87,43 @@ pub(crate) fn realize_inflow(
     }
 }
 
+/// The correction bound `l*` per hydro: `max(−r, 0)` with an empty
+/// `natural_inflow_cascade`; otherwise `max(−(r + u), 0)`, with `u` the corrected
+/// natural inflow `r + l* + u` of the plants directly upstream, accumulated in
+/// `natural_inflow_cascade`'s upstream-first order.
 fn fill_inflow_slack_bounds(
     inflow_method: InflowNonNegativityMethod,
+    natural_inflow_cascade: &[(usize, Option<usize>)],
     realized_inflow: &[f64],
     lower: &mut Vec<f64>,
     upper: &mut Vec<f64>,
 ) {
-    let fixes_the_correction = inflow_method == InflowNonNegativityMethod::Truncation;
-    for &r in realized_inflow {
-        // An explicit branch writes +0.0, never the -0.0 `(-r).max(0.0)` can return.
-        let truncation_amount = if r < 0.0 { -r } else { 0.0 };
-        lower.push(if fixes_the_correction {
-            truncation_amount
-        } else {
-            0.0
-        });
-        upper.push(truncation_amount);
+    upper.extend_from_slice(realized_inflow);
+    if natural_inflow_cascade.is_empty() {
+        for inflow in upper.iter_mut() {
+            *inflow = truncation_amount(*inflow);
+        }
+    } else {
+        for &(hydro, downstream) in natural_inflow_cascade {
+            let natural = upper[hydro];
+            let amount = truncation_amount(natural);
+            if let Some(downstream) = downstream {
+                upper[downstream] += natural + amount;
+            }
+            upper[hydro] = amount;
+        }
     }
+    let fixes_the_correction = inflow_method == InflowNonNegativityMethod::Truncation;
+    lower.extend(
+        upper
+            .iter()
+            .map(|&amount| if fixes_the_correction { amount } else { 0.0 }),
+    );
+}
+
+/// `max(−inflow, 0)`, written as +0.0, never the -0.0 `(-inflow).max(0.0)` can return.
+fn truncation_amount(inflow: f64) -> f64 {
+    if inflow < 0.0 { -inflow } else { 0.0 }
 }
 
 /// Trajectory-carried scratch accumulators captured at a node's outgoing edge
@@ -1054,6 +1075,96 @@ mod tests {
                 "eta {eta}: r >= 0 pins the slack at [+0.0, +0.0]"
             );
         }
+    }
+
+    /// `(lower, upper)` slack bounds from `fill_inflow_slack_bounds`.
+    fn slack_bounds(
+        method: InflowNonNegativityMethod,
+        cascade: &[(usize, Option<usize>)],
+        realized: &[f64],
+    ) -> (Vec<f64>, Vec<f64>) {
+        let (mut lower, mut upper) = (Vec::new(), Vec::new());
+        super::fill_inflow_slack_bounds(method, cascade, realized, &mut lower, &mut upper);
+        (lower, upper)
+    }
+
+    /// The natural level keeps a negative incremental inflow its upstream inflow covers:
+    /// hydro 0 (headwater, `r = 40`) feeds hydro 1 (`r = −30`), whose natural inflow is 10.
+    #[test]
+    fn natural_truncation_keeps_a_negative_incremental_inflow_the_upstream_covers() {
+        let cascade = [(0, Some(1)), (1, None)];
+        let (lower, upper) = slack_bounds(
+            InflowNonNegativityMethod::Truncation,
+            &cascade,
+            &[40.0, -30.0],
+        );
+        assert_eq!(upper, vec![0.0, 0.0]);
+        assert_eq!(lower, vec![0.0, 0.0]);
+        let (lower, upper) =
+            slack_bounds(InflowNonNegativityMethod::Truncation, &[], &[40.0, -30.0]);
+        assert_eq!(
+            (lower, upper),
+            (vec![0.0, 30.0], vec![0.0, 30.0]),
+            "non-degeneracy twin: the incremental level lifts hydro 1 to zero"
+        );
+    }
+
+    /// The natural level lifts only the shortfall of the natural inflow: `r = (10, −30)`
+    /// leaves hydro 1 a natural inflow of −20, so `l* = (0, 20)`.
+    #[test]
+    fn natural_truncation_lifts_only_the_natural_shortfall() {
+        let cascade = [(0, Some(1)), (1, None)];
+        let (lower, upper) = slack_bounds(
+            InflowNonNegativityMethod::Truncation,
+            &cascade,
+            &[10.0, -30.0],
+        );
+        assert_eq!((lower, upper), (vec![0.0, 20.0], vec![0.0, 20.0]));
+    }
+
+    /// An upstream correction reaches the downstream plant as corrected natural inflow
+    /// (zero), never as the raw negative value: `r = (−5, −30)` gives `l* = (5, 30)`.
+    #[test]
+    fn natural_truncation_passes_the_corrected_upstream_inflow_downstream() {
+        let cascade = [(0, Some(1)), (1, None)];
+        let (lower, upper) = slack_bounds(
+            InflowNonNegativityMethod::Truncation,
+            &cascade,
+            &[-5.0, -30.0],
+        );
+        assert_eq!((lower, upper), (vec![5.0, 30.0], vec![5.0, 30.0]));
+    }
+
+    /// Two upstream plants sum into their common downstream plant, and the hydro index
+    /// order differs from the cascade order: hydro 2 and hydro 0 feed hydro 1.
+    #[test]
+    fn natural_truncation_sums_every_upstream_plant() {
+        let cascade = [(0, Some(1)), (2, Some(1)), (1, None)];
+        let (_, upper) = slack_bounds(
+            InflowNonNegativityMethod::Truncation,
+            &cascade,
+            &[15.0, -40.0, 20.0],
+        );
+        assert_eq!(upper, vec![0.0, 5.0, 0.0]);
+    }
+
+    /// `truncation_with_penalty` at the natural level caps the slack at the natural
+    /// shortfall and leaves the lower bound at +0.0.
+    #[test]
+    fn natural_truncation_with_penalty_caps_at_the_natural_shortfall() {
+        let cascade = [(0, Some(1)), (1, None)];
+        let (lower, upper) = slack_bounds(
+            InflowNonNegativityMethod::TruncationWithPenalty,
+            &cascade,
+            &[10.0, -30.0],
+        );
+        assert_eq!(upper, vec![0.0, 20.0]);
+        assert!(lower.iter().all(|l| l.to_bits() == 0.0_f64.to_bits()));
+        assert_eq!(
+            upper[0].to_bits(),
+            0.0_f64.to_bits(),
+            "a zero bound is +0.0"
+        );
     }
 
     // ── transform_load_noise ──────────────────────────────────────────────────

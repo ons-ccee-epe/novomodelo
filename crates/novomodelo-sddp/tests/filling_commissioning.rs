@@ -1611,6 +1611,7 @@ mod filling_cut_validity {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 

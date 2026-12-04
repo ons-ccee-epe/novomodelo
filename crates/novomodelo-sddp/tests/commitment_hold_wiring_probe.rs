@@ -95,6 +95,7 @@ fn build_config() -> Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: InflowNonNegativityMethod::Penalty,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,

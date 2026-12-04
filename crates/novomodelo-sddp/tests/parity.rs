@@ -2180,6 +2180,7 @@ mod water_travel_time_no_arc_byte_identity {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 

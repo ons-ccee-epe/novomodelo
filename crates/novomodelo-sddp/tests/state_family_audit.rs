@@ -183,6 +183,7 @@ mod inflow_lag_audit {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -421,6 +422,7 @@ mod prefilling_audit {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,

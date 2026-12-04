@@ -246,12 +246,17 @@
           "$ref": "#/$defs/InflowNonNegativityMethod",
           "default": "truncation_with_penalty",
           "description": "Method: `\"none\"`, `\"truncation\"`, `\"penalty\"`, or `\"truncation_with_penalty\"`.\n\nDefault: `\"truncation_with_penalty\"`. Under `\"penalty\"` and\n`\"truncation_with_penalty\"` the correction's cost is\n`penalties.json → hydro.inflow_nonnegativity_cost` (default 1000.0 when absent);\nunder `\"truncation\"` it has no cost."
+        },
+        "truncation_level": {
+          "$ref": "#/$defs/InflowTruncationLevel",
+          "default": "incremental",
+          "description": "Inflow the two truncation methods keep non-negative: `\"incremental\"` or\n`\"natural\"`.\n\nDefault: `\"incremental\"`. Ignored under `\"none\"` and `\"penalty\"`."
         }
       },
       "type": "object"
     },
     "InflowNonNegativityMethod": {
-      "description": "Method string for inflow non-negativity enforcement.\n\nAccepted values in `config.json → modeling.inflow_non_negativity.method`:\n\n- `\"none\"` — no enforcement; the PAR(p) inflow may be negative.\n- `\"truncation\"` — the PAR(p) value stays raw: it is the incremental inflow, and the\n  inflow lags of later stages are built from it (aggregated over the lag's period when\n  the period spans several stages). A per-hydro correction fixed at `max(−r, 0)`, at no\n  cost, lifts the local inflow to zero.\n- `\"penalty\"` — an unbounded correction priced by\n  `penalties.json → hydro.inflow_nonnegativity_cost`.\n- `\"truncation_with_penalty\"` — the PAR(p) value stays raw; a correction between 0 and\n  `max(−r, 0)`, priced by `penalties.json → hydro.inflow_nonnegativity_cost`.\n\nUnder the two truncation methods the correction depends on the incoming state, so the\nlower bound can exceed the upper bound, and a `gap` stopping rule can then report\nconvergence that has not occurred (Larroyd et al. (2022), the paper's §2.5).",
+      "description": "Method string for inflow non-negativity enforcement.\n\nAccepted values in `config.json → modeling.inflow_non_negativity.method`:\n\n- `\"none\"` — no enforcement; the PAR(p) inflow may be negative.\n- `\"truncation\"` — the PAR(p) value stays raw: it is the incremental inflow, and the\n  inflow lags of later stages are built from it (aggregated over the lag's period when\n  the period spans several stages). A per-hydro correction fixed at `max(−r, 0)`, at no\n  cost, lifts the local inflow to zero (`truncation_level` sets which inflow).\n- `\"penalty\"` — an unbounded correction priced by\n  `penalties.json → hydro.inflow_nonnegativity_cost`.\n- `\"truncation_with_penalty\"` — the PAR(p) value stays raw; a correction between 0 and\n  `max(−r, 0)`, priced by `penalties.json → hydro.inflow_nonnegativity_cost`.\n\nUnder the two truncation methods the correction depends on the incoming state, so the\nlower bound can exceed the upper bound, and a `gap` stopping rule can then report\nconvergence that has not occurred (Larroyd et al. (2022), the paper's §2.5).",
       "oneOf": [
         {
           "const": "none",
@@ -298,6 +303,21 @@
         {
           "const": "lognormal_3p",
           "description": "Experimental: three-parameter lognormal residual bounded below at zero inflow; the\nnormal residual where the conditional mean is not positive.",
+          "type": "string"
+        }
+      ]
+    },
+    "InflowTruncationLevel": {
+      "description": "Inflow the truncation methods keep non-negative.\n\nAccepted values in `config.json → modeling.inflow_non_negativity.truncation_level`:\n\n- `\"incremental\"` — each hydro's incremental inflow `r`: the correction bound is\n  `max(−r, 0)`.\n- `\"natural\"` — each hydro's natural inflow: its incremental inflow plus the\n  corrected natural inflow of the plants directly upstream in the same stage. The\n  correction bound is `max(−(r + u), 0)`, with `u` that upstream sum, so a negative\n  incremental inflow the upstream inflow covers (a diversion or a consumptive use\n  carried as negative incremental inflow) is kept.",
+      "oneOf": [
+        {
+          "const": "incremental",
+          "description": "The incremental inflow is kept non-negative.",
+          "type": "string"
+        },
+        {
+          "const": "natural",
+          "description": "The natural inflow (incremental plus corrected upstream natural) is kept non-negative.",
           "type": "string"
         }
       ]
@@ -351,7 +371,8 @@
         "inflow_non_negativity": {
           "$ref": "#/$defs/InflowNonNegativityConfig",
           "default": {
-            "method": "truncation_with_penalty"
+            "method": "truncation_with_penalty",
+            "truncation_level": "incremental"
           },
           "description": "Strategy for handling non-negative inflow constraints."
         },
@@ -1418,7 +1439,8 @@
       "default": {
         "cost_scale_factor": null,
         "inflow_non_negativity": {
-          "method": "truncation_with_penalty"
+          "method": "truncation_with_penalty",
+          "truncation_level": "incremental"
         },
         "inflow_residual": {
           "distribution": "normal"

@@ -37,7 +37,7 @@ pub use estimation::{EstimationConfig, OrderSelectionMethod};
 pub use exports::ExportsConfig;
 pub use modeling::{
     InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig,
-    InflowResidualDistribution, ModelingConfig,
+    InflowResidualDistribution, InflowTruncationLevel, ModelingConfig,
 };
 pub use policy::{
     BoundaryPolicy, CheckpointSchedule, CheckpointingConfig, PolicyConfig, PolicyDirIntent,
@@ -1080,6 +1080,42 @@ mod tests {
             cfg.modeling.inflow_non_negativity.method,
             InflowNonNegativityMethod::Truncation,
             "method field should round-trip as Truncation"
+        );
+    }
+
+    /// `truncation_level` defaults to `"incremental"` and accepts `"natural"`.
+    #[test]
+    fn test_truncation_level_defaults_to_incremental_and_accepts_natural() {
+        let config_with = |inflow_non_negativity: &str| {
+            write_config(&format!(
+                r#"{{
+            "modeling": {{ "inflow_non_negativity": {inflow_non_negativity} }},
+            "training": {{
+                "selection": {{"method": "sampled", "forward_passes": 10}},
+                "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]
+            }}
+        }}"#
+            ))
+        };
+        let omitted = parse_config(config_with(r#"{ "method": "truncation" }"#).path()).unwrap();
+        assert_eq!(
+            omitted.modeling.inflow_non_negativity.truncation_level,
+            InflowTruncationLevel::Incremental
+        );
+        let natural = parse_config(
+            config_with(r#"{ "method": "truncation", "truncation_level": "natural" }"#).path(),
+        )
+        .unwrap();
+        assert_eq!(
+            natural.modeling.inflow_non_negativity.truncation_level,
+            InflowTruncationLevel::Natural
+        );
+        assert!(
+            parse_config(
+                config_with(r#"{ "method": "truncation", "truncation_level": "zero" }"#).path()
+            )
+            .is_err(),
+            "an unknown truncation level is refused"
         );
     }
 

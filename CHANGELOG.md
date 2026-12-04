@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Inflow model
 
+- `modeling.inflow_non_negativity.truncation_level` in `config.json`:
+  `"natural"` makes the truncation methods lift a hydro's inflow only where its
+  inflow plus its upstream plants' inflow is negative; `"incremental"`, the
+  default, keeps lifting each negative incremental inflow to zero.
 - `{"method": "replay"}` in `simulation.selection` of `config.json` simulates
   each historical year, or each external scenario, once. It needs a
   `historical` or `external` scheme in `scenario_source`; schemes giving

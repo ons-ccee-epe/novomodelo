@@ -122,6 +122,7 @@ fn study_dims_for(has_inflow_penalty: bool) -> StudyDimensions {
         },
         anticipated_plants: AnticipatedPlants::default(),
         downstream_par_order: 0,
+        natural_inflow_cascade: Box::default(),
     }
 }
 
