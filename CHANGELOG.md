@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-03
+
 ### Added
 
 #### Case files
@@ -22,9 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   false the constraint does not hold. It compares data with `<`, `<=`, `>`,
   `>=` or `==`, joined by `and` and `or`; it may not read an LP variable.
 - `constraints/generic_constraints.json` expressions read the realized load:
-  `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`, refused
-  for a bus with no load or a block its stage lacks, or scaling an LP variable.
-  A constraint with a stage-volume term must name the block `k`.
+  `bus_load_value(n)` and `bus_load_value(n, k)`, the load of bus `n`. They are
+  refused for a bus with no load, a block its stage lacks, or scaling an LP
+  variable. A constraint with a stage-volume term must name the block `k`.
 - `if(cond, a, b)` in `constraints/generic_constraints.json` expressions picks
   by a data-only condition; its branches may differ only in constants and data.
 - A bound or `active_when` side of `constraints/generic_constraints.json` that
@@ -103,9 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Results and outputs
 
 - **BREAKING:** `generic_constraints/resolved_echo.parquet` is replaced by
-  `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`:
-  one row per resolved constraint row, LP term and data value it reads. Move
-  readers of the old file to the new ones.
+  `generic_constraints/rows.parquet`, `terms.parquet` and `data_reads.parquet`.
+  They hold one row per resolved constraint row, LP term and data value read.
+  Move readers of the old file to the new ones.
 - `novomodelo run` on several MPI ranks now also refuses to start when the ranks
   build different hydro, NCS or stage LP models or historical inflow libraries,
   naming the first that differs.
@@ -2215,7 +2217,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.19.1...v0.20.0
