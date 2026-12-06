@@ -68,8 +68,9 @@
 //! - Required key columns (`*_id`, `stage_id`) must be present with Int32 type.
 //! - Any provided (non-null) optional Float64 value must be finite — NaN and ±Inf are rejected.
 //! - Any provided (non-null) optional Float64 value must be > 0.0 — penalties must be positive —
-//!   except `penalty_overrides_hydro.turbined_cost` and `penalty_overrides_ncs.curtailment_cost`,
-//!   which must be >= 0.0, matching their `penalties.json` defaults.
+//!   except `penalty_overrides_hydro.turbined_cost`, `penalty_overrides_hydro.diversion_cost` and
+//!   `penalty_overrides_ncs.curtailment_cost`, which must be >= 0.0, matching their
+//!   `penalties.json` defaults.
 //!
 //! Deferred validations (not performed here):
 //!
@@ -522,7 +523,7 @@ static PENALTY_OVERRIDES_HYDRO_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
 /// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value <= 0.0 in any present penalty column           | [`LoadError::SchemaError`] |
+/// | Value <= 0.0, or < 0.0 in turbined or diversion cost | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -628,7 +629,7 @@ pub fn parse_penalty_overrides_hydro(
                 "turbined_cost",
                 path,
             )?;
-            validate_optional_positive(
+            validate_optional_non_negative(
                 diversion_cost,
                 "penalty_overrides_hydro",
                 row_idx,
@@ -788,7 +789,7 @@ static PENALTY_OVERRIDES_NCS_COLUMNS: ParquetColumns = ParquetColumns {
 /// | Required column missing or wrong type                | [`LoadError::SchemaError`] |
 /// | Unknown or retired column                            | [`LoadError::SchemaError`] |
 /// | Non-finite value in any present penalty column       | [`LoadError::SchemaError`] |
-/// | Value <= 0.0 in any present penalty column           | [`LoadError::SchemaError`] |
+/// | Value < 0.0 in `curtailment_cost`                     | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -1764,6 +1765,26 @@ mod tests {
         match &err {
             LoadError::SchemaError { field, message, .. } => {
                 assert!(field.contains("turbined_cost"), "got field: {field}");
+                assert!(message.contains("must be >= 0.0"), "got: {message}");
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_hydro_zero_diversion_cost_accepted() {
+        let tmp = write_parquet(&make_single_hydro_column_batch("diversion_cost", 0.0));
+        let rows = parse_penalty_overrides_hydro(tmp.path()).unwrap();
+        assert_eq!(rows[0].diversion_cost, Some(0.0));
+    }
+
+    #[test]
+    fn test_hydro_negative_diversion_cost_rejected() {
+        let tmp = write_parquet(&make_single_hydro_column_batch("diversion_cost", -0.01));
+        let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, message, .. } => {
+                assert!(field.contains("diversion_cost"), "got field: {field}");
                 assert!(message.contains("must be >= 0.0"), "got: {message}");
             }
             other => panic!("expected SchemaError, got: {other:?}"),
