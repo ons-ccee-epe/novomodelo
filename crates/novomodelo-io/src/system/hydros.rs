@@ -51,6 +51,7 @@
 //!    absent key, an explicit `null`, and an empty array are all rejected.
 //! 8. Each declared group's `min_turbined_m3s >= 0` and `max_turbined_m3s >= 0`
 //!    (mirrors item 4 at the plant level).
+//! 9. Every cost given in `penalties` is `>= 0`.
 //!
 //! Cross-reference validation (`downstream_id`, `diversion.downstream_id`,
 //! `unit_groups[].bus_id`) is deferred to Layer 3.
@@ -429,7 +430,7 @@ pub(crate) struct RawUnitGroup {
 
 /// Entity-level hydro penalty overrides.
 ///
-/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value.
+/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must be >= 0.
 #[allow(clippy::struct_field_names)]
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -508,6 +509,7 @@ pub(crate) struct RawHydroPenaltyOverrides {
 /// | Evaporation array not exactly 12 elements          | [`LoadError::SchemaError`] |
 /// | `unit_groups` absent, null, or an empty array      | [`LoadError::SchemaError`] |
 /// | A declared group's `min_turbined_m3s < 0` or `max_turbined_m3s < 0` | [`LoadError::SchemaError`] |
+/// | A `penalties` cost `< 0`                          | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -556,6 +558,7 @@ fn validate_raw_hydros(raw: &RawHydroFile, path: &Path) -> Result<(), LoadError>
         validate_outflow(&hydro.outflow, i, path)?;
         validate_spillage(hydro.spillage.as_ref(), i, path)?;
         validate_diversion(hydro.diversion.as_ref(), i, path)?;
+        validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
         validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, i, path)?;
         validate_generation(&hydro.generation, i, path)?;
         if let Some(evap) = &hydro.evaporation {
@@ -723,6 +726,69 @@ fn validate_diversion(
             field: format!("hydros[{hydro_index}].diversion.max_flow_m3s"),
             message: format!("max_flow_m3s must be >= 0, got {max_flow}"),
         });
+    }
+    Ok(())
+}
+
+fn validate_penalty_overrides(
+    penalties: Option<&RawHydroPenaltyOverrides>,
+    hydro_index: usize,
+    path: &Path,
+) -> Result<(), LoadError> {
+    let Some(&RawHydroPenaltyOverrides {
+        spillage_cost,
+        diversion_cost,
+        turbined_cost,
+        storage_violation_below_cost,
+        filling_target_violation_cost,
+        turbined_violation_below_cost,
+        outflow_violation_below_cost,
+        outflow_violation_above_cost,
+        generation_violation_below_cost,
+        fpha_violation_cost,
+        evaporation_violation_cost,
+        water_withdrawal_violation_cost,
+        inflow_nonnegativity_cost,
+    }) = penalties
+    else {
+        return Ok(());
+    };
+    for (key, value) in [
+        ("spillage_cost", spillage_cost),
+        ("diversion_cost", diversion_cost),
+        ("turbined_cost", turbined_cost),
+        ("storage_violation_below_cost", storage_violation_below_cost),
+        (
+            "filling_target_violation_cost",
+            filling_target_violation_cost,
+        ),
+        (
+            "turbined_violation_below_cost",
+            turbined_violation_below_cost,
+        ),
+        ("outflow_violation_below_cost", outflow_violation_below_cost),
+        ("outflow_violation_above_cost", outflow_violation_above_cost),
+        (
+            "generation_violation_below_cost",
+            generation_violation_below_cost,
+        ),
+        ("fpha_violation_cost", fpha_violation_cost),
+        ("evaporation_violation_cost", evaporation_violation_cost),
+        (
+            "water_withdrawal_violation_cost",
+            water_withdrawal_violation_cost,
+        ),
+        ("inflow_nonnegativity_cost", inflow_nonnegativity_cost),
+    ] {
+        if let Some(value) = value
+            && value < 0.0
+        {
+            return Err(LoadError::SchemaError {
+                path: path.to_path_buf(),
+                field: format!("hydros[{hydro_index}].penalties.{key}"),
+                message: format!("{key} must be >= 0, got {value}"),
+            });
+        }
     }
     Ok(())
 }
@@ -2027,6 +2093,49 @@ mod tests {
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.min_spillage_m3s"),
             "expected SchemaError for negative min_spillage_m3s, got: {err:?}"
+        );
+    }
+
+    const PENALTY_KEYS: [&str; 13] = [
+        "spillage_cost",
+        "diversion_cost",
+        "turbined_cost",
+        "storage_violation_below_cost",
+        "filling_target_violation_cost",
+        "turbined_violation_below_cost",
+        "outflow_violation_below_cost",
+        "outflow_violation_above_cost",
+        "generation_violation_below_cost",
+        "fpha_violation_cost",
+        "evaporation_violation_cost",
+        "water_withdrawal_violation_cost",
+        "inflow_nonnegativity_cost",
+    ];
+
+    #[test]
+    fn negative_plant_penalty_is_schema_error() {
+        for key in PENALTY_KEYS {
+            let member = format!(r#""penalties": {{ "{key}": -0.01 }},"#);
+            let err = parse_with_member(&[&member]).unwrap_err();
+            assert!(
+                matches!(&err, LoadError::SchemaError { field, .. }
+                    if *field == format!("hydros[0].penalties.{key}")),
+                "expected SchemaError for negative {key}, got: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_plant_penalty_is_accepted() {
+        for key in PENALTY_KEYS {
+            let member = format!(r#""penalties": {{ "{key}": 0.0 }},"#);
+            parse_with_member(&[&member])
+                .unwrap_or_else(|err| panic!("{key} = 0 should load, got: {err:?}"));
+        }
+        let hydros = parse_with_member(&[r#""penalties": { "diversion_cost": 0.0 },"#]).unwrap();
+        assert_eq!(
+            hydros[0].penalties.diversion_cost.to_bits(),
+            0.0_f64.to_bits()
         );
     }
 

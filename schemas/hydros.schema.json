@@ -418,7 +418,7 @@
     },
     "RawHydroPenaltyOverrides": {
       "additionalProperties": false,
-      "description": "Entity-level hydro penalty overrides.\n\nEach field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value.",
+      "description": "Entity-level hydro penalty overrides.\n\nEach field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must be >= 0.",
       "properties": {
         "diversion_cost": {
           "default": null,

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **BREAKING:** `system/hydros.json` refuses a negative penalty cost; set it to
+  0 or more.
+- `diversion_cost` may be 0 in `penalties.json`, `system/hydros.json` and
+  `constraints/penalty_overrides_hydro.parquet`, without a warning.
 - **BREAKING:** `policy.boundary` loads a source whose inflow lags name the
   same seasonal periods as the study's, however the study's stages split them
   (weeks, a partial month). Re-run or re-export boundary policies written by
