@@ -551,6 +551,11 @@ fn build_stage_cuts_data(
 /// the depth from (a DECOMP-bridge bootstrap). Absent or `0`, the checkpoint is
 /// byte-identical to one written without the argument.
 ///
+/// For an inflow-lag slot (`"entity_type"` of `HydroInflowLag`), `"reference_date"`
+/// is the first day of the seasonal period lag k denotes, k being the slot's
+/// `"subindex"`. A loading study refuses a stamp that names a different period.
+/// Omit it, or pass `-2147483648`, to leave the lag undated.
+///
 /// The checkpoint always records this build's identity
 /// ([`novomodelo_io::SoftwareIdentity::THIS_BUILD`]); `software`, `software_version`
 /// or `novomodelo_version` keys in `metadata` are ignored.

@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0 or more.
 - `diversion_cost` may be 0 in `penalties.json`, `system/hydros.json` and
   `constraints/penalty_overrides_hydro.parquet`, without a warning.
+- **BREAKING:** `policy.boundary` loads a source whose inflow lags name the
+  same seasonal periods as the study's, however the study's stages split them
+  (weeks, a partial month). Re-run or re-export boundary policies written by
+  an earlier version; a lag before the first stage is now checked.
+- `novomodelo validate --json` lists PAR-order differences between the boundary
+  source and the study in `report.par_order_differences` and names
+  `report.destination_inflow_scheme`. Such a difference no longer refuses the
+  load; `validate` and `run` print a count and a sample.
 
 ## [0.23.0] - 2026-12-03
 

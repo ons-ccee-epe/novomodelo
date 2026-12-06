@@ -25,6 +25,7 @@ use novomodelo_io::ENTITY_SLOT_DATE_SENTINEL;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::OwnedPolicyCutRecord;
 use novomodelo_io::StateFamily;
+use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use serde::Serialize;
 
@@ -691,6 +692,21 @@ fn slot_detail(slot: &EntitySlot) -> SlotDetail {
     }
 }
 
+/// A hydro's PAR order that differs between the boundary source and the loading
+/// study at a season the study reaches; `season` is the dense season ordinal,
+/// the index into the checkpoint descriptor's `orders`, not the season id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ParOrderDifference {
+    /// Hydro whose order differs.
+    pub hydro_id: i32,
+    /// Dense season ordinal.
+    pub season: u32,
+    /// Order the boundary source was fitted at.
+    pub source_order: u32,
+    /// Order the loading study declares.
+    pub destination_order: u32,
+}
+
 /// How a target transit bucket's coefficient was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -757,6 +773,16 @@ pub struct BoundaryReconciliationReport {
     /// Every [`RebindOp::FillFromStorage`] target slot's own identity and
     /// dating, in ascending target position.
     pub filled_from_storage_slots: Vec<SlotDetail>,
+    /// Every hydro's PAR order that differs at a season the study reaches, in
+    /// ascending `(hydro_id, season)`; serialized even when empty.
+    pub par_order_differences: Vec<ParOrderDifference>,
+    /// The destination study's training inflow sampling scheme, always
+    /// serialized. Every load through `reconcile_boundary_policy` sets it, on the
+    /// reconciled and the dimension-only path alike, so it is `null` only on a
+    /// report no such load produced (`BoundaryReconciliationReport::default()`,
+    /// such as a peer rank's broadcast report) or on a direct `load_boundary_cuts`
+    /// caller whose request names no scheme.
+    pub destination_inflow_scheme: Option<RawSamplingScheme>,
     /// One entry per non-pad `HydroTransitBucket` target slot, in ascending
     /// target position.
     pub transit_bucket_mapping: Vec<TransitBucketMappingEntry>,
@@ -879,38 +905,78 @@ impl BoundaryReconciliationReport {
             self.anticipated.straddling,
             self.anticipated.default_zero
         ));
-        push_capped_slot_lines(&mut lines, "dropped", &self.dropped_source_slots);
-        push_capped_slot_lines(&mut lines, "straddling", &self.straddling_slots);
-        push_capped_slot_lines(&mut lines, "filled", &self.filled_from_storage_slots);
+        push_capped_lines(&mut lines, &self.dropped_source_slots, |detail| {
+            slot_detail_line("dropped", detail)
+        });
+        push_capped_lines(&mut lines, &self.straddling_slots, |detail| {
+            slot_detail_line("straddling", detail)
+        });
+        push_capped_lines(&mut lines, &self.filled_from_storage_slots, |detail| {
+            slot_detail_line("filled", detail)
+        });
+        lines
+    }
+
+    /// The PAR-order difference count with a capped sample of the pairs, empty
+    /// when none differ; independent of `reconciled`.
+    #[must_use]
+    pub fn par_order_difference_lines(&self) -> Vec<String> {
+        if self.par_order_differences.is_empty() {
+            return Vec::new();
+        }
+        let scheme = match self.destination_inflow_scheme {
+            Some(RawSamplingScheme::InSample) => "in_sample",
+            Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
+            Some(RawSamplingScheme::External) => "external",
+            Some(RawSamplingScheme::Historical) => "historical",
+            None => "unknown",
+        };
+        let mut lines = Vec::with_capacity(DETAIL_LINES_SLOT_CAP + 2);
+        lines.push(format!(
+            "PAR order differs from the source at {} hydro-season pair(s); cuts loaded \
+             unchanged (destination inflow scheme: {scheme})",
+            self.par_order_differences.len()
+        ));
+        push_capped_lines(&mut lines, &self.par_order_differences, |difference| {
+            format!(
+                "  hydro {} season {}: source order {}, destination order {}",
+                difference.hydro_id,
+                difference.season,
+                difference.source_order,
+                difference.destination_order
+            )
+        });
         lines
     }
 }
 
-/// [`BoundaryReconciliationReport::detail_lines`]'s per-list rendering cap for
-/// `dropped_source_slots`/`straddling_slots`/`filled_from_storage_slots` — a
+/// Per-list rendering cap of [`BoundaryReconciliationReport::detail_lines`] and
+/// [`BoundaryReconciliationReport::par_order_difference_lines`] — a
 /// terminal-rendering concern only; the report's own vectors stay uncapped.
 const DETAIL_LINES_SLOT_CAP: usize = 5;
 
-/// Renders `details`' first [`DETAIL_LINES_SLOT_CAP`] entries, appending a
+/// Renders `items`' first [`DETAIL_LINES_SLOT_CAP`] entries, appending a
 /// `"... and N more"` line past the cap.
-fn push_capped_slot_lines(lines: &mut Vec<String>, prefix: &str, details: &[SlotDetail]) {
-    for detail in details.iter().take(DETAIL_LINES_SLOT_CAP) {
-        let date_clause = match (detail.interval, detail.reference_date) {
-            (Some((start, end)), _) => format!(" @ [{start}, {end})"),
-            (None, Some(reference_date)) => format!(" @ {reference_date}"),
-            (None, None) => String::new(),
-        };
-        lines.push(format!(
-            "{prefix}: {} {}/{}{date_clause}",
-            detail.family, detail.entity_id, detail.subindex
-        ));
-    }
-    if details.len() > DETAIL_LINES_SLOT_CAP {
+fn push_capped_lines<T>(lines: &mut Vec<String>, items: &[T], render: impl Fn(&T) -> String) {
+    lines.extend(items.iter().take(DETAIL_LINES_SLOT_CAP).map(&render));
+    if items.len() > DETAIL_LINES_SLOT_CAP {
         lines.push(format!(
             "... and {} more",
-            details.len() - DETAIL_LINES_SLOT_CAP
+            items.len() - DETAIL_LINES_SLOT_CAP
         ));
     }
+}
+
+fn slot_detail_line(prefix: &str, detail: &SlotDetail) -> String {
+    let date_clause = match (detail.interval, detail.reference_date) {
+        (Some((start, end)), _) => format!(" @ [{start}, {end})"),
+        (None, Some(reference_date)) => format!(" @ {reference_date}"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "{prefix}: {} {}/{}{date_clause}",
+        detail.family, detail.entity_id, detail.subindex
+    )
 }
 
 /// A sentinel-interval forward-family slot — the ring buffer's structural
@@ -1057,9 +1123,10 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, RebindOp, SlotDetail, TransitBucketResolution,
-        build_boundary_fold, build_identity_index, build_rebind, build_reconciliation_report,
-        build_source_interval_index, dropped_source_positions, rebind_cut, slot_detail,
+        BoundaryReconciliationReport, FamilyTally, ParOrderDifference, RebindOp, SlotDetail,
+        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
+        build_reconciliation_report, build_source_interval_index, dropped_source_positions,
+        rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -1067,6 +1134,7 @@ mod tests {
         storage_slot, transit_bucket_slot, transit_bucket_slot_over, ymd,
     };
     use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+    use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::owned_piece_defaults;
     use novomodelo_io::{EntitySlot, OwnedPolicyCutRecord, StateFamily, encode_slot_date};
 
@@ -3142,6 +3210,129 @@ mod tests {
             report.detail_lines().is_empty(),
             "the skip path carries no per-family detail"
         );
+    }
+
+    #[test]
+    fn par_order_differences_serialize_as_an_always_present_sorted_list() {
+        let difference = |hydro_id, season, source_order, destination_order| ParOrderDifference {
+            hydro_id,
+            season,
+            source_order,
+            destination_order,
+        };
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![difference(1, 0, 4, 2), difference(3, 1, 3, 1)],
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let value = serde_json::to_value(&report).unwrap();
+
+        let entries = value["par_order_differences"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["hydro_id"], 1);
+        assert_eq!(entries[1]["hydro_id"], 3);
+        for entry in entries {
+            let mut keys: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["destination_order", "hydro_id", "season", "source_order"]
+            );
+        }
+        let default_value = serde_json::to_value(BoundaryReconciliationReport::default()).unwrap();
+        assert_eq!(
+            default_value["par_order_differences"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn destination_inflow_scheme_serializes_as_null_when_unset() {
+        let value = serde_json::to_value(BoundaryReconciliationReport::default()).unwrap();
+
+        assert_eq!(
+            value.as_object().unwrap().get("destination_inflow_scheme"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    /// Given a report with seven PAR-order differences and scheme `External`,
+    /// when `par_order_difference_lines` renders, then it emits the header
+    /// naming the count and the scheme, five entries in list order and a
+    /// `... and 2 more` line, whether or not the report is reconciled.
+    #[test]
+    fn par_order_difference_lines_render_a_count_and_a_capped_sample() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: (1..=7)
+                .map(|hydro_id| ParOrderDifference {
+                    hydro_id,
+                    season: 2,
+                    source_order: 4,
+                    destination_order: 3,
+                })
+                .collect(),
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let mut expected = vec![
+            "PAR order differs from the source at 7 hydro-season pair(s); cuts loaded unchanged \
+             (destination inflow scheme: external)"
+                .to_string(),
+        ];
+        expected.extend((1..=5).map(|hydro_id| {
+            format!("  hydro {hydro_id} season 2: source order 4, destination order 3")
+        }));
+        expected.push("... and 2 more".to_string());
+        assert_eq!(report.par_order_difference_lines(), expected);
+    }
+
+    #[test]
+    fn par_order_difference_lines_are_empty_without_differences() {
+        assert!(
+            BoundaryReconciliationReport::default()
+                .par_order_difference_lines()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn par_order_difference_lines_spell_the_scheme_as_serde_does() {
+        let spelled = |scheme: Option<RawSamplingScheme>| {
+            let report = BoundaryReconciliationReport {
+                par_order_differences: vec![ParOrderDifference {
+                    hydro_id: 1,
+                    season: 0,
+                    source_order: 2,
+                    destination_order: 1,
+                }],
+                destination_inflow_scheme: scheme,
+                ..BoundaryReconciliationReport::default()
+            };
+            report.par_order_difference_lines().remove(0)
+        };
+
+        for scheme in [
+            RawSamplingScheme::InSample,
+            RawSamplingScheme::OutOfSample,
+            RawSamplingScheme::External,
+            RawSamplingScheme::Historical,
+        ] {
+            let spelling = serde_json::to_value(scheme).unwrap();
+            assert!(
+                spelled(Some(scheme)).ends_with(&format!(
+                    "(destination inflow scheme: {})",
+                    spelling.as_str().unwrap()
+                )),
+                "{scheme:?}"
+            );
+        }
+        assert!(spelled(None).ends_with("(destination inflow scheme: unknown)"));
     }
 
     /// `summary_line()`'s reconciled-path wording is a correctness contract for
