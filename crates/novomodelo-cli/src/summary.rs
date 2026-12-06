@@ -299,7 +299,7 @@ fn boundary_summary_lines(
     path: &Path,
     report: &BoundaryReconciliationReport,
 ) -> Vec<String> {
-    vec![
+    let mut lines = vec![
         console::style("Boundary policy").bold().to_string(),
         format!("  Cuts loaded:    {loaded} (priced at {boundary_date})"),
         format!("  Source:         {}", path.display()),
@@ -307,7 +307,14 @@ fn boundary_summary_lines(
             "  Reconciliation: {}",
             format_boundary_reconciliation_row(report)
         ),
-    ]
+    ];
+    lines.extend(
+        report
+            .par_order_difference_lines()
+            .into_iter()
+            .map(|line| format!("  {line}")),
+    );
+    lines
 }
 
 /// Print boundary-policy load summary to `out`.
@@ -2163,7 +2170,8 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{BoundaryReconciliationReport, boundary_summary_lines, print_boundary_summary};
-    use novomodelo_sddp::{AnticipatedCoverage, FamilyTally};
+    use novomodelo_io::config::RawSamplingScheme;
+    use novomodelo_sddp::{AnticipatedCoverage, FamilyTally, ParOrderDifference};
 
     fn make_reconciled_boundary_report() -> BoundaryReconciliationReport {
         BoundaryReconciliationReport {
@@ -2190,6 +2198,8 @@ mod tests {
             dropped_source_slots: Vec::new(),
             straddling_slots: Vec::new(),
             filled_from_storage_slots: Vec::new(),
+            par_order_differences: Vec::new(),
+            destination_inflow_scheme: None,
             transit_bucket_mapping: Vec::new(),
         }
     }
@@ -2219,6 +2229,48 @@ mod tests {
                  0.0, 2 dropped"
             ),
             "output must contain the compact reconciliation tally, got: {s}"
+        );
+    }
+
+    #[test]
+    fn format_boundary_summary_appends_par_order_differences_after_the_reconciliation_row() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![
+                ParOrderDifference {
+                    hydro_id: 1,
+                    season: 0,
+                    source_order: 4,
+                    destination_order: 2,
+                },
+                ParOrderDifference {
+                    hydro_id: 3,
+                    season: 1,
+                    source_order: 3,
+                    destination_order: 1,
+                },
+            ],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..make_reconciled_boundary_report()
+        };
+        let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
+
+        let lines =
+            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+
+        assert_eq!(lines.len(), 4 + 1 + 2);
+        assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
+        assert_eq!(
+            lines[4],
+            "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
+             unchanged (destination inflow scheme: external)"
+        );
+        assert_eq!(
+            lines[5],
+            "    hydro 1 season 0: source order 4, destination order 2"
+        );
+        assert_eq!(
+            lines[6],
+            "    hydro 3 season 1: source order 3, destination order 1"
         );
     }
 

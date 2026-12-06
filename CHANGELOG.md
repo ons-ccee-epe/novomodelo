@@ -11,13 +11,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+#### Inflow model
+
 - **BREAKING:** `scenarios/inflow_seasonal_stats.parquet` must cover a filling
   hydro from its `filling.start_stage_id`; add the missing rows.
+
+#### Hydro plants
+
+- **BREAKING:** `system/hydros.json` refuses a negative penalty cost; set it to
+  0 or more.
 - **BREAKING:** a filling hydro is refused when its `filling_min_rate_m3s`
   cannot reach a `min_storage_hm3` that `constraints/hydro_bounds.parquet`
   raises at the stage before its `entry_stage_id`; raise the rate.
 - Filling targets in `system/hydros.json` now grow by `filling_min_rate_m3s`
   from `filling.start_stage_id`. Results change for studies with filling hydros.
+- `diversion_cost` may be 0 in `penalties.json`, `system/hydros.json` and
+  `constraints/penalty_overrides_hydro.parquet`, without a warning.
+
+#### Policy
+
+- **BREAKING:** `policy.boundary` loads a source whose inflow lags name the
+  same seasonal periods as the study's, however the study's stages split them
+  (weeks, a partial month). Re-run or re-export boundary policies written by
+  an earlier version; a lag before the first stage is now checked.
+- `novomodelo validate --json` lists PAR-order differences between the boundary
+  source and the study in `report.par_order_differences` and names
+  `report.destination_inflow_scheme`. Such a difference no longer refuses the
+  load; `validate` and `run` print a count and a sample.
 
 ### Removed
 

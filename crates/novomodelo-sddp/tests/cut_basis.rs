@@ -5927,3 +5927,15 @@ mod first_iteration_trial_storage {
 
 #[path = "cut_basis/cut_row_push_coverage.rs"]
 mod cut_row_push_coverage;
+
+#[path = "cut_basis/boundary_lag_civil_month.rs"]
+mod boundary_lag_civil_month;
+
+#[path = "cut_basis/lag_calendar_fixtures.rs"]
+mod lag_calendar_fixtures;
+
+#[path = "cut_basis/boundary_lag_period_dating.rs"]
+mod boundary_lag_period_dating;
+
+#[path = "cut_basis/boundary_period_dated_load.rs"]
+mod boundary_period_dated_load;

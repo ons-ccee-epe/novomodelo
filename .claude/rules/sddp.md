@@ -5128,7 +5128,7 @@ Read: `policy/policy_load.rs` (`validate_policy_load`) and
 `boundary_policy_written_by_another_version_is_refused_at_run` in
 `crates/novomodelo-cli/tests/cli_validate.rs`.
 
-### Boundary loads gate on season-cycle and PAR-order identity before reconciling
+### Boundary loads gate on season-cycle identity and record PAR-order differences before reconciling
 
 The inflow-lag family's join maps a lag depth `d` to a calendar season (`d`
 seasons before the boundary date) and to the PAR order that season's
@@ -5136,28 +5136,38 @@ coefficient was fitted under. `check_season_compatibility`, called from
 `load_boundary_cuts` after the `effective_inflow_lag_depth` guard and before
 `validate_policy_load` (so this gate's specific message wins over the generic
 `state_dimension` reject), rejects a load whose source and study disagree on
-either before any lag coefficient moves — a weekly-versus-monthly or
-order-6-versus-order-4 boundary must reject, never blend. The gate is SKIPPED
-entirely when the study side is absent — `BoundaryLoadRequest::study_seasons`
+the season cycle or the layout of the per-hydro order vectors before any lag
+coefficient moves — a weekly-versus-monthly boundary must reject, never blend.
+A differing PAR order is not a layout disagreement: it is recorded, below. The
+gate is SKIPPED entirely when the study side is absent — `BoundaryLoadRequest::study_seasons`
 is `None`, or its `cycle_code` reads `SEASON_CYCLE_CODE_ABSENT` — since a study
 declaring no season map has no PAR context to compare and, having no inflow
 models, no lag slots to protect.
 
 With a present study descriptor, the gate rejects on the FIRST of five ordered
 checks: the source descriptor is itself absent (a pre-`id:19` checkpoint;
-rejects advising re-export, in the same register as
+rejects advising the shared re-run remedy, in the same register as
 `boundary_predates_self_describing_cuts` but with its own season-descriptor
 wording); `cycle_code` differs (named by word via `season_cycle_label`); `n_seasons`
 differs (both counts named); a hydro the study's `hydro_orders` models has no
 entry in the source's (the hydro named — "the boundary was fitted on a
 different set of inflow processes", a more diagnostic reject than the
 storage/inflow-lag topology gate a genuinely different deck would otherwise
-trip first); or a hydro present on both sides has a differing `orders` vector
-AT A SEASON THE STUDY REFERENCES (the hydro, the first such differing season
-ordinal, and both orders there named; a length mismatch between the two
-`orders` vectors rejects first, naming both counts, so a truncated source
-descriptor can never pass by comparing fewer seasons —
-`boundary_load_rejects_truncated_source_par_orders_for_a_hydro`).
+trip first); or a hydro present on both sides has `orders` vectors of different
+lengths (both counts named), so a truncated source descriptor can never pass by
+comparing fewer seasons —
+`check_season_compatibility_rejects_truncated_source_par_orders_for_a_hydro`.
+
+A hydro present on both sides whose `orders` entries differ at a season the
+study's STAGES reach does not reject: the gate returns every such
+`(hydro, season, source order, destination order)` and `load_boundary_cuts`
+records them in `BoundaryReconciliationReport::par_order_differences`, in
+ascending `(hydro_id, season)`, and loads the cuts unchanged. The list is
+serialized as an always-present JSON key, empty when nothing differs, and the
+load path never emits a `tracing::warn!` for it; the surface is the report, the
+CLI summary, the `validate --json` envelope and the `novomodelo-python` run
+path, which prints the same lines. A season only pre-study stages
+reach is excluded through `StudySeasonManifest::study_reached`, never recorded.
 
 A study season no inflow model reaches carries no opinion and is skipped by
 the per-season comparison above — it is not read as a fitted order-zero. The
@@ -5179,7 +5189,7 @@ reduction's stages reference a strict subset of the source's seasons, and the
 seasons only the source visited are skipped rather than compared against the
 reduction's zero allocation.
 
-Both hydro checks walk the STUDY's `hydro_orders` positionally — both sides are
+The hydro checks walk the STUDY's `hydro_orders` positionally — both sides are
 canonical ascending `hydro_id` by construction
 (`orchestration::hydro_season_orders`'s `BTreeMap` grouping) — and look each
 hydro up in the source's by binary search, never a `HashMap`; a hydro present
@@ -5217,12 +5227,14 @@ Read: `policy/policy_load.rs` (`check_season_compatibility`,
 `boundary_load_rejects_differing_season_cycle`,
 `boundary_load_rejects_differing_season_count`,
 `boundary_load_rejects_source_missing_a_modeled_hydro_par_order`,
-`boundary_load_rejects_differing_par_order_naming_hydro_and_season`,
+`check_season_compatibility_rejects_truncated_source_par_orders_for_a_hydro`,
+`boundary_load_records_every_differing_par_order_at_a_reached_season_and_loads`,
+`boundary_load_excludes_a_season_reached_only_by_pre_study_stages_from_the_differences`,
 `boundary_load_rejects_absent_source_season_descriptor_with_the_rerun_remedy`,
 `boundary_load_without_a_study_season_descriptor_skips_the_gate`,
 `boundary_load_accepts_a_source_par_order_at_a_season_the_study_never_references`,
 and
-`boundary_load_rejects_differing_par_order_at_a_referenced_season_despite_unreferenced_gaps`
+`boundary_load_records_a_differing_par_order_at_a_referenced_season_and_skips_unreferenced_gaps`
 (all in `policy/policy_load.rs`); the producer-to-consumer end-to-end round trip
 `boundary_load_accepts_the_studys_own_checkpoint_under_its_own_season_gate` in
 `tests/deterministic.rs`'s `boundary_season_gate_round_trip` module; and the
@@ -5274,7 +5286,7 @@ Read: `policy/policy_load.rs` (`check_topology_subset`, `load_boundary_cuts`),
 The topology gate above proves the ENTITY matches; it says nothing about
 WHEN either side's lag points. `resolve_inflow_lag`'s identity hit is
 followed by a `reference_date` check: the two `YYYYMMDD` `i32` stamps
-(`lag_reference_anchor`'s stamped past-stage date, or
+(the period-start date `lag_period_reference_dates` stamps, or
 `ENTITY_SLOT_DATE_SENTINEL`) are compared RAW, never as decoded
 `NaiveDate`s. Both dated and equal copies exactly as before; both dated and
 DIFFERENT rejects, naming the hydro, the lag depth, and both dates (each
@@ -5283,15 +5295,28 @@ on an undecodable stamp) — a "different past" diagnosis, worded distinctly
 from the identity-miss lag-depth-incompatibility reject above so the two
 failures, which have different remedies, are never conflated.
 
+A stamp is the `YYYYMMDD` start of the closed seasonal period the lag holds:
+lag `k` is the start of the `k`-th closed period walked back over the season
+map from the pool stage's own period, pre-study periods included, and a `Carry`
+lag point (which leaves the pool stage's own period open) shifts the walk by one
+period. A period is the kernel's (season, occurrence-year) group: consecutive
+study stages of one occurrence, such as an ISO week 53 folded onto week 52, are
+one period dated by its first window, never a window per stage. The label is
+the window the lag kernel finalizes for that slot on a well-formed calendar:
+the stamp is a calendar walk grouped by the kernel's period rule, so it names
+the seasonal period the PAR model was fitted on.
+
 A sentinel on EITHER side falls back to the identity copy, never a reject —
 the `reserve_boundary_inflow_lag_slots` bridge carve-out. That DECOMP-bridge
 bootstrap builds slots from a manifest and coefficients, never a calendar, so
 it can only ever emit the sentinel; rejecting on it would break the pinned
 NEWAVE-to-DECOMP acceptance regression below with no replacement path. A
-sentinel is the absence of a date, not a wrong one — `lag_reference_anchor`
-emits it when a lag reaches past the earliest declared stage, which two
-studies with different pre-study window lengths legitimately do at differing
-depths.
+sentinel is the absence of a date, not a wrong one. `build_stage_entity_manifest`
+emits it on a lag only when the calendar cannot place it: the system has no
+season map, the pool stage has no `season_id`, the walk back over the season
+map fails, or the system's stage sequence crosses a season-resolution step (then
+every lag of every pool is sentinel). A lag reaching past the earliest declared
+stage is dated from the season calendar, not sentinel.
 
 Two wrong-but-compiling alternatives: comparing DECODED `NaiveDate`s instead
 of the raw `i32` stamps — an unparseable non-sentinel stamp (never expected
@@ -5306,14 +5331,26 @@ against, and re-keying would make every undated slot unjoinable, breaking
 the same carve-out this section protects.
 
 Read: `policy/reconcile.rs` (`resolve_inflow_lag`, `render_reference_date`),
-`policy/policy_export.rs` (`lag_reference_anchor`,
+`policy/policy_export.rs` (`lag_period_reference_dates`,
 `reserve_boundary_inflow_lag_slots`, `build_stage_entity_manifest`). Pinned
 by `inflow_lag_differing_reference_dates_reject_naming_both_dates`,
 `inflow_lag_matching_reference_dates_copy`, and
 `inflow_lag_sentinel_on_either_side_copies_by_identity` (`policy/reconcile.rs`
 unit tests), and `boundary_injection_differing_lag_reference_date_rejects`
 and `boundary_injection_undated_source_lag_copies_by_identity` (both in
-`tests/boundary_reconcile_defaults.rs`), alongside the unchanged
+`tests/boundary_reconcile_defaults.rs`), the stamp rule pinned in
+`policy/policy_export.rs` by `inflow_lag_slot_lag_one_of_a_period_closing_pool_is_its_own_period`,
+`inflow_lag_slot_deeper_lags_step_back_one_seasonal_period_each`,
+`inflow_lag_slot_reaching_a_pre_study_period_dates_from_the_season_calendar`,
+`inflow_lag_slot_without_a_season_map_or_season_id_stays_sentinel`,
+`inflow_lag_reference_date_is_the_period_start_not_the_stage_start`,
+`inflow_lag_slot_lag_one_of_a_carry_pool_is_the_period_before_the_open_one`,
+`inflow_lag_reference_date_is_independent_of_hydro_declaration_order`,
+`inflow_lag_stamps_are_undated_across_a_season_resolution_step` and the
+per-cycle table `inflow_lag_stamps_are_the_period_window_start_of_each_cycle`,
+and the label-to-kernel pin
+`inflow_lag_stamp_is_the_window_the_kernel_finalized_for_that_slot`
+(`tests/cut_basis/boundary_lag_period_dating.rs`), alongside the unchanged
 no-regression case `boundary_injection_storage_lag_identity_match_succeeds`
 and the bridge regressions `newave_source_reconciles_into_decomp_current`
 and `newave_boundary_injected_decomp_run_converges`

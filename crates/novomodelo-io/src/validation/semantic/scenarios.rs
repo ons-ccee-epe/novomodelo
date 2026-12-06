@@ -112,12 +112,9 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
     {
         let mut violations: Vec<(i32, f64)> = Vec::new();
         for hydro in &data.hydros {
-            let min_resource = hydro
-                .penalties
-                .spillage_cost
-                .min(hydro.penalties.diversion_cost);
-            if min_resource <= 0.0 {
-                violations.push((hydro.id.0, min_resource));
+            let spillage_cost = hydro.penalties.spillage_cost;
+            if spillage_cost <= 0.0 {
+                violations.push((hydro.id.0, spillage_cost));
             }
         }
         if let Some(worst) = violations
@@ -126,13 +123,13 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
         {
             let count = violations.len();
             ctx.emit(
-                &rules::SEMANTIC_PENALTY_RESOURCE_COST_NOT_POSITIVE,
-                "penalties.json",
+                &rules::SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE,
+                "system/hydros.json",
                 None::<&str>,
                 format!(
-                    "Penalty ordering violation: min(resource_costs) ({}) should be > 0 \
-                     (regularization costs must be positive to prevent LP degeneracy) -- \
-                     {count} hydro(s) affected, worst case: Hydro {}",
+                    "Penalty ordering violation: spillage_cost ({}) should be > 0 \
+                     (a free spill leaves the LP degenerate) -- {count} hydro(s) affected, \
+                     worst case: Hydro {}",
                     worst.1, worst.0
                 ),
             );
@@ -383,34 +380,6 @@ fn compress_stage_ids(ids: &BTreeSet<i32>) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-// ── FPHA penalty rule ──────────────────────────────────────────────────────────
-
-/// Checks that FPHA hydros have `turbined_cost >= 0`.
-///
-/// A zero cost is valid for constant-head plants (e.g., `gamma_v = 0`) where the
-/// LP has no incentive to spill rather than turbine. Negative values are rejected
-/// because they would make turbining artificially profitable and distort dispatch.
-pub(super) fn check_fpha_penalty_rule(data: &ParsedData, ctx: &mut ValidationContext) {
-    for hydro in &data.hydros {
-        if hydro.generation_model != HydroGenerationModel::Fpha {
-            continue;
-        }
-        let fpha_cost = hydro.penalties.turbined_cost;
-        if fpha_cost < 0.0 {
-            let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_FPHA_TURBINED_COST_NEGATIVE,
-                "penalties.json",
-                Some(&entity_str),
-                format!(
-                    "{entity_str}: turbined_cost ({fpha_cost}) must be non-negative (>= 0) \
-                     for FPHA hydros; negative values distort LP dispatch"
-                ),
-            );
-        }
-    }
 }
 
 // ── Scenario model rules ────────────────────────────────────────────────────
@@ -1571,9 +1540,8 @@ mod tests {
         }
     }
 
-    /// A non-positive spillage or diversion cost is still flagged.
     #[test]
-    fn test_5b_penalty_ordering_warns_on_non_positive_resource_cost() {
+    fn test_5b_penalty_ordering_warns_on_non_positive_spillage_cost() {
         let mut hydro = make_hydro_ordered_penalties(7);
         hydro.penalties.spillage_cost = 0.0;
         let data = make_data_5b(
@@ -1586,26 +1554,43 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let all = ctx.warnings();
-        let warnings: Vec<_> = all
-            .iter()
+        let warnings: Vec<_> = ctx
+            .warnings()
+            .into_iter()
             .filter(|w| {
                 w.message
-                    .starts_with("Penalty ordering violation: min(resource_costs)")
+                    .starts_with("Penalty ordering violation: spillage_cost")
             })
             .collect();
         assert_eq!(
             warnings.len(),
             1,
-            "exactly one SEMANTIC_PENALTY_RESOURCE_COST_NOT_POSITIVE warning"
+            "exactly one SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE warning: {warnings:?}"
         );
         assert!(
             warnings[0]
                 .message
-                .contains("min(resource_costs) (0) should be > 0"),
+                .contains("spillage_cost (0) should be > 0"),
             "got: {}",
             warnings[0].message
         );
+    }
+
+    #[test]
+    fn test_5b_penalty_ordering_accepts_a_zero_diversion_cost() {
+        let mut hydro = make_hydro_ordered_penalties(7);
+        hydro.penalties.diversion_cost = 0.0;
+        let data = make_data_5b(
+            vec![hydro],
+            make_stages_5b(vec![0]),
+            vec![make_bus_with_deficit(1, 60.0)],
+            vec![],
+            vec![],
+            None,
+        );
+        let mut ctx = ValidationContext::new();
+        validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        assert!(ctx.warnings().is_empty(), "got: {:?}", ctx.warnings());
     }
 
     /// The flow-violation costs are the directional evaporation and withdrawal
@@ -1674,132 +1659,6 @@ mod tests {
             flow_warnings(&ctx).is_empty(),
             "a symmetric fallback no LP column prices must not warn, got: {:?}",
             flow_warnings(&ctx)
-        );
-    }
-
-    // ── FPHA penalty rule ─────────────────────────────────────────────────────
-
-    /// Hydro 3 with Fpha model, `turbined_cost = -0.01` produces a
-    /// `BusinessRuleViolation` error with "Hydro 3" and "turbined_cost".
-    #[test]
-    fn test_5b_fpha_penalty_violated() {
-        let mut hydro = make_hydro_ordered_penalties(3);
-        hydro.generation_model = HydroGenerationModel::Fpha;
-        hydro.penalties.turbined_cost = -0.01; // invalid: must be >= 0
-        let data = make_data_5b(
-            vec![hydro],
-            make_stages_5b(vec![0]),
-            vec![make_bus_with_deficit(1, 10.0)],
-            vec![],
-            vec![],
-            None,
-        );
-        let mut ctx = ValidationContext::new();
-        validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        assert!(ctx.has_errors());
-        let errors = ctx.errors();
-        let relevant: Vec<_> = errors
-            .iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
-            .collect();
-        assert_eq!(
-            relevant.len(),
-            1,
-            "exactly 1 BusinessRuleViolation expected"
-        );
-        let msg = &relevant[0].message;
-        assert!(
-            msg.contains("Hydro 3"),
-            "message should contain 'Hydro 3', got: {msg}"
-        );
-        assert!(
-            msg.contains("turbined_cost"),
-            "message should contain 'turbined_cost', got: {msg}"
-        );
-    }
-
-    /// FPHA hydro with `turbined_cost == 0.0` (constant-head) produces no error.
-    #[test]
-    fn test_5b_fpha_penalty_zero_valid() {
-        let mut hydro = make_hydro_ordered_penalties(3);
-        hydro.generation_model = HydroGenerationModel::Fpha;
-        hydro.penalties.turbined_cost = 0.0; // valid: constant-head plant
-        let data = make_data_5b(
-            vec![hydro],
-            make_stages_5b(vec![0]),
-            vec![make_bus_with_deficit(1, 10.0)],
-            vec![],
-            vec![],
-            None,
-        );
-        let mut ctx = ValidationContext::new();
-        validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let errors: Vec<_> = ctx
-            .errors()
-            .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "turbined_cost == 0.0 should be valid for constant-head plants, \
-             got: {errors:?}"
-        );
-    }
-
-    /// FPHA hydro with `turbined_cost == spillage_cost` produces no error.
-    #[test]
-    fn test_5b_fpha_penalty_equal_spillage_valid() {
-        let mut hydro = make_hydro_ordered_penalties(3);
-        hydro.generation_model = HydroGenerationModel::Fpha;
-        hydro.penalties.turbined_cost = 1.0;
-        hydro.penalties.spillage_cost = 1.0; // turbined_cost == spillage_cost is valid
-        let data = make_data_5b(
-            vec![hydro],
-            make_stages_5b(vec![0]),
-            vec![make_bus_with_deficit(1, 10.0)],
-            vec![],
-            vec![],
-            None,
-        );
-        let mut ctx = ValidationContext::new();
-        validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let errors: Vec<_> = ctx
-            .errors()
-            .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "turbined_cost == spillage_cost should be valid, got: {errors:?}"
-        );
-    }
-
-    /// FPHA hydro with `turbined_cost > spillage_cost` produces no error.
-    #[test]
-    fn test_5b_fpha_penalty_valid() {
-        let mut hydro = make_hydro_ordered_penalties(4);
-        hydro.generation_model = HydroGenerationModel::Fpha;
-        hydro.penalties.turbined_cost = 2.0;
-        hydro.penalties.spillage_cost = 1.0;
-        let data = make_data_5b(
-            vec![hydro],
-            make_stages_5b(vec![0]),
-            vec![make_bus_with_deficit(1, 10.0)],
-            vec![],
-            vec![],
-            None,
-        );
-        let mut ctx = ValidationContext::new();
-        validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
-        let errors: Vec<_> = ctx
-            .errors()
-            .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "valid FPHA penalty ordering should produce no BusinessRuleViolation, \
-             got: {errors:?}"
         );
     }
 

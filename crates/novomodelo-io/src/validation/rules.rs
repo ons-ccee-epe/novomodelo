@@ -423,12 +423,9 @@ declare_rules! {
     SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE = "semantic.5b.9",
         Semantic, ModelQuality, Warning,
         "A hydro's minimum flow-violation cost does not exceed the maximum spillage or diversion cost over all hydros (both $/(m³/s·h))";
-    SEMANTIC_PENALTY_RESOURCE_COST_NOT_POSITIVE = "semantic.5b.10",
+    SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE = "semantic.5b.10",
         Semantic, ModelQuality, Warning,
-        "A hydro's spillage_cost or diversion_cost is not positive";
-    SEMANTIC_FPHA_TURBINED_COST_NEGATIVE = "semantic.5b.11",
-        Semantic, BusinessRuleViolation, Error,
-        "An FPHA hydro has a negative turbined_cost";
+        "A hydro's spillage_cost is not positive";
     SEMANTIC_INFLOW_STD_ZERO = "semantic.5b.12",
         Semantic, ModelQuality, Warning,
         "An inflow seasonal standard deviation is zero (deterministic inflow) while a scenario source generates inflow";
@@ -595,6 +592,7 @@ mod tests {
         "semantic.5b.5",
         "semantic.5b.6",
         "semantic.5b.7",
+        "semantic.5b.11",
         "semantic.5b.13",
         "semantic.5b.18",
         "semantic.5b.22",
