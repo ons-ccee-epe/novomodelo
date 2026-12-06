@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-06
+
 ### Changed
 
 #### Inflow model
@@ -22,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0 or more.
 - **BREAKING:** a filling hydro is refused when its `filling_min_rate_m3s`
   cannot reach a `min_storage_hm3` that `constraints/hydro_bounds.parquet`
-  raises at the stage before its `entry_stage_id`; raise the rate.
+  raises at the stage before its `entry_stage_id`. Raise the rate.
 - Filling targets in `system/hydros.json` now grow by `filling_min_rate_m3s`
   from `filling.start_stage_id`. Results change for studies with filling hydros.
 - `diversion_cost` may be 0 in `penalties.json`, `system/hydros.json` and
@@ -2257,7 +2259,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...HEAD
+[0.23.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.20.0...v0.21.0
