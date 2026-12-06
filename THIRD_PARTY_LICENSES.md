@@ -3684,18 +3684,18 @@ limitations under the License.
 ## Apache License 2.0
 
 Used by:
-- novomodelo 0.23.0
-- novomodelo-cli 0.23.0
-- novomodelo-comm 0.23.0
-- novomodelo-core 0.23.0
-- novomodelo-emt 0.23.0
-- novomodelo-flow 0.23.0
-- novomodelo-io 0.23.0
-- novomodelo-sddp 0.23.0
-- novomodelo-solver 0.23.0
-- novomodelo-stochastic 0.23.0
-- novomodelo-tui 0.23.0
-- novomodelo-uc 0.23.0
+- novomodelo 0.23.1
+- novomodelo-cli 0.23.1
+- novomodelo-comm 0.23.1
+- novomodelo-core 0.23.1
+- novomodelo-emt 0.23.1
+- novomodelo-flow 0.23.1
+- novomodelo-io 0.23.1
+- novomodelo-sddp 0.23.1
+- novomodelo-solver 0.23.1
+- novomodelo-stochastic 0.23.1
+- novomodelo-tui 0.23.1
+- novomodelo-uc 0.23.1
 - android_system_properties 0.1.6
 - dhat 0.3.3
 - dyn-clone 1.0.20
