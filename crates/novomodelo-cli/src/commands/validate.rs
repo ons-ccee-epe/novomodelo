@@ -371,8 +371,12 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
             "boundary policy priced at {}",
             boundary.boundary_date
         ));
-        let _ = stdout.write_line(&boundary.cuts.report().summary_line());
-        for line in boundary.cuts.report().detail_lines() {
+        let reconciliation = boundary.cuts.report();
+        let _ = stdout.write_line(&reconciliation.summary_line());
+        for line in reconciliation.par_order_difference_lines() {
+            let _ = stdout.write_line(&line);
+        }
+        for line in reconciliation.detail_lines() {
             tracing::debug!("{line}");
         }
     }
@@ -383,8 +387,9 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::{ReportEntry, ValidationReport};
-    use novomodelo_sddp::SddpError;
+    use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
 
@@ -463,6 +468,64 @@ mod tests {
         assert!(
             output.contains("0 errors") && output.contains("1 warnings"),
             "expected summary header with counts, got: {output}"
+        );
+    }
+
+    fn boundary_envelope(report: BoundaryReconciliationReport) -> serde_json::Value {
+        serde_json::to_value(ValidateBoundaryOutput {
+            configured: Some(true),
+            boundary_date: None,
+            report: Some(report),
+            policy_load: None,
+            error: None,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn validate_json_envelope_carries_par_order_differences_and_destination_inflow_scheme() {
+        let difference = |hydro_id, season, source_order, destination_order| ParOrderDifference {
+            hydro_id,
+            season,
+            source_order,
+            destination_order,
+        };
+        let value = boundary_envelope(BoundaryReconciliationReport {
+            par_order_differences: vec![difference(1, 0, 4, 2), difference(3, 1, 3, 1)],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..BoundaryReconciliationReport::default()
+        });
+
+        let entries = value["report"]["par_order_differences"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["hydro_id"], 1);
+        assert_eq!(entries[1]["hydro_id"], 3);
+        for entry in entries {
+            let mut keys: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["destination_order", "hydro_id", "season", "source_order"]
+            );
+        }
+        assert_eq!(value["report"]["destination_inflow_scheme"], "external");
+
+        let default = boundary_envelope(BoundaryReconciliationReport::default());
+        assert_eq!(
+            default["report"]["par_order_differences"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            default["report"]
+                .as_object()
+                .unwrap()
+                .get("destination_inflow_scheme"),
+            Some(&serde_json::Value::Null)
         );
     }
 

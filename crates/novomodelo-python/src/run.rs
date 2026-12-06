@@ -1224,7 +1224,11 @@ pub(crate) fn apply_training_policy_mode(
                 recon.boundary_date
             ),
         );
-        log_diagnostic(DiagnosticLevel::Info, &recon.cuts.report().summary_line());
+        let report = recon.cuts.report();
+        log_diagnostic(DiagnosticLevel::Info, &report.summary_line());
+        for line in report.par_order_difference_lines() {
+            log_diagnostic(DiagnosticLevel::Info, &line);
+        }
     }
 
     Ok(())

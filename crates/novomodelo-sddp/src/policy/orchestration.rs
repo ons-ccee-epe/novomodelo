@@ -99,6 +99,10 @@ pub struct StudySeasonManifest {
     pub n_seasons: u32,
     /// Per-hydro AR order opinions, in canonical ascending `hydro_id` order.
     pub hydro_orders: Vec<StudyHydroSeasonOrders>,
+    /// Per dense season ordinal: `true` iff a study stage (non-negative id)
+    /// maps to it, `false` for a season only pre-study stages reach. Length
+    /// equals [`Self::n_seasons`]; never projected onto the wire.
+    pub study_reached: Vec<bool>,
 }
 
 impl Default for StudySeasonManifest {
@@ -108,6 +112,7 @@ impl Default for StudySeasonManifest {
             cycle_code: SEASON_CYCLE_CODE_ABSENT,
             n_seasons: 0,
             hydro_orders: Vec::new(),
+            study_reached: Vec::new(),
         }
     }
 }
@@ -168,10 +173,16 @@ pub fn build_season_manifest(system: &System) -> StudySeasonManifest {
     );
     let hydro_orders = hydro_season_orders(system.inflow_models(), &stage_to_season, n_seasons);
 
+    let mut study_reached = vec![false; n_seasons];
+    for (_, &season) in stage_to_season.iter().filter(|(id, _)| **id >= 0) {
+        study_reached[season] = true;
+    }
+
     StudySeasonManifest {
         cycle_code,
         n_seasons: n_seasons as u32,
         hydro_orders,
+        study_reached,
     }
 }
 
@@ -660,8 +671,8 @@ mod tests {
 
     use super::{
         BlockMode, CheckpointParams, InflowModel, SEASON_CYCLE_CODE_WEEKLY, SeasonCycleType,
-        System, build_season_manifest, hydro_season_orders, partial_policy_dir,
-        training_block_provenance, write_checkpoint,
+        StudySeasonManifest, System, build_season_manifest, hydro_season_orders,
+        partial_policy_dir, training_block_provenance, write_checkpoint,
     };
     use crate::test_support::builders::{StageSpec, make_stage};
     use crate::test_support::{k_fan_setup, k_fan_system, snapshot_files};
@@ -1080,6 +1091,38 @@ mod tests {
             wire_orders,
             orders.iter().map(|o| o.unwrap_or(0)).collect::<Vec<u32>>(),
             "the wire projection reads every None as 0, leaving the checkpoint byte-identical"
+        );
+    }
+
+    #[test]
+    fn build_season_manifest_marks_only_seasons_study_stages_reach() {
+        let mut stage = stage_with_season(0, Some(8));
+        stage.start_date = NaiveDate::from_ymd_opt(2024, 9, 1).expect("valid date");
+        stage.end_date = NaiveDate::from_ymd_opt(2024, 10, 1).expect("valid date");
+        let system = system_with(
+            vec![stage],
+            Some(season_map(SeasonCycleType::Monthly, 12)),
+            vec![
+                inflow_model(1, -1, vec![0.2, 0.1]),
+                inflow_model(1, 0, vec![0.3]),
+            ],
+        );
+
+        let manifest = build_season_manifest(&system);
+
+        assert_eq!(manifest.hydro_orders[0].orders[7], Some(2));
+        let mut expected = vec![false; 12];
+        expected[8] = true;
+        assert_eq!(manifest.study_reached, expected);
+
+        let all_reached = StudySeasonManifest {
+            study_reached: vec![true; 12],
+            ..manifest.clone()
+        };
+        assert_eq!(
+            format!("{:?}", manifest.to_season_manifest()),
+            format!("{:?}", all_reached.to_season_manifest()),
+            "the mask never reaches the checkpoint wire"
         );
     }
 
