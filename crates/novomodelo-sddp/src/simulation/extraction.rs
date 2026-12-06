@@ -43,7 +43,7 @@ use crate::simulation::types::{
 /// slot, for **one stage**.
 ///
 /// Membership is per-`(hydro, stage)`: a hydro can be FPHA at one stage and not
-/// another, `σ_fill` exists only at a filling hydro's terminal Filling stage, and
+/// another, `σ_fill` exists only at a filling hydro's Filling stages, and
 /// `σ^{v-}` only at its Operating stages. A single global stage-0 list would
 /// misclassify any stage whose membership differs. Each entry is `Some(slot)` /
 /// `None`.

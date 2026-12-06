@@ -1241,25 +1241,36 @@ const M3S_TO_HM3: f64 = 3_600.0 / 1_000_000.0;
 /// dead volume before the entry stage:
 ///
 /// ```text
-/// Σ_{s ∈ [start_stage_id, entry)} ζ_s · rate_s  ≥  (min_storage_hm3 − seed)
+/// Σ_{s ∈ [start_stage_id, entry)} ζ_s · rate_s  ≥  (m_L − seed)
 /// ```
 ///
-/// where `ζ_s = (Σ_b blocks[s].duration_hours) · M3S_TO_HM3` and `rate_s` is the
+/// where `ζ_s = (Σ_b blocks[s].duration_hours) · M3S_TO_HM3`, `rate_s` is the
 /// per-stage `filling_min_rate_m3s` override from `hydro_bounds` when present,
-/// else the entity-level rate.
+/// else the entity-level rate, and `m_L` is `min_storage_hm3` at the last stage
+/// `L` of the window, read the same way: the value the last filling target clips at.
 ///
 /// One-sided: only genuine under-provisioning is rejected
 /// (`capacity < required - tolerance`, never float equality) — a
 /// relative-with-floor tolerance (`envelope_tolerance`, the same idiom
 /// `check_hydro_unit_groups` uses) absorbs the round-off `Σ ζ_s·rate_s`
-/// accumulates against `min_storage_hm3 - seed`; surplus capacity merely
-/// relaxes the earliest floors to slack, so a two-sided / exact-equality test
-/// would reject valid schedules.
+/// accumulates against `min_storage_hm3 - seed`; surplus capacity only reaches
+/// the dead volume early, so a two-sided / exact-equality test would reject valid
+/// schedules.
 ///
 /// Stage ids index `data.stages.stages` by `Stage::id`, not array position: the
 /// override key (`HydroBoundsRow.stage_id`) and `start_stage_id`/`entry_stage_id`
 /// are all domain identifiers.
+///
+/// An entry after the last study stage is skipped: that filling ends past the case.
 pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationContext) {
+    let last_study_stage_id = data
+        .stages
+        .stages
+        .iter()
+        .map(|s| s.id)
+        .filter(|&id| id >= 0)
+        .max();
+
     let zeta_by_stage: HashMap<i32, f64> = data
         .stages
         .stages
@@ -1276,6 +1287,15 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         })
         .collect();
 
+    let min_storage_override: HashMap<(i32, i32), f64> = data
+        .hydro_bounds
+        .iter()
+        .filter_map(|row| {
+            row.min_storage_hm3
+                .map(|min_storage| ((row.hydro_id.0, row.stage_id), min_storage))
+        })
+        .collect();
+
     let seed_by_hydro: HashMap<i32, f64> = data
         .initial_conditions
         .filling_storage
@@ -1287,8 +1307,12 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         let (Some(filling), Some(entry)) = (hydro.filling.as_ref(), hydro.entry_stage_id) else {
             continue;
         };
+        if last_study_stage_id.is_none_or(|last| entry > last) {
+            continue;
+        }
 
         let mut capacity = 0.0;
+        let mut last_window_stage_id = None;
         for stage_id in filling.start_stage_id..entry {
             let Some(&zeta) = zeta_by_stage.get(&stage_id) else {
                 continue;
@@ -1298,10 +1322,14 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
                 .copied()
                 .unwrap_or(filling.filling_min_rate_m3s);
             capacity += zeta * rate;
+            last_window_stage_id = Some(stage_id);
         }
 
+        let dead_volume = last_window_stage_id
+            .and_then(|stage_id| min_storage_override.get(&(hydro.id.0, stage_id)).copied())
+            .unwrap_or(hydro.min_storage_hm3);
         let seed = seed_by_hydro.get(&hydro.id.0).copied().unwrap_or(0.0);
-        let required = hydro.min_storage_hm3 - seed;
+        let required = dead_volume - seed;
         let tolerance = envelope_tolerance(required);
 
         if capacity < required - tolerance {
@@ -1314,8 +1342,8 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
                     "{entity_str}: filling schedule is insufficient to reach the dead volume \
                      before stage {entry}; cumulative minimum-rate capacity over stages \
                      [{}, {entry}) is {capacity} hm3 but {required} hm3 \
-                     (min_storage {} - seed {seed}) is required",
-                    filling.start_stage_id, hydro.min_storage_hm3
+                     (min_storage {dead_volume} - seed {seed}) is required",
+                    filling.start_stage_id
                 ),
             );
         }
@@ -1338,7 +1366,7 @@ mod tests {
     use crate::test_support::*;
     use crate::{
         config::HistoricalYearRange,
-        constraints::HydroPenaltyOverrideRow,
+        constraints::{HydroBoundsRow, HydroPenaltyOverrideRow},
         extensions::{
             FittingWindow, FphaColumnLayout, FphaHyperplaneRow, ProductionModelConfig,
             SeasonConfig, SelectionMode, StageRange,
@@ -3261,7 +3289,7 @@ mod tests {
         let hydro = make_filling_hydro(7, 60.0, 2, 4, 1.0);
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],
@@ -3300,6 +3328,90 @@ mod tests {
         );
     }
 
+    /// An under-provisioned schedule over stages 2 and 3, entering at 4 and 9.
+    #[test]
+    fn test_filling_sufficiency_skips_an_entry_past_the_case() {
+        for entry in [4, 9] {
+            let hydro = make_filling_hydro(7, 60.0, 2, entry, 1.0);
+            let data = make_data_5b(
+                vec![hydro],
+                make_stages_with_block_duration(&[2, 3], 720.0),
+                vec![make_bus_with_deficit(1, 10.0)],
+                vec![],
+                vec![],
+                None,
+            );
+            let mut ctx = ValidationContext::new();
+            validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+
+            let sufficiency: Vec<_> = ctx
+                .errors()
+                .into_iter()
+                .filter(|e| e.message.contains("filling schedule is insufficient"))
+                .collect();
+            assert!(
+                sufficiency.is_empty(),
+                "entry {entry} past the case must not be checked, got: {sufficiency:?}"
+            );
+        }
+    }
+
+    /// Rate 20.0 over stages 2 and 3 gives 103.68 hm³: an override of 110 at stage 3,
+    /// the last of the window, is out of reach, and the same override at stage 2 is not
+    /// checked.
+    #[test]
+    fn test_filling_sufficiency_reads_the_last_window_stage_min_storage_override() {
+        for (override_stage_id, want_errors) in [(3, 1), (2, 0)] {
+            let mut data = make_data_5b(
+                vec![make_filling_hydro(7, 60.0, 2, 4, 20.0)],
+                make_stages_with_block_duration(&[2, 3, 4], 720.0),
+                vec![make_bus_with_deficit(1, 10.0)],
+                vec![],
+                vec![],
+                None,
+            );
+            data.hydro_bounds = vec![HydroBoundsRow {
+                hydro_id: EntityId::from(7),
+                stage_id: override_stage_id,
+                min_turbined_m3s: None,
+                max_turbined_m3s: None,
+                min_storage_hm3: Some(110.0),
+                max_storage_hm3: None,
+                min_outflow_m3s: None,
+                max_outflow_m3s: None,
+                min_generation_mw: None,
+                max_generation_mw: None,
+                min_diversion_m3s: None,
+                max_diversion_m3s: None,
+                min_spillage_m3s: None,
+                max_spillage_m3s: None,
+                filling_min_rate_m3s: None,
+                water_withdrawal_m3s: None,
+                block_id: None,
+            }];
+            let mut ctx = ValidationContext::new();
+            validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+
+            let sufficiency: Vec<_> = ctx
+                .errors()
+                .into_iter()
+                .filter(|e| e.message.contains("filling schedule is insufficient"))
+                .collect();
+            assert_eq!(
+                sufficiency.len(),
+                want_errors,
+                "override at stage {override_stage_id}: got {sufficiency:?}"
+            );
+            if let Some(error) = sufficiency.first() {
+                assert!(
+                    error.message.contains("min_storage 110"),
+                    "the message must name the override, got: {}",
+                    error.message
+                );
+            }
+        }
+    }
+
     /// Sufficient: same two stages at rate 20.0 give capacity 103.68 >= 60.0 →
     /// no sufficiency error.
     #[test]
@@ -3307,7 +3419,7 @@ mod tests {
         let hydro = make_filling_hydro(7, 60.0, 2, 4, 20.0);
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],
@@ -3335,7 +3447,7 @@ mod tests {
         let hydro = make_filling_hydro(7, 60.0, 2, 4, 100.0);
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],
@@ -3374,7 +3486,7 @@ mod tests {
         let hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],
@@ -3408,7 +3520,7 @@ mod tests {
         let hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],
@@ -3441,7 +3553,7 @@ mod tests {
         assert!(hydro.filling.is_none());
         let data = make_data_5b(
             vec![hydro],
-            make_stages_with_block_duration(&[2, 3], 720.0),
+            make_stages_with_block_duration(&[2, 3, 4], 720.0),
             vec![make_bus_with_deficit(1, 10.0)],
             vec![],
             vec![],

@@ -156,21 +156,10 @@ fn fill_transit_bucket_definition_rows(
 }
 
 /// Fill the soft filling-target row bounds (`v_h + σ_fill ≥ V_target[t]`, in hm³):
-/// `row_lower = V_target[t]`, `row_upper = +∞`. LHS coefficients are emitted by
-/// `entries::fill_filling_target_entries`.
-///
-/// **Contract — the RHS is the per-stage `V_target[t]` (backward-anchored), NOT
-/// `min_storage` at every stage.** `V_target[t]` is the precomputed trajectory
-/// folded backward from the dead volume in setup's `build_filling_v_target`
-/// precompute, so only the LAST Filling stage's floor equals `min_storage_hm3`
-/// and earlier floors are strictly lower. Writing `min_storage_hm3` at every
-/// Filling stage would demand the full dead volume from the FIRST Filling
-/// stage — an over-strict floor the soft slack absorbs at cost every stage.
-/// A per-stage helper cannot see other stages' ζ·rate, so the trajectory MUST
-/// come from the precompute.
-///
-/// SOFT `≥` (the `σ_fill` slack relaxes it), never a hard column bound on `v_h`, so
-/// a hydro that fills short keeps a feasible LP.
+/// `row_lower` is setup's `build_filling_v_target` value, NOT `min_storage_hm3` at
+/// every Filling stage (the full dead volume from the first one), and never a hard
+/// bound on `v_h`, so a hydro that fills short keeps a feasible LP. LHS coefficients
+/// are emitted by `entries::fill_filling_target_entries`.
 fn fill_filling_target_rows(
     ctx: &TemplateBuildCtx<'_>,
     stage_id: i32,

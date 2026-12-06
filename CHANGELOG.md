@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** `scenarios/inflow_seasonal_stats.parquet` must cover a filling
+  hydro from its `filling.start_stage_id`; add the missing rows.
+- **BREAKING:** a filling hydro is refused when its `filling_min_rate_m3s`
+  cannot reach a `min_storage_hm3` that `constraints/hydro_bounds.parquet`
+  raises at the stage before its `entry_stage_id`; raise the rate.
+- Filling targets in `system/hydros.json` now grow by `filling_min_rate_m3s`
+  from `filling.start_stage_id`. Results change for studies with filling hydros.
+
+### Removed
+
+- The warning for a filling hydro in `system/hydros.json` whose
+  `entry_stage_id` is after the last stage.
+
+### Fixed
+
+- A filling hydro in `system/hydros.json` whose `entry_stage_id` is after the
+  last stage could have its case refused or abort the run.
+
 ## [0.23.0] - 2026-12-03
 
 ### Added

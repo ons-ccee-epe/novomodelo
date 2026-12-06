@@ -390,9 +390,8 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
 ///    alternative — `filling` without an entry — leaves the reservoir filling toward
 ///    nothing.
 /// 2. `start_stage_id < entry_stage_id` — else the `Filling` phase is empty.
-/// 3. `entry_stage_id >= horizon` (study stage count) warns rather than
-///    rejects: the plant fills throughout and never operates within this study
-///    (a longer study reuses the same system file). It must still load.
+/// 3. an `entry_stage_id` after the last study stage is accepted silently: the
+///    plant fills through the case and ends at the storage it reached.
 /// 4. the `filling_storage` seed lies in `[0, min_storage_hm3)` — strictly below
 ///    the dead volume. Equality with `min_storage_hm3` belongs to neither the
 ///    filling range nor the operating `.storage` range `[min_storage,
@@ -405,8 +404,6 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
 ///    built. A nonzero seed is valid only mid-filling (`start_stage_id == 0`).
 pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContext) {
     let format = data.boundary_format;
-    let horizon =
-        i32::try_from(data.stages.stages.iter().filter(|s| s.id >= 0).count()).unwrap_or(i32::MAX);
 
     for hydro in &data.hydros {
         let entity_str = format!("Hydro {}", hydro.id.0);
@@ -442,21 +439,6 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
                         "{entity_str}: filling.start_stage_id ({}) must be less than \
                          entry_stage_id ({entry}); the filling phase must precede operation",
                         filling.start_stage_id
-                    ),
-                );
-            }
-
-            if let Some(entry) = hydro.entry_stage_id
-                && entry >= horizon
-            {
-                ctx.emit(
-                    &rules::SEMANTIC_FILLING_NEVER_OPERATES,
-                    "system/hydros.json",
-                    Some(&entity_str),
-                    format!(
-                        "{entity_str}: entry_stage_id ({entry}) is at or beyond the study \
-                         horizon ({horizon}); the hydro fills throughout and never operates \
-                         within this study"
                     ),
                 );
             }
@@ -2237,50 +2219,40 @@ mod tests {
         );
     }
 
-    /// Guard 3: `entry_stage_id (6)` at the 6-stage horizon leaves no operating
-    /// stage. It is a tolerated, warned condition (filling-throughout), not a
-    /// rejection: exactly one `ModelQuality` warning and no error, so the case
-    /// still loads.
+    /// Guard 3: entries 6 and 9 are past the six-stage case (ids 0..=5).
     #[test]
-    fn test_filling_guard_entry_at_horizon_warns() {
-        // Six stages (ids 0..=5) ⇒ horizon = 6; entry at 6 has no operating stage.
-        let hydro = make_filling_hydro(1, 1, 6, 10.0);
-        let data = make_data(
-            vec![hydro],
-            vec![],
-            vec![],
-            make_stages(vec![0, 1, 2, 3, 4, 5]),
-            vec![],
-            vec![],
-        );
-        let mut ctx = ValidationContext::new();
-        validate_semantic_hydro_thermal(&data, &mut ctx);
-        assert!(
-            !ctx.has_errors(),
-            "entry at horizon on a filling hydro must not produce an error, got: {:?}",
-            ctx.errors()
-        );
-        let warnings: Vec<_> = ctx
-            .warnings()
-            .into_iter()
-            .filter(|e| e.kind == ErrorKind::ModelQuality)
-            .collect();
-        assert_eq!(
-            warnings.len(),
-            1,
-            "expected exactly 1 ModelQuality warning, got: {:?}",
-            warnings.iter().map(|e| &e.message).collect::<Vec<_>>()
-        );
-        assert!(
-            warnings[0].message.contains("Hydro 1")
-                && warnings[0].message.contains("never operates"),
-            "warning should name the entity and state it never operates within the study, got: {}",
-            warnings[0].message
-        );
+    fn test_filling_guard_entry_past_the_case_is_silent() {
+        for entry in [6, 9] {
+            let hydro = make_filling_hydro(1, 1, entry, 10.0);
+            let data = make_data(
+                vec![hydro],
+                vec![],
+                vec![],
+                make_stages(vec![0, 1, 2, 3, 4, 5]),
+                vec![],
+                vec![],
+            );
+            let mut ctx = ValidationContext::new();
+            validate_semantic_hydro_thermal(&data, &mut ctx);
+            assert!(
+                !ctx.has_errors(),
+                "entry {entry} past the case must not produce an error, got: {:?}",
+                ctx.errors()
+            );
+            let warnings: Vec<_> = ctx
+                .warnings()
+                .into_iter()
+                .filter(|e| e.kind == ErrorKind::ModelQuality)
+                .map(|e| e.message.clone())
+                .collect();
+            assert!(
+                warnings.is_empty(),
+                "entry {entry} past the case must not warn, got: {warnings:?}"
+            );
+        }
     }
 
-    /// Guard 3 (well-formed): `entry_stage_id (4)` strictly below the 6-stage
-    /// horizon leaves an operating stage and produces no error.
+    /// Guard 3 (well-formed): entry 4 is inside the six-stage case.
     #[test]
     fn test_filling_guard_entry_below_horizon_no_error() {
         let hydro = make_filling_hydro(1, 1, 4, 10.0);

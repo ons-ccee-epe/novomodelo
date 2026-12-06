@@ -4000,22 +4000,51 @@ mod pumping_water_tests {
             self
         }
 
-        fn make_ctx(&mut self) -> TemplateBuildCtx<'_> {
-            // These single-stage fixtures decouple `stage.id` from
-            // `stage_idx` (every phase is exercised at `stage_idx = 0` against
-            // one bounds row), so the filling window's stage ids all resolve to
-            // idx 0. The backward fold reads `stage_zetas[0]` and
-            // `hydro_bounds(h, 0)` for every filling stage, matching how each
-            // stage is built. Covers ids 0..=8 — wider than any filling window
-            // under test (max entry = 4). Recomputed on every call (never cached
-            // at construction) so a test's post-construction bounds mutation is
-            // reflected.
-            self.base.filling_v_target = crate::test_support::build_filling_v_target(
+        /// Every id reads bounds row 0: these fixtures build each stage at
+        /// `stage_idx = 0` whatever its id. Ids 0..=8 cover every filling window
+        /// under test.
+        fn filling_v_target(&self, zeta: f64) -> BTreeMap<(usize, i32), f64> {
+            const STUDY_IDS: [i32; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+            let n_hydros = self.base.hydros.len();
+            let probe = SystemBuilder::new()
+                .buses(vec![builders::make_bus(EntityId(0), BusSpec::default())])
+                .hydros(
+                    (0..n_hydros)
+                        .map(|i| {
+                            builders::make_hydro(
+                                EntityId(i32::try_from(i).unwrap()),
+                                HydroSpec::default(),
+                            )
+                        })
+                        .collect(),
+                )
+                .stages(
+                    (0..STUDY_IDS.len())
+                        .map(|s| builders::make_stage(s, StageSpec::default()))
+                        .collect(),
+                )
+                .build()
+                .expect("probe system builds");
+            let mut per_id = crate::test_support::resolved_tables(&probe).0;
+            for h_idx in 0..n_hydros {
+                for stage_idx in 0..STUDY_IDS.len() {
+                    *per_id.hydro_bounds_mut(h_idx, stage_idx) =
+                        *self.base.bounds.hydro_bounds(h_idx, 0);
+                }
+            }
+            crate::test_support::build_filling_v_target(
                 &self.base.hydros,
-                &self.base.bounds,
-                &[744.0 * M3S_TO_HM3; N_STAGES],
-                &(0..=8_i32).map(|id| (id, 0_usize)).collect(),
-            );
+                &per_id,
+                &vec![0.0; n_hydros],
+                &STUDY_IDS,
+                &[zeta; STUDY_IDS.len()],
+            )
+        }
+
+        fn make_ctx(&mut self) -> TemplateBuildCtx<'_> {
+            // Recomputed on every call so a test's post-construction bounds
+            // mutation is reflected.
+            self.base.filling_v_target = self.filling_v_target(744.0 * M3S_TO_HM3);
             self.base.ctx()
         }
     }
@@ -4859,9 +4888,11 @@ mod pumping_water_tests {
     /// filling counterpart of `csc_byte_identical_under_permuted_declaration_order`.
     #[test]
     fn filling_csc_and_rows_byte_identical_under_permuted_declaration_order() {
-        // Distinct dead volumes so a hydro mislabel changes the V_target RHS.
+        // Two 744 h stages of this rate accumulate 53.568 hm³, between the two dead
+        // volumes, so the id-3 targets differ (41 clipped, 53.568 not).
         const H1_MIN_STORAGE: f64 = 41.0;
         const H2_MIN_STORAGE: f64 = 58.0;
+        const RATE_M3S: f64 = 10.0;
 
         // Build the fixture with the two filling hydros (ids 1, 2) declared in the
         // given order, set each hydro's resolved dead volume, and return the
@@ -4874,16 +4905,11 @@ mod pumping_water_tests {
             let mut fixtures = PumpFixtures::new(hydros, Vec::new());
             let h1_idx = fixtures.hydro_pos[&EntityId(1)];
             let h2_idx = fixtures.hydro_pos[&EntityId(2)];
-            fixtures
-                .base
-                .bounds
-                .hydro_bounds_mut(h1_idx, 0)
-                .min_storage_hm3 = H1_MIN_STORAGE;
-            fixtures
-                .base
-                .bounds
-                .hydro_bounds_mut(h2_idx, 0)
-                .min_storage_hm3 = H2_MIN_STORAGE;
+            for (h_idx, min_storage) in [(h1_idx, H1_MIN_STORAGE), (h2_idx, H2_MIN_STORAGE)] {
+                let bounds = fixtures.base.bounds.hydro_bounds_mut(h_idx, 0);
+                bounds.min_storage_hm3 = min_storage;
+                bounds.filling_min_rate_m3s = RATE_M3S;
+            }
             let ctx = fixtures.make_ctx();
             // RET_FILLING_ID = 3 is a Filling stage for the start=2/entry=4 window.
             let stage = two_block_stage(usize::try_from(RET_FILLING_ID).unwrap(), [300.0, 444.0]);
@@ -9636,6 +9662,9 @@ mod pumping_water_tests {
     const TARGET_TERMINAL_ID: i32 = RET_ENTRY_STAGE_ID - 1;
     // A non-zero resolved dead volume so the σ_fill row RHS is observable.
     const TARGET_MIN_STORAGE_HM3: f64 = 37.5;
+    // Two 744 h stages at this rate accumulate 53.568 hm³, past the dead volume, so
+    // the last Filling stage's target is clipped at it.
+    const TARGET_RATE_M3S: f64 = 10.0;
 
     struct TargetOffsets {
         n_target_rows: usize,
@@ -9647,9 +9676,10 @@ mod pumping_water_tests {
     }
 
     /// Build the `H1 → H2` cascade (H2 the filling hydro, `entry = 4`) at the given
-    /// `stage_id`, with H2's resolved per-stage `min_storage_hm3` set to
-    /// `TARGET_MIN_STORAGE_HM3`. Returns the assembled CSC triple, the
-    /// `(row_lower, row_upper)` vectors, and the `σ_fill` offsets the assertions read.
+    /// `stage_id`, with H2's resolved per-stage `min_storage_hm3` and filling rate set
+    /// to `TARGET_MIN_STORAGE_HM3` and `TARGET_RATE_M3S`. Returns the assembled CSC
+    /// triple, the `(row_lower, row_upper)` vectors, and the `σ_fill` offsets the
+    /// assertions read.
     #[expect(
         clippy::type_complexity,
         reason = "each case returns the raw build tuple its assertions destructure"
@@ -9670,11 +9700,9 @@ mod pumping_water_tests {
             Vec::new(),
         );
         let h2_idx = fixtures.hydro_pos[&EntityId(2)];
-        fixtures
-            .base
-            .bounds
-            .hydro_bounds_mut(h2_idx, 0)
-            .min_storage_hm3 = TARGET_MIN_STORAGE_HM3;
+        let h2_bounds = fixtures.base.bounds.hydro_bounds_mut(h2_idx, 0);
+        h2_bounds.min_storage_hm3 = TARGET_MIN_STORAGE_HM3;
+        h2_bounds.filling_min_rate_m3s = TARGET_RATE_M3S;
         let ctx = fixtures.make_ctx();
         let stage_index = usize::try_from(stage_id).expect("non-negative");
         let stage = two_block_stage(stage_index, [300.0, 444.0]);
@@ -9701,9 +9729,8 @@ mod pumping_water_tests {
 
     /// At the last Filling stage (id == entry − 1 == 3) the `σ_fill` row exists with
     /// exactly `+1` on the outgoing storage column `v_h`, `+1` on the `σ_fill` slack
-    /// column, `≥` sense, and RHS `V_target[3] == min_storage_hm3` (the backward-fold
-    /// anchor; rate is 0 here so the flat trajectory pins every floor to the dead
-    /// volume). Exactly one such row + column (the single filling hydro H2).
+    /// column, `≥` sense, and RHS `V_target[3] == min_storage_hm3`. Exactly one such
+    /// row + column (the single filling hydro H2).
     #[test]
     fn sigma_fill_row_columns_coefficients_and_rhs_at_last_filling_stage() {
         let (csc, row_lower, row_upper, off) = build_target_case(TARGET_TERMINAL_ID);
@@ -9724,7 +9751,7 @@ mod pumping_water_tests {
         );
         assert_eq!(
             row_lower[row], TARGET_MIN_STORAGE_HM3,
-            "σ_fill row_lower == V_target[L] == min_storage_hm3 (≥ RHS at the anchor)"
+            "σ_fill row_lower == V_target[3] == min_storage_hm3 (clipped)"
         );
         assert_eq!(
             row_upper[row],
@@ -9734,8 +9761,7 @@ mod pumping_water_tests {
     }
 
     /// No `σ_fill` row or column is emitted OFF the Filling phase — `PreFilling`
-    /// (id 1, before start = 2) or `Operating` (id 4, at entry). Per-stage Filling
-    /// membership; the v1 terminal-only rule is gone.
+    /// (id 1, before start = 2) or `Operating` (id 4, at entry).
     ///
     /// At `PreFilling` the `σ^{v-}` family is also empty, so the empty `σ_fill`
     /// block's cursor coincides with `num_rows`/`num_cols`. At `Operating` the
@@ -9769,17 +9795,10 @@ mod pumping_water_tests {
     }
 
     /// At an EARLY Filling stage (id 2 = start, with the last Filling stage at id 3)
-    /// the `σ_fill` row RHS is the backward-folded `V_target[2] == min_storage −
-    /// ζ_3·rate_3`, strictly BELOW the dead volume — NOT `min_storage` at every
-    /// stage. This is the per-stage trajectory: the reservoir is only required to
-    /// hold the running minimum by stage 2, with the full dead volume due at stage 3.
-    /// With `min_storage = 60`, per-stage ζ = 2.592 and rate = 5, `V_target[3] = 60`
-    /// and `V_target[2] = 60 − 2.592·5 = 47.04`.
+    /// the `σ_fill` row RHS is the forward target `V_target[2] = ζ_2·rate_2` from the
+    /// zero seed, NOT `min_storage` nor `min_storage − ζ·rate`.
     #[test]
-    fn sigma_fill_row_rhs_is_backward_anchored_v_target_at_early_filling_stage() {
-        // The fixture's `build_filling_v_target` maps ids 2 and 3 to
-        // stage_idx 0; set H2's resolved dead volume and per-stage fill rate at
-        // stage_idx 0 so the fold reads them.
+    fn sigma_fill_row_rhs_is_the_forward_v_target_at_early_filling_stage() {
         const MIN_STORAGE: f64 = 60.0;
         const RATE_M3S: f64 = 5.0;
         // ζ = total_hours · M3S_TO_HM3 = 720 · 0.0036 = 2.592.
@@ -9793,50 +9812,24 @@ mod pumping_water_tests {
             Vec::new(),
         );
         let h2_idx = fixtures.hydro_pos[&EntityId(2)];
-        fixtures
-            .base
-            .bounds
-            .hydro_bounds_mut(h2_idx, 0)
-            .min_storage_hm3 = MIN_STORAGE;
-        fixtures
-            .base
-            .bounds
-            .hydro_bounds_mut(h2_idx, 0)
-            .filling_min_rate_m3s = RATE_M3S;
-        // The fixture-default stage_zetas is 744 · M3S_TO_HM3; rebuild the ctx's
-        // V_target map with the 720 h ζ = 2.592.
-        let filling_v_target = crate::test_support::build_filling_v_target(
-            &fixtures.base.hydros,
-            &fixtures.base.bounds,
-            &[TOTAL_HOURS * M3S_TO_HM3],
-            &(0..=8_i32).map(|id| (id, 0_usize)).collect(),
-        );
+        let h2_bounds = fixtures.base.bounds.hydro_bounds_mut(h2_idx, 0);
+        h2_bounds.min_storage_hm3 = MIN_STORAGE;
+        h2_bounds.filling_min_rate_m3s = RATE_M3S;
+        let filling_v_target = fixtures.filling_v_target(TOTAL_HOURS * M3S_TO_HM3);
         let mut ctx = fixtures.make_ctx();
         ctx.filling_v_target = &filling_v_target;
 
-        // V_target[3] (last Filling stage) == min_storage.
+        let step = TOTAL_HOURS * M3S_TO_HM3 * RATE_M3S;
+        let v_target_early = ctx.filling_v_target[&(h2_idx, RET_START_STAGE_ID)];
         let v_target_last = ctx.filling_v_target[&(h2_idx, RET_FILLING_ID)];
         assert!(
-            (v_target_last - MIN_STORAGE).abs() < 1e-9,
-            "V_target[3] == min_storage (anchor), got {v_target_last}"
-        );
-
-        // V_target[2] (early Filling stage) == 60 − 2.592·5 == 47.04.
-        let v_target_early = ctx.filling_v_target[&(h2_idx, RET_START_STAGE_ID)];
-        let expected_early = MIN_STORAGE - TOTAL_HOURS * M3S_TO_HM3 * RATE_M3S;
-        assert!(
-            (v_target_early - 47.04).abs() < 1e-9,
-            "V_target[2] == 47.04 (backward fold), got {v_target_early}"
+            (v_target_early - 12.96).abs() < 1e-9 && (v_target_early - step).abs() < 1e-9,
+            "V_target[2] == ζ·rate == 12.96, got {v_target_early}"
         );
         assert!(
-            (v_target_early - expected_early).abs() < 1e-9,
-            "V_target[2] == min_storage − ζ·rate, got {v_target_early} vs {expected_early}"
+            (v_target_last - 2.0 * step).abs() < 1e-9,
+            "V_target[3] == 2·ζ·rate == 25.92, got {v_target_last}"
         );
-        assert!(
-            v_target_early < v_target_last,
-            "early floor strictly below the dead-volume anchor (per-stage trajectory)"
-        );
-
         // The row RHS at id 2 reads that V_target[2], not min_storage.
         let stage = two_block_stage(usize::try_from(RET_START_STAGE_ID).unwrap(), [360.0, 360.0]);
         let layout = StageLayout::new(&ctx, &stage, 0);
@@ -9848,8 +9841,8 @@ mod pumping_water_tests {
             "one σ_fill row at the early Filling stage (id 2)"
         );
         assert!(
-            (row_lower[row] - 47.04).abs() < 1e-9,
-            "σ_fill row_lower == V_target[2] == 47.04, got {}",
+            (row_lower[row] - step).abs() < 1e-9,
+            "σ_fill row_lower == V_target[2] == 12.96, got {}",
             row_lower[row]
         );
     }

@@ -166,7 +166,7 @@ declare_rules! {
         "A generic constraint term references a stub contract, so the term has no effect";
     DIMENSIONAL_INFLOW_STATS_COVERAGE = "dimensional.1",
         Dimensional, DimensionMismatch, Error,
-        "An active hydro has no inflow seasonal statistics for a study stage";
+        "An active or filling hydro has no inflow seasonal statistics for a study stage";
     DIMENSIONAL_LOAD_STATS_COVERAGE = "dimensional.2",
         Dimensional, DimensionMismatch, Error,
         "A bus has no load seasonal statistics for a study stage";
@@ -209,9 +209,6 @@ declare_rules! {
     SEMANTIC_FILLING_GUARD_VIOLATED = "semantic.5a.7a",
         Semantic, InvalidValue, Error,
         "A filling hydro has no entry_stage_id, starts filling at or after it, declares an exit_stage_id, or has a filling_storage seed outside its allowed range";
-    SEMANTIC_FILLING_NEVER_OPERATES = "semantic.5a.7b",
-        Semantic, ModelQuality, Warning,
-        "A filling hydro's entry_stage_id is at or beyond the study horizon, so it never operates within the study";
     GEOMETRY_VOLUME_NOT_INCREASING = "semantic.5a.8",
         Semantic, BusinessRuleViolation, Error,
         "A hydro's hydro_geometry.parquet volume_hm3 values are not strictly increasing";
@@ -482,7 +479,7 @@ declare_rules! {
         "A hydro's inflow history misses a defined season in an interior year, which indicates coarser-than-season observations that cannot be disaggregated";
     SEMANTIC_FILLING_SCHEDULE_SHORT_OF_DEAD_VOLUME = "semantic.5b.33",
         Semantic, BusinessRuleViolation, Error,
-        "A filling hydro's minimum filling schedule cannot reach the dead volume before its entry stage, within a relative tolerance";
+        "A filling hydro whose entry stage is inside the case has a minimum filling schedule that cannot reach the dead volume before it, within a relative tolerance";
     SEMANTIC_INFLOW_LAGS_DISABLED_UNDER_AR_MODEL = "semantic.5b.34",
         Semantic, ModelQuality, Warning,
         "Every study stage disables inflow_lags although the inflow model has an autoregressive order above zero";
@@ -593,6 +590,7 @@ mod tests {
         "semantic.5a.42",
         "semantic.5a.48",
         "semantic.5a.60",
+        "semantic.5a.7b",
         "semantic.5b.4",
         "semantic.5b.5",
         "semantic.5b.6",

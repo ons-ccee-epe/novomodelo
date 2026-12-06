@@ -47,6 +47,13 @@ pub(super) fn has_soft_storage_floor(hydro: &Hydro, stage_id: i32) -> bool {
     hydro.filling.is_some() && matches!(hydro_phase(hydro, stage_id), Phase::Operating)
 }
 
+/// Whether `hydro` carries a filling-target row at `stage_id`. The row membership
+/// and setup's `build_filling_v_target` both select by it, so every filling-target
+/// row has a target.
+pub(crate) fn has_filling_target(hydro: &Hydro, stage_id: i32) -> bool {
+    matches!(hydro_phase(hydro, stage_id), Phase::Filling)
+}
+
 #[must_use]
 pub(super) fn evaporation_target(coefficient: &LinearizedEvaporation, storage_hm3: f64) -> f64 {
     coefficient.intercept_m3s + coefficient.volume_slope_m3s_per_hm3 * storage_hm3

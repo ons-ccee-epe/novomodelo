@@ -4289,7 +4289,7 @@ fn filling_block_system(block_mode: BlockMode, n_blks: usize) -> System {
 
 /// Build the stage-0 `StageLayout` and `StageTemplate` for [`filling_block_system`]
 /// under `block_mode` with `n_blks` blocks, alongside the resolved `filling_v_target`
-/// fold the σ_fill row RHS reads. Stage 0 places H2 in `PreFilling` and H3 in
+/// map the σ_fill row RHS reads. Stage 0 places H2 in `PreFilling` and H3 in
 /// `Filling`. `Box::leak` matches [`block_layout_and_template`]: the ctx/state must
 /// outlive the borrowed `StageLayout`.
 fn filling_block_layout_and_template(
@@ -4439,7 +4439,7 @@ fn chronological_prefilling_d38_d42_per_block() {
 
 /// Filling-phase target on `Sᴷ`: at `K ≥ 2` a `Filling`-phase hydro's
 /// `σ_fill` row references the stage-final storage `block_storage_col(h, K)` (= `Sᴷ`,
-/// which aliases the outgoing endpoint `h`), its `V_target` fold value is UNCHANGED
+/// which aliases the outgoing endpoint `h`), its `V_target` value is UNCHANGED
 /// from the parallel build (`build_filling_v_target` is keyed `(hydro, stage)` and
 /// `ζ`-scaled, so the τ_k-replaces-ζ water change leaves it untouched), and its
 /// per-block spillage stays FREE (D40).
@@ -4477,7 +4477,7 @@ fn chronological_filling_target_on_final_storage() {
         "σ_fill row carries +1 on its σ_fill slack column"
     );
 
-    // The ζ-scaled V_target fold is mode-independent: build_filling_v_target never
+    // The ζ-scaled V_target is mode-independent: build_filling_v_target never
     // sees block_mode, so replacing ζ with per-block τ_k in the water rows must not
     // move the target RHS.
     let stage0_id = 0_i32;
@@ -4486,7 +4486,7 @@ fn chronological_filling_target_on_final_storage() {
     assert_eq!(
         chr_target.to_bits(),
         par_target.to_bits(),
-        "Filling V_target fold must be byte-identical across modes (keyed (hydro, \
+        "Filling V_target must be byte-identical across modes (keyed (hydro, \
          stage), ζ-scaled)"
     );
     assert_eq!(

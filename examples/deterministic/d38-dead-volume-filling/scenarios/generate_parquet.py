@@ -18,15 +18,16 @@ plus off-cascade control H4 (id 3). H2 fills from start_stage_id=2 to
 entry_stage_id=4 (PreFilling 0-1, Filling 2-3, Operating 4-5).
 
 The volume-target filling model gives each Filling stage a per-stage soft floor
-v_out[t] + sigma_fill[t] >= V_target[t], where the target trajectory is anchored
-backward from the dead volume: V_target[3] = min_storage_hm3 = 60.0 and
-V_target[2] = 60.0 - zeta * rate = 28.896 hm3 (zeta = 720 h * 0.0036 = 2.592,
-rate = filling_min_rate_m3s).
+v_out[t] + sigma_fill[t] >= V_target[t], where the target trajectory accumulates
+the rate forward from the seed 0.0, clipped at the dead volume:
+V_target[2] = zeta * rate = 31.104 hm3 and V_target[3] = min(2 * zeta * rate,
+min_storage_hm3) = 60.0 (zeta = 720 h * 0.0036 = 2.592, rate =
+filling_min_rate_m3s).
 
 H2's mean_m3s schedule is the crux:
   - Filling (stages 2-3): SHORT (5.0 m3/s) so the inflow-only accumulation stays
     below the per-stage V_target floors. Starting from the empty pit (seed 0.0),
-    storage reaches only zeta * 5 = 12.96 hm3 by stage 2 (< V_target[2] = 28.896)
+    storage reaches only zeta * 5 = 12.96 hm3 by stage 2 (< V_target[2] = 31.104)
     and 2 * zeta * 5 = 25.92 hm3 by stage 3 (< V_target[3] = 60.0), so the target
     slack sigma_fill[t] > 0 at BOTH filling stages (ids 2 and 3).
   - Operating (stages 4-5): RECOVERS (60.0 m3/s) so H2 climbs above the dead
@@ -41,7 +42,7 @@ dam is absent). H1 is therefore starved before H2 enters Operating: its seed is
 (stages 0-1) and 0.0 m3/s in Filling (stages 2-3). Its total drainable water over
 that window is at most zeta * 2 * 2.0 = 10.368 hm3, so even if H1 released ALL of
 it into H2 at the first filling stage, H2 would reach only 12.96 + 10.368 = 23.328
-hm3 < V_target[2] = 28.896, and the soft target slack sigma_fill[t] still binds
+hm3 < V_target[2] = 31.104, and the soft target slack sigma_fill[t] still binds
 at BOTH filling stages. H1's inflow recovers to 30.0 m3/s once H2 is Operating
 (stages 4-5).
 

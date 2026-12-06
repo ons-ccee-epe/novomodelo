@@ -5842,10 +5842,14 @@ converges_case!(
 
 converges_case!(
     /// D38: dead-volume filling hydro.
+    ///
+    /// hybrid: 21_821_186.4, the optimum with targets anchored at the dead volume, plus
+    /// 500 × 2.208 = 1_104: H2's stage-2 target rises from 28.896 to ζ·12 = 31.104 hm³
+    /// and its σ_fill binds there (pinned in `filling_commissioning.rs`), at 500 $/hm³.
     d38_converges_to_known_optimum,
     "d38-dead-volume-filling",
     "D38",
-    21_821_186.4,
+    21_822_290.4,
     1.0
 );
 
@@ -5860,10 +5864,17 @@ converges_case!(
 
 converges_case!(
     /// D40: filling cascade.
+    ///
+    /// hybrid: 27_503_012.0, the optimum with targets anchored at the dead volume, plus
+    /// 500 $/hm³ on 103.68 hm³ of raised targets = 51_840. H_sink's 20 m³/s turbine is
+    /// saturated by its own inflow, so both filling plants hold their inflow-only
+    /// storages (pinned in `filling_commissioning.rs`): both stage-2 targets rise from
+    /// 28.896 to 60 (2 × 31.104 hm³), and both stage-1 targets to 31.104 over 12.96 and
+    /// 7.776 (18.144 + 23.328 hm³).
     d40_converges_to_known_optimum,
     "d40-filling-cascade",
     "D40",
-    27_503_012.0,
+    27_554_852.0,
     1.0
 );
 
@@ -5877,7 +5888,15 @@ converges_case!(
 );
 
 /// D39's optimum, shared by its convergence test and its minimum-outflow copies.
-const D39_EXPECTED_COST: f64 = 4_882_544.0;
+///
+/// hybrid: 4_882_544.0, the optimum with targets anchored at the dead volume, plus
+/// 500 × 11.84 = 5_920. Stage 3 is short of water (at the anchored optimum, total
+/// storage is at most 12.89 hm³), so U_up's σ_fill binds (pinned in
+/// `filling_commissioning.rs`) and its target's rise from 14.08 to ζ·10 = 25.92 hm³
+/// costs 500 $/hm³. D_down's raised stage-1 and stage-2 targets cost nothing: it
+/// holds the water and releases it at stage 3, H3 has room for the delay, and thermal
+/// costs the same at every stage with no discount.
+const D39_EXPECTED_COST: f64 = 4_888_464.0;
 const D39_DIR: &str = "../../examples/deterministic/d39-prefilling-upstream-of-filling";
 /// U_up: `PreFilling` at stages 0-2, `Filling` at 3-4, `Operating` at 5.
 const D39_UPSTREAM_ID: i32 = 1;
