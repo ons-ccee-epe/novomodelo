@@ -73,7 +73,9 @@ pub use template::StageTemplates;
 pub(crate) use build_inputs::{LpBuildInputs, ResolvedTailraceLateral};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use entries::assemble_csc;
-pub(crate) use hydro_state::{frozen_turbining_hydros, warn_on_inert_plant_floor_overrides};
+pub(crate) use hydro_state::{
+    frozen_turbining_hydros, has_filling_target, warn_on_inert_plant_floor_overrides,
+};
 pub(crate) use layout::PerSolveRow;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use layout::ResolvedTables;

@@ -3150,6 +3150,20 @@ fn canonicalize_initial_state(
     }
 }
 
+/// Each hydro's `filling_storage` seed \[hm³\] by canonical position, `None` for a
+/// hydro the list omits. The initial state and the filling targets both read it.
+fn filling_seeds_hm3(system: &System) -> Vec<Option<f64>> {
+    let hydros = system.hydros();
+    let hydro_positions = id_to_position(hydros, |h: &Hydro| h.id.0);
+    let mut seeds = vec![None; hydros.len()];
+    for hs in &system.initial_conditions().filling_storage {
+        if let Some(&idx) = hydro_positions.get(&hs.hydro_id.0) {
+            seeds[idx] = Some(hs.value_hm3);
+        }
+    }
+    seeds
+}
+
 /// Build the initial state vector from the system's initial conditions.
 ///
 /// Layout `[storage(0..N), lags(N..N*(1+L))]` (N hydros, L = max PAR order),
@@ -3176,13 +3190,13 @@ fn build_initial_state(
         }
     }
 
-    for hs in &ic.filling_storage {
-        // The seed writes the same coordinate the PreFilling pin
-        // (`fill_prefilling_shortcircuit`) freezes to `[seed, seed]`; do not merge
-        // the two collections or re-index the column — a separate index would
-        // silently desync from that pin.
-        if let Some(&idx) = hydro_positions.get(&hs.hydro_id.0) {
-            state[layout.storage_state_dim(HydroSys::new(idx)).get()] = hs.value_hm3;
+    // The seed writes the same coordinate the PreFilling pin
+    // (`fill_prefilling_shortcircuit`) freezes to `[seed, seed]`; do not merge
+    // the two collections or re-index the column — a separate index would
+    // silently desync from that pin.
+    for (idx, seed) in filling_seeds_hm3(system).into_iter().enumerate() {
+        if let Some(seed) = seed {
+            state[layout.storage_state_dim(HydroSys::new(idx)).get()] = seed;
         }
     }
 

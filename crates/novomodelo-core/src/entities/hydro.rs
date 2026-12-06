@@ -83,8 +83,8 @@ impl TailraceFlow {
 /// passes through the [`crate::commissioning::Phase`] lifecycle keyed on the
 /// study `stage.id` being evaluated (the stage's own id, not [`Hydro::id`]).
 ///
-/// The filling target is the dead volume `min_storage_hm3`; there is no separate
-/// target field. A hydro with no `FillingConfig` is Operating at every stage.
+/// The filling target is capped at the dead volume `min_storage_hm3`; there is no
+/// separate target field. A hydro with no `FillingConfig` is Operating at every stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FillingConfig {

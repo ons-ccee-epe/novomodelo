@@ -4487,6 +4487,76 @@ machinery), whereas spillage is legitimately free in `Filling`.
 Read: `lp/builder/columns.rs` (`fill_spillage_columns`). Cases: D38, D39, D42
 (phantom PreFilling spill removed); D40 (legitimate Filling-phase spill retained).
 
+## The filling target runs forward from the seed
+
+At every stage where a filling hydro is `Filling`, its soft row
+`v_out + σ_fill ≥ V_target[t]` (`fill_filling_target_rows`) reads
+
+`V_target[t] = min(s + Σ_{u ≤ t} ζ_u·r_u, m_t)`,
+
+the sum over the hydro's `Filling` stages up to and including `t`, in stage order.
+`s` is the seed the LP pins: the hydro's `filling_storage`, 0.0 when absent, read
+by canonical position through `filling_seeds_hm3`, which `build_initial_state`
+also reads. `ζ_u` is `BlockClock::zeta` of stage `u`, and `r_u` and `m_t` are the
+resolved per-stage `filling_min_rate_m3s` and `min_storage_hm3`. The running sum
+is never clipped; each stored target is. Every target moves with `s`, so cuts
+trained from one `filling_storage` overstate the cost-to-go of a study whose seed
+is lower; the policy provenance does not record the seed.
+
+`build_filling_v_target` is the only owner. It keys a target by
+`(hydro, stage id)`, reads ζ, the rate and the minimum by stage index, and selects
+its stages with `has_filling_target`, the predicate
+`identify_filling_target_hydros` also reads, so every filling-target row has a
+target. A filling hydro whose `entry_stage_id` is after the last study stage has a
+target at every `Filling` stage of the case, and no row asks for
+`min_storage_hm3` at the end of the case. `semantic.5b.33` checks a schedule
+whose entry is inside the case against the resolved minimum at the last stage
+before the entry.
+
+The wrong-but-compiling alternatives:
+
+- the target anchored at `entry_stage_id − 1` and folded backward: a hydro whose
+  entry is after the last stage, or whose `entry_stage_id − 1` is not a stage id,
+  gets no target and the row fill reaches `unreachable!`, and an over-provisioned
+  schedule gets floors below what its rates accumulate;
+- `min_storage_hm3` at every `Filling` stage: the full dead volume from the first
+  one, which the slack absorbs at a cost no decision avoids;
+- the running sum clipped (`acc = min(acc + ζ·r, m)`): after a stage whose
+  `min_storage_hm3` override is lower, every later target is understated;
+- a seed other than the pinned one (0.0 for a hydro whose `filling_storage` is
+  positive, or a value read by declaration position): every target is off by the
+  difference;
+- stage ids walked by `id ± 1`, or ζ, the rate or the minimum read by id: a study
+  with gapped ids misses stages or reads another stage's values;
+- a stage selection of its own (an id range `start..entry`) instead of
+  `has_filling_target`: the two can disagree, and the row fill reaches
+  `unreachable!`.
+
+Read: `setup/lp_build_inputs.rs` (`build_filling_v_target`,
+`resolve_filling_v_target`), `setup/mod.rs` (`filling_seeds_hm3`),
+`lp/builder/hydro_state.rs` (`has_filling_target`), `lp/builder/layout.rs`
+(`identify_filling_target_hydros`), `lp/builder/rows.rs`
+(`fill_filling_target_rows`), `crates/novomodelo-core/src/commissioning.rs`
+(`filling_phase`), `crates/novomodelo-io/src/validation/semantic/scenarios.rs`
+(`check_filling_sufficiency`).
+
+Pinned by, in `setup/lp_build_inputs.rs`,
+`build_filling_v_target_forward_from_seed_ac_values`,
+`build_filling_v_target_reaches_min_storage_at_the_last_stage_when_the_schedule_fills_exactly`,
+`build_filling_v_target_reaches_min_storage_early_when_over_provisioned`,
+`build_filling_v_target_clips_each_stage_not_the_running_sum`,
+`build_filling_v_target_flat_at_seed_when_rate_is_zero`,
+`build_filling_v_target_covers_every_filling_stage_when_entry_is_past_the_case`,
+`build_filling_v_target_covers_gapped_stage_ids` and
+`build_filling_v_target_is_invariant_to_hydro_declaration_order`;
+`sigma_fill_row_rhs_is_the_forward_v_target_at_early_filling_stage`
+(`lp/builder/entries.rs`); `dead_volume_filling_binds_and_routes_in_simulation`,
+`filling_cascade_floors_are_independent_and_couple_release_only`,
+`filling_past_case_end_builds_every_filling_stage_row` and
+`filling_past_case_end_trains_to_a_partial_end_state`
+(`tests/filling_commissioning.rs`); and the D38, D39 and D40 optima
+(`tests/deterministic.rs`).
+
 ## Checkpoint cut values are stored in the run's scaled units
 
 A checkpoint stores every cut's intercept and coefficients as the pool holds them

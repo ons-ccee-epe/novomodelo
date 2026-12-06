@@ -45,9 +45,14 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
             .collect();
 
         for hydro in &data.hydros {
+            // A filling hydro's own inflow fills its reservoir before its entry.
+            let first_covered = hydro
+                .filling
+                .as_ref()
+                .map_or(hydro.entry_stage_id, |filling| Some(filling.start_stage_id));
             for &stage_id in &study_stage_ids {
-                if let Some(entry) = hydro.entry_stage_id
-                    && stage_id < entry
+                if let Some(first) = first_covered
+                    && stage_id < first
                 {
                     continue;
                 }
@@ -237,7 +242,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        EntityId, HorizonGraph,
+        EntityId, FillingConfig, HorizonGraph,
         entities::{Bus, HydroGenerationModel},
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile,
@@ -713,6 +718,50 @@ mod tests {
             !ctx.has_errors(),
             "expected no errors when stage 0 is before hydro entry, got: {:?}",
             ctx.errors()
+        );
+    }
+
+    // ── A filling hydro is covered from its start stage ──────────────────────
+
+    /// Entry 5 is past the two-stage case, and only stage 1 has inflow stats.
+    #[test]
+    fn test_filling_hydro_inflow_stats_required_from_start_stage() {
+        let errors_for = |start: Option<i32>| {
+            let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
+            let mut hydro =
+                make_hydro(1, HydroGenerationModel::ConstantProductivity, Some(5), None);
+            hydro.filling = start.map(|start_stage_id| FillingConfig {
+                start_stage_id,
+                filling_min_rate_m3s: 1.0,
+            });
+            data.hydros = vec![hydro];
+            data.inflow_seasonal_stats = vec![inflow_stats_row(1, 1)];
+            let mut ctx = ValidationContext::new();
+            validate_dimensional_consistency(&data, &mut ctx);
+            ctx.errors()
+                .into_iter()
+                .map(|e| e.message.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let from_stage_0 = errors_for(Some(0));
+        assert_eq!(
+            from_stage_0.len(),
+            1,
+            "one missing stage, got: {from_stage_0:?}"
+        );
+        assert!(
+            from_stage_0[0].contains("Hydro 1 missing inflow seasonal stats for stage 0"),
+            "the error names the Filling stage, got: {}",
+            from_stage_0[0]
+        );
+        assert!(
+            errors_for(None).is_empty(),
+            "no filling: nothing before entry is checked"
+        );
+        assert!(
+            errors_for(Some(1)).is_empty(),
+            "stage 0 is before the filling start"
         );
     }
 

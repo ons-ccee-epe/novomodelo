@@ -26,7 +26,8 @@ use crate::time_value::TimeValue;
 
 use super::hydro_state::{
     GroupBoundLookup, MaxCap, MinFloor, PlantFloor, cell_has_capacity, effective_withdrawals,
-    has_soft_storage_floor, hydro_phase, is_suspended, plant_cap_rhs, plant_has_capacity,
+    has_filling_target, has_soft_storage_floor, hydro_phase, is_suspended, plant_cap_rhs,
+    plant_has_capacity,
 };
 use super::{
     EVAP_COLS_PER_HYDRO, EVAP_F_MINUS_OFFSET, EVAP_F_PLUS_OFFSET, EVAP_FLOW_OFFSET,
@@ -113,16 +114,9 @@ pub(crate) struct TemplateBuildCtx<'a> {
     /// `stage_idx + K_i < n_stages` keeps every delivery lookup in range.
     /// Borrowed from setup's single `StageData` owner.
     pub(crate) time_value: &'a TimeValue,
-    /// Per-stage minimum target-storage trajectory, keyed `(hydro_idx, stage_id)
-    /// → V_target` \[hm³\]. Computed once by a backward fold from the dead volume
-    /// because the fold needs the full per-stage ζ·rate schedule across a hydro's
-    /// Filling stages; the forbidden alternative — recomputing inside the per-stage
-    /// `fill_filling_target_rows` (which sees one stage) — is wrong or re-walks the
-    /// schedule on the hot path. `BTreeMap` for determinism (canonical iteration
-    /// order, not `HashMap`'s). Empty for a non-filling build (parity-neutral).
-    /// Borrowed from setup's single `resolve_lp_build_inputs` resolution
-    /// (`LpBuildInputs::filling_v_target`, computed by setup's
-    /// `build_filling_v_target`).
+    /// Per-stage filling targets `(hydro_idx, stage_id) → V_target` \[hm³\] from setup's
+    /// `build_filling_v_target`; a per-stage row fill sees one stage and cannot
+    /// accumulate the schedule. `BTreeMap` for canonical order.
     pub(crate) filling_v_target: &'a BTreeMap<(usize, i32), f64>,
     /// The resolved bucket topology (canonical column order, per-stage
     /// reachability mask, and the three resolved arc tables — stage-clock
@@ -812,22 +806,13 @@ fn identify_evap_hydros(ctx: &TemplateBuildCtx<'_>, stage_id: i32) -> Vec<HydroS
 }
 
 /// Collect the indices of hydros emitting a per-stage `σ_fill` target at this
-/// stage: the filling hydros (`filling.is_some()`) in [`Phase::Filling`].
+/// stage: those [`has_filling_target`] selects.
 ///
-/// EVERY Filling stage carries a floor, NOT only the terminal stage at `entry −
-/// 1`: the per-stage trajectory `V_target[t]` requires one soft floor `v_out[t] +
-/// σ_fill[t] ≥ V_target[t]` at each. The wrong-but-compiling alternative —
-/// restricting membership to `entry − 1 == stage_id` (the v1 terminal-only rule) —
-/// drops every intermediate floor. `PreFilling`/`Operating` are excluded by
-/// [`filling_phase`](novomodelo_core::commissioning::filling_phase) (`filled_min_storage_floor`
-/// takes over at/after `entry`). A
-/// non-filling hydro is `Operating` at every stage (parity-neutral).
+/// EVERY Filling stage carries a floor, NOT only the stage at `entry − 1`:
+/// restricting membership to `entry − 1 == stage_id` drops every intermediate floor.
 fn identify_filling_target_hydros(ctx: &TemplateBuildCtx<'_>, stage_id: i32) -> Vec<HydroSys> {
     (0..ctx.hydros.len())
-        .filter(|&h_idx| {
-            let hydro = &ctx.hydros[h_idx];
-            hydro.filling.is_some() && matches!(hydro_phase(hydro, stage_id), Phase::Filling)
-        })
+        .filter(|&h_idx| has_filling_target(&ctx.hydros[h_idx], stage_id))
         .map(HydroSys::new)
         .collect()
 }

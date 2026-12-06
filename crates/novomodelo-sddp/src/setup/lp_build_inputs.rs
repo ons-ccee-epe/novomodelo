@@ -8,7 +8,6 @@ use novomodelo_core::scenario::LoadModel;
 use novomodelo_core::{EntityId, Hydro, ResolvedBounds, System, TailraceFlowInfluence};
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_core::{Stage, StageId};
-use novomodelo_io::StageIdResolver;
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_stochastic::normal::precompute::PrecomputedNormal;
 #[cfg(any(test, feature = "test-support"))]
@@ -22,7 +21,7 @@ use crate::hydro_models::EvaporationModelSet;
 use crate::hydro_models::{ProductionModelSet, ResolvedProductionModel};
 #[cfg(any(test, feature = "test-support"))]
 use crate::inflow_method::InflowNonNegativityMethod;
-use crate::lp::builder::{LpBuildInputs, ResolvedTailraceLateral};
+use crate::lp::builder::{LpBuildInputs, ResolvedTailraceLateral, has_filling_target};
 #[cfg(any(test, feature = "test-support"))]
 use crate::lp::builder::{StageTemplates, build_stage_templates};
 #[cfg(any(test, feature = "test-support"))]
@@ -34,85 +33,56 @@ use crate::time_value::TimeValue;
 #[cfg(any(test, feature = "test-support"))]
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 
-/// Precompute the per-stage minimum target-storage trajectory `V_target[t]` for
-/// every filling hydro, keyed `(hydro_idx, stage_id) → V_target` \[hm³\].
-///
-/// Computed ONCE here, where the full per-stage ζ·rate schedule is available (a
-/// per-stage row-fill helper sees one stage and cannot reconstruct the fold). With
-/// `L = entry_stage_id − 1` the last Filling stage, anchored on the dead volume and
-/// folded backward:
-///
-/// ```text
-/// V_target[L] = min_storage_hm3                          (at L's stage_idx)
-/// V_target[t] = min( V_target[t+1] − ζ_{t+1}·rate[t+1], min_storage_hm3 )
-/// ```
-///
-/// `ζ_t = stage_zetas[stage_idx]`; `rate`/`min_storage` are
-/// the RESOLVED per-stage bounds. The clip at `min_storage` enforces that no floor
-/// exceeds the dead volume — dropping it would let an over-provisioned schedule
-/// demand a floor ABOVE the dead volume — the forbidden alternative.
-/// The fold runs on the UNCLIPPED running value, clipping each stored `V_target[t]`
-/// independently to mirror the closed form.
-///
-/// Hydros are iterated in canonical slot order into a `BTreeMap`, so the result is
-/// declaration-order-invariant; a non-filling system yields an empty map.
+use super::filling_seeds_hm3;
+
+/// Per-stage filling targets `(hydro_idx, stage_id) → V_target` \[hm³\]: the seed
+/// plus the `ζ·rate` accumulated over the Filling stages so far, each stored value
+/// clipped at its stage's `min_storage_hm3` (never the running sum), none anchored
+/// at `entry_stage_id − 1`; inputs read by stage index, `BTreeMap` for canonical order.
 pub(crate) fn build_filling_v_target(
     hydros: &[Hydro],
     bounds: &ResolvedBounds,
+    seeds_hm3: &[f64],
+    study_stage_ids: &[i32],
     stage_zetas: &[f64],
-    stage_id_to_idx: &HashMap<i32, usize>,
 ) -> BTreeMap<(usize, i32), f64> {
+    debug_assert_eq!(seeds_hm3.len(), hydros.len());
     let mut v_target: BTreeMap<(usize, i32), f64> = BTreeMap::new();
     for (h_idx, hydro) in hydros.iter().enumerate() {
-        let (Some(filling), Some(entry)) = (hydro.filling.as_ref(), hydro.entry_stage_id) else {
-            continue;
-        };
-        let start = filling.start_stage_id;
-        let last = entry - 1;
-        // Guard a hypothetical inverted config (`start < entry` is validated
-        // upstream) into an empty trajectory rather than a malformed loop.
-        if last < start {
-            continue;
-        }
-        let Some(&last_idx) = stage_id_to_idx.get(&last) else {
-            continue;
-        };
-        let min_storage_at_last = bounds.hydro_bounds(h_idx, last_idx).min_storage_hm3;
-        v_target.insert((h_idx, last), min_storage_at_last);
-        let mut running = min_storage_at_last;
-        let mut t = last;
-        while t > start {
-            if let Some(&t_idx) = stage_id_to_idx.get(&t) {
-                let zeta_t = stage_zetas[t_idx];
-                let rate_t = bounds.hydro_bounds(h_idx, t_idx).filling_min_rate_m3s;
-                running -= zeta_t * rate_t;
+        let mut filled_hm3 = seeds_hm3[h_idx];
+        for (stage_idx, &stage_id) in study_stage_ids.iter().enumerate() {
+            if !has_filling_target(hydro, stage_id) {
+                continue;
             }
-            let prev = t - 1;
-            if let Some(&prev_idx) = stage_id_to_idx.get(&prev) {
-                let min_storage_prev = bounds.hydro_bounds(h_idx, prev_idx).min_storage_hm3;
-                v_target.insert((h_idx, prev), running.min(min_storage_prev));
-            }
-            t = prev;
+            let stage_bounds = bounds.hydro_bounds(h_idx, stage_idx);
+            filled_hm3 += stage_zetas[stage_idx] * stage_bounds.filling_min_rate_m3s;
+            v_target.insert(
+                (h_idx, stage_id),
+                filled_hm3.min(stage_bounds.min_storage_hm3),
+            );
         }
     }
     v_target
 }
 
-/// [`build_filling_v_target`]'s stage-clock/id-index inputs, resolved from
-/// `system`'s own study stages.
+/// [`build_filling_v_target`] over `system`'s own study stages and filling seeds.
 fn resolve_filling_v_target(system: &System) -> BTreeMap<(usize, i32), f64> {
     let study_stages: Vec<_> = system.stages().iter().filter(|s| s.id >= 0).collect();
     let study_stage_ids: Vec<i32> = study_stages.iter().map(|s| s.id).collect();
-    let stage_resolver = StageIdResolver::from_study_stage_ids(&study_stage_ids);
     let stage_zetas: Vec<f64> = study_stages
         .iter()
         .map(|s| BlockClock::new(s).zeta())
         .collect();
+    let seeds_hm3: Vec<f64> = filling_seeds_hm3(system)
+        .into_iter()
+        .map(|seed| seed.unwrap_or(0.0))
+        .collect();
     build_filling_v_target(
         system.hydros(),
         system.bounds(),
+        &seeds_hm3,
+        &study_stage_ids,
         &stage_zetas,
-        stage_resolver.index_map(),
     )
 }
 
@@ -365,19 +335,20 @@ pub fn resolved_state_layout(
 #[cfg(test)]
 mod tests {
     use chrono::NaiveDate;
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::{
-        EntityId, FillingConfig, Hydro, ResolvedBounds, SystemBuilder, TailraceFlow,
-        TailraceFlowInfluence,
+        EntityId, FillingConfig, Hydro, HydroStorage, InitialConditions, ResolvedBounds,
+        SystemBuilder, TailraceFlow, TailraceFlowInfluence,
     };
 
-    use super::{build_filling_v_target, resolve_tailrace_lateral};
-    use crate::block_clock::M3S_TO_HM3;
+    use super::{build_filling_v_target, resolve_filling_v_target, resolve_tailrace_lateral};
+    use crate::block_clock::{BlockClock, M3S_TO_HM3};
     use crate::lp::builder::ResolvedTailraceLateral;
     use crate::lp::indexer::HydroSys;
-    use crate::test_support::builders::{self, HydroSpec, StageSpec};
+    use crate::test_support::build_with_resolved_tables;
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
 
     // Deliberately non-binding, not an install capacity: the mirror group copies
     // this value and every cell column bound sums against it, so a realistic
@@ -387,7 +358,7 @@ mod tests {
 
     /// A single non-cascade hydro carrying a `FillingConfig`
     /// (`start_stage_id`/`entry_stage_id`), used by the `build_filling_v_target`
-    /// fold tests. All other fields are inert.
+    /// tests. All other fields are inert.
     fn vtarget_filling_hydro(id: i32, start: i32, entry: i32) -> Hydro {
         builders::make_hydro(
             EntityId(id),
@@ -437,105 +408,197 @@ mod tests {
         bounds
     }
 
-    /// Identity `stage_id → stage_idx` map for `n_stages` study stages.
-    fn vtarget_id_map(n_stages: usize) -> HashMap<i32, usize> {
-        (0..n_stages).map(|i| (i as i32, i)).collect()
+    // ζ of a 720 h stage, in hm³ per m³/s.
+    const ZETA_720H: f64 = 720.0 * M3S_TO_HM3;
+
+    fn study_ids(n_stages: usize) -> Vec<i32> {
+        (0..n_stages)
+            .map(|i| i32::try_from(i).expect("small stage count"))
+            .collect()
     }
 
-    /// The fixture: `start = 2`, `entry = 4`, `min_storage = 60`, per-stage ζ = 2.592
-    /// (`720 * M3S_TO_HM3`), `rate = 5`. The backward fold
-    /// pins `V_target[3] = 60` (the dead-volume anchor at L = entry − 1) and
-    /// `V_target[2] = 60 − 2.592·5 = 47.04` (one stage of minimum accumulation
-    /// below the anchor). No `V_target` is emitted at `PreFilling` (ids 0, 1) or
-    /// `Operating` (id ≥ 4).
-    #[test]
-    fn build_filling_v_target_backward_fold_ac_values() {
-        let n_stages = 5;
-        let hydros = vec![vtarget_filling_hydro(1, 2, 4)];
-        let bounds = vtarget_bounds(n_stages, 60.0, 5.0);
-        // ζ = 720·M3S_TO_HM3 = 2.592 at every stage.
-        let stage_zetas = vec![720.0 * M3S_TO_HM3; n_stages];
-        let v_target =
-            build_filling_v_target(&hydros, &bounds, &stage_zetas, &vtarget_id_map(n_stages));
-
-        // L = entry − 1 = 3: anchored at the dead volume.
-        assert!(
-            (v_target[&(0, 3)] - 60.0).abs() < 1e-9,
-            "V_target[3] == min_storage == 60.0, got {}",
-            v_target[&(0, 3)]
-        );
-        // Early Filling stage 2: 60 − 2.592·5 = 47.04.
-        assert!(
-            (v_target[&(0, 2)] - 47.04).abs() < 1e-9,
-            "V_target[2] == 60 − 2.592·5 == 47.04, got {}",
-            v_target[&(0, 2)]
-        );
-        // No entry outside the Filling window {2, 3}.
-        assert!(
-            !v_target.contains_key(&(0, 0)),
-            "no V_target at PreFilling id 0"
-        );
-        assert!(
-            !v_target.contains_key(&(0, 1)),
-            "no V_target at PreFilling id 1"
-        );
-        assert!(
-            !v_target.contains_key(&(0, 4)),
-            "no V_target at Operating id 4"
-        );
-        assert_eq!(v_target.len(), 2, "exactly one V_target per Filling stage");
+    fn targets_720h(
+        hydros: &[Hydro],
+        bounds: &ResolvedBounds,
+        seed: f64,
+    ) -> BTreeMap<(usize, i32), f64> {
+        let n_stages = bounds.n_stages();
+        build_filling_v_target(
+            hydros,
+            bounds,
+            &[seed],
+            &study_ids(n_stages),
+            &vec![ZETA_720H; n_stages],
+        )
     }
 
-    /// Over-provisioned schedule: a fill rate large enough that the backward fold's
-    /// unclipped value would exceed `min_storage` is impossible (non-negative rate
-    /// only lowers it); the contract is that EVERY `V_target[t] ≤ min_storage`. With
-    /// a wide Filling window (ids 1..=5, entry = 6) and a high rate, every earliest
-    /// floor sits strictly below the dead volume and the clip never raises one above
-    /// it. The clip is verified to hold at every Filling stage.
-    #[test]
-    fn build_filling_v_target_clips_at_min_storage_when_over_provisioned() {
-        let n_stages = 7;
-        let min_storage = 30.0;
-        let hydros = vec![vtarget_filling_hydro(1, 1, 6)]; // Filling ids {1,2,3,4,5}.
-        // A high rate (50 m³/s over ζ = 2.592 ⇒ 129.6 hm³/stage) far exceeds the
-        // 30 hm³ dead volume, so the unclipped earliest floors go deeply negative.
-        let bounds = vtarget_bounds(n_stages, min_storage, 50.0);
-        let stage_zetas = vec![720.0 * M3S_TO_HM3; n_stages];
-        let v_target =
-            build_filling_v_target(&hydros, &bounds, &stage_zetas, &vtarget_id_map(n_stages));
-
-        for stage_id in 1..=5 {
-            let v = v_target[&(0, stage_id)];
+    fn assert_targets(v_target: &BTreeMap<(usize, i32), f64>, expected: &[(i32, f64)]) {
+        assert_eq!(
+            v_target.len(),
+            expected.len(),
+            "one target per Filling stage, got {v_target:?}"
+        );
+        for &(stage_id, want) in expected {
+            let got = v_target[&(0, stage_id)];
             assert!(
-                v <= min_storage + 1e-12,
-                "V_target[{stage_id}] = {v} must not exceed the dead volume {min_storage}"
+                (got - want).abs() < 1e-9,
+                "V_target[{stage_id}] = {got}, want {want}"
             );
         }
-        assert!(
-            (v_target[&(0, 5)] - min_storage).abs() < 1e-9,
-            "V_target[L] == min_storage (the clip is a no-op at the anchor)"
+    }
+
+    /// Filling ids {2, 3}: one and two stages of `ζ·rate` from the seed, not
+    /// `60 − ζ·rate` at id 2.
+    #[test]
+    fn build_filling_v_target_forward_from_seed_ac_values() {
+        let hydros = vec![vtarget_filling_hydro(1, 2, 4)];
+        let v_target = targets_720h(&hydros, &vtarget_bounds(5, 60.0, 5.0), 0.0);
+
+        let step = ZETA_720H * 5.0;
+        assert_targets(&v_target, &[(2, step), (3, 2.0 * step)]);
+    }
+
+    #[test]
+    fn build_filling_v_target_reaches_min_storage_early_when_over_provisioned() {
+        let rate = 12.0;
+        let step = ZETA_720H * rate;
+        let min_storage = 2.0 * step;
+        let hydros = vec![vtarget_filling_hydro(1, 1, 4)];
+        let v_target = targets_720h(&hydros, &vtarget_bounds(5, min_storage, rate), 0.0);
+
+        assert_targets(&v_target, &[(1, step), (2, min_storage), (3, min_storage)]);
+    }
+
+    #[test]
+    fn build_filling_v_target_flat_at_seed_when_rate_is_zero() {
+        let seed = 10.0;
+        let hydros = vec![vtarget_filling_hydro(1, 1, 4)];
+        let v_target = targets_720h(&hydros, &vtarget_bounds(5, 60.0, 0.0), seed);
+
+        assert_targets(&v_target, &[(1, seed), (2, seed), (3, seed)]);
+    }
+
+    #[test]
+    fn build_filling_v_target_reaches_min_storage_at_the_last_stage_when_the_schedule_fills_exactly()
+     {
+        let (seed, min_storage, n_filling) = (6.0, 60.0, 4.0);
+        let rate = (min_storage - seed) / (n_filling * ZETA_720H);
+        let hydros = vec![vtarget_filling_hydro(1, 0, 4)];
+        let v_target = targets_720h(&hydros, &vtarget_bounds(5, min_storage, rate), seed);
+
+        assert_eq!(v_target.len(), 4, "Filling ids 0..=3");
+        for (k, stage_id) in (1..=4).zip(0..4) {
+            let want = min_storage - (n_filling - f64::from(k)) * ZETA_720H * rate;
+            let got = v_target[&(0, stage_id)];
+            assert!(
+                (got - want).abs() <= 1e-12 * min_storage,
+                "V_target[{stage_id}] = {got}, want {want}"
+            );
+        }
+    }
+
+    /// A lower `min_storage_hm3` at the middle stage clips that target only:
+    /// `(15, 20, 45)`. Clipping the running sum would give `(15, 20, 35)`.
+    #[test]
+    fn build_filling_v_target_clips_each_stage_not_the_running_sum() {
+        let n_stages = 4;
+        let hydros = vec![vtarget_filling_hydro(1, 0, 3)];
+        let mut bounds = vtarget_bounds(n_stages, 60.0, 15.0);
+        bounds.hydro_bounds_mut(0, 1).min_storage_hm3 = 20.0;
+        let v_target = build_filling_v_target(
+            &hydros,
+            &bounds,
+            &[0.0],
+            &study_ids(n_stages),
+            &vec![1.0; n_stages],
         );
+
+        assert_targets(&v_target, &[(0, 15.0), (1, 20.0), (2, 45.0)]);
+    }
+
+    #[test]
+    fn build_filling_v_target_covers_every_filling_stage_when_entry_is_past_the_case() {
+        let hydros = vec![vtarget_filling_hydro(1, 0, 5)];
+        let v_target = targets_720h(&hydros, &vtarget_bounds(3, 60.0, 5.0), 0.0);
+
+        let step = ZETA_720H * 5.0;
+        assert_targets(&v_target, &[(0, step), (1, 2.0 * step), (2, 3.0 * step)]);
         assert!(
-            v_target[&(0, 1)] < v_target[&(0, 5)],
-            "earliest floor strictly below the anchor"
+            v_target[&(0, 2)] < 60.0,
+            "the case ends short of the dead volume"
         );
     }
 
-    /// A zero fill rate makes the trajectory FLAT: every Filling stage's floor
-    /// equals `min_storage` (the design's `rate == 0 ⇒ V_target[t] == V_target[t+1]`
-    /// degenerate case). The clip is a no-op throughout.
+    /// Gapped ids `[0, 2, 4, 6]`: ζ is read by stage index, not id.
     #[test]
-    fn build_filling_v_target_flat_when_rate_is_zero() {
-        let n_stages = 5;
-        let hydros = vec![vtarget_filling_hydro(1, 1, 4)]; // Filling ids {1,2,3}.
-        let bounds = vtarget_bounds(n_stages, 45.0, 0.0);
-        let stage_zetas = vec![720.0 * M3S_TO_HM3; n_stages];
-        let v_target =
-            build_filling_v_target(&hydros, &bounds, &stage_zetas, &vtarget_id_map(n_stages));
-        for stage_id in 1..=3 {
+    fn build_filling_v_target_covers_gapped_stage_ids() {
+        let hours = [720.0, 168.0, 744.0, 720.0];
+        let zetas: Vec<f64> = hours.iter().map(|h| h * M3S_TO_HM3).collect();
+        let hydros = vec![vtarget_filling_hydro(1, 0, 6)];
+        let bounds = vtarget_bounds(hours.len(), 60.0, 5.0);
+        let v_target = build_filling_v_target(&hydros, &bounds, &[0.0], &[0, 2, 4, 6], &zetas);
+
+        let at_0 = zetas[0] * 5.0;
+        let at_2 = at_0 + zetas[1] * 5.0;
+        let at_4 = at_2 + zetas[2] * 5.0;
+        assert_targets(&v_target, &[(0, at_0), (2, at_2), (4, at_4)]);
+    }
+
+    #[test]
+    fn build_filling_v_target_is_invariant_to_hydro_declaration_order() {
+        let n_stages = 3;
+        let seed_of = |id: i32| f64::from(id) * 4.0;
+        let rate_of = |id: i32| f64::from(id) + 1.0;
+        let system_for = |hydro_order: [i32; 3], seed_order: [i32; 3]| {
+            build_with_resolved_tables(
+                || {
+                    SystemBuilder::new()
+                        .buses(vec![builders::make_bus(EntityId(1), BusSpec::default())])
+                        .stages(
+                            (0..n_stages)
+                                .map(|s| builders::make_stage(s, StageSpec::default()))
+                                .collect(),
+                        )
+                        .hydros(
+                            hydro_order
+                                .iter()
+                                .map(|&id| {
+                                    let mut hydro = vtarget_filling_hydro(id, 0, 3);
+                                    hydro.min_storage_hm3 = 60.0;
+                                    if let Some(filling) = hydro.filling.as_mut() {
+                                        filling.filling_min_rate_m3s = rate_of(id);
+                                    }
+                                    hydro
+                                })
+                                .collect(),
+                        )
+                        .initial_conditions(InitialConditions {
+                            filling_storage: seed_order
+                                .iter()
+                                .map(|&id| HydroStorage {
+                                    hydro_id: EntityId(id),
+                                    value_hm3: seed_of(id),
+                                })
+                                .collect(),
+                            ..InitialConditions::default()
+                        })
+                },
+                |_, _, _| {},
+            )
+        };
+        let first = system_for([3, 1, 2], [2, 3, 1]);
+        let second = system_for([2, 3, 1], [1, 2, 3]);
+
+        let v_target = resolve_filling_v_target(&first);
+        assert_eq!(v_target, resolve_filling_v_target(&second));
+        for (h_idx, hydro) in first.hydros().iter().enumerate() {
+            let zeta = BlockClock::new(&first.stages()[0]).zeta();
+            let want = seed_of(hydro.id.0) + zeta * rate_of(hydro.id.0);
+            let got = v_target[&(h_idx, 0)];
             assert!(
-                (v_target[&(0, stage_id)] - 45.0).abs() < 1e-9,
-                "flat trajectory: V_target[{stage_id}] == min_storage == 45.0"
+                (got - want).abs() < 1e-9,
+                "hydro {} V_target[0] = {got}, want {want}",
+                hydro.id.0
             );
         }
     }
@@ -548,11 +611,7 @@ mod tests {
         let mut h = vtarget_filling_hydro(1, 1, 2);
         h.filling = None;
         h.entry_stage_id = None;
-        let hydros = vec![h];
-        let bounds = vtarget_bounds(n_stages, 50.0, 5.0);
-        let stage_zetas = vec![720.0 * M3S_TO_HM3; n_stages];
-        let v_target =
-            build_filling_v_target(&hydros, &bounds, &stage_zetas, &vtarget_id_map(n_stages));
+        let v_target = targets_720h(&[h], &vtarget_bounds(n_stages, 50.0, 5.0), 0.0);
         assert!(
             v_target.is_empty(),
             "non-filling hydro ⇒ empty V_target map"
