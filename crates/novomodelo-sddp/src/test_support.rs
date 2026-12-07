@@ -88,6 +88,7 @@ use crate::policy::policy_load::{
 use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
 use crate::policy_export::build_stage_entity_manifest;
 use crate::risk_measure::BackwardOutcome;
+use crate::setup::ForwardCapture;
 use crate::setup::node_graph::{
     NodeGraph, NodePos, OpeningSource, StageIdx, build_node_graph, enumerated_node_visit_counts,
     enumerated_scenario_count,
@@ -2233,7 +2234,7 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
 
 /// Makes `setup`'s trainings record the sampled forward passes `recorder` lists.
 pub fn attach_forward_recorder(setup: &mut StudySetup, recorder: ForwardRecorder) {
-    setup.forward_recorder = Some(recorder);
+    setup.forward_capture = Some(ForwardCapture::Recorder(recorder));
 }
 
 /// Runs `f` on a [`BackwardPhaseProbe`] over a fresh training session of `setup` on one rank, with

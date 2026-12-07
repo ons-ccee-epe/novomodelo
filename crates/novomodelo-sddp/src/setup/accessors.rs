@@ -28,8 +28,8 @@ use crate::{
     training::{LoadedPolicy, forward_export::ForwardPassExport},
 };
 
-use super::StudySetup;
 use super::study_horizon_end;
+use super::{ForwardCapture, StudySetup};
 use crate::policy_export::{build_graph_manifest, build_stage_entity_manifest};
 
 impl StudySetup {
@@ -116,11 +116,11 @@ impl StudySetup {
         let Some(iterations) = self.events.forward_pass_iterations.as_ref() else {
             return;
         };
-        self.forward_pass_export = Some(ForwardPassExport::new(
+        self.forward_capture = Some(ForwardCapture::Export(ForwardPassExport::new(
             iterations.clone(),
             output_dir,
             system,
-        ));
+        )));
     }
 
     /// Test-support hook: keep a copy of every record the export drain receives, `None` when
@@ -128,9 +128,10 @@ impl StudySetup {
     /// [`Self::train`].
     #[cfg(any(test, feature = "test-support"))]
     pub fn tee_forward_pass_export(&mut self) -> Option<Arc<Mutex<Vec<ForwardPassRecord>>>> {
-        self.forward_pass_export
-            .as_mut()
-            .map(|export| export.tee.start())
+        match self.forward_capture.as_mut()? {
+            ForwardCapture::Export(export) => Some(export.tee.start()),
+            ForwardCapture::Recorder(_) => None,
+        }
     }
 
     /// Test-support hook: override the per-stage backward-pass risk measures
