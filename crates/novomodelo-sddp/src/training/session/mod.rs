@@ -501,6 +501,7 @@ where
     }
 
     /// Records the sampled forward passes of the iterations `recorder` lists.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn attach_forward_recorder(
         &mut self,
         recorder: ForwardRecorder,

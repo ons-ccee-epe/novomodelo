@@ -29,7 +29,9 @@ use crate::{
 };
 
 use super::node_graph::pool_fill_basis_cache;
-use super::{ExtendedStageDates, SimulationCountRequest, SolveInputs, StudySetup, Traversal};
+use super::{
+    ExtendedStageDates, ForwardCapture, SimulationCountRequest, SolveInputs, StudySetup, Traversal,
+};
 use crate::build_training_output;
 use crate::simulation::pipeline::run_simulation;
 use crate::simulation::state::SimulationInputs;
@@ -173,7 +175,7 @@ impl StudySetup {
             std::mem::take(&mut self.loaded),
             solver_profiles,
         )?;
-        if self.forward_recorder.is_some() || self.forward_pass_export.is_some() {
+        if let Some(capture) = self.forward_capture.clone() {
             let extraction = stage_extraction_of(
                 &self.inputs,
                 &self.simulation_tailrace,
@@ -186,10 +188,14 @@ impl StudySetup {
                 &self.transit_seed_arcs,
                 &self.past_defluences,
             );
-            if let Some(recorder) = self.forward_recorder.clone() {
-                session.attach_forward_recorder(recorder, extraction, transit_seed);
-            } else if let Some(export) = self.forward_pass_export.clone() {
-                session.attach_forward_export(export, extraction, transit_seed);
+            match capture {
+                ForwardCapture::Export(export) => {
+                    session.attach_forward_export(export, extraction, transit_seed);
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                ForwardCapture::Recorder(recorder) => {
+                    session.attach_forward_recorder(recorder, extraction, transit_seed);
+                }
             }
         }
         run(session)

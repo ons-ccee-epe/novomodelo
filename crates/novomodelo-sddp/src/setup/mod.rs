@@ -54,7 +54,9 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
-use crate::forward::{ForwardRecorder, RecordedIterations};
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardRecorder;
+use crate::forward::RecordedIterations;
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -225,12 +227,8 @@ pub struct StudySetup {
     /// [`StudySetup::train`] call writes it on its schedule.
     pub(crate) periodic_checkpoint: Option<PeriodicCheckpoint>,
 
-    /// Where [`StudySetup::train`] sends the sampled forward passes it records.
-    pub(crate) forward_recorder: Option<ForwardRecorder>,
-
-    /// Set by [`StudySetup::enable_forward_pass_export`]; every [`StudySetup::train`] call
-    /// writes the forward passes of the iterations it selects.
-    pub(crate) forward_pass_export: Option<ForwardPassExport>,
+    /// What every [`StudySetup::train`] call does with the forward passes it solves.
+    pub(crate) forward_capture: Option<ForwardCapture>,
 
     /// Resolved backward-pass solver profile (`training.solver.backward`, layered
     /// over the current per-phase constant — see
@@ -328,6 +326,18 @@ impl ExtendedStageDates {
     pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<StageInterval> {
         bucket_arrival(&self.arrival, t, lag)
     }
+}
+
+/// The forward-pass consumer a [`StudySetup`] hands to its training sessions.
+#[derive(Debug, Clone)]
+pub(crate) enum ForwardCapture {
+    /// Set by [`StudySetup::enable_forward_pass_export`]: writes the forward passes of the
+    /// iterations it selects.
+    Export(ForwardPassExport),
+    /// Set by `test_support::attach_forward_recorder`: sends the sampled forward passes it
+    /// records to the caller's channel.
+    #[cfg(any(test, feature = "test-support"))]
+    Recorder(ForwardRecorder),
 }
 
 impl StudySetup {
@@ -585,8 +595,7 @@ impl StudySetup {
                 forward_pass_iterations,
             },
             periodic_checkpoint: None,
-            forward_recorder: None,
-            forward_pass_export: None,
+            forward_capture: None,
             backward_profile,
             forward_profile,
             backward_scheduler: config.backward_scheduler,
