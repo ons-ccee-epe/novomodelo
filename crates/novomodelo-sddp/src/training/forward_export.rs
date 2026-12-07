@@ -1,12 +1,13 @@
-//! The export of recorded forward passes: one drain thread per recorded iteration writes each
-//! pass through the family sink and keeps the identity of the passes it wrote.
+//! The export of recorded forward passes: a pool of writer threads per recorded iteration writes
+//! each pass through the family sink and keeps the identity of the passes they wrote.
 
 use std::fmt;
+use std::num::NonZeroUsize;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use novomodelo_comm::{Communicator, per_rank_counts, prefix_displs};
@@ -32,6 +33,12 @@ use crate::{
 
 pub(crate) const FORWARD_PASS_EXPORT_CHANNEL_CAPACITY: usize = 4;
 
+const WRITER_CAP: usize = 8;
+
+pub(crate) fn export_writer_count(forward_threads: usize) -> NonZeroUsize {
+    NonZeroUsize::new(forward_threads.min(WRITER_CAP)).unwrap_or(NonZeroUsize::MIN)
+}
+
 /// The node a pass visited at one stage, and the sampler's draw there.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RecordedStage {
@@ -49,18 +56,22 @@ pub(crate) struct RecordedPass {
     pub(crate) stages: Vec<RecordedStage>,
 }
 
-/// The passes one iteration's drain wrote, in `forward_pass` order.
+/// The passes one iteration's writers wrote, in `forward_pass` order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RecordedIdentity {
     pub(crate) passes: Vec<RecordedPass>,
 }
 
-/// Copies each record the drain receives before it is written, so a failed write still leaves
+/// Copies each record the writers receive before it is written, so a failed write still leaves
 /// it; has no field without `test-support`.
 #[derive(Clone, Default)]
 pub(crate) struct DrainTee {
     #[cfg(any(test, feature = "test-support"))]
     records: Option<Arc<Mutex<Vec<ForwardPassRecord>>>>,
+    #[cfg(test)]
+    rendezvous: Option<Arc<std::sync::Barrier>>,
+    #[cfg(test)]
+    panic_at: Option<u32>,
 }
 
 impl DrainTee {
@@ -92,6 +103,23 @@ impl DrainTee {
     // Rationale: the test-support `observe` reads `self`; both builds keep one call signature.
     #[allow(clippy::unused_self)]
     fn observe(&self, _record: &ForwardPassRecord) {}
+
+    #[cfg(test)]
+    fn after_receive(&self, forward_pass: u32, first: bool) {
+        if first && let Some(rendezvous) = &self.rendezvous {
+            rendezvous.wait();
+        }
+        assert!(
+            self.panic_at != Some(forward_pass),
+            "writer panic at forward pass {forward_pass}"
+        );
+    }
+
+    #[cfg(not(test))]
+    #[inline]
+    // Rationale: the test `after_receive` reads `self`; both builds keep one call signature.
+    #[allow(clippy::unused_self)]
+    fn after_receive(&self, _forward_pass: u32, _first: bool) {}
 }
 
 /// The schedule of recorded iterations and the sink their passes are written through.
@@ -130,30 +158,54 @@ impl ForwardPassExport {
         &self.output_dir
     }
 
-    /// Starts the drain of `iteration`: passes sent on the returned sender are written until
-    /// every clone of it is dropped. The channel is bounded, so a send blocks while the drain
-    /// is [`FORWARD_PASS_EXPORT_CHANNEL_CAPACITY`] passes behind.
+    /// Starts `writers` threads for `iteration`: passes sent on the returned sender are written,
+    /// each by whichever writer takes it, until every clone of the sender is dropped. The
+    /// channel is bounded, so a send blocks while the writers are
+    /// [`FORWARD_PASS_EXPORT_CHANNEL_CAPACITY`] passes behind.
+    ///
+    /// Once a writer fails or panics, nothing received after it is written or teed, and sends
+    /// are refused once the receiver is dropped; a record still queued is discarded with it.
     ///
     /// # Errors
     ///
     /// [`ForwardPassExportError::WriteFailed`] if `iteration` does not fit the `u32` the sink
-    /// partitions by, or the thread cannot be spawned.
+    /// partitions by, or a thread cannot be spawned, in which case the writers already started
+    /// are joined first.
     pub(crate) fn spawn_drain(
         &self,
         iteration: u64,
+        writers: NonZeroUsize,
     ) -> Result<(SyncSender<ForwardPassRecord>, ForwardPassDrain), SddpError> {
         let iteration_u32 = partition_of(iteration)?;
         let (tx, rx) = sync_channel(FORWARD_PASS_EXPORT_CHANNEL_CAPACITY);
-        let sink = Arc::clone(&self.sink);
-        let tee = self.tee.clone();
-        let handle = thread::Builder::new()
-            .name("forward-pass-export".into())
-            .spawn(move || drain(rx, &sink, &tee, iteration, iteration_u32))
-            .map_err(|err| ForwardPassExportError::WriteFailed {
-                iteration,
-                source: OutputError::io(&self.output_dir, err),
-            })?;
-        Ok((tx, ForwardPassDrain { handle }))
+        let queue = Arc::new(WriterQueue {
+            records: Mutex::new(Some(rx)),
+            stopped: AtomicBool::new(false),
+        });
+        let mut handles = Vec::with_capacity(writers.get());
+        for _ in 0..writers.get() {
+            let queue = Arc::clone(&queue);
+            let sink = Arc::clone(&self.sink);
+            let tee = self.tee.clone();
+            let spawned = thread::Builder::new()
+                .name("forward-pass-export".into())
+                .spawn(move || run_writer(&queue, &sink, &tee, iteration, iteration_u32));
+            match spawned {
+                Ok(handle) => handles.push(handle),
+                Err(err) => {
+                    drop(tx);
+                    for handle in handles {
+                        let _ = handle.join();
+                    }
+                    return Err(ForwardPassExportError::WriteFailed {
+                        iteration,
+                        source: OutputError::io(&self.output_dir, err),
+                    }
+                    .into());
+                }
+            }
+        }
+        Ok((tx, ForwardPassDrain { handles }))
     }
 }
 
@@ -170,16 +222,58 @@ fn partition_of(iteration: u64) -> Result<u32, ForwardPassExportError> {
     })
 }
 
-fn drain(
-    rx: Receiver<ForwardPassRecord>,
+struct WriterQueue {
+    records: Mutex<Option<Receiver<ForwardPassRecord>>>,
+    stopped: AtomicBool,
+}
+
+fn next_record(queue: &WriterQueue, tee: &DrainTee) -> Option<ForwardPassRecord> {
+    let records = queue.records.lock().unwrap_or_else(PoisonError::into_inner);
+    if queue.stopped.load(Ordering::Relaxed) {
+        return None;
+    }
+    let record = records.as_ref()?.recv().ok()?;
+    if queue.stopped.load(Ordering::Relaxed) {
+        return None;
+    }
+    tee.observe(&record);
+    Some(record)
+}
+
+fn run_writer(
+    queue: &WriterQueue,
+    sink: &ForwardPassFamilySink,
+    tee: &DrainTee,
+    iteration: u64,
+    iteration_u32: u32,
+) -> Result<Vec<RecordedPass>, SddpError> {
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        write_records(queue, sink, tee, iteration, iteration_u32)
+    }));
+    if !matches!(outcome, Ok(Ok(_))) {
+        queue.stopped.store(true, Ordering::Relaxed);
+        queue
+            .records
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+    match outcome {
+        Ok(result) => result,
+        Err(payload) => panic::resume_unwind(payload),
+    }
+}
+
+fn write_records(
+    queue: &WriterQueue,
     sink: &ForwardPassFamilySink,
     tee: &DrainTee,
     iteration: u64,
     iteration_u32: u32,
 ) -> Result<Vec<RecordedPass>, SddpError> {
     let mut passes = Vec::new();
-    for record in rx {
-        tee.observe(&record);
+    while let Some(record) = next_record(queue, tee) {
+        tee.after_receive(record.forward_pass, passes.is_empty());
         let ForwardPassRecord {
             forward_pass,
             probability,
@@ -213,30 +307,59 @@ fn drain(
     Ok(passes)
 }
 
-/// The running drain of one iteration.
+/// The running writers of one iteration. After the first failure or panic of a writer, nothing
+/// the writers receive is written or teed, and sends are refused once the receiver is dropped.
 #[derive(Debug)]
 pub(crate) struct ForwardPassDrain {
-    handle: JoinHandle<Result<Vec<RecordedPass>, SddpError>>,
+    handles: Vec<JoinHandle<Result<Vec<RecordedPass>, SddpError>>>,
 }
 
 impl ForwardPassDrain {
-    /// Waits for the drain to end once every sender is dropped. Passes arrive in worker order;
-    /// the identity is sorted by `forward_pass`.
+    /// Waits for every writer to end once every sender is dropped. Passes arrive in worker
+    /// order and the writers take them in no fixed order; the identity is sorted by
+    /// `forward_pass`.
     ///
     /// # Errors
     ///
-    /// The first write failure, as [`ForwardPassExportError::WriteFailed`].
+    /// The write failure of the lowest-indexed writer that failed, as
+    /// [`ForwardPassExportError::WriteFailed`].
+    ///
+    /// # Panics
+    ///
+    /// Re-raises the panic of the lowest-indexed writer that panicked, with its original
+    /// payload, even when another writer failed.
     pub(crate) fn join(self) -> Result<RecordedIdentity, SddpError> {
-        let mut passes = match self.handle.join() {
-            Ok(result) => result?,
-            Err(panic) => std::panic::resume_unwind(panic),
-        };
+        let mut passes = Vec::new();
+        let mut failure = None;
+        let mut panic = None;
+        for handle in self.handles {
+            match handle.join() {
+                Ok(Ok(written)) => passes.extend(written),
+                Ok(Err(err)) => {
+                    failure.get_or_insert(err);
+                }
+                Err(payload) => {
+                    panic.get_or_insert(payload);
+                }
+            }
+        }
+        if let Some(payload) = panic {
+            panic::resume_unwind(payload);
+        }
+        if let Some(err) = failure {
+            return Err(err);
+        }
         passes.sort_by_key(|pass| pass.forward_pass);
+        debug_assert!(
+            passes
+                .windows(2)
+                .all(|pair| pair[0].forward_pass < pair[1].forward_pass)
+        );
         Ok(RecordedIdentity { passes })
     }
 }
 
-/// What a recorded iteration's commit carries over from the drain and between iterations.
+/// What a recorded iteration's commit carries over from the writers and between iterations.
 #[derive(Debug, Default)]
 pub(crate) struct ExportProgress {
     pub(crate) pending: Option<RecordedIdentity>,
@@ -258,7 +381,7 @@ pub(crate) fn exported_iterations(iterations: &RecordedIterations) -> ExportedIt
 /// the `paths` and `summary` tables, drop the iterations the selection no longer retains and
 /// rewrite the metadata, then agrees rank 0's outcome across ranks.
 ///
-/// Every rank must call it for the same iteration, after the drain of that iteration joined.
+/// Every rank must call it for the same iteration, after the writers of that iteration joined.
 ///
 /// # Errors
 ///
@@ -799,12 +922,16 @@ fn exact_i32(value: f64) -> i32 {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::num::NonZeroUsize;
 
     use novomodelo_core::SystemBuilder;
     use novomodelo_stochastic::ClassDraws;
 
     use std::any::Any;
+    use std::panic::AssertUnwindSafe;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::SyncSender;
+    use std::sync::{Arc, Barrier};
 
     use novomodelo_comm::{
         CommData, CommError, Communicator, LocalBackend, ReduceOp, per_rank_counts,
@@ -812,8 +939,8 @@ mod tests {
     use novomodelo_io::output::{ExportedIterations, ForwardPassPathRow, ForwardPassSummaryRow};
 
     use super::{
-        ForwardPassExport, IdentityGatherScratch, RecordedIdentity, RecordedPass, RecordedStage,
-        encode_identity, exported_iterations, gather_identity,
+        ForwardPassDrain, ForwardPassExport, IdentityGatherScratch, RecordedIdentity, RecordedPass,
+        RecordedStage, encode_identity, export_writer_count, exported_iterations, gather_identity,
     };
     use crate::{
         SddpError,
@@ -926,7 +1053,7 @@ mod tests {
         let export = export_over(tmp.path());
         assert_eq!(export.iterations(), &RecordedIterations::All);
         assert_eq!(export.output_dir(), tmp.path());
-        let (tx, drain) = export.spawn_drain(ITERATION).unwrap();
+        let (tx, drain) = export.spawn_drain(ITERATION, NonZeroUsize::MIN).unwrap();
         for forward_pass in [2, 0, 1] {
             tx.send(record(forward_pass)).unwrap();
         }
@@ -970,7 +1097,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut export = export_over(tmp.path());
         let tee = export.tee.start();
-        let (tx, drain) = export.spawn_drain(ITERATION).unwrap();
+        let (tx, drain) = export.spawn_drain(ITERATION, NonZeroUsize::MIN).unwrap();
         let sent = [1, 0];
         for forward_pass in sent {
             tx.send(record(forward_pass)).unwrap();
@@ -1003,7 +1130,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("training"), b"not a directory").unwrap();
         let export = export_over(tmp.path());
-        let (tx, drain) = export.spawn_drain(ITERATION).unwrap();
+        let (tx, drain) = export.spawn_drain(ITERATION, NonZeroUsize::MIN).unwrap();
 
         let refused_at = (0..64).find(|&forward_pass| tx.send(record(forward_pass)).is_err());
 
@@ -1021,7 +1148,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let export = export_over(tmp.path());
 
-        let refused = export.spawn_drain(u64::from(u32::MAX) + 1);
+        let refused = export.spawn_drain(u64::from(u32::MAX) + 1, NonZeroUsize::MIN);
 
         assert!(matches!(
             refused,
@@ -1029,6 +1156,180 @@ mod tests {
                 ForwardPassExportError::WriteFailed { .. }
             ))
         ));
+    }
+
+    fn spawn_with(
+        export: &ForwardPassExport,
+        writers: usize,
+    ) -> (SyncSender<ForwardPassRecord>, ForwardPassDrain) {
+        export
+            .spawn_drain(ITERATION, NonZeroUsize::new(writers).expect("k > 0"))
+            .unwrap()
+    }
+
+    fn plant_failure(output_dir: &std::path::Path, forward_pass: u32) {
+        let costs = output_dir.join("training/forward_passes/costs/iteration=0003");
+        fs::create_dir_all(&costs).unwrap();
+        fs::write(
+            costs.join(format!("forward_pass={forward_pass:04}")),
+            b"not a directory",
+        )
+        .unwrap();
+    }
+
+    fn files_named(dir: &std::path::Path, name: &str) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| {
+                if path.is_dir() {
+                    files_named(&path, name)
+                } else {
+                    usize::from(path.file_name().is_some_and(|file| file == name))
+                }
+            })
+            .sum()
+    }
+
+    fn assert_identity_of_first(identity: &RecordedIdentity, count: u32) {
+        let expected = RecordedIdentity {
+            passes: (0..count)
+                .map(|forward_pass| RecordedPass {
+                    forward_pass,
+                    probability: Some(0.5),
+                    cost: sent_cost(forward_pass),
+                    stages: vec![RecordedStage {
+                        stage_id: 0,
+                        node_id: 7,
+                        draws: draws_of(forward_pass),
+                    }],
+                })
+                .collect(),
+        };
+        assert_eq!(identity, &expected);
+        for (pass, forward_pass) in identity.passes.iter().zip(0..) {
+            assert_eq!(pass.cost.to_bits(), sent_cost(forward_pass).to_bits());
+        }
+    }
+
+    fn forward_passes_of(records: &[ForwardPassRecord]) -> Vec<u32> {
+        records.iter().map(|record| record.forward_pass).collect()
+    }
+
+    fn panic_message(join: impl FnOnce() -> Result<RecordedIdentity, SddpError>) -> String {
+        let payload = std::panic::catch_unwind(AssertUnwindSafe(join))
+            .expect_err("join must resume the writer panic");
+        payload
+            .downcast_ref::<String>()
+            .expect("a formatted panic carries a String payload")
+            .clone()
+    }
+
+    #[test]
+    fn export_writer_count_follows_threads_up_to_the_cap() {
+        for (threads, expected) in [(0, 1), (1, 1), (4, 4), (8, 8), (9, 8), (96, 8)] {
+            assert_eq!(export_writer_count(threads).get(), expected);
+        }
+    }
+
+    #[test]
+    fn several_writers_merge_identity_in_forward_pass_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut export = export_over(tmp.path());
+        export.tee.rendezvous = Some(Arc::new(Barrier::new(4)));
+        let tee = export.tee.start();
+        let (tx, drain) = spawn_with(&export, 4);
+        let sent = [15, 3, 9, 0, 12, 6, 1, 14, 4, 11, 2, 8, 13, 5, 10, 7];
+        for forward_pass in sent {
+            tx.send(record(forward_pass)).unwrap();
+        }
+        drop(tx);
+
+        let identity = drain.join().unwrap();
+
+        assert_identity_of_first(&identity, 16);
+        assert_eq!(forward_passes_of(&tee.lock().unwrap()), sent);
+    }
+
+    #[test]
+    fn one_failed_pass_refuses_later_sends_and_joins_to_write_failed() {
+        let tmp = tempfile::tempdir().unwrap();
+        plant_failure(tmp.path(), 5);
+        let export = export_over(tmp.path());
+        let (tx, drain) = spawn_with(&export, 4);
+
+        let refused_at = (0..256).find(|&forward_pass| tx.send(record(forward_pass)).is_err());
+
+        assert!(refused_at.is_some_and(|forward_pass| forward_pass > 5));
+        assert!(matches!(
+            drain.join(),
+            Err(SddpError::ForwardPassExport(
+                ForwardPassExportError::WriteFailed { iteration: 3, .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn writer_panic_stops_the_pool_and_resumes_on_join() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut export = export_over(tmp.path());
+        export.tee.panic_at = Some(2);
+        let (tx, drain) = spawn_with(&export, 4);
+
+        let refused_at = (0..256).find(|&forward_pass| tx.send(record(forward_pass)).is_err());
+
+        assert!(refused_at.is_some_and(|forward_pass| forward_pass > 2));
+        assert!(panic_message(|| drain.join()).contains("writer panic at forward pass 2"));
+    }
+
+    #[test]
+    fn writer_panic_outranks_a_write_failure_in_the_same_iteration() {
+        let tmp = tempfile::tempdir().unwrap();
+        plant_failure(tmp.path(), 5);
+        let mut export = export_over(tmp.path());
+        export.tee.rendezvous = Some(Arc::new(Barrier::new(2)));
+        export.tee.panic_at = Some(6);
+        let (tx, drain) = spawn_with(&export, 2);
+        tx.send(record(5)).unwrap();
+        tx.send(record(6)).unwrap();
+        drop(tx);
+
+        assert!(panic_message(|| drain.join()).contains("writer panic at forward pass 6"));
+    }
+
+    #[test]
+    fn every_record_is_written_exactly_once_with_several_writers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut export = export_over(tmp.path());
+        export.tee.rendezvous = Some(Arc::new(Barrier::new(4)));
+        let tee = export.tee.start();
+        let (tx, drain) = spawn_with(&export, 4);
+        for forward_pass in 0..64 {
+            tx.send(record(forward_pass)).unwrap();
+        }
+        drop(tx);
+
+        let identity = drain.join().unwrap();
+
+        let mut teed = forward_passes_of(&tee.lock().unwrap());
+        assert_eq!(teed.len(), 64);
+        teed.sort_unstable();
+        teed.dedup();
+        assert_eq!(teed, (0..64).collect::<Vec<_>>());
+        assert_identity_of_first(&identity, 64);
+        let costs = tmp
+            .path()
+            .join("training/forward_passes/costs/iteration=0003");
+        assert_eq!(fs::read_dir(&costs).unwrap().count(), 64);
+        for forward_pass in 0..64 {
+            let files: Vec<String> =
+                fs::read_dir(costs.join(format!("forward_pass={forward_pass:04}")))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect();
+            assert_eq!(files, ["data.parquet"]);
+        }
+        assert_eq!(files_named(tmp.path(), "data.parquet.tmp"), 0);
     }
 
     fn stage(stage_id: u32, node_id: i32, draws: ClassDraws) -> RecordedStage {

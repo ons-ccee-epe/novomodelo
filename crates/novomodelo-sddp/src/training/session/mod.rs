@@ -54,7 +54,8 @@ use crate::{
     },
     state_exchange::ExchangeBuffers,
     training::forward_export::{
-        ExportProgress, ForwardPassExport, commit_iteration, prepare_export_tree,
+        ExportProgress, ForwardPassExport, commit_iteration, export_writer_count,
+        prepare_export_tree,
     },
     training::storage_grid::GridTrials,
     training::training::{CheckpointBasisStore, LoadedPolicy, gather_basis_store, global_scenario},
@@ -1071,8 +1072,8 @@ where
         self.fwd_state.run(&mut inputs)
     }
 
-    /// Runs the local forward pass, writing its passes through a drain that is joined before
-    /// it returns.
+    /// Runs the local forward pass, writing its passes through a pool of writer threads that is
+    /// joined before it returns.
     fn run_forward_pass_exporting(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
         let Some(export) = self
             .forward_export
@@ -1082,7 +1083,10 @@ where
             return self.run_forward_pass_local(iteration);
         };
         let iterations = export.iterations().clone();
-        let (tx, drain) = export.spawn_drain(iteration)?;
+        let (tx, drain) = export.spawn_drain(
+            iteration,
+            export_writer_count(self.fwd_pool.workspaces.len()),
+        )?;
         self.forward_recorder = Some(ForwardRecorder::new(iterations, tx));
         let pass = self.run_forward_pass_local(iteration);
         self.forward_recorder = None;
