@@ -63,8 +63,8 @@ impl ForwardPassFamilySink {
         forward_pass: u32,
         payload: &ScenarioWritePayload,
     ) -> Result<(), OutputError> {
-        let iteration_id = int32_value(FAMILIES_ENTITY, "iteration", iteration)?;
-        let forward_pass_id = int32_value(FAMILIES_ENTITY, "forward_pass", forward_pass)?;
+        let iteration_id = int32_value(FORWARD_PASSES_ENTITY, "iteration", iteration)?;
+        let forward_pass_id = int32_value(FORWARD_PASSES_ENTITY, "forward_pass", forward_pass)?;
         let partition = Path::new(&format!("iteration={iteration:04}"))
             .join(format!("forward_pass={forward_pass:04}"));
         let root = export_root(&self.output_dir);
@@ -133,7 +133,8 @@ pub struct ForwardPassExportMetadata {
     pub committed_iterations: Vec<u64>,
 }
 
-const FAMILIES_ENTITY: &str = "forward_passes";
+/// Entity label of the export's per-pass family files and of its iteration-level errors.
+pub const FORWARD_PASSES_ENTITY: &str = "forward_passes";
 const PATHS_ENTITY: &str = "forward_passes/paths";
 const SUMMARY_ENTITY: &str = "forward_passes/summary";
 const METADATA_ENTITY: &str = "forward_passes/metadata";
@@ -427,7 +428,7 @@ fn project(
     columns.push(Arc::new(Int32Array::from_value(forward_pass, rows)));
     columns.extend(batch.columns()[1..].iter().cloned());
     RecordBatch::try_new(Arc::new(schema), columns)
-        .map_err(|e| OutputError::serialization(FAMILIES_ENTITY, e.to_string()))
+        .map_err(|e| OutputError::serialization(FORWARD_PASSES_ENTITY, e.to_string()))
 }
 
 #[cfg(test)]

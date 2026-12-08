@@ -123,7 +123,7 @@ impl StudySetup {
         )));
     }
 
-    /// Test-support hook: keep a copy of every record the export drain receives, `None` when
+    /// Test-support hook: keep a copy of every record the export writers receive, `None` when
     /// the export is off; call it after [`Self::enable_forward_pass_export`] and before
     /// [`Self::train`].
     #[cfg(any(test, feature = "test-support"))]

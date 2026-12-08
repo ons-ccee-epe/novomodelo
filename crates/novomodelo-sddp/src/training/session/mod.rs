@@ -1083,7 +1083,7 @@ where
             return self.run_forward_pass_local(iteration);
         };
         let iterations = export.iterations().clone();
-        let (tx, drain) = export.spawn_drain(
+        let (tx, writers) = export.spawn_writers(
             iteration,
             export_writer_count(self.fwd_pool.workspaces.len()),
         )?;
@@ -1091,7 +1091,7 @@ where
         let pass = self.run_forward_pass_local(iteration);
         self.forward_recorder = None;
         // Joined before the caller's reconcile, which agrees a writer failure across ranks.
-        self.export_progress.pending = Some(drain.join()?);
+        self.export_progress.pending = Some(writers.join()?);
         pass
     }
 
