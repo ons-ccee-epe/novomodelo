@@ -3,7 +3,6 @@
 //! kernel gives the same values to its forward and simulation callers. Each
 //! `tests/forward_recording/*.rs` file is one gate of this binary.
 
-#![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "forward_recording/bound.rs"]

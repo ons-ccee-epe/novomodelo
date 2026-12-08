@@ -1,7 +1,6 @@
 //! Training writes the family files of the iterations `exports.forward_passes` selects, and
 //! nothing with the key off.
 
-#![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

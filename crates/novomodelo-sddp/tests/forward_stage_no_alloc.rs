@@ -9,7 +9,6 @@
 //!
 //! The counter is global, so this binary holds exactly one test.
 
-#![cfg(feature = "test-support")]
 #![allow(clippy::expect_used, clippy::panic)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
