@@ -10,11 +10,8 @@ use novomodelo_sddp::policy::orchestration::{CheckpointParams, write_checkpoint}
 use novomodelo_sddp::{StudySetup, TrainingResult};
 use tempfile::TempDir;
 
-use super::{
-    FORWARD_PASSES, costs_file, export_setup, iteration_dirs, iteration_table, seed_file,
-    train_setup,
-};
-use crate::common::export_tree::assert_export_trees_equal;
+use super::{FORWARD_PASSES, assert_trained, export_setup, iteration_dirs, seed_file, train_setup};
+use crate::common::export_tree::{assert_export_trees_equal, iteration_file, pass_file};
 
 const INTERRUPTED_AT: u32 = 3;
 const ITERATIONS: u32 = 6;
@@ -35,20 +32,14 @@ fn setup_to(limit: u32, selection: &IterationSelection, time_limit: bool) -> (Sy
 }
 
 fn train(system: &System, setup: &mut StudySetup, out: &Path) -> TrainingResult {
-    let (outcome, _) = train_setup(system, setup, None, out);
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
-    outcome.result
+    assert_trained(train_setup(system, setup, None, out).0)
 }
 
 fn copy_committed_iteration(out: &Path, from: u32, to: u32) {
     for table in ["paths", "summary"] {
-        let copy = iteration_table(out, table, to);
+        let copy = iteration_file(out, table, to);
         fs::create_dir_all(copy.parent().unwrap()).unwrap();
-        fs::copy(iteration_table(out, table, from), copy).unwrap();
+        fs::copy(iteration_file(out, table, from), copy).unwrap();
     }
 }
 
@@ -78,7 +69,7 @@ fn assert_resume_matches_uninterrupted(
     )
     .expect("write_checkpoint must succeed");
 
-    seed_file(&costs_file(cut_out.path(), 4, 7));
+    seed_file(&pass_file(cut_out.path(), "costs", 4, 7));
     debris(cut_out.path());
 
     let (system, mut setup) = setup_to(ITERATIONS, selection, time_limit);
@@ -107,9 +98,9 @@ fn resume_matches_the_uninterrupted_run_for_a_list() {
         |out| copy_committed_iteration(out, 2, 3),
     );
 
-    assert!(!costs_file(resumed.path(), 4, 7).exists());
+    assert!(!pass_file(resumed.path(), "costs", 4, 7).exists());
     for table in ["paths", "summary"] {
-        assert!(!iteration_table(resumed.path(), table, 3).exists());
+        assert!(!iteration_file(resumed.path(), table, 3).exists());
     }
 }
 

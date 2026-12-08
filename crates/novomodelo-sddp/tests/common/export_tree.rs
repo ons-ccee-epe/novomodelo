@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use arrow::array::{Array, AsArray};
+use arrow::array::{Array, AsArray, PrimitiveArray};
 use arrow::compute::concat_batches;
-use arrow::datatypes::{DataType, Float64Type};
+use arrow::datatypes::{ArrowPrimitiveType, DataType, Float64Type};
 use arrow::record_batch::RecordBatch;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::Value;
@@ -17,6 +17,59 @@ const DICTIONARY: &str = "training/dictionaries/forward_passes.csv";
 /// Decodes every batch of one Parquet file into a single batch, panicking with the path on a read error.
 pub fn read_table(path: &Path) -> RecordBatch {
     try_read_table(path).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The export tree under output directory `out`; an empty `out` gives the tree's relative path.
+pub fn export_root(out: &Path) -> PathBuf {
+    out.join(TREE_ROOT)
+}
+
+/// The partition directory name of `iteration`.
+pub fn iteration_partition(iteration: u32) -> String {
+    format!("iteration={iteration:04}")
+}
+
+/// The per-iteration file of a `paths` or `summary` table.
+pub fn iteration_file(out: &Path, table: &str, iteration: u32) -> PathBuf {
+    export_root(out)
+        .join(table)
+        .join(iteration_partition(iteration))
+        .join("data.parquet")
+}
+
+/// The file of one forward pass of an entity family.
+pub fn pass_file(out: &Path, family: &str, iteration: u32, forward_pass: u32) -> PathBuf {
+    export_root(out)
+        .join(family)
+        .join(iteration_partition(iteration))
+        .join(format!("forward_pass={forward_pass:04}"))
+        .join("data.parquet")
+}
+
+/// The export's `metadata.json`.
+pub fn metadata_file(out: &Path) -> PathBuf {
+    export_root(out).join("metadata.json")
+}
+
+/// The export's column dictionary.
+pub fn dictionary_file(out: &Path) -> PathBuf {
+    out.join(DICTIONARY)
+}
+
+/// The rows of a Parquet file.
+pub fn row_count(path: &Path) -> usize {
+    read_table(path).num_rows()
+}
+
+/// Column `name` of `table` as an array of `T`, panicking when the table has no such column.
+pub fn primitive_column<'a, T: ArrowPrimitiveType>(
+    table: &'a RecordBatch,
+    name: &str,
+) -> &'a PrimitiveArray<T> {
+    table
+        .column_by_name(name)
+        .unwrap_or_else(|| panic!("no column {name}"))
+        .as_primitive::<T>()
 }
 
 /// Compares two output directories' export trees by decoded content, returning the number of files

@@ -24,9 +24,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use arrow::array::{Array, AsArray};
+use arrow::array::Array;
 use arrow::datatypes::Float64Type;
-use arrow::record_batch::RecordBatch;
 use novomodelo_comm::Communicator;
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::config::{
@@ -34,12 +33,15 @@ use novomodelo_io::config::{
     TrainingSelection,
 };
 use novomodelo_sddp::training::TrainingOutcome;
-use novomodelo_sddp::{ForwardPassExportError, SddpError, StudySetup};
+use novomodelo_sddp::{ForwardPassExportError, SddpError, StudySetup, TrainingResult};
 use novomodelo_solver::ActiveSolver;
-use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use common::export_tree::{
+    dictionary_file, export_root, iteration_file, iteration_partition, metadata_file, pass_file,
+    primitive_column, read_table, row_count,
+};
 use common::{StubComm, fresh_system_and_setup_with};
 
 const FORWARD_PASSES: u32 = 2;
@@ -95,11 +97,37 @@ fn train_setup(
     output_dir: &Path,
 ) -> (TrainingOutcome, usize) {
     setup.enable_forward_pass_export(system, output_dir);
-    let mut solver = ActiveSolver::new().unwrap();
-    let outcome = setup
-        .train(&mut solver, &StubComm, 1, ActiveSolver::new, events, None)
-        .unwrap();
+    let outcome = run_training(setup, &StubComm, 1, events);
     (outcome, setup.num_stages())
+}
+
+/// Trains `setup`, whose export the caller has enabled, on `comm` with `n_threads` workers.
+fn run_training<C: Communicator>(
+    setup: &mut StudySetup,
+    comm: &C,
+    n_threads: usize,
+    events: Option<mpsc::Sender<TrainingEvent>>,
+) -> TrainingOutcome {
+    let mut solver = ActiveSolver::new().unwrap();
+    setup
+        .train(
+            &mut solver,
+            comm,
+            n_threads,
+            ActiveSolver::new,
+            events,
+            None,
+        )
+        .unwrap()
+}
+
+fn assert_trained(outcome: TrainingOutcome) -> TrainingResult {
+    assert!(
+        outcome.error.is_none(),
+        "training error: {:?}",
+        outcome.error
+    );
+    outcome.result
 }
 
 fn train_into<C: Communicator>(
@@ -114,10 +142,7 @@ fn train_into<C: Communicator>(
         CheckpointingConfig::default(),
     );
     setup.enable_forward_pass_export(&system, out);
-    let mut solver = ActiveSolver::new().unwrap();
-    setup
-        .train(&mut solver, comm, 1, ActiveSolver::new, None, None)
-        .unwrap()
+    run_training(&mut setup, comm, 1, None)
 }
 
 fn broadcast_root_path<C: Communicator>(comm: &C, root_path: Option<&Path>) -> PathBuf {
@@ -132,29 +157,8 @@ fn broadcast_root_path<C: Communicator>(comm: &C, root_path: Option<&Path>) -> P
     PathBuf::from(String::from_utf8(bytes).expect("a UTF-8 path"))
 }
 
-fn read_batches(path: &Path) -> Vec<RecordBatch> {
-    let file = fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    ParquetRecordBatchReaderBuilder::try_new(file)
-        .unwrap()
-        .build()
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
-fn row_count(path: &Path) -> usize {
-    read_batches(path).iter().map(RecordBatch::num_rows).sum()
-}
-
-fn iteration_table(out: &Path, table: &str, iteration: u32) -> PathBuf {
-    out.join("training/forward_passes")
-        .join(table)
-        .join(format!("iteration={iteration:04}"))
-        .join("data.parquet")
-}
-
 fn iteration_dirs(out: &Path, dataset: &str) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(out.join("training/forward_passes").join(dataset))
+    let mut names: Vec<String> = fs::read_dir(export_root(out).join(dataset))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.starts_with("iteration="))
@@ -164,7 +168,7 @@ fn iteration_dirs(out: &Path, dataset: &str) -> Vec<String> {
 }
 
 fn export_metadata(out: &Path) -> Value {
-    let text = fs::read_to_string(out.join("training/forward_passes/metadata.json")).unwrap();
+    let text = fs::read_to_string(metadata_file(out)).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
@@ -178,24 +182,15 @@ fn export_writes_family_files_of_recorded_iterations() {
 
     let outcome = train_exporting(Some(recorded_iterations_1_and_2()), out.path());
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
-    let families = out.path().join("training/forward_passes");
+    assert_trained(outcome);
     for (iteration, forward_pass) in [(1, 0), (2, 1)] {
-        let data = families
-            .join("costs")
-            .join(format!("iteration={iteration:04}"))
-            .join(format!("forward_pass={forward_pass:04}"))
-            .join("data.parquet");
+        let data = pass_file(out.path(), "costs", iteration, forward_pass);
         assert!(data.exists(), "{} is missing", data.display());
     }
-    for family in fs::read_dir(&families).unwrap() {
+    for family in fs::read_dir(export_root(out.path())).unwrap() {
         let family = family.unwrap().path();
         assert!(
-            !family.join("iteration=0003").exists(),
+            !family.join(iteration_partition(3)).exists(),
             "{} holds an unrecorded iteration",
             family.display()
         );
@@ -208,20 +203,16 @@ fn key_off_training_writes_no_export_tree() {
 
     let outcome = train_exporting(None, out.path());
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
-    assert!(!out.path().join("training/forward_passes").exists());
+    assert_trained(outcome);
+    assert!(!export_root(out.path()).exists());
 }
 
 #[test]
 fn write_failure_is_the_outcome_error_of_the_first_recorded_iteration() {
     let out = TempDir::new().unwrap();
-    let blocked = out.path().join("training/forward_passes/costs");
+    let blocked = export_root(out.path()).join("costs");
     fs::create_dir_all(&blocked).unwrap();
-    fs::write(blocked.join("iteration=0001"), b"not a directory").unwrap();
+    fs::write(blocked.join(iteration_partition(1)), b"not a directory").unwrap();
 
     let outcome = train_exporting(Some(recorded_iterations_1_and_2()), out.path());
 
@@ -245,25 +236,16 @@ fn export_commits_paths_summary_and_metadata() {
         out.path(),
     );
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     for iteration in [1, 2] {
         assert_eq!(
-            row_count(&iteration_table(out.path(), "paths", iteration)),
+            row_count(&iteration_file(out.path(), "paths", iteration)),
             FORWARD_PASSES as usize * num_stages
         );
-        let summary = read_batches(&iteration_table(out.path(), "summary", iteration));
-        assert_eq!(
-            summary.iter().map(RecordBatch::num_rows).sum::<usize>(),
-            FORWARD_PASSES as usize
-        );
-        for batch in &summary {
-            let probability = batch.column_by_name("probability").unwrap();
-            assert_eq!(probability.null_count(), batch.num_rows());
-        }
+        let summary = read_table(&iteration_file(out.path(), "summary", iteration));
+        assert_eq!(summary.num_rows(), FORWARD_PASSES as usize);
+        let probability = primitive_column::<Float64Type>(&summary, "probability");
+        assert_eq!(probability.null_count(), summary.num_rows());
     }
     assert_eq!(
         export_metadata(out.path()),
@@ -287,11 +269,7 @@ fn rolling_window_keeps_only_the_newest_iteration() {
 
     let (outcome, _) = train_with(Some(export), FORWARD_PASSES, rules, None, out.path());
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     for dataset in ["costs", "paths", "summary"] {
         assert_eq!(
             iteration_dirs(out.path(), dataset),
@@ -318,11 +296,7 @@ fn summary_cost_is_the_bound_input() {
         out.path(),
     );
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     let bound_inputs: Vec<(u64, f64)> = event_rx
         .try_iter()
         .filter_map(|event| match event {
@@ -338,17 +312,8 @@ fn summary_cost_is_the_bound_input() {
             .copied()
             .find(|&(event_iteration, _)| event_iteration == u64::from(iteration))
             .unwrap();
-        let costs: Vec<f64> = read_batches(&iteration_table(out.path(), "summary", iteration))
-            .iter()
-            .flat_map(|batch| {
-                batch
-                    .column_by_name("discounted_immediate_cost")
-                    .unwrap()
-                    .as_primitive::<Float64Type>()
-                    .values()
-                    .to_vec()
-            })
-            .collect();
+        let summary = read_table(&iteration_file(out.path(), "summary", iteration));
+        let costs = primitive_column::<Float64Type>(&summary, "discounted_immediate_cost").values();
         assert_eq!(costs.len(), 1);
         assert_eq!(
             costs[0].to_bits(),
@@ -358,12 +323,6 @@ fn summary_cost_is_the_bound_input() {
     }
 }
 
-fn costs_file(out: &Path, iteration: u32, forward_pass: u32) -> PathBuf {
-    out.join("training/forward_passes/costs")
-        .join(format!("iteration={iteration:04}"))
-        .join(format!("forward_pass={forward_pass:04}/data.parquet"))
-}
-
 fn seed_file(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("placeholder {}", path.display())).unwrap();
@@ -371,9 +330,9 @@ fn seed_file(path: &Path) {
 
 fn committed_files(out: &Path, iteration: u32) -> [PathBuf; 3] {
     [
-        costs_file(out, iteration, 0),
-        iteration_table(out, "paths", iteration),
-        iteration_table(out, "summary", iteration),
+        pass_file(out, "costs", iteration, 0),
+        iteration_file(out, "paths", iteration),
+        iteration_file(out, "summary", iteration),
     ]
 }
 
@@ -383,7 +342,7 @@ fn seed_interrupted_run(out: &Path) {
             seed_file(path);
         }
     }
-    seed_file(&costs_file(out, 3, 7));
+    seed_file(&pass_file(out, "costs", 3, 7));
 }
 
 fn iteration_partitions(dir: &Path) -> Vec<String> {
@@ -433,24 +392,20 @@ fn resume_keeps_committed_iterations_up_to_the_resume_point() {
 
     let (outcome, _) = train_setup(&system, &mut setup, None, out.path());
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     for (path, bytes) in &kept {
         assert_eq!(&fs::read(path).unwrap(), bytes, "{}", path.display());
     }
     assert_eq!(
-        iteration_partitions(&out.path().join("training/forward_passes")),
+        iteration_partitions(&export_root(out.path())),
         ["iteration=0001", "iteration=0002", "iteration=0003"]
     );
     assert_eq!(
-        row_count(&iteration_table(out.path(), "summary", 3)),
+        row_count(&iteration_file(out.path(), "summary", 3)),
         FORWARD_PASSES as usize
     );
-    assert!(row_count(&costs_file(out.path(), 3, 0)) > 0);
-    assert!(!costs_file(out.path(), 3, 7).exists());
+    assert!(row_count(&pass_file(out.path(), "costs", 3, 0)) > 0);
+    assert!(!pass_file(out.path(), "costs", 3, 7).exists());
     assert_eq!(
         export_metadata(out.path()),
         json!({
@@ -474,20 +429,12 @@ fn fresh_start_removes_every_earlier_iteration() {
     )
     .0;
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     assert_eq!(
-        iteration_partitions(&out.path().join("training/forward_passes")),
+        iteration_partitions(&export_root(out.path())),
         ["iteration=0001"]
     );
-    assert!(
-        out.path()
-            .join("training/dictionaries/forward_passes.csv")
-            .exists()
-    );
+    assert!(dictionary_file(out.path()).exists());
 }
 
 #[test]
@@ -521,7 +468,7 @@ fn commit_precedes_the_checkpoint_of_its_iteration() {
     );
     setup.enable_periodic_checkpoints(&system, out.path());
     let (events, event_rx) = mpsc::channel();
-    let committed_summary = iteration_table(out.path(), "summary", 1);
+    let committed_summary = iteration_file(out.path(), "summary", 1);
     let observer = std::thread::spawn(move || {
         let mut summary_at_checkpoint = None;
         for event in event_rx {
@@ -537,10 +484,6 @@ fn commit_precedes_the_checkpoint_of_its_iteration() {
 
     let (outcome, _) = train_setup(&system, &mut setup, Some(events), out.path());
 
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(outcome);
     assert_eq!(observer.join().unwrap(), Some(true));
 }

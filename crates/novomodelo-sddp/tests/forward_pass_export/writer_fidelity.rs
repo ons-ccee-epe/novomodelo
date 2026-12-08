@@ -3,23 +3,22 @@ use std::fs;
 use std::num::TryFromIntError;
 use std::path::{Path, PathBuf};
 
-use arrow::array::AsArray;
 use arrow::datatypes::{DataType, Float64Type, Int32Type};
 use arrow::record_batch::RecordBatch;
 use novomodelo_io::config::{StoppingRuleConfig, TrainingSelection};
 use novomodelo_sddp::forward::ForwardPassRecord;
 use novomodelo_sddp::simulation::SimulationCostResult;
 use novomodelo_sddp::{SimulationScenarioResult, SimulationStageResult};
-use novomodelo_solver::ActiveSolver;
 use tempfile::TempDir;
 
-use super::{iteration_table, list_selection, row_count};
+use super::{assert_trained, list_selection, run_training};
 use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
-use crate::common::export_tree::read_table;
+use crate::common::export_tree::{
+    self, export_root, iteration_file, primitive_column, read_table, row_count,
+};
 use crate::common::{StubComm, fresh_system_and_setup_with};
 
 const EXPORTED_ITERATION: u32 = 2;
-const EXPORT_ROOT: &str = "training/forward_passes";
 
 fn run_teed(case: &Path, selection: TrainingSelection) -> (TempDir, Vec<ForwardPassRecord>) {
     let out = TempDir::new().unwrap();
@@ -34,15 +33,7 @@ fn run_teed(case: &Path, selection: TrainingSelection) -> (TempDir, Vec<ForwardP
     let tee = setup
         .tee_forward_pass_export()
         .expect("the export is enabled, so the tee starts");
-    let mut solver = ActiveSolver::new().unwrap();
-    let outcome = setup
-        .train(&mut solver, &StubComm, 1, ActiveSolver::new, None, None)
-        .unwrap();
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
+    assert_trained(run_training(&mut setup, &StubComm, 1, None));
     let mut records = std::mem::take(&mut *tee.lock().unwrap());
     records.sort_by_key(|record| record.forward_pass);
     (out, records)
@@ -58,10 +49,7 @@ fn assert_f64_column(
     column: &str,
     kernel: impl IntoIterator<Item = Option<f64>>,
 ) {
-    let written: Vec<Option<u64>> = batch
-        .column_by_name(column)
-        .unwrap_or_else(|| panic!("{}: no column {column}", file.display()))
-        .as_primitive::<Float64Type>()
+    let written: Vec<Option<u64>> = primitive_column::<Float64Type>(batch, column)
         .iter()
         .map(|value| value.map(f64::to_bits))
         .collect();
@@ -91,10 +79,7 @@ fn assert_i32_column(
     column: &str,
     kernel: impl IntoIterator<Item = Option<i32>>,
 ) {
-    let written: Vec<Option<i32>> = batch
-        .column_by_name(column)
-        .unwrap_or_else(|| panic!("{}: no column {column}", file.display()))
-        .as_primitive::<Int32Type>()
+    let written: Vec<Option<i32>> = primitive_column::<Int32Type>(batch, column)
         .iter()
         .collect();
     let kernel: Vec<Option<i32>> = kernel.into_iter().collect();
@@ -102,7 +87,7 @@ fn assert_i32_column(
 }
 
 fn assert_summary(out: &Path, records: &[ForwardPassRecord]) {
-    let file = iteration_table(out, "summary", EXPORTED_ITERATION);
+    let file = iteration_file(out, "summary", EXPORTED_ITERATION);
     let summary = read_table(&file);
     assert_i32_column(
         &file,
@@ -127,7 +112,7 @@ fn assert_summary(out: &Path, records: &[ForwardPassRecord]) {
 }
 
 fn assert_paths(out: &Path, records: &[ForwardPassRecord]) {
-    let file = iteration_table(out, "paths", EXPORTED_ITERATION);
+    let file = iteration_file(out, "paths", EXPORTED_ITERATION);
     let paths = read_table(&file);
     let rows: Vec<_> = records
         .iter()
@@ -179,11 +164,7 @@ fn assert_paths(out: &Path, records: &[ForwardPassRecord]) {
 }
 
 fn pass_file(out: &Path, family: &str, forward_pass: u32) -> PathBuf {
-    out.join(EXPORT_ROOT)
-        .join(family)
-        .join(format!("iteration={EXPORTED_ITERATION:04}"))
-        .join(format!("forward_pass={forward_pass:04}"))
-        .join("data.parquet")
+    export_tree::pass_file(out, family, EXPORTED_ITERATION, forward_pass)
 }
 
 fn cost_field(row: &SimulationCostResult, column: &str) -> f64 {
@@ -321,7 +302,7 @@ fn collect_family_dirs(root: &Path, relative: &Path, families: &mut BTreeSet<Str
 
 fn assert_family_row_counts(out: &Path, records: &[ForwardPassRecord]) {
     let mut families = BTreeSet::new();
-    collect_family_dirs(&out.join(EXPORT_ROOT), Path::new(""), &mut families);
+    collect_family_dirs(&export_root(out), Path::new(""), &mut families);
     for family in families
         .iter()
         .filter(|family| !matches!(family.as_str(), "paths" | "summary"))

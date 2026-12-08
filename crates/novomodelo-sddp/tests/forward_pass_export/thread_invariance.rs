@@ -1,10 +1,11 @@
 use novomodelo_io::config::{CheckpointingConfig, StoppingRuleConfig};
-use novomodelo_solver::ActiveSolver;
 use tempfile::TempDir;
 
-use super::{export_setup, list_selection};
+use super::{assert_trained, export_setup, list_selection, run_training};
 use crate::common::StubComm;
-use crate::common::export_tree::assert_export_trees_equal;
+use crate::common::export_tree::{
+    assert_export_trees_equal, export_root, iteration_file, iteration_partition, pass_file,
+};
 
 const FORWARD_PASSES: u32 = 4;
 const EXPORTED_ITERATIONS: [u32; 2] = [1, 3];
@@ -19,22 +20,7 @@ fn export_at_threads(n_threads: usize) -> TempDir {
         CheckpointingConfig::default(),
     );
     setup.enable_forward_pass_export(&system, out.path());
-    let mut solver = ActiveSolver::new().unwrap();
-    let outcome = setup
-        .train(
-            &mut solver,
-            &StubComm,
-            n_threads,
-            ActiveSolver::new,
-            None,
-            None,
-        )
-        .unwrap();
-    assert!(
-        outcome.error.is_none(),
-        "training error at {n_threads} threads: {:?}",
-        outcome.error
-    );
+    assert_trained(run_training(&mut setup, &StubComm, n_threads, None));
     out
 }
 
@@ -43,18 +29,15 @@ fn export_tree_is_identical_at_one_and_four_threads() {
     let one_thread = export_at_threads(1);
     let four_threads = export_at_threads(4);
 
-    let families = one_thread.path().join("training/forward_passes");
+    let out = one_thread.path();
+    assert!(pass_file(out, "costs", 1, 3).exists());
+    assert!(iteration_file(out, "summary", 3).exists());
     assert!(
-        families
-            .join("costs/iteration=0001/forward_pass=0003/data.parquet")
+        !export_root(out)
+            .join("summary")
+            .join(iteration_partition(2))
             .exists()
     );
-    assert!(
-        families
-            .join("summary/iteration=0003/data.parquet")
-            .exists()
-    );
-    assert!(!families.join("summary/iteration=0002").exists());
 
     assert_export_trees_equal(one_thread.path(), four_threads.path(), "1 vs 4 threads");
 }

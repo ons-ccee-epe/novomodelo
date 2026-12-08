@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use arrow::array::AsArray;
 use arrow::datatypes::{Float64Type, Int32Type};
-use arrow::record_batch::RecordBatch;
 use novomodelo_core::System;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
@@ -18,9 +16,9 @@ use novomodelo_sddp::{Phase, SolverProfiles, StudySetup, TrainingResult};
 use novomodelo_solver::ActiveSolver;
 use tempfile::TempDir;
 
-use super::{iteration_table, list_selection};
+use super::{assert_trained, list_selection};
 use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
-use crate::common::export_tree::read_table;
+use crate::common::export_tree::{iteration_file, pass_file, primitive_column, read_table};
 use crate::common::{StubComm, fresh_system_and_setup_with, simulate_policy};
 
 const K: u32 = 2;
@@ -44,12 +42,7 @@ fn train_simulation_profiled(setup: &mut StudySetup) -> TrainingResult {
     let outcome = setup
         .train_with_solver_profiles(&mut solver, &StubComm, 1, ActiveSolver::new, profiles)
         .unwrap();
-    assert!(
-        outcome.error.is_none(),
-        "training error: {:?}",
-        outcome.error
-    );
-    outcome.result
+    assert_trained(outcome)
 }
 
 fn bits_equal(exported: f64, simulated: f64) -> bool {
@@ -58,32 +51,6 @@ fn bits_equal(exported: f64, simulated: f64) -> bool {
 
 fn within_primal_tolerance(exported: f64, simulated: f64) -> bool {
     (exported - simulated).abs() <= PRIMAL_REL_TOL * simulated.abs().max(1.0)
-}
-
-fn f64_column(table: &RecordBatch, name: &str) -> Vec<f64> {
-    table
-        .column_by_name(name)
-        .unwrap_or_else(|| panic!("no column {name}"))
-        .as_primitive::<Float64Type>()
-        .values()
-        .to_vec()
-}
-
-fn i32_column(table: &RecordBatch, name: &str) -> Vec<i32> {
-    table
-        .column_by_name(name)
-        .unwrap_or_else(|| panic!("no column {name}"))
-        .as_primitive::<Int32Type>()
-        .values()
-        .to_vec()
-}
-
-fn pass_file(out: &Path, family: &str, forward_pass: u32) -> PathBuf {
-    out.join("training/forward_passes")
-        .join(family)
-        .join(format!("iteration={:04}", K + 1))
-        .join(format!("forward_pass={forward_pass:04}"))
-        .join("data.parquet")
 }
 
 type Column<T> = (&'static str, fn(&T) -> f64);
@@ -96,10 +63,10 @@ fn assert_columns_agree<T>(
     columns: &[Column<T>],
     agree: fn(f64, f64) -> bool,
 ) {
-    let file = pass_file(out, family, forward_pass);
+    let file = pass_file(out, family, K + 1, forward_pass);
     let table = read_table(&file);
     for (name, value) in columns {
-        let exported = f64_column(&table, name);
+        let exported = primitive_column::<Float64Type>(&table, name).values();
         assert_eq!(
             exported.len(),
             simulated.len(),
@@ -164,18 +131,32 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
     let mut scenarios = simulate_policy(&mut setup_s, &result_s);
     scenarios.sort_by_key(|scenario| scenario.scenario_id);
 
-    let paths = read_table(&iteration_table(out.path(), "paths", K + 1));
+    let paths = read_table(&iteration_file(out.path(), "paths", K + 1));
     let mut exported_nodes: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-    for (pass, node) in i32_column(&paths, "forward_pass")
-        .into_iter()
-        .zip(i32_column(&paths, "node_id"))
+    for (pass, node) in primitive_column::<Int32Type>(&paths, "forward_pass")
+        .values()
+        .iter()
+        .copied()
+        .zip(
+            primitive_column::<Int32Type>(&paths, "node_id")
+                .values()
+                .iter()
+                .copied(),
+        )
     {
         exported_nodes.entry(pass).or_default().push(node);
     }
-    let summary = read_table(&iteration_table(out.path(), "summary", K + 1));
-    let summary_costs: BTreeMap<i32, f64> = i32_column(&summary, "forward_pass")
-        .into_iter()
-        .zip(f64_column(&summary, "discounted_immediate_cost"))
+    let summary = read_table(&iteration_file(out.path(), "summary", K + 1));
+    let summary_costs: BTreeMap<i32, f64> = primitive_column::<Int32Type>(&summary, "forward_pass")
+        .values()
+        .iter()
+        .copied()
+        .zip(
+            primitive_column::<Float64Type>(&summary, "discounted_immediate_cost")
+                .values()
+                .iter()
+                .copied(),
+        )
         .collect();
     assert_eq!(
         exported_nodes.len(),

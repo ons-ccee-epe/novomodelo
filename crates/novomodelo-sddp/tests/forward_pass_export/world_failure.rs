@@ -5,9 +5,8 @@ use novomodelo_sddp::{ErrorClass, ForwardPassExportError, SddpError};
 use serde_json::json;
 use tempfile::TempDir;
 
-use super::{
-    WORLD_FORWARD_PASSES, broadcast_root_path, export_metadata, iteration_table, train_into,
-};
+use super::{WORLD_FORWARD_PASSES, broadcast_root_path, export_metadata, train_into};
+use crate::common::export_tree::{export_root, iteration_file, iteration_partition};
 
 /// The planted regular file is reached only by rank 0's commit of iteration 2: the start-up
 /// scan skips an `iteration=` entry that is not a directory.
@@ -24,9 +23,9 @@ fn a_rank_zero_write_failure_is_agreed_by_every_rank() {
 
     let root_out = (rank == 0).then(|| {
         let out = TempDir::new().unwrap();
-        let paths = out.path().join("training/forward_passes/paths");
+        let paths = export_root(out.path()).join("paths");
         fs::create_dir_all(&paths).unwrap();
-        fs::write(paths.join("iteration=0002"), b"not a directory").unwrap();
+        fs::write(paths.join(iteration_partition(2)), b"not a directory").unwrap();
         out
     });
     let out = broadcast_root_path(&world, root_out.as_ref().map(TempDir::path));
@@ -64,9 +63,11 @@ fn a_rank_zero_write_failure_is_agreed_by_every_rank() {
 
     world.barrier().expect("the barrier after training");
     if rank == 0 {
-        assert!(iteration_table(&out, "summary", 1).exists());
+        assert!(iteration_file(&out, "summary", 1).exists());
         assert!(
-            !out.join("training/forward_passes/summary/iteration=0002")
+            !export_root(&out)
+                .join("summary")
+                .join(iteration_partition(2))
                 .exists()
         );
         assert_eq!(export_metadata(&out)["committed_iterations"], json!([1]));
