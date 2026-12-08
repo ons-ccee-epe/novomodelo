@@ -35,6 +35,8 @@ use common::{
     snapshot_files, write_file, write_supplied_correlation_case, write_supplied_opening_tree_case,
 };
 
+#[path = "cli_run/forward_pass_export.rs"]
+mod forward_pass_export;
 #[path = "cli_run/scenario_constraint_case.rs"]
 mod scenario_constraint_case;
 
