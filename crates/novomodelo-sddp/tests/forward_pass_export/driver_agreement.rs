@@ -133,30 +133,19 @@ fn enumerated_forward_rows_agree_with_the_checkpoint_simulation() {
 
     let paths = read_table(&iteration_file(out.path(), "paths", K + 1));
     let mut exported_nodes: BTreeMap<i32, Vec<i32>> = BTreeMap::new();
-    for (pass, node) in primitive_column::<Int32Type>(&paths, "forward_pass")
-        .values()
-        .iter()
-        .copied()
-        .zip(
-            primitive_column::<Int32Type>(&paths, "node_id")
-                .values()
-                .iter()
-                .copied(),
-        )
-    {
+    let passes = primitive_column::<Int32Type>(&paths, "forward_pass").values();
+    let nodes = primitive_column::<Int32Type>(&paths, "node_id").values();
+    for (&pass, &node) in passes.iter().zip(nodes.iter()) {
         exported_nodes.entry(pass).or_default().push(node);
     }
     let summary = read_table(&iteration_file(out.path(), "summary", K + 1));
-    let summary_costs: BTreeMap<i32, f64> = primitive_column::<Int32Type>(&summary, "forward_pass")
-        .values()
+    let summary_passes = primitive_column::<Int32Type>(&summary, "forward_pass").values();
+    let summary_cost =
+        primitive_column::<Float64Type>(&summary, "discounted_immediate_cost").values();
+    let summary_costs: BTreeMap<i32, f64> = summary_passes
         .iter()
         .copied()
-        .zip(
-            primitive_column::<Float64Type>(&summary, "discounted_immediate_cost")
-                .values()
-                .iter()
-                .copied(),
-        )
+        .zip(summary_cost.iter().copied())
         .collect();
     assert_eq!(
         exported_nodes.len(),
