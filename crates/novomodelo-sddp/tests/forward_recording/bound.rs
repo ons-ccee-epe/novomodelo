@@ -2,11 +2,6 @@
 //! recorded total of a pass is the trajectory cost the bound estimator received, and under a
 //! nested risk measure each recorded stage-level cost is the per-stage cost it received.
 
-#![cfg(feature = "test-support")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
-
 use std::path::Path;
 use std::sync::mpsc::sync_channel;
 use std::thread;
@@ -19,8 +14,8 @@ use novomodelo_sddp::test_support::{
 };
 use novomodelo_sddp::{RiskMeasure, StudySetup};
 
-use common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
-use common::{StubComm, fresh_setup_with};
+use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
+use crate::common::{StubComm, fresh_setup_with};
 
 const ITERATIONS: u32 = 3;
 const FORWARD_PASSES: u32 = 4;

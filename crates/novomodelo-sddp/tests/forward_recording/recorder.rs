@@ -1,11 +1,6 @@
 //! The forward passes of the iterations a recorder lists, sampled or enumerated, are sent through
 //! it, one record per pass or per path, and a dropped receiver aborts training.
 
-#![cfg(feature = "test-support")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
-
 use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, sync_channel};
 use std::thread;
@@ -21,8 +16,9 @@ use novomodelo_sddp::training::TrainingOutcome;
 use novomodelo_sddp::{ForwardPassExportError, SddpError, StudySetup};
 use novomodelo_solver::ActiveSolver;
 
-use common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
-use common::{StubComm, build_setup_in_code_with_models};
+use crate::bits;
+use crate::common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
+use crate::common::{StubComm, build_setup_in_code_with_models};
 
 const FORWARD_PASSES: u32 = 4;
 const ITERATIONS: u32 = 3;
@@ -70,10 +66,6 @@ fn train(setup: &mut StudySetup) -> TrainingOutcome {
             None,
         )
         .unwrap()
-}
-
-fn bits(values: &[f64]) -> Vec<u64> {
-    values.iter().copied().map(f64::to_bits).collect()
 }
 
 #[test]

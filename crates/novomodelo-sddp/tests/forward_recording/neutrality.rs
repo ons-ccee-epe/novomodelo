@@ -1,11 +1,6 @@
 //! Attaching a forward recorder to training changes no bound, cut or simulation result bit for bit,
 //! sampled or enumerated, at one and at several threads.
 
-#![cfg(feature = "test-support")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
-
 use std::path::Path;
 use std::sync::mpsc::{self, sync_channel};
 use std::thread;
@@ -19,8 +14,9 @@ use novomodelo_sddp::forward::{ForwardRecorder, RecordedIterations};
 use novomodelo_sddp::test_support::attach_forward_recorder;
 use novomodelo_solver::ActiveSolver;
 
-use common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
-use common::{StubComm, fresh_setup_with};
+use crate::bits;
+use crate::common::branching_deck::{FOUR_REE, branching_deck, tree_paths};
+use crate::common::{StubComm, fresh_setup_with};
 
 const ITERATIONS: u32 = 3;
 const FORWARD_PASSES: u32 = 4;
@@ -42,10 +38,6 @@ struct Outcome {
     pools: Vec<PoolCuts>,
     scenarios: Vec<SimulationScenarioResult>,
     records: usize,
-}
-
-fn bits(values: &[f64]) -> Vec<u64> {
-    values.iter().copied().map(f64::to_bits).collect()
 }
 
 fn pool_cuts(setup: &StudySetup) -> Vec<PoolCuts> {

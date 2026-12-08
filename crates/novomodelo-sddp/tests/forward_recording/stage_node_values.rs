@@ -1,18 +1,13 @@
 //! The stage kernel returns the same stage results for the same inputs, whichever
 //! caller's descriptor values drive it.
 
-#![cfg(feature = "test-support")]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-mod common;
-
 use novomodelo_io::config::{StoppingRuleConfig, TrainingSelection};
 use novomodelo_sddp::SimulationStageResult;
 use novomodelo_sddp::test_support::stage_node_probe::{ProbePolicy, walk_trajectory};
 use serde_json::Value;
 
-use common::build_setup_in_code_with_models;
-use common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
+use crate::common::build_setup_in_code_with_models;
+use crate::common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
 
 const FORWARD_PASSES: u32 = 2;
 const ITERATIONS: u32 = 2;
