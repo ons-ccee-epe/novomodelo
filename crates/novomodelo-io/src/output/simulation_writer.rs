@@ -2493,13 +2493,15 @@ fn build_anticipated_lanes_batch<'a>(
     clippy::float_cmp,
     clippy::panic
 )]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::test_support::{
-        make_bus_with_deficit, make_line, make_pumping_station, make_thermal,
-        output::read_first_batch, penalties_all,
+    use crate::test_support::output::read_first_batch;
+    use crate::test_support::output::simulation::{
+        make_cost_record, make_hydro, make_hydro_record, make_scenario_payload, make_stage,
+        make_test_system,
     };
-    use novomodelo_core::{EntityId, Hydro, Stage, SystemBuilder};
+    use crate::test_support::{make_bus_with_deficit, make_line, make_pumping_station};
+    use novomodelo_core::{EntityId, SystemBuilder};
 
     // -----------------------------------------------------------------------
     // Test fixture helpers
@@ -2507,59 +2509,6 @@ pub(crate) mod tests {
 
     fn date(year: i32, month: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(year, month, day).unwrap()
-    }
-
-    fn make_hydro(id: i32) -> Hydro {
-        let mut hydro = crate::test_support::make_hydro(id, None);
-        hydro.name = format!("H{id}");
-        hydro.max_generation_mw = 900.0;
-        hydro.penalties = penalties_all(0.0);
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
-    }
-
-    fn make_stage(id: i32, duration_hours: f64) -> Stage {
-        let mut stage = crate::test_support::make_stage(id);
-        stage.index = u32::try_from(id.max(0)).unwrap_or(0) as usize;
-        stage.season_id = Some(0);
-        stage.blocks[0].name = "SINGLE".to_string();
-        stage.blocks[0].duration_hours = duration_hours;
-        stage.scenario_config.branching_factor = 10;
-        stage
-    }
-
-    /// A minimal two-stage, one-block-per-stage system with 2 hydros,
-    /// 1 thermal, 1 bus, and 1 line (2.5% losses).
-    pub(crate) fn make_test_system() -> System {
-        let mut bus = make_bus_with_deficit(1, 1000.0);
-        bus.name = "B1".to_string();
-        bus.excess_cost = 0.0;
-
-        let mut line = make_line(1, 1, 1);
-        line.name = "L1".to_string();
-        line.direct_capacity_mw = 500.0;
-        line.reverse_capacity_mw = 500.0;
-        line.losses_percent = 2.5;
-
-        let hydro1 = make_hydro(1);
-        let hydro2 = make_hydro(2);
-
-        let mut thermal = make_thermal(1, 0.0, 100.0);
-        thermal.name = "T1".to_string();
-        thermal.cost_per_mwh = 50.0;
-
-        // Stage 0: duration 720h; Stage 1: duration 744h.
-        let stage0 = make_stage(0, 720.0);
-        let stage1 = make_stage(1, 744.0);
-
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .lines(vec![line])
-            .hydros(vec![hydro1, hydro2])
-            .thermals(vec![thermal])
-            .stages(vec![stage0, stage1])
-            .build()
-            .expect("test system must be valid")
     }
 
     /// The minimal [`make_test_system`] topology plus one pumping station, so
@@ -2606,118 +2555,6 @@ pub(crate) mod tests {
             power_consumption_mw,
             pumping_cost: 0.0,
             operative_state_code: 1,
-        }
-    }
-
-    fn make_cost_record(stage_id: u32, block_id: Option<u32>) -> CostWriteRecord {
-        CostWriteRecord {
-            stage_id,
-            node_id: stage_id as i32,
-            block_id,
-            total_cost: 1000.0,
-            immediate_cost: 800.0,
-            future_cost: 200.0,
-            discount_factor: 0.95,
-            thermal_cost: 400.0,
-            anticipated_thermal_cost: 0.0,
-            contract_cost: 0.0,
-            deficit_cost: 100.0,
-            excess_cost: 0.0,
-            storage_violation_cost: 0.0,
-            filling_target_cost: 0.0,
-            hydro_violation_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            turbined_violation_cost: 0.0,
-            generation_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            withdrawal_violation_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            inflow_penalty_cost: 0.0,
-            generic_violation_cost: 0.0,
-            spillage_cost: 5.0,
-            turbined_cost: 3.0,
-            curtailment_cost: 0.0,
-            exchange_cost: 2.0,
-            pumping_cost: 0.0,
-        }
-    }
-
-    fn make_hydro_record(stage_id: u32, block_id: Option<u32>, hydro_id: i32) -> HydroWriteRecord {
-        HydroWriteRecord {
-            stage_id,
-            node_id: stage_id as i32,
-            block_id,
-            hydro_id,
-            turbined_m3s: 80.0,
-            spillage_m3s: 10.0,
-            evaporation_m3s: None,
-            diverted_inflow_m3s: None,
-            diverted_outflow_m3s: None,
-            incremental_inflow_m3s: 100.0,
-            inflow_m3s: 100.0,
-            storage_initial_hm3: 500.0,
-            storage_final_hm3: 495.0,
-            generation_mw: 50.0,
-            equivalent_productivity_mw_per_m3s: 0.9,
-            accumulated_productivity_mw_per_m3s: 2.7,
-            incremental_inflow_energy_mw: 135.0,
-            stored_energy_initial_mwh: 1234.5,
-            stored_energy_final_mwh: 1240.0,
-            spillage_cost: 10.0,
-            water_value_per_hm3: 5.0,
-            storage_binding_code: 0,
-            operative_state_code: 1,
-            turbined_slack_m3s: 0.0,
-            outflow_slack_below_m3s: 0.0,
-            outflow_slack_above_m3s: 0.0,
-            generation_slack_mw: 0.0,
-            fpha_violation_mw: 0.0,
-            storage_violation_below_hm3: 0.0,
-            filling_target_violation_hm3: 0.0,
-            evaporation_violation_pos_m3s: 0.0,
-            evaporation_violation_neg_m3s: 0.0,
-            inflow_nonnegativity_slack_m3s: 0.0,
-            water_withdrawal_violation_pos_m3s: 0.0,
-            water_withdrawal_violation_neg_m3s: 0.0,
-            integrated_equivalent_productivity_mw_per_m3s: 1.5,
-            integrated_accumulated_productivity_mw_per_m3s: 6.0,
-            stored_energy_initial_mw: 1.7145,
-            stored_energy_final_mw: 1.7222,
-            tailrace_flow_m3s: None,
-            tailrace_level_m: None,
-            net_head_m: None,
-        }
-    }
-
-    pub(crate) fn make_scenario_payload(scenario_id: u32, n_stages: usize) -> ScenarioWritePayload {
-        let stages = (0..n_stages as u32)
-            .map(|s| StageWritePayload {
-                stage_id: s,
-                node_id: s as i32,
-                costs: vec![make_cost_record(s, Some(0))],
-                hydros: vec![
-                    make_hydro_record(s, Some(0), 1),
-                    make_hydro_record(s, Some(0), 2),
-                ],
-                hydro_bus_generation: vec![],
-                thermals: vec![],
-                exchanges: vec![],
-                buses: vec![],
-                pumping_stations: vec![],
-                contracts: vec![],
-                non_controllables: vec![],
-                inflow_lags: vec![],
-                transit_buckets: vec![],
-                generic_violations: vec![],
-                generic_activation: vec![],
-                anticipated_lanes: vec![],
-            })
-            .collect();
-        ScenarioWritePayload {
-            scenario_id,
-            stages,
-            transit_seed: vec![],
         }
     }
 

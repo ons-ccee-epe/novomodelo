@@ -438,8 +438,8 @@ mod tests {
     use crate::output::file_registry::OUTPUT_FILES;
     use crate::output::schemas::OUTPUT_SCHEMAS;
     use crate::output::simulation_writer::SimulationParquetWriter;
-    use crate::output::simulation_writer::tests::{make_scenario_payload, make_test_system};
     use crate::test_support::output::read_first_batch;
+    use crate::test_support::output::simulation::{make_scenario_payload, make_test_system};
     use arrow::array::Array;
     use arrow::datatypes::Schema;
 
