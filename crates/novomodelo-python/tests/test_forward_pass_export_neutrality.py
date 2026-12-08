@@ -152,7 +152,9 @@ def _scale_one_value_column(root: pathlib.Path) -> tuple[str, str]:
                 and field.name not in CLOCK_PARQUET_COLUMNS
                 and any(v and math.isfinite(v) for v in column.to_pylist())
             ):
-                scaled = table.set_column(index, field, pc.multiply(column, 2.0))
+                scaled = table.set_column(
+                    index, field, pc.call_function("multiply", [column, 2.0])
+                )
                 pq.write_table(scaled, root / rel)
                 return rel, field.name
     pytest.fail("no non-clock float64 Parquet column with a nonzero value")
