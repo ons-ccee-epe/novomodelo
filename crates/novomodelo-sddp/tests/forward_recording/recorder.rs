@@ -9,8 +9,9 @@ use novomodelo_core::TrainingEvent;
 use novomodelo_io::config::{BackwardScheduler, StoppingRuleConfig, TrainingSelection};
 use novomodelo_sddp::forward::{ForwardPassRecord, ForwardRecorder, RecordedIterations};
 use novomodelo_sddp::test_support::{
-    attach_forward_recorder, branching_tree_setup_enumerated, water_binding_external_fan_setup,
-    with_backward_phase_probe,
+    BRANCHING_TREE_LEFT_WEIGHT, BRANCHING_TREE_RIGHT_WEIGHT, WATER_BINDING_INFLOWS,
+    attach_forward_recorder, branching_tree_setup_enumerated, external_fan_leaf_weight,
+    water_binding_external_fan_setup, with_backward_phase_probe,
 };
 use novomodelo_sddp::training::TrainingOutcome;
 use novomodelo_sddp::{ForwardPassExportError, SddpError, StudySetup};
@@ -32,15 +33,6 @@ const TREE_RECORDED_ITERATION: u64 = 2;
 const FAN_LEAVES: usize = 3;
 const FAN_ITERATIONS: u32 = 4;
 const PROBABILITY_TOLERANCE: f64 = 1.0e-12;
-
-/// derived: the declared transition weights of the binary tree, at both of its branching levels.
-const TREE_WEIGHTS: [f64; 2] = [0.35, 0.65];
-
-/// derived: the water-binding fan's leaf inflows in m3/s, one External column per leaf in path order.
-const FAN_LEAF_INFLOWS: [f64; FAN_LEAVES] = [10.0, 60.0, 110.0];
-
-/// derived: the fan's leaf `i` has transition weight `i / Σj`, so the weights are these over their sum.
-const FAN_LEAF_WEIGHTS: [f64; FAN_LEAVES] = [1.0, 2.0, 3.0];
 
 fn study() -> StudySetup {
     let (system, mut config, hydro_models) = fpha_lag_study_with(FphaLagOptions {
@@ -221,7 +213,7 @@ fn enumerated_recorder_receives_one_record_per_path() {
             "{threads} threads"
         );
 
-        let [left, right] = TREE_WEIGHTS;
+        let [left, right] = [BRANCHING_TREE_LEFT_WEIGHT, BRANCHING_TREE_RIGHT_WEIGHT];
         let expected = [left * left, left * right, right * left, right * right];
         let mut total = 0.0;
         for (record, expected) in records.iter().zip(expected) {
@@ -410,18 +402,18 @@ fn recording_through_a_fused_terminal_leaf_leaves_its_cuts_unchanged() {
 
     let iterations = usize::try_from(recorded.outcome.result.iterations).unwrap();
     assert_eq!(recorded.records.len(), iterations * FAN_LEAVES);
-    let total: f64 = FAN_LEAF_WEIGHTS.iter().sum();
     for record in &recorded.records {
         let path = record.forward_pass as usize;
         let probability = record.probability.unwrap();
         assert!(
-            (probability - FAN_LEAF_WEIGHTS[path] / total).abs() <= PROBABILITY_TOLERANCE,
+            (probability - external_fan_leaf_weight(path, FAN_LEAVES)).abs()
+                <= PROBABILITY_TOLERANCE,
             "path {path} has probability {probability}"
         );
         let leaf = record.result.stages.last().unwrap();
         let inflow = leaf.hydros[0].incremental_inflow_m3s;
         assert!(
-            (inflow - FAN_LEAF_INFLOWS[path]).abs() <= 1.0e-9,
+            (inflow - WATER_BINDING_INFLOWS[path]).abs() <= 1.0e-9,
             "path {path} records leaf inflow {inflow}"
         );
     }

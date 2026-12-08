@@ -2661,22 +2661,36 @@ fn reverse_declaration_order_if(
 /// Root (stage 0, pinning `root_scenario_id`) fanning into `k` leaves (stage 1, leaf `i`
 /// pinning column `i - 1`) under non-uniform weights `i / Σj`.
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX"
 )]
 fn external_fan_policy_graph(k: usize, root_scenario_id: i32, reversed: bool) -> HorizonGraph {
     let mut nodes = Vec::with_capacity(1 + k);
     let mut transitions = Vec::with_capacity(k);
     nodes.push(policy_node(0, 0, Some(root_scenario_id)));
-    let total: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
         nodes.push(policy_node(i as i32, 1, Some((i - 1) as i32)));
-        transitions.push(policy_transition(0, i as i32, (i as f64) / total));
+        transitions.push(policy_transition(
+            0,
+            i as i32,
+            external_fan_leaf_weight(i - 1, k),
+        ));
     }
     reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
     finite_horizon_graph(nodes, transitions)
+}
+
+/// Transition weight of leaf `leaf` (0-based, in path order) of a `k`-leaf external fan:
+/// `(leaf + 1) / Σj`.
+#[must_use]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "k is a small fixture count, below f64's exact-integer range"
+)]
+pub fn external_fan_leaf_weight(leaf: usize, k: usize) -> f64 {
+    let total: f64 = (1..=k).map(|i| i as f64).sum();
+    ((leaf + 1) as f64) / total
 }
 
 fn policy_node(id: i32, stage_id: i32, scenario_id: Option<i32>) -> PolicyNode {
@@ -4479,7 +4493,7 @@ const WATER_BINDING_STORAGE: StorageSpec = StorageSpec {
 /// Per-child External inflow realizations (m³/s) for the water-binding fan: a
 /// low/mid/high spread whose low leaf (column 0) cannot cover the load, so the
 /// child-0 collapse — pricing every leaf against column 0 — overstates future cost.
-const WATER_BINDING_INFLOWS: [f64; 3] = [10.0, 60.0, 110.0];
+pub const WATER_BINDING_INFLOWS: [f64; 3] = [10.0, 60.0, 110.0];
 
 /// [`external_fan_config_enumerated`] declaring only inflow external: the load is a
 /// deterministic (`std = 0`) in-sample class the oracle reproduces at its mean, so
@@ -4626,8 +4640,9 @@ fn inject_water_binding_production(
 /// uniform `0.5`/`0.5` split (mirrors [`k_fan_policy_graph`]'s `i / Σj` rule): a
 /// uniform split makes every canonical-order reduction sum identical terms,
 /// defeating the weighted-aggregation gates' power.
-const BRANCHING_TREE_LEFT_WEIGHT: f64 = 0.35;
-const BRANCHING_TREE_RIGHT_WEIGHT: f64 = 0.65;
+pub const BRANCHING_TREE_LEFT_WEIGHT: f64 = 0.35;
+/// The right-branch weight; see [`BRANCHING_TREE_LEFT_WEIGHT`].
+pub const BRANCHING_TREE_RIGHT_WEIGHT: f64 = 0.65;
 
 /// Declared graph for the non-uniform branching fixture: a genuine 3-stage BINARY
 /// TREE branching at TWO node-graph levels (root → 2 fan nodes, each fan node → 2
