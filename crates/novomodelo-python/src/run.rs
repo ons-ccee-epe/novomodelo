@@ -1226,6 +1226,12 @@ pub(crate) fn apply_training_policy_mode(
         );
         let report = recon.cuts.report();
         log_diagnostic(DiagnosticLevel::Info, &report.summary_line());
+        if let Some(line) = report.dropped_source_line() {
+            log_diagnostic(
+                DiagnosticLevel::Info,
+                &format!("boundary reconciliation: {line}"),
+            );
+        }
         for line in report.par_order_difference_lines() {
             log_diagnostic(DiagnosticLevel::Info, &line);
         }

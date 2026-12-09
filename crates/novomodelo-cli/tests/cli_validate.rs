@@ -1656,6 +1656,43 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     assert!(value["report"]["straddling_slots"].is_array());
 }
 
+/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
+/// which is information, not a warning: the exit code stays 0.
+#[test]
+fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+    let target_dir = TempDir::new().unwrap();
+    write_boundary_case(target_dir.path(), 0);
+    run_case(target_dir.path());
+
+    let source_dir = TempDir::new().unwrap();
+    write_boundary_case_with_hydros(source_dir.path(), &[0, 1]);
+    run_case(source_dir.path());
+
+    append_boundary_policy(target_dir.path(), &source_dir.path().join("output/policy"));
+
+    let output = novomodelo()
+        .args(["validate", target_dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        "the dropped ids are not a warning: stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("boundary reconciliation: ")
+                && line.contains("source-study ids: storage 1")
+        }),
+        "stdout={stdout:?}"
+    );
+}
+
 /// The same superset under `policy.boundary.strict = true` is a reject:
 /// `novomodelo validate` exits 1 and names the dropping family in its message.
 #[test]
