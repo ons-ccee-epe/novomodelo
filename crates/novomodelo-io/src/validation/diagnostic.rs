@@ -15,9 +15,10 @@ pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
 pub use super::semantic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, CorrelationDiagnostic, HydroDiagnostic,
-    InflowSeedingDiagnostic, PumpingDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
-    SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic,
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
+    CorrelationDiagnostic, HydroDiagnostic, InflowSeedingDiagnostic, PostStudyCalendarDiagnostic,
+    PostStudyFormatDiagnostic, PumpingDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
+    SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
 };
 pub use super::structural::StructuralDiagnostic;
 
@@ -58,6 +59,14 @@ pub enum Diagnostic {
     Sobol(SobolDiagnostic),
     /// Layer 5a: inflow lag-slot seeding semantics.
     InflowSeeding(InflowSeedingDiagnostic),
+    /// Layer 5a: post-study calendar well-formedness.
+    PostStudyCalendar(PostStudyCalendarDiagnostic),
+    /// Layer 5a: post-study format rules.
+    PostStudyFormat(PostStudyFormatDiagnostic),
+    /// Layer 5a: water travel-time arcs.
+    TravelTime(TravelTimeDiagnostic),
+    /// Layer 5a: generic-constraint semantics.
+    Constraints(ConstraintsDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -89,6 +98,10 @@ impl Diagnostic {
             Self::Correlation(diagnostic) => diagnostic.rule(),
             Self::Sobol(diagnostic) => diagnostic.rule(),
             Self::InflowSeeding(diagnostic) => diagnostic.rule(),
+            Self::PostStudyCalendar(diagnostic) => diagnostic.rule(),
+            Self::PostStudyFormat(diagnostic) => diagnostic.rule(),
+            Self::TravelTime(diagnostic) => diagnostic.rule(),
+            Self::Constraints(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -132,6 +145,16 @@ impl Diagnostic {
             .chain(named("correlation", CorrelationDiagnostic::samples()))
             .chain(named("sobol", SobolDiagnostic::samples()))
             .chain(named("inflow_seeding", InflowSeedingDiagnostic::samples()))
+            .chain(named(
+                "post_study_calendar",
+                PostStudyCalendarDiagnostic::samples(),
+            ))
+            .chain(named(
+                "post_study_format",
+                PostStudyFormatDiagnostic::samples(),
+            ))
+            .chain(named("travel_time", TravelTimeDiagnostic::samples()))
+            .chain(named("constraints", ConstraintsDiagnostic::samples()))
             .collect()
     }
 }
@@ -156,6 +179,10 @@ impl fmt::Display for Diagnostic {
             Self::Correlation(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Sobol(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::InflowSeeding(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::PostStudyCalendar(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::PostStudyFormat(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::TravelTime(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Constraints(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -263,6 +290,30 @@ impl From<InflowSeedingDiagnostic> for Diagnostic {
     }
 }
 
+impl From<PostStudyCalendarDiagnostic> for Diagnostic {
+    fn from(diagnostic: PostStudyCalendarDiagnostic) -> Self {
+        Self::PostStudyCalendar(diagnostic)
+    }
+}
+
+impl From<PostStudyFormatDiagnostic> for Diagnostic {
+    fn from(diagnostic: PostStudyFormatDiagnostic) -> Self {
+        Self::PostStudyFormat(diagnostic)
+    }
+}
+
+impl From<TravelTimeDiagnostic> for Diagnostic {
+    fn from(diagnostic: TravelTimeDiagnostic) -> Self {
+        Self::TravelTime(diagnostic)
+    }
+}
+
+impl From<ConstraintsDiagnostic> for Diagnostic {
+    fn from(diagnostic: ConstraintsDiagnostic) -> Self {
+        Self::Constraints(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -351,6 +402,26 @@ mod tests {
             "inflow_seeding",
             include_str!("semantic/inflow_seeding.rs"),
             "InflowSeedingDiagnostic",
+        ),
+        (
+            "post_study_calendar",
+            include_str!("semantic/post_study_calendar.rs"),
+            "PostStudyCalendarDiagnostic",
+        ),
+        (
+            "post_study_format",
+            include_str!("semantic/post_study_format.rs"),
+            "PostStudyFormatDiagnostic",
+        ),
+        (
+            "travel_time",
+            include_str!("semantic/travel_time.rs"),
+            "TravelTimeDiagnostic",
+        ),
+        (
+            "constraints",
+            include_str!("semantic/constraints.rs"),
+            "ConstraintsDiagnostic",
         ),
     ];
 

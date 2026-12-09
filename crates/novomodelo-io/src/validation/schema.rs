@@ -211,13 +211,6 @@ impl BoundaryFormat {
         }
     }
 
-    pub(crate) fn post_study_calendar_declaration(self) -> &'static str {
-        match self {
-            Self::Legacy(_) => "post_study_stages.json is declared",
-            Self::Current => "stages.json declares a post-study calendar",
-        }
-    }
-
     pub(crate) fn recent_inflows_key(self) -> &'static str {
         match self {
             Self::Legacy(_) => "recent_observations",

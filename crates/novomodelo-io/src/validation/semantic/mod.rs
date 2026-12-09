@@ -37,15 +37,19 @@ use super::{ValidationContext, schema::ParsedData};
 
 pub use block_bounds::BlockBoundsDiagnostic;
 pub use bus_deficit_overrides::BusDeficitOverridesDiagnostic;
+pub use constraints::ConstraintsDiagnostic;
 pub use correlation::CorrelationDiagnostic;
 pub use hydro::HydroDiagnostic;
 pub use inflow_seeding::InflowSeedingDiagnostic;
+pub use post_study_calendar::PostStudyCalendarDiagnostic;
+pub use post_study_format::PostStudyFormatDiagnostic;
 pub use pumping::PumpingDiagnostic;
 pub use scenarios::ScenariosDiagnostic;
 pub use season::SeasonDiagnostic;
 pub use sobol::SobolDiagnostic;
 pub use stages::StagesDiagnostic;
 pub use thermal::ThermalDiagnostic;
+pub use travel_time::TravelTimeDiagnostic;
 
 mod block_bounds;
 mod bus_deficit_overrides;
