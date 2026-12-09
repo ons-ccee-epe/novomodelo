@@ -11,6 +11,7 @@ use super::rules::ValidationRule;
 
 pub use super::dimensional::DimensionalDiagnostic;
 pub use super::productivity_resolution::ProductivityResolutionDiagnostic;
+pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
 pub use super::structural::StructuralDiagnostic;
@@ -28,6 +29,8 @@ pub enum Diagnostic {
     ProductivityResolution(ProductivityResolutionDiagnostic),
     /// Scalar-parameter cross-validation.
     ScalarParameters(ScalarParametersDiagnostic),
+    /// Layer 3: referential integrity.
+    Referential(ReferentialDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -47,6 +50,7 @@ impl Diagnostic {
             Self::Dimensional(diagnostic) => diagnostic.rule(),
             Self::ProductivityResolution(diagnostic) => diagnostic.rule(),
             Self::ScalarParameters(diagnostic) => diagnostic.rule(),
+            Self::Referential(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -75,6 +79,7 @@ impl Diagnostic {
                 "scalar_parameters",
                 ScalarParametersDiagnostic::samples(),
             ))
+            .chain(named("referential", ReferentialDiagnostic::samples()))
             .collect()
     }
 }
@@ -87,6 +92,7 @@ impl fmt::Display for Diagnostic {
             Self::Dimensional(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::ProductivityResolution(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::ScalarParameters(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Referential(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -122,6 +128,12 @@ impl From<ScalarParametersDiagnostic> for Diagnostic {
     }
 }
 
+impl From<ReferentialDiagnostic> for Diagnostic {
+    fn from(diagnostic: ReferentialDiagnostic) -> Self {
+        Self::Referential(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -150,6 +162,11 @@ mod tests {
             "scalar_parameters",
             include_str!("scalar_parameters.rs"),
             "ScalarParametersDiagnostic",
+        ),
+        (
+            "referential",
+            include_str!("referential.rs"),
+            "ReferentialDiagnostic",
         ),
     ];
 
