@@ -67,13 +67,6 @@ pub enum Diagnostic {
     TravelTime(TravelTimeDiagnostic),
     /// Layer 5a: generic-constraint semantics.
     Constraints(ConstraintsDiagnostic),
-    /// A finding not yet typed, carrying its English text.
-    Legacy {
-        /// The rule the finding reports.
-        rule: &'static ValidationRule,
-        /// The English text.
-        message: String,
-    },
 }
 
 impl Diagnostic {
@@ -102,7 +95,6 @@ impl Diagnostic {
             Self::PostStudyFormat(diagnostic) => diagnostic.rule(),
             Self::TravelTime(diagnostic) => diagnostic.rule(),
             Self::Constraints(diagnostic) => diagnostic.rule(),
-            Self::Legacy { rule, .. } => rule,
         }
     }
 
@@ -183,7 +175,6 @@ impl fmt::Display for Diagnostic {
             Self::PostStudyFormat(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::TravelTime(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Constraints(diagnostic) => fmt::Display::fmt(diagnostic, f),
-            Self::Legacy { message, .. } => f.write_str(message),
         }
     }
 }

@@ -2,9 +2,9 @@
 //!
 //! This module provides the [`ValidationContext`] collector that every validation layer
 //! reports into, the [`ErrorKind`] and [`Severity`] enums, and the [`rules`] table. A layer
-//! adds a diagnostic only through [`ValidationContext::record`] (a typed
-//! [`diagnostic::Diagnostic`]) or [`ValidationContext::emit`] (a not yet typed message), for
-//! a rule of [`rules::RULES`], and that rule supplies the diagnostic's kind and severity.
+//! adds a finding only through [`ValidationContext::record`], with a typed
+//! [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the finding's kind
+//! and severity.
 //!
 //! ## Design
 //!
@@ -12,19 +12,16 @@
 //! first problem.  This lets users see and fix every issue in a single iteration.
 //!
 //! ```
-//! use novomodelo_io::validation::{ValidationContext, rules::RULES};
-//!
-//! let missing_file = RULES
-//!     .iter()
-//!     .find(|rule| rule.id == "structural.2")
-//!     .expect("structural.2 is listed");
+//! use novomodelo_io::validation::ValidationContext;
+//! use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
 //!
 //! let mut ctx = ValidationContext::new();
-//! ctx.emit(
-//!     missing_file,
+//! ctx.record(
 //!     "system/hydros.json",
 //!     None::<&str>,
-//!     "required file is missing",
+//!     StructuralDiagnostic::RequiredFileMissing {
+//!         file: "system/hydros.json",
+//!     },
 //! );
 //! assert!(ctx.has_errors());
 //! assert!(ctx.into_result().is_err());
@@ -45,7 +42,6 @@ use std::path::PathBuf;
 use crate::LoadError;
 
 use self::diagnostic::Diagnostic;
-use self::rules::ValidationRule;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
 
@@ -167,24 +163,6 @@ impl ValidationContext {
         Self::default()
     }
 
-    /// Adds a diagnostic for `rule`, with the rule's own kind and severity.
-    pub fn emit(
-        &mut self,
-        rule: &'static ValidationRule,
-        file: impl Into<PathBuf>,
-        entity: Option<impl Into<String>>,
-        message: impl Into<String>,
-    ) {
-        self.record(
-            file,
-            entity,
-            Diagnostic::Legacy {
-                rule,
-                message: message.into(),
-            },
-        );
-    }
-
     /// Adds a typed diagnostic, with the kind and severity of its rule.
     pub fn record(
         &mut self,
@@ -252,19 +230,18 @@ impl ValidationContext {
     /// # Examples
     ///
     /// ```
-    /// use novomodelo_io::validation::{ValidationContext, rules::RULES};
-    ///
-    /// let stub_term = RULES
-    ///     .iter()
-    ///     .find(|rule| rule.id == "referential.11")
-    ///     .expect("referential.11 is listed");
+    /// use novomodelo_io::validation::ValidationContext;
+    /// use novomodelo_io::validation::diagnostic::ReferentialDiagnostic;
     ///
     /// let mut ctx = ValidationContext::new();
-    /// ctx.emit(
-    ///     stub_term,
+    /// ctx.record(
     ///     "constraints/generic_constraints.json",
     ///     Some("GenericConstraint 1 term[0]"),
-    ///     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+    ///     ReferentialDiagnostic::UndeclaredStubContract {
+    ///         constraint_id: 1,
+    ///         term_index: 0,
+    ///         contract_id: 3,
+    ///     },
     /// );
     /// assert!(ctx.into_result().is_ok());
     /// ```
@@ -297,6 +274,9 @@ impl ValidationContext {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::diagnostic::{
+        ReferentialDiagnostic, SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
+    };
     use super::*;
 
     #[test]
@@ -320,23 +300,27 @@ mod tests {
     #[test]
     fn test_context_errors_collected() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "file missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_UNPARSABLE,
+        ctx.record(
             "stages.json",
             None::<&str>,
-            "malformed JSON",
+            SchemaDiagnostic::FileUnparsable {
+                parser_message: "malformed JSON".to_owned(),
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_NONCONFORMING,
+        ctx.record(
             "system/buses.json",
             Some("bus_42"),
-            "missing field bus_id",
+            SchemaDiagnostic::FileNonconforming {
+                field: "bus_id".to_owned(),
+                parser_message: "missing field".to_owned(),
+            },
         );
         assert!(
             ctx.has_errors(),
@@ -352,17 +336,22 @@ mod tests {
     #[test]
     fn test_context_warnings_not_errors() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("thermal_old"),
-            "max_generation=0 for all stages",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
-        ctx.emit(
-            &rules::SEMANTIC_SOBOL_OPENING_COUNT,
-            "scenarios/inflow_seasonal_stats.parquet",
+        ctx.record(
+            "stages.json",
             None::<&str>,
-            "residual bias detected",
+            SobolDiagnostic::OpeningCountNotPowerOfTwo {
+                stage_id: 3,
+                num_openings: 50,
+            },
         );
         assert!(
             !ctx.has_errors(),
@@ -382,30 +371,34 @@ mod tests {
     #[test]
     fn test_context_into_result_with_errors() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
         let result = ctx.into_result();
         assert!(result.is_err(), "context with errors should produce Err");
         let err = result.unwrap_err();
         let display = err.to_string();
         assert!(
-            display.contains("required file is missing"),
-            "error description should contain the original message, got: {display}"
+            display.contains("required file 'system/hydros.json' not found in case directory"),
+            "error description should contain the finding's text, got: {display}"
         );
     }
 
     #[test]
     fn test_context_into_result_warnings_only_is_ok() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("T1"),
-            "inactive thermal",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
         assert!(
             ctx.into_result().is_ok(),
@@ -416,27 +409,29 @@ mod tests {
     #[test]
     fn test_context_into_result_multiple_errors_joined() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "file alpha missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/buses.json",
             None::<&str>,
-            "file beta missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
         );
         let result = ctx.into_result();
         assert!(result.is_err());
         let description = result.unwrap_err().to_string();
         assert!(
-            description.contains("file alpha missing"),
+            description.contains("required file 'system/hydros.json' not found"),
             "description should contain first error, got: {description}"
         );
         assert!(
-            description.contains("file beta missing"),
+            description.contains("required file 'system/buses.json' not found"),
             "description should contain second error, got: {description}"
         );
     }

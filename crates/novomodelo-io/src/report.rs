@@ -7,19 +7,26 @@
 //! # Examples
 //!
 //! ```
-//! use novomodelo_io::validation::{ValidationContext, rules::RULES};
+//! use novomodelo_io::validation::ValidationContext;
+//! use novomodelo_io::validation::diagnostic::{ReferentialDiagnostic, StructuralDiagnostic};
 //! use novomodelo_io::{generate_report};
 //!
-//! let [missing_file, stub_term] = ["structural.2", "referential.11"]
-//!     .map(|id| RULES.iter().find(|rule| rule.id == id).expect("rule is listed"));
-//!
 //! let mut ctx = ValidationContext::new();
-//! ctx.emit(missing_file, "system/hydros.json", None::<&str>, "file missing");
-//! ctx.emit(
-//!     stub_term,
+//! ctx.record(
+//!     "system/hydros.json",
+//!     None::<&str>,
+//!     StructuralDiagnostic::RequiredFileMissing {
+//!         file: "system/hydros.json",
+//!     },
+//! );
+//! ctx.record(
 //!     "constraints/generic_constraints.json",
 //!     Some("GenericConstraint 1 term[0]"),
-//!     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+//!     ReferentialDiagnostic::UndeclaredStubContract {
+//!         constraint_id: 1,
+//!         term_index: 0,
+//!         contract_id: 3,
+//!     },
 //! );
 //!
 //! let report = generate_report(&ctx);
@@ -108,20 +115,35 @@ impl ValidationReport {
 /// # Examples
 ///
 /// ```
-/// use novomodelo_io::validation::{ValidationContext, rules::RULES};
+/// use novomodelo_io::validation::ValidationContext;
+/// use novomodelo_io::validation::diagnostic::{
+///     ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+/// };
 /// use novomodelo_io::generate_report;
 ///
-/// let [missing_file, unparsable, stub_term] = ["structural.2", "schema.2", "referential.11"]
-///     .map(|id| RULES.iter().find(|rule| rule.id == id).expect("rule is listed"));
-///
 /// let mut ctx = ValidationContext::new();
-/// ctx.emit(missing_file, "system/hydros.json", None::<&str>, "missing");
-/// ctx.emit(unparsable, "stages.json", None::<&str>, "malformed");
-/// ctx.emit(
-///     stub_term,
+/// ctx.record(
+///     "system/hydros.json",
+///     None::<&str>,
+///     StructuralDiagnostic::RequiredFileMissing {
+///         file: "system/hydros.json",
+///     },
+/// );
+/// ctx.record(
+///     "stages.json",
+///     None::<&str>,
+///     SchemaDiagnostic::FileUnparsable {
+///         parser_message: "unexpected token".to_owned(),
+///     },
+/// );
+/// ctx.record(
 ///     "constraints/generic_constraints.json",
 ///     Some("GenericConstraint 1 term[0]"),
-///     "GenericConstraint 1 term[0] references Contract 3 which is a stub entity with no LP effect",
+///     ReferentialDiagnostic::UndeclaredStubContract {
+///         constraint_id: 1,
+///         term_index: 0,
+///         contract_id: 3,
+///     },
 /// );
 ///
 /// let report = generate_report(&ctx);
@@ -169,27 +191,35 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::validation::{ValidationContext, rules};
+    use crate::validation::ValidationContext;
+    use crate::validation::diagnostic::{
+        ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+    };
 
     fn make_context_with_errors_and_warnings() -> ValidationContext {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
-        ctx.emit(
-            &rules::SCHEMA_FILE_UNPARSABLE,
+        ctx.record(
             "stages.json",
             Some("stage_001"),
-            "malformed JSON at line 42",
+            SchemaDiagnostic::FileUnparsable {
+                parser_message: "unexpected token at line 42".to_owned(),
+            },
         );
-        ctx.emit(
-            &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+        ctx.record(
             "system/thermals.json",
             Some("T1"),
-            "max_generation=0 for all stages",
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
         );
         ctx
     }
@@ -231,11 +261,12 @@ mod tests {
     #[test]
     fn test_report_entry_fields() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             Some("hydro_042"),
-            "required file is missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
         let report = generate_report(&ctx);
 
@@ -245,17 +276,21 @@ mod tests {
         assert_eq!(entry.kind, "FileNotFound");
         assert!(entry.file.contains("system/hydros.json"));
         assert_eq!(entry.entity.as_deref(), Some("hydro_042"));
-        assert_eq!(entry.message, "required file is missing");
+        assert_eq!(
+            entry.message,
+            "required file 'system/hydros.json' not found in case directory"
+        );
     }
 
     #[test]
     fn test_generate_report_does_not_consume_context() {
         let mut ctx = ValidationContext::new();
-        ctx.emit(
-            &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            "missing",
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
         );
 
         let report = generate_report(&ctx);
