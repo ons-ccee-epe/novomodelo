@@ -3704,7 +3704,7 @@ Used by:
 - itoa 1.0.18
 - libc 0.2.189
 - miniz_oxide 0.8.9
-- pin-project-lite 0.2.17
+- pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - proc-macro2 1.0.107
 - quote 1.0.47
@@ -3719,7 +3719,7 @@ Used by:
 - serde_core 1.0.229
 - serde_derive 1.0.229
 - serde_derive_internals 0.30.0
-- serde_json 1.0.151
+- serde_json 1.0.157
 - syn 2.0.119
 - syn 3.0.6
 - thiserror-impl 2.0.21
