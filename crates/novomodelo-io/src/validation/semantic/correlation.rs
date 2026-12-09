@@ -1,7 +1,186 @@
 //! Layer 5b — correlation-domain semantic validation.
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use std::fmt;
+
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 use super::CORR_TOLERANCE;
+
+// ── CorrelationDiagnostic ─────────────────────────────────────────────────────
+
+/// A finding of the correlation semantic checks; the variants carry the values its message
+/// is built from, and the `Display` text is the English rendering. `index`, `row` and
+/// `column` are 0-based matrix positions.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CorrelationDiagnostic {
+    /// A diagonal entry of a correlation matrix differs from 1.0.
+    DiagonalNotOne {
+        /// Correlation group name.
+        group: String,
+        /// Row and column of the entry (the same on the diagonal).
+        index: usize,
+        /// The entry.
+        value: f64,
+        /// Tolerance on the entry.
+        tolerance: f64,
+    },
+    /// An off-diagonal entry of a correlation matrix lies outside `[-1.0, 1.0]`.
+    OffDiagonalOutOfRange {
+        /// Correlation group name.
+        group: String,
+        /// Row of the entry.
+        row: usize,
+        /// Column of the entry.
+        column: usize,
+        /// The entry.
+        value: f64,
+    },
+    /// A correlation matrix is not symmetric.
+    NotSymmetric {
+        /// Correlation group name.
+        group: String,
+        /// Row of the entry in the upper triangle.
+        row: usize,
+        /// Column of the entry in the upper triangle.
+        column: usize,
+        /// The entry at `(row, column)`.
+        value: f64,
+        /// The mirrored entry at `(column, row)`.
+        mirrored_value: f64,
+        /// Tolerance on the difference.
+        tolerance: f64,
+    },
+    /// A correlation group mixes entity types.
+    MixedEntityTypes {
+        /// Correlation group name.
+        group: String,
+        /// Id of the group's first entity.
+        first_entity_id: i32,
+        /// Entity type of the group's first entity.
+        first_entity_type: String,
+        /// Id of the first entity whose type differs.
+        entity_id: i32,
+        /// Entity type of that entity.
+        entity_type: String,
+    },
+}
+
+impl CorrelationDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::DiagonalNotOne { .. } => &rules::SEMANTIC_CORRELATION_DIAGONAL,
+            Self::OffDiagonalOutOfRange { .. } => &rules::SEMANTIC_CORRELATION_OFF_DIAGONAL_RANGE,
+            Self::NotSymmetric { .. } => &rules::SEMANTIC_CORRELATION_ASYMMETRIC,
+            Self::MixedEntityTypes { .. } => &rules::SEMANTIC_CORRELATION_MIXED_ENTITY_TYPES,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "DiagonalNotOne",
+                Self::DiagonalNotOne {
+                    group: "Basin".to_string(),
+                    index: 1,
+                    value: 0.9,
+                    tolerance: CORR_TOLERANCE,
+                },
+            ),
+            (
+                "OffDiagonalOutOfRange",
+                Self::OffDiagonalOutOfRange {
+                    group: "Basin".to_string(),
+                    row: 0,
+                    column: 1,
+                    value: 1.5,
+                },
+            ),
+            (
+                "NotSymmetric",
+                Self::NotSymmetric {
+                    group: "Basin".to_string(),
+                    row: 0,
+                    column: 1,
+                    value: 0.8,
+                    mirrored_value: 0.5,
+                    tolerance: CORR_TOLERANCE,
+                },
+            ),
+            (
+                "MixedEntityTypes",
+                Self::MixedEntityTypes {
+                    group: "Basin".to_string(),
+                    first_entity_id: 1,
+                    first_entity_type: "inflow".to_string(),
+                    entity_id: 4,
+                    entity_type: "load".to_string(),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for CorrelationDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DiagonalNotOne {
+                group,
+                index,
+                value,
+                tolerance,
+            } => write!(
+                f,
+                "CorrelationGroup '{group}': diagonal entry matrix[{index}][{index}] \
+                 is {value}, expected 1.0 (±{tolerance}); \
+                 correlation matrix diagonal must be 1.0"
+            ),
+            Self::OffDiagonalOutOfRange {
+                group,
+                row,
+                column,
+                value,
+            } => write!(
+                f,
+                "CorrelationGroup '{group}': off-diagonal entry \
+                 matrix[{row}][{column}] is {value}, outside valid range [-1.0, 1.0]; \
+                 correlation coefficients must be in [-1.0, 1.0]"
+            ),
+            Self::NotSymmetric {
+                group,
+                row,
+                column,
+                value,
+                mirrored_value,
+                tolerance,
+            } => write!(
+                f,
+                "CorrelationGroup '{group}': correlation matrix is not \
+                 symmetric at ({row},{column}): matrix[{row}][{column}]={value} but \
+                 matrix[{column}][{row}]={mirrored_value}; tolerance is {tolerance}"
+            ),
+            Self::MixedEntityTypes {
+                group,
+                first_entity_id,
+                first_entity_type,
+                entity_id,
+                entity_type,
+            } => write!(
+                f,
+                "CorrelationGroup '{group}': entity {first_entity_id} has type \
+                 '{first_entity_type}' but entity {entity_id} has \
+                 type '{entity_type}'; all entities in a group must share the same entity_type"
+            ),
+        }
+    }
+}
 
 // ── Correlation matrix validation ─────────────────────────────────────────────
 
@@ -33,28 +212,28 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
                     let val = group.matrix[i][j];
 
                     if i == j && (val - 1.0).abs() > CORR_TOLERANCE {
-                        ctx.emit(
-                            &rules::SEMANTIC_CORRELATION_DIAGONAL,
+                        ctx.record(
                             "scenarios/correlation.json",
                             Some(format!("CorrelationGroup {group_name}")),
-                            format!(
-                                "CorrelationGroup '{group_name}': diagonal entry matrix[{i}][{i}] \
-                                 is {val}, expected 1.0 (±{CORR_TOLERANCE}); \
-                                 correlation matrix diagonal must be 1.0"
-                            ),
+                            CorrelationDiagnostic::DiagonalNotOne {
+                                group: group_name.clone(),
+                                index: i,
+                                value: val,
+                                tolerance: CORR_TOLERANCE,
+                            },
                         );
                     }
 
                     if i != j && !((-1.0_f64)..=1.0).contains(&val) {
-                        ctx.emit(
-                            &rules::SEMANTIC_CORRELATION_OFF_DIAGONAL_RANGE,
+                        ctx.record(
                             "scenarios/correlation.json",
                             Some(format!("CorrelationGroup {group_name}")),
-                            format!(
-                                "CorrelationGroup '{group_name}': off-diagonal entry \
-                                 matrix[{i}][{j}] is {val}, outside valid range [-1.0, 1.0]; \
-                                 correlation coefficients must be in [-1.0, 1.0]"
-                            ),
+                            CorrelationDiagnostic::OffDiagonalOutOfRange {
+                                group: group_name.clone(),
+                                row: i,
+                                column: j,
+                                value: val,
+                            },
                         );
                     }
 
@@ -62,15 +241,17 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
                     if i < j {
                         let symmetric = group.matrix[j][i];
                         if (val - symmetric).abs() > CORR_TOLERANCE {
-                            ctx.emit(
-                                &rules::SEMANTIC_CORRELATION_ASYMMETRIC,
+                            ctx.record(
                                 "scenarios/correlation.json",
                                 Some(format!("CorrelationGroup {group_name}")),
-                                format!(
-                                    "CorrelationGroup '{group_name}': correlation matrix is not \
-                                     symmetric at ({i},{j}): matrix[{i}][{j}]={val} but \
-                                     matrix[{j}][{i}]={symmetric}; tolerance is {CORR_TOLERANCE}"
-                                ),
+                                CorrelationDiagnostic::NotSymmetric {
+                                    group: group_name.clone(),
+                                    row: i,
+                                    column: j,
+                                    value: val,
+                                    mirrored_value: symmetric,
+                                    tolerance: CORR_TOLERANCE,
+                                },
                             );
                         }
                     }
@@ -97,19 +278,16 @@ pub(super) fn check_correlation_same_type(data: &ParsedData, ctx: &mut Validatio
             let first_type = &group.entities[0].entity_type;
             for entity in &group.entities[1..] {
                 if entity.entity_type != *first_type {
-                    ctx.emit(
-                        &rules::SEMANTIC_CORRELATION_MIXED_ENTITY_TYPES,
+                    ctx.record(
                         "scenarios/correlation.json",
                         Some(format!("CorrelationGroup '{}'", group.name)),
-                        format!(
-                            "CorrelationGroup '{}': entity {} has type '{}' but entity {} has \
-                             type '{}'; all entities in a group must share the same entity_type",
-                            group.name,
-                            group.entities[0].id.0,
-                            first_type,
-                            entity.id.0,
-                            entity.entity_type,
-                        ),
+                        CorrelationDiagnostic::MixedEntityTypes {
+                            group: group.name.clone(),
+                            first_entity_id: group.entities[0].id.0,
+                            first_entity_type: first_type.clone(),
+                            entity_id: entity.id.0,
+                            entity_type: entity.entity_type.clone(),
+                        },
                     );
                     break;
                 }
@@ -322,5 +500,67 @@ mod tests {
             "empty correlation and inflow should produce no errors, got: {:?}",
             ctx.errors()
         );
+    }
+
+    #[test]
+    fn correlation_display_matches_the_pre_migration_text() {
+        use super::CorrelationDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::DiagonalNotOne {
+                    group: "Basin".to_string(),
+                    index: 1,
+                    value: 0.9,
+                    tolerance: 1e-9,
+                },
+                "semantic.5b.15",
+                "CorrelationGroup 'Basin': diagonal entry matrix[1][1] is 0.9, expected 1.0 (±0.000000001); correlation matrix diagonal must be 1.0",
+            ),
+            (
+                D::OffDiagonalOutOfRange {
+                    group: "Basin".to_string(),
+                    row: 0,
+                    column: 1,
+                    value: 1.5,
+                },
+                "semantic.5b.16",
+                "CorrelationGroup 'Basin': off-diagonal entry matrix[0][1] is 1.5, outside valid range [-1.0, 1.0]; correlation coefficients must be in [-1.0, 1.0]",
+            ),
+            (
+                D::NotSymmetric {
+                    group: "Basin".to_string(),
+                    row: 0,
+                    column: 1,
+                    value: 0.8,
+                    mirrored_value: 0.5,
+                    tolerance: 1e-9,
+                },
+                "semantic.5b.14",
+                "CorrelationGroup 'Basin': correlation matrix is not symmetric at (0,1): matrix[0][1]=0.8 but matrix[1][0]=0.5; tolerance is 0.000000001",
+            ),
+            (
+                D::MixedEntityTypes {
+                    group: "Basin".to_string(),
+                    first_entity_id: 1,
+                    first_entity_type: "inflow".to_string(),
+                    entity_id: 4,
+                    entity_type: "load".to_string(),
+                },
+                "semantic.5b.16a",
+                "CorrelationGroup 'Basin': entity 1 has type 'inflow' but entity 4 has type 'load'; all entities in a group must share the same entity_type",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

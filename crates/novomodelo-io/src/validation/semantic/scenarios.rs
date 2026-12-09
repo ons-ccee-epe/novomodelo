@@ -1,6 +1,7 @@
 //! Layer 5b — scenario, penalty, and probability-data validation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 use chrono::Datelike;
@@ -16,8 +17,765 @@ use crate::resolution::{PenaltiesEntitySlices, PenaltiesOverrides, resolve_penal
 use crate::scenarios::estimation::estimation_samples;
 use crate::{LoadError, StageIdResolver};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 use super::envelope_tolerance;
+
+// ── ScenariosDiagnostic ───────────────────────────────────────────────────────
+
+/// A finding of the penalty, scenario and external-library semantic checks; the variants
+/// carry the values its message is built from, and the `Display` text is the English
+/// rendering. A `class` field names an external scenario class: `inflow`, `load` or `ncs`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScenariosDiagnostic {
+    /// Hydros whose generation-violation cost is not below the largest deficit cost.
+    DeficitNotAboveGenerationViolation {
+        /// Largest deficit segment cost, in $/`MWh`.
+        max_deficit_cost: f64,
+        /// `generation_violation_below_cost` of the worst hydro, in $/`MWh`.
+        generation_violation_cost: f64,
+        /// Number of hydros affected.
+        hydro_count: usize,
+        /// Id of the worst hydro.
+        worst_hydro_id: i32,
+    },
+    /// Hydros whose smallest flow-violation cost is not above the largest resource cost.
+    FlowViolationNotAboveResource {
+        /// Smallest flow-violation cost of the worst hydro, in $/(m³/s·h).
+        min_flow_violation_cost: f64,
+        /// Largest resource cost, in $/(m³/s·h).
+        max_resource_cost: f64,
+        /// Number of hydros affected.
+        hydro_count: usize,
+        /// Id of the worst hydro.
+        worst_hydro_id: i32,
+    },
+    /// Hydros whose spillage cost is not positive.
+    SpillageCostNotPositive {
+        /// Spillage cost of the worst hydro.
+        spillage_cost: f64,
+        /// Number of hydros affected.
+        hydro_count: usize,
+        /// Id of the worst hydro.
+        worst_hydro_id: i32,
+    },
+    /// `(hydro, stage)` pairs at FPHA stages whose violation cost is not above the largest
+    /// deficit cost plus the generation-violation cost.
+    FphaPriceNotAboveDeficitPlusGeneration {
+        /// `fpha_violation_cost` of the smallest-margin pair, in $/`MWh`.
+        fpha_violation_cost: f64,
+        /// Largest deficit segment cost, in $/`MWh`.
+        max_deficit_cost: f64,
+        /// `generation_violation_below_cost` of the smallest-margin pair, in $/`MWh`.
+        generation_violation_cost: f64,
+        /// Number of `(hydro, stage)` pairs affected.
+        pair_count: usize,
+        /// Number of hydros affected.
+        hydro_count: usize,
+        /// Hydro id of the smallest-margin pair.
+        hydro_id: i32,
+        /// Stage id of the smallest-margin pair.
+        stage_id: i32,
+    },
+    /// Precomputed FPHA planes read below zero at zero turbined flow.
+    FphaPlaneNegativeAtZeroTurbining {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Number of `(stage, plane)` pairs below zero.
+        pair_count: usize,
+        /// Ids of the stages with a plane below zero, ascending.
+        stage_ids: Vec<i32>,
+        /// Lowest plane value, in MW.
+        power_mw: f64,
+        /// Stage id of the lowest plane value.
+        stage_id: i32,
+        /// Plane id of the lowest plane value.
+        plane_id: i32,
+        /// Storage the lowest plane value is read at, in hm³.
+        storage_hm3: f64,
+    },
+    /// A seasonal inflow standard deviation is zero.
+    InflowStdZero {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A season cannot be resolved for the stages carrying a hydro's AR coefficients.
+    ArCoefficientSeasonUnresolved {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Ids of the stages with no resolvable season, ascending.
+        stage_ids: Vec<i32>,
+    },
+    /// The periodic autocorrelation closure of a hydro's AR coefficients is singular.
+    ArCoefficientClosureSingular {
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// An implied autocorrelation of a hydro's AR coefficients is outside `[-1, 1]`.
+    ArCoefficientAutocorrelationOutOfRange {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Season index, 0-based.
+        season: usize,
+        /// Lag of the autocorrelation.
+        lag: usize,
+        /// The implied autocorrelation.
+        rho: f64,
+    },
+    /// An implied residual variance of a hydro's AR coefficients is not above the floor.
+    ArCoefficientResidualVarianceNotPositive {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Season index, 0-based.
+        season: usize,
+        /// The implied residual variance.
+        r_squared: f64,
+    },
+    /// The periodic monodromy spectral radius of a hydro's AR coefficients reaches 1.
+    ArCoefficientMonodromyNotStable {
+        /// Hydro id.
+        hydro_id: i32,
+        /// The spectral radius estimate.
+        spectral_radius: f64,
+    },
+    /// A class uses the external scheme but supplies no external scenario file.
+    ExternalSchemeWithoutData {
+        /// External scenario class.
+        class: String,
+    },
+    /// An external-library row carries a `stage_id` that is not a declared study stage.
+    ExternalStageUnresolved {
+        /// The message of the stage-id resolver, verbatim.
+        message: String,
+    },
+    /// An external library repeats an `(entity, scenario_id)` pair within a stage.
+    ExternalDuplicateRow {
+        /// External scenario class.
+        class: String,
+        /// Stage id.
+        stage_id: i32,
+        /// Scenario id.
+        scenario_id: i32,
+        /// Entity id.
+        entity_id: i32,
+    },
+    /// An entity's `scenario_id` set at a stage is not `{0..realization_count - 1}`.
+    ExternalScenarioIdSetMismatch {
+        /// External scenario class.
+        class: String,
+        /// Stage id.
+        stage_id: i32,
+        /// Entity id.
+        entity_id: i32,
+        /// Number of realizations at the stage.
+        realization_count: usize,
+        /// The entity's scenario ids outside `0..realization_count`, ascending.
+        out_of_range: Vec<i32>,
+        /// The scenario ids in `0..realization_count` the entity lacks, ascending.
+        missing: Vec<i32>,
+    },
+    /// Two external classes disagree on the realization count at a stage.
+    ExternalColumnCountDisagreement {
+        /// First external scenario class.
+        first_class: String,
+        /// Second external scenario class.
+        second_class: String,
+        /// Stage id.
+        stage_id: i32,
+        /// Realization count of the first class.
+        first_count: usize,
+        /// Realization count of the second class.
+        second_count: usize,
+    },
+    /// The two columns an edge connects hold different external values on a shared prefix.
+    ExternalPrefixIncoherent {
+        /// External scenario class.
+        class: String,
+        /// `scenario_id` of the source node.
+        source_column: i32,
+        /// `scenario_id` of the target node.
+        target_column: i32,
+        /// Source node id of the edge.
+        source_node_id: i32,
+        /// Target node id of the edge.
+        target_node_id: i32,
+        /// Stage id of the first disagreement.
+        stage_id: i32,
+        /// Entity id of the first disagreement.
+        entity_id: i32,
+        /// Value in the source column.
+        source_value: f64,
+        /// Value in the target column.
+        target_value: f64,
+    },
+    /// A load-factor entry names a `block_id` its stage does not define.
+    LoadFactorBlockNotInStage {
+        /// Index of the entry in the file.
+        entry_index: usize,
+        /// The block id.
+        block_id: i32,
+        /// Block indices of the stage, ascending.
+        stage_block_indices: Vec<usize>,
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// History-based estimation is required and `season_definitions` is absent.
+    EstimationWithoutSeasonDefinitions,
+    /// History-based estimation is required and a hydro has no history.
+    EstimationHydroWithoutHistory {
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// A `(hydro, season)` group has fewer observations than the recommended minimum.
+    EstimationFewObservations {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Season id.
+        season_id: usize,
+        /// Number of observations.
+        observation_count: usize,
+        /// Recommended minimum number of observations.
+        min_observations: usize,
+    },
+    /// The configured estimation year range reaches outside the history's years.
+    EstimationHistoryYearsOutsideHistory {
+        /// First year of the configured range.
+        from_year: i32,
+        /// Last year of the configured range.
+        to_year: i32,
+        /// First year of the history.
+        first_history_year: i32,
+        /// Last year of the history.
+        last_history_year: i32,
+    },
+    /// A filling hydro's minimum accumulation schedule cannot reach its dead volume.
+    FillingScheduleShortOfDeadVolume {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id the hydro enters operation at.
+        entry_stage_id: i32,
+        /// First stage id of the filling window.
+        start_stage_id: i32,
+        /// Cumulative minimum-rate capacity over the window, in hm³.
+        capacity_hm3: f64,
+        /// Volume required to reach the dead volume, in hm³.
+        required_hm3: f64,
+        /// Dead volume the window is checked against, in hm³.
+        min_storage_hm3: f64,
+        /// Seeded storage, in hm³.
+        seed_hm3: f64,
+    },
+}
+
+impl ScenariosDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::DeficitNotAboveGenerationViolation { .. } => {
+                &rules::SEMANTIC_PENALTY_DEFICIT_NOT_ABOVE_GENERATION_VIOLATION
+            }
+            Self::FlowViolationNotAboveResource { .. } => {
+                &rules::SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE
+            }
+            Self::SpillageCostNotPositive { .. } => {
+                &rules::SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE
+            }
+            Self::FphaPriceNotAboveDeficitPlusGeneration { .. } => {
+                &rules::SEMANTIC_FPHA_PRICE_NOT_ABOVE_DEFICIT_PLUS_GENERATION
+            }
+            Self::FphaPlaneNegativeAtZeroTurbining { .. } => {
+                &rules::SEMANTIC_FPHA_PRECOMPUTED_PLANE_NEGATIVE_AT_ZERO_TURBINING
+            }
+            Self::InflowStdZero { .. } => &rules::SEMANTIC_INFLOW_STD_ZERO,
+            Self::ArCoefficientSeasonUnresolved { .. } => {
+                &rules::SEMANTIC_AR_COEFFICIENT_SEASON_UNRESOLVED
+            }
+            Self::ArCoefficientClosureSingular { .. }
+            | Self::ArCoefficientAutocorrelationOutOfRange { .. }
+            | Self::ArCoefficientResidualVarianceNotPositive { .. }
+            | Self::ArCoefficientMonodromyNotStable { .. } => {
+                &rules::SEMANTIC_AR_COEFFICIENT_NOT_STATIONARY
+            }
+            Self::ExternalSchemeWithoutData { .. } => &rules::SEMANTIC_EXTERNAL_SCHEME_WITHOUT_DATA,
+            Self::ExternalStageUnresolved { .. } => &rules::SEMANTIC_EXTERNAL_STAGE_UNRESOLVED,
+            Self::ExternalDuplicateRow { .. } | Self::ExternalScenarioIdSetMismatch { .. } => {
+                &rules::SEMANTIC_EXTERNAL_SCENARIO_ID_SET
+            }
+            Self::ExternalColumnCountDisagreement { .. } => {
+                &rules::SEMANTIC_EXTERNAL_COLUMN_COUNT_DISAGREEMENT
+            }
+            Self::ExternalPrefixIncoherent { .. } => &rules::SEMANTIC_EXTERNAL_PREFIX_INCOHERENT,
+            Self::LoadFactorBlockNotInStage { .. } => &rules::SEMANTIC_LOAD_FACTOR_BLOCK_ID,
+            Self::EstimationWithoutSeasonDefinitions => {
+                &rules::SEMANTIC_ESTIMATION_WITHOUT_SEASON_DEFINITIONS
+            }
+            Self::EstimationHydroWithoutHistory { .. } => {
+                &rules::SEMANTIC_ESTIMATION_HYDRO_WITHOUT_HISTORY
+            }
+            Self::EstimationFewObservations { .. } => &rules::SEMANTIC_ESTIMATION_FEW_OBSERVATIONS,
+            Self::EstimationHistoryYearsOutsideHistory { .. } => {
+                &rules::SEMANTIC_ESTIMATION_HISTORY_YEARS_OUTSIDE_HISTORY
+            }
+            Self::FillingScheduleShortOfDeadVolume { .. } => {
+                &rules::SEMANTIC_FILLING_SCHEDULE_SHORT_OF_DEAD_VOLUME
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "DeficitNotAboveGenerationViolation",
+                Self::DeficitNotAboveGenerationViolation {
+                    max_deficit_cost: 100.5,
+                    generation_violation_cost: 150.25,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+            ),
+            (
+                "FlowViolationNotAboveResource",
+                Self::FlowViolationNotAboveResource {
+                    min_flow_violation_cost: 0.5,
+                    max_resource_cost: 1.0,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+            ),
+            (
+                "SpillageCostNotPositive",
+                Self::SpillageCostNotPositive {
+                    spillage_cost: 0.0,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+            ),
+            (
+                "FphaPriceNotAboveDeficitPlusGeneration",
+                Self::FphaPriceNotAboveDeficitPlusGeneration {
+                    fpha_violation_cost: 5000.0,
+                    max_deficit_cost: 4000.0,
+                    generation_violation_cost: 2000.0,
+                    pair_count: 6,
+                    hydro_count: 2,
+                    hydro_id: 3,
+                    stage_id: 1,
+                },
+            ),
+            (
+                "FphaPlaneNegativeAtZeroTurbining",
+                Self::FphaPlaneNegativeAtZeroTurbining {
+                    hydro_id: 3,
+                    pair_count: 4,
+                    stage_ids: vec![0, 1, 2, 5],
+                    power_mw: -12.5,
+                    stage_id: 1,
+                    plane_id: 2,
+                    storage_hm3: 100.0,
+                },
+            ),
+            (
+                "InflowStdZero",
+                Self::InflowStdZero {
+                    hydro_id: 3,
+                    stage_id: 1,
+                },
+            ),
+            (
+                "ArCoefficientSeasonUnresolved",
+                Self::ArCoefficientSeasonUnresolved {
+                    hydro_id: 3,
+                    stage_ids: vec![1, 2],
+                },
+            ),
+            (
+                "ArCoefficientClosureSingular",
+                Self::ArCoefficientClosureSingular { hydro_id: 3 },
+            ),
+            (
+                "ArCoefficientAutocorrelationOutOfRange",
+                Self::ArCoefficientAutocorrelationOutOfRange {
+                    hydro_id: 3,
+                    season: 2,
+                    lag: 1,
+                    rho: 1.5,
+                },
+            ),
+            (
+                "ArCoefficientResidualVarianceNotPositive",
+                Self::ArCoefficientResidualVarianceNotPositive {
+                    hydro_id: 3,
+                    season: 2,
+                    r_squared: -0.25,
+                },
+            ),
+            (
+                "ArCoefficientMonodromyNotStable",
+                Self::ArCoefficientMonodromyNotStable {
+                    hydro_id: 3,
+                    spectral_radius: 1.25,
+                },
+            ),
+            (
+                "ExternalSchemeWithoutData",
+                Self::ExternalSchemeWithoutData {
+                    class: "inflow".to_string(),
+                },
+            ),
+            (
+                "ExternalStageUnresolved",
+                Self::ExternalStageUnresolved {
+                    message: "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]".to_string(),
+                },
+            ),
+            (
+                "ExternalDuplicateRow",
+                Self::ExternalDuplicateRow {
+                    class: "inflow".to_string(),
+                    stage_id: 2,
+                    scenario_id: 1,
+                    entity_id: 5,
+                },
+            ),
+            (
+                "ExternalScenarioIdSetMismatch",
+                Self::ExternalScenarioIdSetMismatch {
+                    class: "inflow".to_string(),
+                    stage_id: 2,
+                    entity_id: 5,
+                    realization_count: 3,
+                    out_of_range: vec![3],
+                    missing: vec![1],
+                },
+            ),
+            (
+                "ExternalColumnCountDisagreement",
+                Self::ExternalColumnCountDisagreement {
+                    first_class: "inflow".to_string(),
+                    second_class: "load".to_string(),
+                    stage_id: 2,
+                    first_count: 3,
+                    second_count: 4,
+                },
+            ),
+            (
+                "ExternalPrefixIncoherent",
+                Self::ExternalPrefixIncoherent {
+                    class: "inflow".to_string(),
+                    source_column: 0,
+                    target_column: 1,
+                    source_node_id: 2,
+                    target_node_id: 3,
+                    stage_id: 1,
+                    entity_id: 5,
+                    source_value: 1.0,
+                    target_value: 2.5,
+                },
+            ),
+            (
+                "LoadFactorBlockNotInStage",
+                Self::LoadFactorBlockNotInStage {
+                    entry_index: 4,
+                    block_id: 9,
+                    stage_block_indices: vec![0, 1, 2],
+                    stage_id: 1,
+                },
+            ),
+            (
+                "EstimationWithoutSeasonDefinitions",
+                Self::EstimationWithoutSeasonDefinitions,
+            ),
+            (
+                "EstimationHydroWithoutHistory",
+                Self::EstimationHydroWithoutHistory { hydro_id: 3 },
+            ),
+            (
+                "EstimationFewObservations",
+                Self::EstimationFewObservations {
+                    hydro_id: 3,
+                    season_id: 5,
+                    observation_count: 2,
+                    min_observations: 5,
+                },
+            ),
+            (
+                "EstimationHistoryYearsOutsideHistory",
+                Self::EstimationHistoryYearsOutsideHistory {
+                    from_year: 1990,
+                    to_year: 2030,
+                    first_history_year: 2000,
+                    last_history_year: 2020,
+                },
+            ),
+            (
+                "FillingScheduleShortOfDeadVolume",
+                Self::FillingScheduleShortOfDeadVolume {
+                    hydro_id: 3,
+                    entry_stage_id: 4,
+                    start_stage_id: 1,
+                    capacity_hm3: 20.5,
+                    required_hm3: 80.0,
+                    min_storage_hm3: 100.0,
+                    seed_hm3: 20.0,
+                },
+            ),
+        ]
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+impl fmt::Display for ScenariosDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DeficitNotAboveGenerationViolation {
+                max_deficit_cost,
+                generation_violation_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => write!(
+                f,
+                "Penalty ordering violation: max(deficit_segment_costs) \
+                 ({max_deficit_cost}) should be > generation_violation_below_cost \
+                 ({generation_violation_cost}) (both $/MWh) -- {hydro_count} hydro(s) \
+                 affected, worst case: Hydro {worst_hydro_id}"
+            ),
+            Self::FlowViolationNotAboveResource {
+                min_flow_violation_cost,
+                max_resource_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => write!(
+                f,
+                "Penalty ordering violation: min(flow_violation_costs) \
+                 ({min_flow_violation_cost}) should be > max(resource_costs) \
+                 ({max_resource_cost}) (both $/(m³/s·h)) -- {hydro_count} hydro(s) \
+                 affected, worst case: Hydro {worst_hydro_id}"
+            ),
+            Self::SpillageCostNotPositive {
+                spillage_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => write!(
+                f,
+                "Penalty ordering violation: spillage_cost ({spillage_cost}) should be > 0 \
+                 (a free spill leaves the LP degenerate) -- {hydro_count} hydro(s) affected, \
+                 worst case: Hydro {worst_hydro_id}"
+            ),
+            Self::FphaPriceNotAboveDeficitPlusGeneration {
+                fpha_violation_cost,
+                max_deficit_cost,
+                generation_violation_cost,
+                pair_count,
+                hydro_count,
+                hydro_id,
+                stage_id,
+            } => write!(
+                f,
+                "FPHA price ordering violation: fpha_violation_cost ({fpha_violation_cost}) \
+                 should be > max(deficit_segment_costs) ({max_deficit_cost}) + \
+                 generation_violation_below_cost ({generation_violation_cost}) \
+                 (all $/MWh) -- {pair_count} (hydro, stage) pair(s) at FPHA stages, \
+                 {hydro_count} hydro(s) affected, smallest margin: Hydro {hydro_id} at \
+                 stage {stage_id}"
+            ),
+            Self::FphaPlaneNegativeAtZeroTurbining {
+                hydro_id,
+                pair_count,
+                stage_ids,
+                power_mw,
+                stage_id,
+                plane_id,
+                storage_hm3,
+            } => write!(
+                f,
+                "FPHA plane below zero at zero turbining: Hydro {hydro_id} -- {pair_count} \
+                 (stage, plane) pair(s) at stages {} fall below 0 MW with no turbined flow \
+                 and no spillage; the lowest reads {power_mw} MW (stage {stage_id}, plane \
+                 {plane_id}, storage {storage_hm3} hm³), so the hydro turbines water at 0 MW, \
+                 or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
+                compress_stage_ids(stage_ids)
+            ),
+            Self::InflowStdZero { hydro_id, stage_id } => write!(
+                f,
+                "Hydro {hydro_id} stage {stage_id}: std_m3s is 0.0, indicating deterministic \
+                 inflow (no stochastic component); verify this is intentional"
+            ),
+            Self::ArCoefficientSeasonUnresolved {
+                hydro_id,
+                stage_ids,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: PAR stationarity gate cannot resolve a season \
+                 for stage(s) {stage_ids:?} with order-bearing AR coefficients \
+                 (no season_definitions and no per-stage season_id); add \
+                 season_definitions to stages.json or a season_id on the \
+                 affected stage(s)"
+            ),
+            Self::ArCoefficientClosureSingular { hydro_id } => write!(
+                f,
+                "Hydro {hydro_id}: PAR stationarity gate found the periodic-ACF closure \
+                 singular for the AR coefficients in inflow_ar_coefficients.parquet"
+            ),
+            Self::ArCoefficientAutocorrelationOutOfRange {
+                hydro_id,
+                season,
+                lag,
+                rho,
+            } => write!(
+                f,
+                "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag {lag}) \
+                 = {rho} is outside [-1, 1]"
+            ),
+            Self::ArCoefficientResidualVarianceNotPositive {
+                hydro_id,
+                season,
+                r_squared,
+            } => write!(
+                f,
+                "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied residual variance r² \
+                 = {r_squared} is at or below the numerical floor"
+            ),
+            Self::ArCoefficientMonodromyNotStable {
+                hydro_id,
+                spectral_radius,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- periodic monodromy spectral radius \
+                 = {spectral_radius} is at or above 1"
+            ),
+            Self::ExternalSchemeWithoutData { class } => write!(
+                f,
+                "{class} class uses 'external' scheme but no \
+                 external_{class}_scenarios.parquet data was found; \
+                 external scheme requires corresponding scenario file"
+            ),
+            Self::ExternalStageUnresolved { message } => f.write_str(message),
+            Self::ExternalDuplicateRow {
+                class,
+                stage_id,
+                scenario_id,
+                entity_id,
+            } => write!(
+                f,
+                "{class} external library has a duplicate row at stage {stage_id} for \
+                 scenario_id {scenario_id}, entity {entity_id}; each (entity, scenario_id) \
+                 must appear exactly once per stage"
+            ),
+            Self::ExternalScenarioIdSetMismatch {
+                class,
+                stage_id,
+                entity_id,
+                realization_count,
+                out_of_range,
+                missing,
+            } => write!(
+                f,
+                "{class} external library at stage {stage_id}, entity {entity_id}: scenario_id set \
+                 must be exactly {{0..{}}} ({realization_count} realizations); out-of-range {out_of_range:?}, \
+                 missing {missing:?}",
+                realization_count.saturating_sub(1)
+            ),
+            Self::ExternalColumnCountDisagreement {
+                first_class,
+                second_class,
+                stage_id,
+                first_count,
+                second_count,
+            } => write!(
+                f,
+                "external classes '{first_class}' and '{second_class}' disagree on the raw column count at \
+                 stage {stage_id}: {first_count} vs {second_count}; all slot-occupying external classes must \
+                 declare one shared realization axis"
+            ),
+            Self::ExternalPrefixIncoherent {
+                class,
+                source_column,
+                target_column,
+                source_node_id,
+                target_node_id,
+                stage_id,
+                entity_id,
+                source_value,
+                target_value,
+            } => write!(
+                f,
+                "prefix-coherence: external class '{class}' columns {source_column} and {target_column} \
+                 (edge {source_node_id}->{target_node_id}) disagree at stage {stage_id}, entity {entity_id}: \
+                 {source_value} vs {target_value}; \
+                 a node reproduces its pointed column's own history, not the mixed path"
+            ),
+            Self::LoadFactorBlockNotInStage {
+                entry_index,
+                block_id,
+                stage_block_indices,
+                stage_id,
+            } => write!(
+                f,
+                "LoadFactorEntry[{entry_index}] has block_id {block_id} which is not in the block set \
+                 {stage_block_indices:?} for stage {stage_id}"
+            ),
+            Self::EstimationWithoutSeasonDefinitions => f.write_str(
+                "season_definitions is required in stages.json when estimating from \
+                 inflow_history.parquet; add a season_definitions section to stages.json",
+            ),
+            Self::EstimationHydroWithoutHistory { hydro_id } => write!(
+                f,
+                "hydro {hydro_id} has no observations in inflow_history.parquet but estimation \
+                 is required; add historical inflow data for this hydro"
+            ),
+            Self::EstimationFewObservations {
+                hydro_id,
+                season_id,
+                observation_count,
+                min_observations,
+            } => write!(
+                f,
+                "hydro {hydro_id} season {season_id} has {observation_count} observations \
+                 (minimum recommended: {min_observations}); estimation accuracy may be \
+                 insufficient with so few observations"
+            ),
+            Self::EstimationHistoryYearsOutsideHistory {
+                from_year,
+                to_year,
+                first_history_year,
+                last_history_year,
+            } => write!(
+                f,
+                "estimation.history_years ({from_year} to {to_year}) reaches outside the years of \
+                 scenarios/inflow_history.parquet ({first_history_year} to {last_history_year}); narrow the range to \
+                 those years"
+            ),
+            Self::FillingScheduleShortOfDeadVolume {
+                hydro_id,
+                entry_stage_id,
+                start_stage_id,
+                capacity_hm3,
+                required_hm3,
+                min_storage_hm3,
+                seed_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: filling schedule is insufficient to reach the dead volume \
+                 before stage {entry_stage_id}; cumulative minimum-rate capacity over stages \
+                 [{start_stage_id}, {entry_stage_id}) is {capacity_hm3} hm3 but {required_hm3} hm3 \
+                 (min_storage {min_storage_hm3} - seed {seed_hm3}) is required"
+            ),
+        }
+    }
+}
 
 // ── Penalty ordering ──────────────────────────────────────────────────────────
 
@@ -50,16 +808,15 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
             let count = violations.len();
-            ctx.emit(
-                &rules::SEMANTIC_PENALTY_DEFICIT_NOT_ABOVE_GENERATION_VIOLATION,
+            ctx.record(
                 "penalties.json",
                 None::<&str>,
-                format!(
-                    "Penalty ordering violation: max(deficit_segment_costs) \
-                     ({max_deficit_cost}) should be > generation_violation_below_cost ({}) \
-                     (both $/MWh) -- {count} hydro(s) affected, worst case: Hydro {}",
-                    worst.1, worst.0
-                ),
+                ScenariosDiagnostic::DeficitNotAboveGenerationViolation {
+                    max_deficit_cost,
+                    generation_violation_cost: worst.1,
+                    hydro_count: count,
+                    worst_hydro_id: worst.0,
+                },
             );
         }
     }
@@ -95,16 +852,15 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
             let count = violations.len();
-            ctx.emit(
-                &rules::SEMANTIC_PENALTY_FLOW_VIOLATION_NOT_ABOVE_RESOURCE,
+            ctx.record(
                 "penalties.json",
                 None::<&str>,
-                format!(
-                    "Penalty ordering violation: min(flow_violation_costs) ({}) should be > \
-                     max(resource_costs) ({max_resource_cost}) (both $/(m³/s·h)) -- {count} \
-                     hydro(s) affected, worst case: Hydro {}",
-                    worst.1, worst.0
-                ),
+                ScenariosDiagnostic::FlowViolationNotAboveResource {
+                    min_flow_violation_cost: worst.1,
+                    max_resource_cost,
+                    hydro_count: count,
+                    worst_hydro_id: worst.0,
+                },
             );
         }
     }
@@ -122,16 +878,14 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
             let count = violations.len();
-            ctx.emit(
-                &rules::SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE,
+            ctx.record(
                 "system/hydros.json",
                 None::<&str>,
-                format!(
-                    "Penalty ordering violation: spillage_cost ({}) should be > 0 \
-                     (a free spill leaves the LP degenerate) -- {count} hydro(s) affected, \
-                     worst case: Hydro {}",
-                    worst.1, worst.0
-                ),
+                ScenariosDiagnostic::SpillageCostNotPositive {
+                    spillage_cost: worst.1,
+                    hydro_count: count,
+                    worst_hydro_id: worst.0,
+                },
             );
         }
     }
@@ -241,16 +995,18 @@ pub(super) fn check_fpha_price_dominance(data: &ParsedData, ctx: &mut Validation
         g,
         ..
     } = *worst;
-    ctx.emit(
-        &rules::SEMANTIC_FPHA_PRICE_NOT_ABOVE_DEFICIT_PLUS_GENERATION,
+    ctx.record(
         "penalties.json",
         None::<&str>,
-        format!(
-            "FPHA price ordering violation: fpha_violation_cost ({p}) should be > \
-             max(deficit_segment_costs) ({d}) + generation_violation_below_cost ({g}) \
-             (all $/MWh) -- {n_pairs} (hydro, stage) pair(s) at FPHA stages, \
-             {n_hydros} hydro(s) affected, smallest margin: Hydro {id} at stage {stage_id}"
-        ),
+        ScenariosDiagnostic::FphaPriceNotAboveDeficitPlusGeneration {
+            fpha_violation_cost: p,
+            max_deficit_cost: d,
+            generation_violation_cost: g,
+            pair_count: n_pairs,
+            hydro_count: n_hydros,
+            hydro_id: id,
+            stage_id,
+        },
     );
 }
 
@@ -338,31 +1094,30 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
             continue;
         };
         let n_pairs = shortfalls.len();
-        let stages = compress_stage_ids(&shortfalls.iter().map(|c| c.stage_id).collect());
+        let stage_ids: BTreeSet<i32> = shortfalls.iter().map(|c| c.stage_id).collect();
         let Shortfall {
             power_mw,
             stage_id,
             plane_id,
             v_min,
         } = *lowest;
-        let entity = format!("Hydro {}", hydro.id.0);
-        let message = format!(
-            "FPHA plane below zero at zero turbining: {entity} -- {n_pairs} (stage, plane) \
-             pair(s) at stages {stages} fall below 0 MW with no turbined flow and no \
-             spillage; the lowest reads {power_mw} MW (stage {stage_id}, plane {plane_id}, \
-             storage {v_min} hm³), so the hydro turbines water at 0 MW, or reports \
-             fpha_violation_mw where turbining cannot lift the plane to 0 MW"
-        );
-        ctx.emit(
-            &rules::SEMANTIC_FPHA_PRECOMPUTED_PLANE_NEGATIVE_AT_ZERO_TURBINING,
+        ctx.record(
             "system/fpha_hyperplanes.parquet",
-            Some(&entity),
-            message,
+            Some(format!("Hydro {}", hydro.id.0)),
+            ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
+                hydro_id: hydro.id.0,
+                pair_count: n_pairs,
+                stage_ids: stage_ids.into_iter().collect(),
+                power_mw,
+                stage_id,
+                plane_id,
+                storage_hm3: v_min,
+            },
         );
     }
 }
 
-fn compress_stage_ids(ids: &BTreeSet<i32>) -> String {
+fn compress_stage_ids(ids: &[i32]) -> String {
     let mut runs: Vec<(i32, i32)> = Vec::new();
     for &id in ids {
         match runs.last_mut() {
@@ -395,15 +1150,13 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
     }
     for row in &data.inflow_seasonal_stats {
         if row.std_m3s == 0.0 {
-            ctx.emit(
-                &rules::SEMANTIC_INFLOW_STD_ZERO,
+            ctx.record(
                 "scenarios/inflow_seasonal_stats.parquet",
                 Some(format!("Hydro {}", row.hydro_id.0)),
-                format!(
-                    "Hydro {} stage {}: std_m3s is 0.0, indicating deterministic inflow \
-                     (no stochastic component); verify this is intentional",
-                    row.hydro_id.0, row.stage_id
-                ),
+                ScenariosDiagnostic::InflowStdZero {
+                    hydro_id: row.hydro_id.0,
+                    stage_id: row.stage_id,
+                },
             );
         }
     }
@@ -514,17 +1267,13 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
             .copied()
             .collect();
         if !unresolved.is_empty() {
-            ctx.emit(
-                &rules::SEMANTIC_AR_COEFFICIENT_SEASON_UNRESOLVED,
+            ctx.record(
                 "scenarios/inflow_ar_coefficients.parquet",
                 Some(format!("Hydro {hydro_id}")),
-                format!(
-                    "Hydro {hydro_id}: PAR stationarity gate cannot resolve a season \
-                     for stage(s) {unresolved:?} with order-bearing AR coefficients \
-                     (no season_definitions and no per-stage season_id); add \
-                     season_definitions to stages.json or a season_id on the \
-                     affected stage(s)"
-                ),
+                ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
+                    hydro_id,
+                    stage_ids: unresolved,
+                },
             );
             continue;
         }
@@ -560,40 +1309,43 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         };
 
         if let Err(rejection) = result {
-            let entity_str = format!("Hydro {hydro_id}");
-            ctx.emit(
-                &rules::SEMANTIC_AR_COEFFICIENT_NOT_STATIONARY,
+            ctx.record(
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(&entity_str),
-                describe_par_rejection(hydro_id, &rejection),
+                Some(format!("Hydro {hydro_id}")),
+                par_rejection_diagnostic(hydro_id, &rejection),
             );
         }
     }
 }
 
-/// Formats a [`ClosureRejection`] into a message naming the offending
+/// Maps a [`ClosureRejection`] to the finding naming the offending
 /// season/lag and the failing quantity, for [`check_par_stationarity`].
-fn describe_par_rejection(hydro_id: i32, rejection: &ClosureRejection) -> String {
-    match rejection {
-        ClosureRejection::SingularClosure => format!(
-            "Hydro {hydro_id}: PAR stationarity gate found the periodic-ACF closure \
-             singular for the AR coefficients in inflow_ar_coefficients.parquet"
-        ),
-        ClosureRejection::AutocorrelationOutOfRange { season, lag, rho } => format!(
-            "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
-             inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag {lag}) \
-             = {rho} is outside [-1, 1]"
-        ),
-        ClosureRejection::NonPositiveResidualVariance { season, r_squared } => format!(
-            "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
-             inflow_ar_coefficients.parquet -- implied residual variance r² \
-             = {r_squared} is at or below the numerical floor"
-        ),
-        ClosureRejection::NonStationaryMonodromy { spectral_radius } => format!(
-            "Hydro {hydro_id}: PAR stationarity gate rejected \
-             inflow_ar_coefficients.parquet -- periodic monodromy spectral radius \
-             = {spectral_radius} is at or above 1"
-        ),
+fn par_rejection_diagnostic(hydro_id: i32, rejection: &ClosureRejection) -> ScenariosDiagnostic {
+    match *rejection {
+        ClosureRejection::SingularClosure => {
+            ScenariosDiagnostic::ArCoefficientClosureSingular { hydro_id }
+        }
+        ClosureRejection::AutocorrelationOutOfRange { season, lag, rho } => {
+            ScenariosDiagnostic::ArCoefficientAutocorrelationOutOfRange {
+                hydro_id,
+                season,
+                lag,
+                rho,
+            }
+        }
+        ClosureRejection::NonPositiveResidualVariance { season, r_squared } => {
+            ScenariosDiagnostic::ArCoefficientResidualVarianceNotPositive {
+                hydro_id,
+                season,
+                r_squared,
+            }
+        }
+        ClosureRejection::NonStationaryMonodromy { spectral_radius } => {
+            ScenariosDiagnostic::ArCoefficientMonodromyNotStable {
+                hydro_id,
+                spectral_radius,
+            }
+        }
     }
 }
 
@@ -630,15 +1382,12 @@ pub(super) fn check_external_scheme_has_files(data: &ParsedData, ctx: &mut Valid
     let mut check_external =
         |section: &str, scheme: SamplingScheme, class_name: &str, is_empty: bool| {
             if scheme == SamplingScheme::External && is_empty {
-                ctx.emit(
-                    &rules::SEMANTIC_EXTERNAL_SCHEME_WITHOUT_DATA,
+                ctx.record(
                     "config.json",
                     Some(format!("{section}.scenario_source.{class_name}")),
-                    format!(
-                        "{class_name} class uses 'external' scheme but no \
-                     external_{class_name}_scenarios.parquet data was found; \
-                     external scheme requires corresponding scenario file"
-                    ),
+                    ScenariosDiagnostic::ExternalSchemeWithoutData {
+                        class: class_name.to_string(),
+                    },
                 );
             }
         };
@@ -812,15 +1561,15 @@ fn extract_class(
             !seen_keys.insert((stage_idx, scenario_id, entity_id))
         };
         if is_duplicate {
-            ctx.emit(
-                &rules::SEMANTIC_EXTERNAL_SCENARIO_ID_SET,
+            ctx.record(
                 file,
                 Some(format!("{row_label}[{i}]")),
-                format!(
-                    "{name} external library has a duplicate row at stage {stage_id} for \
-                     scenario_id {scenario_id}, entity {entity_id}; each (entity, scenario_id) \
-                     must appear exactly once per stage"
-                ),
+                ScenariosDiagnostic::ExternalDuplicateRow {
+                    class: name.to_string(),
+                    stage_id,
+                    scenario_id,
+                    entity_id,
+                },
             );
         }
         entities.insert(entity_id);
@@ -854,16 +1603,17 @@ fn extract_class(
                 .collect();
             let missing: Vec<i32> = (0..c_i32).filter(|m| !es.contains(m)).collect();
             if !out_of_range.is_empty() || !missing.is_empty() {
-                ctx.emit(
-                    &rules::SEMANTIC_EXTERNAL_SCENARIO_ID_SET,
+                ctx.record(
                     file,
                     Some(format!("{name} entity {e} stage {stage_id}")),
-                    format!(
-                        "{name} external library at stage {stage_id}, entity {e}: scenario_id set \
-                         must be exactly {{0..{}}} ({c} realizations); out-of-range {out_of_range:?}, \
-                         missing {missing:?}",
-                        c_i32 - 1
-                    ),
+                    ScenariosDiagnostic::ExternalScenarioIdSetMismatch {
+                        class: name.to_string(),
+                        stage_id,
+                        entity_id: e,
+                        realization_count: c,
+                        out_of_range,
+                        missing,
+                    },
                 );
             }
         }
@@ -888,11 +1638,10 @@ fn emit_resolver_error(ctx: &mut ValidationContext, err: LoadError) {
         message,
     } = err
     {
-        ctx.emit(
-            &rules::SEMANTIC_EXTERNAL_STAGE_UNRESOLVED,
+        ctx.record(
             path,
             Some(field),
-            message,
+            ScenariosDiagnostic::ExternalStageUnresolved { message },
         );
     }
 }
@@ -914,16 +1663,16 @@ fn check_raw_c_agreement(
         for (t, (&bc, &oc)) in base.raw_c.iter().zip(other.raw_c.iter()).enumerate() {
             if bc != oc {
                 let stage_id = study_ids.get(t).copied().unwrap_or_default();
-                ctx.emit(
-                    &rules::SEMANTIC_EXTERNAL_COLUMN_COUNT_DISAGREEMENT,
+                ctx.record(
                     other.file,
                     Some(format!("stage {stage_id}")),
-                    format!(
-                        "external classes '{}' and '{}' disagree on the raw column count at \
-                         stage {stage_id}: {bc} vs {oc}; all slot-occupying external classes must \
-                         declare one shared realization axis",
-                        base.name, other.name
-                    ),
+                    ScenariosDiagnostic::ExternalColumnCountDisagreement {
+                        first_class: base.name.to_string(),
+                        second_class: other.name.to_string(),
+                        stage_id,
+                        first_count: bc,
+                        second_count: oc,
+                    },
                 );
             }
         }
@@ -968,16 +1717,20 @@ fn check_prefix_coherence(
             walk.extend_to(class, cn, cm, sn);
             if let Some((s, e, va, vb)) = walk.disagreement.filter(|&(s, ..)| s <= sn) {
                 let stage_id = resolver.id_at(s).unwrap_or_default();
-                ctx.emit(
-                    &rules::SEMANTIC_EXTERNAL_PREFIX_INCOHERENT,
+                ctx.record(
                     class.file,
                     Some(format!("edge {}->{}", tr.source_id, tr.target_id)),
-                    format!(
-                        "prefix-coherence: external class '{}' columns {cn} and {cm} \
-                         (edge {}->{}) disagree at stage {stage_id}, entity {e}: {va} vs {vb}; \
-                         a node reproduces its pointed column's own history, not the mixed path",
-                        class.name, tr.source_id, tr.target_id
-                    ),
+                    ScenariosDiagnostic::ExternalPrefixIncoherent {
+                        class: class.name.to_string(),
+                        source_column: cn,
+                        target_column: cm,
+                        source_node_id: tr.source_id,
+                        target_node_id: tr.target_id,
+                        stage_id,
+                        entity_id: e,
+                        source_value: va,
+                        target_value: vb,
+                    },
                 );
             }
         }
@@ -1058,15 +1811,15 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
             if !valid_indices.contains(&block_idx) {
                 let mut sorted: Vec<usize> = valid_indices.iter().copied().collect();
                 sorted.sort_unstable();
-                ctx.emit(
-                    &rules::SEMANTIC_LOAD_FACTOR_BLOCK_ID,
+                ctx.record(
                     "scenarios/load_factors.json",
                     Some(format!("LoadFactorEntry[{i}]")),
-                    format!(
-                        "LoadFactorEntry[{i}] has block_id {} which is not in the block set \
-                         {sorted:?} for stage {}",
-                        bf.block_id, entry.stage_id
-                    ),
+                    ScenariosDiagnostic::LoadFactorBlockNotInStage {
+                        entry_index: i,
+                        block_id: bf.block_id,
+                        stage_block_indices: sorted,
+                        stage_id: entry.stage_id,
+                    },
                 );
             }
         }
@@ -1096,12 +1849,10 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
     }
 
     if data.stages.policy_graph.season_map.is_none() {
-        ctx.emit(
-            &rules::SEMANTIC_ESTIMATION_WITHOUT_SEASON_DEFINITIONS,
+        ctx.record(
             "scenarios/inflow_history.parquet",
             None::<&str>,
-            "season_definitions is required in stages.json when estimating from \
-             inflow_history.parquet; add a season_definitions section to stages.json",
+            ScenariosDiagnostic::EstimationWithoutSeasonDefinitions,
         );
     }
 
@@ -1115,14 +1866,10 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         .collect();
     missing_hydros.sort_unstable();
     for id in missing_hydros {
-        ctx.emit(
-            &rules::SEMANTIC_ESTIMATION_HYDRO_WITHOUT_HISTORY,
+        ctx.record(
             "scenarios/inflow_history.parquet",
             Some(format!("Hydro {id}")),
-            format!(
-                "hydro {id} has no observations in inflow_history.parquet but estimation \
-                 is required; add historical inflow data for this hydro"
-            ),
+            ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro_id: id },
         );
     }
 
@@ -1158,15 +1905,15 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         // Sort for deterministic output order.
         violations.sort_unstable_by_key(|&(hid, sid, _)| (hid, sid));
         for (hid, sid, n) in violations {
-            ctx.emit(
-                &rules::SEMANTIC_ESTIMATION_FEW_OBSERVATIONS,
+            ctx.record(
                 "scenarios/inflow_history.parquet",
                 Some(format!("Hydro {hid}")),
-                format!(
-                    "hydro {hid} season {sid} has {n} observations \
-                     (minimum recommended: {min_obs}); estimation accuracy may be \
-                     insufficient with so few observations"
-                ),
+                ScenariosDiagnostic::EstimationFewObservations {
+                    hydro_id: hid,
+                    season_id: sid,
+                    observation_count: n,
+                    min_observations: min_obs,
+                },
             );
         }
     }
@@ -1186,15 +1933,15 @@ pub(super) fn check_estimation_history_years(data: &ParsedData, ctx: &mut Valida
         return;
     };
     if from < first || to > last {
-        ctx.emit(
-            &rules::SEMANTIC_ESTIMATION_HISTORY_YEARS_OUTSIDE_HISTORY,
+        ctx.record(
             "config.json",
             None::<&str>,
-            format!(
-                "estimation.history_years ({from} to {to}) reaches outside the years of \
-                 scenarios/inflow_history.parquet ({first} to {last}); narrow the range to \
-                 those years"
-            ),
+            ScenariosDiagnostic::EstimationHistoryYearsOutsideHistory {
+                from_year: from,
+                to_year: to,
+                first_history_year: first,
+                last_history_year: last,
+            },
         );
     }
 }
@@ -1302,18 +2049,18 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         let tolerance = envelope_tolerance(required);
 
         if capacity < required - tolerance {
-            let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_FILLING_SCHEDULE_SHORT_OF_DEAD_VOLUME,
+            ctx.record(
                 "system/hydros.json",
-                Some(&entity_str),
-                format!(
-                    "{entity_str}: filling schedule is insufficient to reach the dead volume \
-                     before stage {entry}; cumulative minimum-rate capacity over stages \
-                     [{}, {entry}) is {capacity} hm3 but {required} hm3 \
-                     (min_storage {dead_volume} - seed {seed}) is required",
-                    filling.start_stage_id
-                ),
+                Some(format!("Hydro {}", hydro.id.0)),
+                ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
+                    hydro_id: hydro.id.0,
+                    entry_stage_id: entry,
+                    start_stage_id: filling.start_stage_id,
+                    capacity_hm3: capacity,
+                    required_hm3: required,
+                    min_storage_hm3: dead_volume,
+                    seed_hm3: seed,
+                },
             );
         }
     }
@@ -1383,7 +2130,7 @@ mod tests {
 
     // ── Penalty ordering ──────────────────────────────────────────────────────
 
-    /// A $/hm³ storage cost is never compared with a $/MWh deficit cost.
+    /// A $/hm³ storage cost is never compared with a $/`MWh` deficit cost.
     #[test]
     fn test_5b_penalty_ordering_never_compares_storage_costs_with_deficit_costs() {
         let mut hydro = make_hydro_ordered_penalties(7);
@@ -1412,7 +2159,7 @@ mod tests {
     }
 
     /// Deficit costs are compared only with `generation_violation_below_cost`,
-    /// the one other $/MWh cost.
+    /// the one other $/`MWh` cost.
     #[test]
     fn test_5b_penalty_ordering_compares_deficit_only_with_generation_violation_cost() {
         let deficit_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
@@ -1478,7 +2225,7 @@ mod tests {
     }
 
     /// Resource costs are compared only with the $/(m³/s·h) flow-violation
-    /// costs, so `generation_violation_below_cost` ($/MWh) is not among them.
+    /// costs, so `generation_violation_below_cost` ($/`MWh`) is not among them.
     #[test]
     fn test_5b_penalty_ordering_compares_resource_costs_only_with_flow_violation_costs() {
         let flow_ordering_warnings = |ctx: &ValidationContext| -> Vec<String> {
@@ -4428,5 +5175,255 @@ mod tests {
             "a nonzero std_m3s must not warn: {:?}",
             ctx.warnings()
         );
+    }
+
+    #[test]
+    fn scenarios_display_matches_the_pre_migration_text() {
+        use super::ScenariosDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::DeficitNotAboveGenerationViolation {
+                    max_deficit_cost: 100.5,
+                    generation_violation_cost: 150.25,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+                "semantic.5b.8",
+                "Penalty ordering violation: max(deficit_segment_costs) (100.5) should be > generation_violation_below_cost (150.25) (both $/MWh) -- 2 hydro(s) affected, worst case: Hydro 3",
+            ),
+            (
+                D::FlowViolationNotAboveResource {
+                    min_flow_violation_cost: 0.5,
+                    max_resource_cost: 1.0,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+                "semantic.5b.9",
+                "Penalty ordering violation: min(flow_violation_costs) (0.5) should be > max(resource_costs) (1) (both $/(m³/s·h)) -- 2 hydro(s) affected, worst case: Hydro 3",
+            ),
+            (
+                D::SpillageCostNotPositive {
+                    spillage_cost: 0.0,
+                    hydro_count: 2,
+                    worst_hydro_id: 3,
+                },
+                "semantic.5b.10",
+                "Penalty ordering violation: spillage_cost (0) should be > 0 (a free spill leaves the LP degenerate) -- 2 hydro(s) affected, worst case: Hydro 3",
+            ),
+            (
+                D::FphaPriceNotAboveDeficitPlusGeneration {
+                    fpha_violation_cost: 5000.0,
+                    max_deficit_cost: 4000.0,
+                    generation_violation_cost: 2000.0,
+                    pair_count: 6,
+                    hydro_count: 2,
+                    hydro_id: 3,
+                    stage_id: 1,
+                },
+                "semantic.5b.54",
+                "FPHA price ordering violation: fpha_violation_cost (5000) should be > max(deficit_segment_costs) (4000) + generation_violation_below_cost (2000) (all $/MWh) -- 6 (hydro, stage) pair(s) at FPHA stages, 2 hydro(s) affected, smallest margin: Hydro 3 at stage 1",
+            ),
+            (
+                D::FphaPlaneNegativeAtZeroTurbining {
+                    hydro_id: 3,
+                    pair_count: 4,
+                    stage_ids: vec![0, 1, 2, 5],
+                    power_mw: -12.5,
+                    stage_id: 1,
+                    plane_id: 2,
+                    storage_hm3: 100.0,
+                },
+                "semantic.5b.55",
+                "FPHA plane below zero at zero turbining: Hydro 3 -- 4 (stage, plane) pair(s) at stages 0-2, 5 fall below 0 MW with no turbined flow and no spillage; the lowest reads -12.5 MW (stage 1, plane 2, storage 100 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
+            ),
+            (
+                D::FphaPlaneNegativeAtZeroTurbining {
+                    hydro_id: 3,
+                    pair_count: 1,
+                    stage_ids: vec![7],
+                    power_mw: -0.5,
+                    stage_id: 7,
+                    plane_id: 0,
+                    storage_hm3: 12.25,
+                },
+                "semantic.5b.55",
+                "FPHA plane below zero at zero turbining: Hydro 3 -- 1 (stage, plane) pair(s) at stages 7 fall below 0 MW with no turbined flow and no spillage; the lowest reads -0.5 MW (stage 7, plane 0, storage 12.25 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW",
+            ),
+            (
+                D::InflowStdZero {
+                    hydro_id: 3,
+                    stage_id: 1,
+                },
+                "semantic.5b.12",
+                "Hydro 3 stage 1: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional",
+            ),
+            (
+                D::ArCoefficientSeasonUnresolved {
+                    hydro_id: 3,
+                    stage_ids: vec![1, 2],
+                },
+                "semantic.5b.35.1",
+                "Hydro 3: PAR stationarity gate cannot resolve a season for stage(s) [1, 2] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)",
+            ),
+            (
+                D::ArCoefficientClosureSingular { hydro_id: 3 },
+                "semantic.5b.35.2",
+                "Hydro 3: PAR stationarity gate found the periodic-ACF closure singular for the AR coefficients in inflow_ar_coefficients.parquet",
+            ),
+            (
+                D::ArCoefficientAutocorrelationOutOfRange {
+                    hydro_id: 3,
+                    season: 2,
+                    lag: 1,
+                    rho: 1.5,
+                },
+                "semantic.5b.35.2",
+                "Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.5 is outside [-1, 1]",
+            ),
+            (
+                D::ArCoefficientResidualVarianceNotPositive {
+                    hydro_id: 3,
+                    season: 2,
+                    r_squared: -0.25,
+                },
+                "semantic.5b.35.2",
+                "Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or below the numerical floor",
+            ),
+            (
+                D::ArCoefficientMonodromyNotStable {
+                    hydro_id: 3,
+                    spectral_radius: 1.25,
+                },
+                "semantic.5b.35.2",
+                "Hydro 3: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at or above 1",
+            ),
+            (
+                D::ExternalSchemeWithoutData {
+                    class: "inflow".to_string(),
+                },
+                "semantic.5b.44a",
+                "inflow class uses 'external' scheme but no external_inflow_scenarios.parquet data was found; external scheme requires corresponding scenario file",
+            ),
+            (
+                D::ExternalStageUnresolved {
+                    message: "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]".to_string(),
+                },
+                "semantic.5b.47",
+                "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]",
+            ),
+            (
+                D::ExternalDuplicateRow {
+                    class: "inflow".to_string(),
+                    stage_id: 2,
+                    scenario_id: 1,
+                    entity_id: 5,
+                },
+                "semantic.5b.46",
+                "inflow external library has a duplicate row at stage 2 for scenario_id 1, entity 5; each (entity, scenario_id) must appear exactly once per stage",
+            ),
+            (
+                D::ExternalScenarioIdSetMismatch {
+                    class: "inflow".to_string(),
+                    stage_id: 2,
+                    entity_id: 5,
+                    realization_count: 3,
+                    out_of_range: vec![3],
+                    missing: vec![1],
+                },
+                "semantic.5b.46",
+                "inflow external library at stage 2, entity 5: scenario_id set must be exactly {0..2} (3 realizations); out-of-range [3], missing [1]",
+            ),
+            (
+                D::ExternalColumnCountDisagreement {
+                    first_class: "inflow".to_string(),
+                    second_class: "load".to_string(),
+                    stage_id: 2,
+                    first_count: 3,
+                    second_count: 4,
+                },
+                "semantic.5b.45",
+                "external classes 'inflow' and 'load' disagree on the raw column count at stage 2: 3 vs 4; all slot-occupying external classes must declare one shared realization axis",
+            ),
+            (
+                D::ExternalPrefixIncoherent {
+                    class: "inflow".to_string(),
+                    source_column: 0,
+                    target_column: 1,
+                    source_node_id: 2,
+                    target_node_id: 3,
+                    stage_id: 1,
+                    entity_id: 5,
+                    source_value: 1.0,
+                    target_value: 2.5,
+                },
+                "semantic.5b.48",
+                "prefix-coherence: external class 'inflow' columns 0 and 1 (edge 2->3) disagree at stage 1, entity 5: 1 vs 2.5; a node reproduces its pointed column's own history, not the mixed path",
+            ),
+            (
+                D::LoadFactorBlockNotInStage {
+                    entry_index: 4,
+                    block_id: 9,
+                    stage_block_indices: vec![0, 1, 2],
+                    stage_id: 1,
+                },
+                "semantic.5b.17",
+                "LoadFactorEntry[4] has block_id 9 which is not in the block set [0, 1, 2] for stage 1",
+            ),
+            (
+                D::EstimationWithoutSeasonDefinitions,
+                "semantic.5b.19",
+                "season_definitions is required in stages.json when estimating from inflow_history.parquet; add a season_definitions section to stages.json",
+            ),
+            (
+                D::EstimationHydroWithoutHistory { hydro_id: 3 },
+                "semantic.5b.21",
+                "hydro 3 has no observations in inflow_history.parquet but estimation is required; add historical inflow data for this hydro",
+            ),
+            (
+                D::EstimationFewObservations {
+                    hydro_id: 3,
+                    season_id: 5,
+                    observation_count: 2,
+                    min_observations: 5,
+                },
+                "semantic.5b.20",
+                "hydro 3 season 5 has 2 observations (minimum recommended: 5); estimation accuracy may be insufficient with so few observations",
+            ),
+            (
+                D::EstimationHistoryYearsOutsideHistory {
+                    from_year: 1990,
+                    to_year: 2030,
+                    first_history_year: 2000,
+                    last_history_year: 2020,
+                },
+                "semantic.5b.53",
+                "estimation.history_years (1990 to 2030) reaches outside the years of scenarios/inflow_history.parquet (2000 to 2020); narrow the range to those years",
+            ),
+            (
+                D::FillingScheduleShortOfDeadVolume {
+                    hydro_id: 3,
+                    entry_stage_id: 4,
+                    start_stage_id: 1,
+                    capacity_hm3: 20.5,
+                    required_hm3: 80.0,
+                    min_storage_hm3: 100.0,
+                    seed_hm3: 20.0,
+                },
+                "semantic.5b.33",
+                "Hydro 3: filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [1, 4) is 20.5 hm3 but 80 hm3 (min_storage 100 - seed 20) is required",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

@@ -15,8 +15,9 @@ pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
 pub use super::semantic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, HydroDiagnostic, PumpingDiagnostic,
-    SeasonDiagnostic, StagesDiagnostic, ThermalDiagnostic,
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, CorrelationDiagnostic, HydroDiagnostic,
+    InflowSeedingDiagnostic, PumpingDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
+    SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic,
 };
 pub use super::structural::StructuralDiagnostic;
 
@@ -49,6 +50,14 @@ pub enum Diagnostic {
     BlockBounds(BlockBoundsDiagnostic),
     /// Layer 5a: bus deficit override semantics.
     BusDeficitOverrides(BusDeficitOverridesDiagnostic),
+    /// Layer 5b: penalty, scenario and external-library semantics.
+    Scenarios(ScenariosDiagnostic),
+    /// Layer 5b: correlation semantics.
+    Correlation(CorrelationDiagnostic),
+    /// Layer 5b: Sobol noise-method semantics.
+    Sobol(SobolDiagnostic),
+    /// Layer 5a: inflow lag-slot seeding semantics.
+    InflowSeeding(InflowSeedingDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -76,6 +85,10 @@ impl Diagnostic {
             Self::Pumping(diagnostic) => diagnostic.rule(),
             Self::BlockBounds(diagnostic) => diagnostic.rule(),
             Self::BusDeficitOverrides(diagnostic) => diagnostic.rule(),
+            Self::Scenarios(diagnostic) => diagnostic.rule(),
+            Self::Correlation(diagnostic) => diagnostic.rule(),
+            Self::Sobol(diagnostic) => diagnostic.rule(),
+            Self::InflowSeeding(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -115,6 +128,10 @@ impl Diagnostic {
                 "bus_deficit_overrides",
                 BusDeficitOverridesDiagnostic::samples(),
             ))
+            .chain(named("scenarios", ScenariosDiagnostic::samples()))
+            .chain(named("correlation", CorrelationDiagnostic::samples()))
+            .chain(named("sobol", SobolDiagnostic::samples()))
+            .chain(named("inflow_seeding", InflowSeedingDiagnostic::samples()))
             .collect()
     }
 }
@@ -135,6 +152,10 @@ impl fmt::Display for Diagnostic {
             Self::Pumping(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::BlockBounds(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::BusDeficitOverrides(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Scenarios(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Correlation(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Sobol(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::InflowSeeding(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -218,6 +239,30 @@ impl From<BusDeficitOverridesDiagnostic> for Diagnostic {
     }
 }
 
+impl From<ScenariosDiagnostic> for Diagnostic {
+    fn from(diagnostic: ScenariosDiagnostic) -> Self {
+        Self::Scenarios(diagnostic)
+    }
+}
+
+impl From<CorrelationDiagnostic> for Diagnostic {
+    fn from(diagnostic: CorrelationDiagnostic) -> Self {
+        Self::Correlation(diagnostic)
+    }
+}
+
+impl From<SobolDiagnostic> for Diagnostic {
+    fn from(diagnostic: SobolDiagnostic) -> Self {
+        Self::Sobol(diagnostic)
+    }
+}
+
+impl From<InflowSeedingDiagnostic> for Diagnostic {
+    fn from(diagnostic: InflowSeedingDiagnostic) -> Self {
+        Self::InflowSeeding(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -286,6 +331,26 @@ mod tests {
             "bus_deficit_overrides",
             include_str!("semantic/bus_deficit_overrides.rs"),
             "BusDeficitOverridesDiagnostic",
+        ),
+        (
+            "scenarios",
+            include_str!("semantic/scenarios.rs"),
+            "ScenariosDiagnostic",
+        ),
+        (
+            "correlation",
+            include_str!("semantic/correlation.rs"),
+            "CorrelationDiagnostic",
+        ),
+        (
+            "sobol",
+            include_str!("semantic/sobol.rs"),
+            "SobolDiagnostic",
+        ),
+        (
+            "inflow_seeding",
+            include_str!("semantic/inflow_seeding.rs"),
+            "InflowSeedingDiagnostic",
         ),
     ];
 
