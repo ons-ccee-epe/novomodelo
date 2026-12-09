@@ -62,7 +62,10 @@ pub struct BoundaryPolicy {
     /// Path to the source policy checkpoint directory (a different study's
     /// output). Resolved relative to the case (input) directory, like every
     /// other input; an absolute path is used as-is. NOT relative to this run's
-    /// output directory.
+    /// output directory. Only its `manifest.bin` and the `cuts/` file priced at
+    /// this study's last stage `end_date` are needed; `states/` and `basis/` are
+    /// never opened. Every file in `cuts/` must still be a valid cuts file, since
+    /// the loader reads each one's header to find that pool.
     pub path: String,
 
     /// A source slot pricing an entity or commitment this study does not

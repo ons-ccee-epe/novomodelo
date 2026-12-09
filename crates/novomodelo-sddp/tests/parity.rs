@@ -3380,7 +3380,7 @@ mod moment_matched_opening_tree {
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let inflow_lag_depth = boundary_requirements(case_dir, &config).inflow_lag_depth();
+        let inflow_lag_depth = boundary_requirements(case_dir, &config, &system).inflow_lag_depth();
         prepare_stochastic(
             system,
             case_dir,

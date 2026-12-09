@@ -19,13 +19,15 @@ use super::super::error::OutputError;
 use super::codec::{
     build_checkpoint_manifest, build_stage_basis, build_stage_cuts, build_stage_states,
     checkpoint_manifest_size_bound, deserialize_checkpoint_manifest, deserialize_stage_basis,
-    deserialize_stage_cuts, deserialize_stage_states, read_sorted_bin_files,
-    stage_basis_size_bound, stage_cuts_size_bound, stage_states_size_bound,
+    deserialize_stage_cuts, deserialize_stage_cuts_header, deserialize_stage_states, read_bin_file,
+    read_bin_files_with_paths, read_sorted_bin_files, stage_basis_size_bound,
+    stage_cuts_size_bound, stage_states_size_bound,
 };
 use super::records::{
     CheckpointManifest, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, ManifestNode,
-    OwnedPolicyBasisRecord, PolicyBasisRecord, PolicyCheckpoint, StageCutsPayload,
-    StageCutsReadResult, StageStatesPayload, StageStatesReadResult, StateFamily, decode_slot_date,
+    OwnedPolicyBasisRecord, PolicyBasisRecord, PolicyCheckpoint, PolicyPoolHeader, PolicyPoolIndex,
+    StageCutsPayload, StageCutsReadResult, StageStatesPayload, StageStatesReadResult, StateFamily,
+    decode_slot_date,
 };
 
 fn is_well_formed_slot_date(value: i32) -> bool {
@@ -285,6 +287,36 @@ impl<'a> PoolView<'a> {
             counters,
         }
     }
+
+    fn of_read(pool: &'a StageCutsReadResult) -> Self {
+        Self::new(
+            pool.stage_id,
+            pool.capacity,
+            pool.populated_count,
+            &pool.entity_manifest,
+            pool.cuts.iter().map(|r| {
+                (
+                    r.slot_index,
+                    r.scored,
+                    r.active_count,
+                    r.last_active_iteration,
+                )
+            }),
+        )
+    }
+
+    fn check_counters(&self, activity_counters: bool) -> Result<(), OutputError> {
+        for &(slot, active_count, last_active_iteration) in &self.counters {
+            check_counter_presence(
+                activity_counters,
+                self.pool_id,
+                slot,
+                active_count,
+                last_active_iteration,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 struct StatesView<'a> {
@@ -483,22 +515,7 @@ impl<'a> CheckpointView<'a> {
             pools: checkpoint
                 .stage_cuts
                 .iter()
-                .map(|pool| {
-                    PoolView::new(
-                        pool.stage_id,
-                        pool.capacity,
-                        pool.populated_count,
-                        &pool.entity_manifest,
-                        pool.cuts.iter().map(|r| {
-                            (
-                                r.slot_index,
-                                r.scored,
-                                r.active_count,
-                                r.last_active_iteration,
-                            )
-                        }),
-                    )
-                })
+                .map(PoolView::of_read)
                 .collect(),
             states: checkpoint
                 .stage_states
@@ -639,15 +656,7 @@ impl<'a> CheckpointView<'a> {
             self.states.iter().map(|s| u64::from(s.count)).sum(),
         )?;
         for pool in &self.pools {
-            for &(slot, active_count, last_active_iteration) in &pool.counters {
-                check_counter_presence(
-                    producer.activity_counters,
-                    pool.pool_id,
-                    slot,
-                    active_count,
-                    last_active_iteration,
-                )?;
-            }
+            pool.check_counters(producer.activity_counters)?;
         }
         Ok(())
     }
@@ -1329,19 +1338,27 @@ pub fn resolve_policy_checkpoint(path: &Path) -> Result<ResolvedCheckpoint, Outp
 /// # }
 /// ```
 pub fn read_policy_checkpoint(path: &Path) -> Result<PolicyCheckpoint, OutputError> {
-    match resolve_policy_checkpoint(path)? {
-        ResolvedCheckpoint::Found(dir) => read_checkpoint_dir(&dir),
-        ResolvedCheckpoint::NoManifest | ResolvedCheckpoint::NoDirectory => {
-            read_checkpoint_dir(path)
-        }
-    }
+    read_checkpoint_dir(&resolved_checkpoint_dir(path)?)
+}
+
+/// The directory a read uses: the copy [`resolve_policy_checkpoint`] found, else `path`, so a
+/// read with no copy fails on `<path>/manifest.bin`.
+fn resolved_checkpoint_dir(path: &Path) -> Result<PathBuf, OutputError> {
+    Ok(match resolve_policy_checkpoint(path)? {
+        ResolvedCheckpoint::Found(dir) => dir,
+        ResolvedCheckpoint::NoManifest | ResolvedCheckpoint::NoDirectory => path.to_path_buf(),
+    })
+}
+
+fn read_manifest(dir: &Path) -> Result<CheckpointManifest, OutputError> {
+    let manifest_path = dir.join("manifest.bin");
+    let manifest_bytes =
+        std::fs::read(&manifest_path).map_err(|e| OutputError::io(&manifest_path, e))?;
+    deserialize_checkpoint_manifest(&manifest_bytes)
 }
 
 fn read_checkpoint_dir(path: &Path) -> Result<PolicyCheckpoint, OutputError> {
-    let manifest_path = path.join("manifest.bin");
-    let manifest_bytes =
-        std::fs::read(&manifest_path).map_err(|e| OutputError::io(&manifest_path, e))?;
-    let metadata = deserialize_checkpoint_manifest(&manifest_bytes)?;
+    let metadata = read_manifest(path)?;
 
     let cuts_dir = path.join("cuts");
     let mut stage_cuts: Vec<StageCutsReadResult> =
@@ -1375,4 +1392,97 @@ fn read_checkpoint_dir(path: &Path) -> Result<PolicyCheckpoint, OutputError> {
     };
     CheckpointView::of_checkpoint(&checkpoint).check()?;
     Ok(checkpoint)
+}
+
+/// Read the manifest and the header of each `cuts/` file of the copy of `path` that
+/// [`resolve_policy_checkpoint`] finds, without decoding any pool's records.
+///
+/// `manifest.bin` is read first and its `format_version` is checked before any
+/// `cuts/` file is opened, as [`read_policy_checkpoint`] does. `states/` and `basis/` are never
+/// opened, and the rules that need them (`total_visited_states` against the stored rows, the
+/// basis checks) are not applied. [`read_policy_pool`] reads one pool the index names.
+///
+/// # Errors
+///
+/// - [`OutputError::IoError`] — a probe or read failed: a missing `manifest.bin` or a missing
+///   `cuts/` directory included.
+/// - [`OutputError::SerializationError`] — a missing `CBVF` identifier or a `format_version`
+///   mismatch in `manifest.bin`, or a `cuts/` file whose header does not parse.
+///
+/// # Examples
+///
+/// ```no_run
+/// use novomodelo_io::{read_policy_pool_index, read_policy_pool};
+/// use std::path::Path;
+///
+/// # fn main() -> Result<(), novomodelo_io::OutputError> {
+/// let index = read_policy_pool_index(Path::new("/tmp/policy"))?;
+/// if let Some(header) = index.pools.first() {
+///     let pool = read_policy_pool(&index, header)?;
+///     println!("pool {} holds {} pieces", pool.stage_id, pool.cuts.len());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+pub fn read_policy_pool_index(path: &Path) -> Result<PolicyPoolIndex, OutputError> {
+    let dir = resolved_checkpoint_dir(path)?;
+    let metadata = read_manifest(&dir)?;
+    let headers = read_bin_files_with_paths(&dir.join("cuts"), "stage_cuts", |bytes| {
+        deserialize_stage_cuts_header(bytes)
+    })?;
+    let mut pools: Vec<PolicyPoolHeader> = headers
+        .into_iter()
+        .map(|(file, (stage_id, priced_state_date))| PolicyPoolHeader {
+            stage_id,
+            priced_state_date,
+            file,
+        })
+        .collect();
+    pools.sort();
+    Ok(PolicyPoolIndex {
+        dir,
+        metadata,
+        pools,
+    })
+}
+
+/// Read the pool `header` of `index` names: the whole `cuts/` file, then the rules of that pool
+/// alone — its entity-manifest dates, its record slots and its activity counters, as
+/// [`read_policy_checkpoint`] applies them to every pool.
+///
+/// # Errors
+///
+/// - [`OutputError::IoError`] — the file could not be read.
+/// - [`OutputError::SerializationError`] — the file does not parse, its `stage_id` or
+///   `priced_state_date` differs from `header`'s (it changed after the index was read), or the
+///   pool breaks one of its rules.
+pub fn read_policy_pool(
+    index: &PolicyPoolIndex,
+    header: &PolicyPoolHeader,
+) -> Result<StageCutsReadResult, OutputError> {
+    let pool = read_bin_file(&header.file, "stage_cuts", deserialize_stage_cuts)?;
+    if pool.stage_id != header.stage_id || pool.priced_state_date != header.priced_state_date {
+        return Err(OutputError::serialization(
+            "stage_cuts",
+            format!(
+                "{} changed after the index was read: it holds stage_id {} and priced_state_date \
+                 {}, the index recorded {} and {}",
+                header.file.display(),
+                pool.stage_id,
+                pool.priced_state_date,
+                header.stage_id,
+                header.priced_state_date
+            ),
+        ));
+    }
+    let view = PoolView::of_read(&pool);
+    check_pool_dates(view.pool_id, view.entity_manifest)?;
+    check_record_slots(
+        view.pool_id,
+        view.capacity,
+        view.populated_count,
+        &view.slots,
+    )?;
+    view.check_counters(index.metadata.producer.activity_counters)?;
+    Ok(pool)
 }

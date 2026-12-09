@@ -201,14 +201,18 @@ pub fn enable_simulation_warm_start(setup: &mut StudySetup) {
 /// depth read is skipped — so a fake/unreadable checkpoint yields `present(0)`
 /// (present, no inflow-lag slots), never `none()`. Routes through the production
 /// resolver when a real checkpoint exists.
-pub fn boundary_requirements(case_dir: &Path, config: &Config) -> BoundaryStateRequirements {
+pub fn boundary_requirements(
+    case_dir: &Path,
+    config: &Config,
+    system: &System,
+) -> BoundaryStateRequirements {
     let Some(bp) = config.policy.boundary.as_ref() else {
         return BoundaryStateRequirements::none();
     };
     if !bp.checkpoint_path(case_dir).join("manifest.bin").exists() {
         return BoundaryStateRequirements::present(0);
     }
-    novomodelo_sddp::resolve_boundary_state_requirements(case_dir, config)
+    novomodelo_sddp::resolve_boundary_state_requirements(case_dir, config, system)
         .unwrap_or_else(|_| BoundaryStateRequirements::present(0))
 }
 
@@ -233,7 +237,7 @@ pub fn build_setup_for_case(
         system,
         stochastic,
         hydro_models,
-        boundary_requirements(case_dir, config),
+        boundary_requirements(case_dir, config, system),
     )
 }
 
@@ -289,7 +293,9 @@ pub fn fresh_system_and_setup_with(
     let mut config =
         novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
     mutate(&mut config);
-    let boundary = boundary_requirements(case_dir, &config);
+    let novomodelo_io::LoadedCase { system, .. } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
+    let boundary = boundary_requirements(case_dir, &config, &system);
     fresh_system_and_setup_with_boundary(case_dir, boundary, |fresh| *fresh = config)
 }
 

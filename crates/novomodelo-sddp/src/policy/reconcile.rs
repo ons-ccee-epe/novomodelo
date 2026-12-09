@@ -834,23 +834,20 @@ impl BoundaryReconciliationReport {
     }
 
     /// One-line reconciliation summary: the dimension-only notice on the skip
-    /// path, otherwise the totals across every family.
+    /// path, otherwise the totals the study mapped across every family; the
+    /// dropped source slots are [`Self::dropped_source_line`].
     #[must_use]
     pub fn summary_line(&self) -> String {
         if !self.reconciled {
             return "boundary reconciliation: dimension-only load (entity manifest absent); no \
-                    per-family fan-out tally"
+                    per-family tally"
                 .to_string();
         }
         let totals = self.tally_totals();
         format!(
-            "boundary reconciliation: {} copied, {} fanned out, {} filled from storage, {} \
-             defaulted to 0.0, {} source slots dropped",
-            totals.copy,
-            totals.fan_out,
-            totals.filled_from_storage,
-            totals.default_zero,
-            totals.dropped_source
+            "boundary reconciliation: {} copied, {} mapped by date, {} filled from storage, {} \
+             defaulted to 0.0",
+            totals.copy, totals.fan_out, totals.filled_from_storage, totals.default_zero
         )
     }
 
@@ -874,6 +871,49 @@ impl BoundaryReconciliationReport {
         Some(format!(
             "{total} source slot(s) price entities this study does not model ({per_family})"
         ))
+    }
+
+    /// [`Self::superset_summary`] followed by the dropped slots' source-study entity ids per
+    /// family, with the span of the delivery intervals of the families that carry one; `None`
+    /// when nothing is dropped. The checkpoint holds no names, so the ids are the source
+    /// study's.
+    #[must_use]
+    pub fn dropped_source_line(&self) -> Option<String> {
+        let mut line = self.superset_summary()?;
+        let groups = self
+            .families()
+            .into_iter()
+            .filter_map(|(name, _)| {
+                let slots = || {
+                    self.dropped_source_slots
+                        .iter()
+                        .filter(|slot| slot.family == name)
+                };
+                let mut ids: Vec<i32> = slots().map(|slot| slot.entity_id).collect();
+                if ids.is_empty() {
+                    return None;
+                }
+                ids.sort_unstable();
+                ids.dedup();
+                let ids = ids
+                    .iter()
+                    .map(i32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let span = slots()
+                    .filter_map(|slot| slot.interval)
+                    .reduce(|(start, end), (s, e)| (start.min(s), end.max(e)));
+                Some(match span {
+                    Some((start, end)) => format!("{name} {ids} @ [{start}, {end})"),
+                    None => format!("{name} {ids}"),
+                })
+            })
+            .collect::<Vec<_>>();
+        if !groups.is_empty() {
+            line.push_str("; source-study ids: ");
+            line.push_str(&groups.join("; "));
+        }
+        Some(line)
     }
 
     /// Per-family reconciliation breakdown, the anticipated coverage line,
@@ -918,16 +958,18 @@ impl BoundaryReconciliationReport {
     }
 
     /// The PAR-order difference count with a capped sample of the pairs, empty
-    /// when none differ; independent of `reconciled`.
+    /// when none differ or under the `external` scheme, whose lags are state, so
+    /// the console omits them and the report keeps them; independent of
+    /// `reconciled`.
     #[must_use]
     pub fn par_order_difference_lines(&self) -> Vec<String> {
         if self.par_order_differences.is_empty() {
             return Vec::new();
         }
         let scheme = match self.destination_inflow_scheme {
+            Some(RawSamplingScheme::External) => return Vec::new(),
             Some(RawSamplingScheme::InSample) => "in_sample",
             Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
-            Some(RawSamplingScheme::External) => "external",
             Some(RawSamplingScheme::Historical) => "historical",
             None => "unknown",
         };
@@ -3207,6 +3249,11 @@ mod tests {
             report.summary_line()
         );
         assert!(
+            report.summary_line().ends_with("; no per-family tally"),
+            "{}",
+            report.summary_line()
+        );
+        assert!(
             report.detail_lines().is_empty(),
             "the skip path carries no per-family detail"
         );
@@ -3261,7 +3308,7 @@ mod tests {
         );
     }
 
-    /// Given a report with seven PAR-order differences and scheme `External`,
+    /// Given a report with seven PAR-order differences and scheme `OutOfSample`,
     /// when `par_order_difference_lines` renders, then it emits the header
     /// naming the count and the scheme, five entries in list order and a
     /// `... and 2 more` line, whether or not the report is reconciled.
@@ -3276,13 +3323,13 @@ mod tests {
                     destination_order: 3,
                 })
                 .collect(),
-            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
             ..BoundaryReconciliationReport::default()
         };
 
         let mut expected = vec![
             "PAR order differs from the source at 7 hydro-season pair(s); cuts loaded unchanged \
-             (destination inflow scheme: external)"
+             (destination inflow scheme: out_of_sample)"
                 .to_string(),
         ];
         expected.extend((1..=5).map(|hydro_id| {
@@ -3299,6 +3346,25 @@ mod tests {
                 .par_order_difference_lines()
                 .is_empty()
         );
+    }
+
+    /// Under the `external` scheme the lags are state and the cuts load unchanged, so the
+    /// console carries no PAR-order line while the report keeps every difference.
+    #[test]
+    fn par_order_difference_lines_are_empty_under_the_external_scheme() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![ParOrderDifference {
+                hydro_id: 1,
+                season: 0,
+                source_order: 2,
+                destination_order: 1,
+            }],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..BoundaryReconciliationReport::default()
+        };
+
+        assert!(report.par_order_difference_lines().is_empty());
+        assert_eq!(report.par_order_differences.len(), 1);
     }
 
     #[test]
@@ -3320,7 +3386,6 @@ mod tests {
         for scheme in [
             RawSamplingScheme::InSample,
             RawSamplingScheme::OutOfSample,
-            RawSamplingScheme::External,
             RawSamplingScheme::Historical,
         ] {
             let spelling = serde_json::to_value(scheme).unwrap();
@@ -3363,8 +3428,8 @@ mod tests {
 
         assert_eq!(
             report.summary_line(),
-            "boundary reconciliation: 2184 copied, 7 fanned out, 3 filled from storage, 5 \
-             defaulted to 0.0, 2 source slots dropped"
+            "boundary reconciliation: 2184 copied, 7 mapped by date, 3 filled from storage, 5 \
+             defaulted to 0.0"
         );
     }
 
@@ -3484,6 +3549,111 @@ mod tests {
             BoundaryReconciliationReport::default().superset_summary(),
             None
         );
+    }
+
+    fn dropped_slot(
+        family: &'static str,
+        entity_id: i32,
+        interval: Option<(NaiveDate, NaiveDate)>,
+    ) -> SlotDetail {
+        SlotDetail {
+            family,
+            entity_id,
+            subindex: 0,
+            interval,
+            reference_date: None,
+        }
+    }
+
+    /// Given dropped `anticipated` slots of two source ids over two delivery months, when
+    /// `dropped_source_line` runs, then each id appears once, ascending, with the span of the
+    /// family's deliveries; with a dropped `storage` slot too, `storage` comes first and
+    /// carries no span.
+    #[test]
+    fn dropped_source_line_names_the_source_ids_and_the_delivery_span() {
+        let march = Some((ymd(2026, 3, 1), ymd(2026, 4, 1)));
+        let april = Some((ymd(2026, 4, 1), ymd(2026, 5, 1)));
+        let report = BoundaryReconciliationReport {
+            reconciled: true,
+            anticipated: FamilyTally {
+                dropped_source: 4,
+                ..FamilyTally::default()
+            },
+            dropped_source_slots: vec![
+                dropped_slot("anticipated", 33, march),
+                dropped_slot("anticipated", 71, march),
+                dropped_slot("anticipated", 33, april),
+                dropped_slot("anticipated", 71, april),
+            ],
+            ..BoundaryReconciliationReport::default()
+        };
+
+        assert_eq!(
+            report.dropped_source_line(),
+            Some(
+                "4 source slot(s) price entities this study does not model (anticipated: 4); \
+                 source-study ids: anticipated 33, 71 @ [2026-03-01, 2026-05-01)"
+                    .to_string()
+            )
+        );
+
+        let with_storage = BoundaryReconciliationReport {
+            storage: FamilyTally {
+                dropped_source: 1,
+                ..FamilyTally::default()
+            },
+            dropped_source_slots: vec![
+                dropped_slot("anticipated", 71, april),
+                dropped_slot("anticipated", 33, march),
+                dropped_slot("anticipated", 71, march),
+                dropped_slot("anticipated", 33, april),
+                dropped_slot("storage", 1, None),
+            ],
+            ..report
+        };
+
+        assert_eq!(
+            with_storage.dropped_source_line(),
+            Some(
+                "5 source slot(s) price entities this study does not model (storage: 1, \
+                 anticipated: 4); source-study ids: storage 1; anticipated 33, 71 @ \
+                 [2026-03-01, 2026-05-01)"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn dropped_source_line_is_none_when_nothing_dropped() {
+        let report = BoundaryReconciliationReport {
+            reconciled: true,
+            storage: FamilyTally {
+                copy: 4,
+                ..FamilyTally::default()
+            },
+            ..BoundaryReconciliationReport::default()
+        };
+
+        assert_eq!(report.dropped_source_line(), None);
+    }
+
+    #[test]
+    fn dropped_source_line_without_slot_details_is_the_superset_summary() {
+        let report = BoundaryReconciliationReport {
+            reconciled: true,
+            storage: FamilyTally {
+                dropped_source: 2,
+                ..FamilyTally::default()
+            },
+            anticipated: FamilyTally {
+                dropped_source: 1,
+                ..FamilyTally::default()
+            },
+            ..BoundaryReconciliationReport::default()
+        };
+
+        assert!(report.dropped_source_line().is_some());
+        assert_eq!(report.dropped_source_line(), report.superset_summary());
     }
 
     /// A single fixed window one whole week fully inside a priced source month
