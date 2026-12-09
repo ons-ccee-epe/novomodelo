@@ -139,6 +139,9 @@ fn compute_effective_opening_counts(
                 let raw = counts[stage_idx];
                 if raw < s.scenario_config.branching_factor && raw <= effective {
                     tracing::warn!(
+                        code = "stochastic.tree.external_scenarios_below_branching_factor",
+                        arg.raw_scenarios = raw,
+                        arg.branching_factor = s.scenario_config.branching_factor,
                         stage_id = s.id,
                         "External scenarios: {} raw scenarios < branching_factor {}; \
                          opening tree clamped to {} openings",
@@ -283,6 +286,9 @@ fn generate_stage_raw_noise(
 
             if n_windows < stage.scenario_config.branching_factor {
                 tracing::warn!(
+                    code = "stochastic.tree.historical_windows_below_branching_factor",
+                    arg.n_windows = n_windows,
+                    arg.branching_factor = stage.scenario_config.branching_factor,
                     stage_id = stage.id,
                     "HistoricalResiduals: {} historical windows < branching_factor {}; \
                      opening tree clamped to {} openings",

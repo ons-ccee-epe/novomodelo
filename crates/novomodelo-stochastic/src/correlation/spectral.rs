@@ -239,6 +239,7 @@ pub(crate) fn jacobi_eigen(a: &mut [f64], n: usize) -> (Vec<f64>, Vec<f64>) {
 
         if sweep == max_sweeps - 1 {
             tracing::warn!(
+                code = "stochastic.correlation.jacobi_not_converged",
                 dim = n,
                 max_sweeps,
                 off_diagonal_norm = off_norm_sq.sqrt(),

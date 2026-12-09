@@ -153,6 +153,9 @@ impl MomentMatchingTally {
             let stages = self.untouched_stages;
             let coordinates = self.untouched_coordinates;
             tracing::warn!(
+                code = "stochastic.tree.moment_matching_untouched_coordinates",
+                arg.coordinates = coordinates,
+                arg.stages = stages,
                 stages,
                 coordinates,
                 "moment matching left {coordinates} inflow coordinate(s) in {stages} stage(s) as drawn: every opening is equal there"
@@ -161,6 +164,8 @@ impl MomentMatchingTally {
         if self.mismatched_copies > 0 {
             let stages = self.mismatched_copies;
             tracing::warn!(
+                code = "stochastic.tree.moment_matching_copy_opening_count_mismatch",
+                arg.stages = stages,
                 stages,
                 "{stages} stage(s) copy a noise-group stage with a different opening count; their copied openings are not moment-matched"
             );

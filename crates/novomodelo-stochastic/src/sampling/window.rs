@@ -143,6 +143,9 @@ pub fn discover_historical_windows(
 
     if valid_windows.len() < forward_passes as usize {
         tracing::warn!(
+            code = "stochastic.sampling.fewer_windows_than_forward_passes",
+            arg.n_windows = valid_windows.len(),
+            arg.forward_passes = forward_passes,
             n_windows = valid_windows.len(),
             forward_passes,
             "fewer windows ({}) than forward passes ({forward_passes}): \

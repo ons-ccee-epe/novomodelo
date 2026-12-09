@@ -577,6 +577,11 @@ fn warn_unsupported_forward_noise_methods(
     let count = stage_ids.len();
 
     tracing::warn!(
+        code = "stochastic.sampling.out_of_sample_noise_method_not_implemented",
+        arg.class = %class_str,
+        arg.count = count,
+        arg.methods = %methods,
+        arg.stage_ids = ?stage_ids,
         "class '{class_str}' has {count} out-of-sample forward stage(s) selecting \
          {methods} noise, not implemented in the forward pass; falling back to the \
          sample-average method for stage id(s) {stage_ids:?}"

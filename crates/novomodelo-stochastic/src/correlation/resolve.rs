@@ -472,6 +472,8 @@ fn warn_partially_resolved_groups<'a>(
     }
     let groups = partial.join(", ");
     tracing::warn!(
+        code = "stochastic.correlation.groups_partially_resolved",
+        arg.groups = %groups,
         "correlation group(s) {groups} resolve only part of their entities; \
          only their resolved entities are correlated"
     );

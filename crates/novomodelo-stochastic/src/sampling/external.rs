@@ -772,6 +772,10 @@ pub fn validate_external_library(
 
     if library.n_scenarios() < forward_passes as usize {
         tracing::warn!(
+            code = "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
+            arg.class = %class,
+            arg.n_scenarios = library.n_scenarios(),
+            arg.forward_passes = forward_passes,
             n_scenarios = library.n_scenarios(),
             forward_passes = forward_passes,
             entity_class = class,

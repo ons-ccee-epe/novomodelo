@@ -312,6 +312,7 @@ fn warn_degenerate_hydros(
             let neg_frac = vals.iter().filter(|&&v| v < 0.0).count() as f64 / vals.len() as f64;
             if neg_frac > 0.5 {
                 tracing::warn!(
+                    code = "stochastic.estimation.majority_negative_observations",
                     hydro_id = hydro_id.0,
                     season = season_label,
                     negative_fraction = neg_frac,
@@ -323,6 +324,7 @@ fn warn_degenerate_hydros(
             let first = vals[0];
             if vals.iter().all(|&v| (v - first).abs() < f64::EPSILON) {
                 tracing::warn!(
+                    code = "stochastic.estimation.constant_series",
                     hydro_id = hydro_id.0,
                     season = season_label,
                     value = first,
@@ -348,6 +350,7 @@ fn warn_degenerate_hydros(
                     .sqrt();
                 if s_std < 1e-8 {
                     tracing::warn!(
+                        code = "stochastic.estimation.near_zero_standardized_variance",
                         hydro_id = hydro_id.0,
                         season = season_label,
                         series_std = s_std,
