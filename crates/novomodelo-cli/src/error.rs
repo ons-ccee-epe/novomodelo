@@ -233,6 +233,12 @@ impl CliError {
     /// err.format_error(&stderr);
     /// ```
     pub fn format_error(&self, stderr: &Term) {
+        for line in self.error_lines() {
+            let _ = stderr.write_line(&line);
+        }
+    }
+
+    pub(crate) fn error_lines(&self) -> Vec<String> {
         let label = console::style("error:").red().bold();
         let hint_arrow = console::style("->").yellow();
 
@@ -240,35 +246,29 @@ impl CliError {
             Self::Validation {
                 report,
                 already_rendered,
-            } => {
-                for line in Self::validation_lines(report, *already_rendered) {
-                    let _ = stderr.write_line(&line);
-                }
-            }
-            Self::Io { source, context } => {
-                let _ = stderr.write_line(&format!("{label} I/O error in {context}: {source}"));
-                let _ = stderr.write_line(&format!(
+            } => Self::validation_lines(report, *already_rendered),
+            Self::Io { source, context } => vec![
+                format!("{label} I/O error in {context}: {source}"),
+                format!(
                     "  {hint_arrow} check that the path exists and you have read/write permissions"
-                ));
-            }
-            Self::Solver { message } => {
-                let _ = stderr.write_line(&format!("{label} {message}"));
-                let _ = stderr.write_line(&format!(
+                ),
+            ],
+            Self::Solver { message } => vec![
+                format!("{label} {message}"),
+                format!(
                     "  {hint_arrow} check constraint bounds (hydros may have conflicting min/max storage)"
-                ));
-                let _ = stderr.write_line(&format!(
+                ),
+                format!(
                     "  {hint_arrow} run `novomodelo validate <CASE_DIR>` for a full diagnostic report"
-                ));
-            }
-            Self::Internal { message } => {
-                let _ = stderr.write_line(&format!("{label} {message}"));
-                let _ = stderr.write_line(&format!(
-                    "  {hint_arrow} this may indicate a software or environment problem"
-                ));
-                let _ = stderr.write_line(&format!(
+                ),
+            ],
+            Self::Internal { message } => vec![
+                format!("{label} {message}"),
+                format!("  {hint_arrow} this may indicate a software or environment problem"),
+                format!(
                     "  {hint_arrow} report this at https://github.com/ons-ccee-epe/novomodelo/issues"
-                ));
-            }
+                ),
+            ],
         }
     }
 }
@@ -442,6 +442,15 @@ mod tests {
         );
     }
 
+    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
+        let text = cases
+            .iter()
+            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        format!("{}\n", console::strip_ansi_codes(&text))
+    }
+
     #[test]
     fn golden_error_validation_lines() {
         let cases = [
@@ -454,13 +463,72 @@ mod tests {
                 CliError::validation_lines("hydro cascade contains a cycle", true),
             ),
         ];
-        let text = cases
+        crate::golden::assert_golden("unit/error-validation-lines.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_error_lines() {
+        let validation = |already_rendered| CliError::Validation {
+            report: "hydro cascade contains a cycle".to_string(),
+            already_rendered,
+        };
+        let cases = [
+            ("validation", validation(false)),
+            ("validation-already-rendered", validation(true)),
+            (
+                "io",
+                CliError::Io {
+                    source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+                    context: "system/hydros.json".to_string(),
+                },
+            ),
+            (
+                "solver",
+                CliError::Solver {
+                    message: "LP infeasible at stage 12".to_string(),
+                },
+            ),
+            (
+                "internal",
+                CliError::Internal {
+                    message: "channel closed unexpectedly".to_string(),
+                },
+            ),
+            ("peer-failure-1", CliError::for_peer_failure(1)),
+            ("peer-failure-2", CliError::for_peer_failure(2)),
+            ("peer-failure-3", CliError::for_peer_failure(3)),
+            ("peer-failure-4", CliError::for_peer_failure(4)),
+            (
+                "backend-error",
+                CliError::from(BackendError::InvalidBackend {
+                    requested: "foobar".to_string(),
+                    available: vec!["local".to_string()],
+                }),
+            ),
+            (
+                "sddp-infeasible",
+                CliError::from(Infeasible {
+                    stage: 5,
+                    iteration: 3,
+                    scenario: 47,
+                }),
+            ),
+            (
+                "checkpoint-write",
+                CliError::from(CheckpointWrite {
+                    iteration: 2,
+                    source: OutputError::IoError {
+                        path: std::path::PathBuf::from("out/policy.staging"),
+                        source: std::io::Error::other("no space left on device"),
+                    },
+                }),
+            ),
+        ];
+        let rendered = cases
             .iter()
-            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let text = format!("{}\n", console::strip_ansi_codes(&text));
-        crate::golden::assert_golden("unit/error-validation-lines.txt", &text);
+            .map(|(name, err)| (*name, err.error_lines()))
+            .collect::<Vec<_>>();
+        crate::golden::assert_golden("unit/error-lines.txt", &render_cases(&rendered));
     }
 
     #[test]
