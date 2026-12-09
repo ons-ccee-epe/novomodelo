@@ -509,7 +509,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "does not cover its storage range",
+        fragment: by_locale(
+            "does not cover its storage range",
+            "não cobre seu intervalo de armazenamento",
+        ),
     },
     ParityRow {
         name: "boundary_file_missing",

@@ -14,7 +14,7 @@ use assert_cmd::prelude::*;
 use novomodelo_core::EntityId;
 use novomodelo_io::InflowSeasonalStatsRow;
 use novomodelo_io::output::write_inflow_seasonal_stats;
-use novomodelo_io::validation::diagnostic::{Diagnostic, StructuralDiagnostic};
+use novomodelo_io::validation::diagnostic::{Diagnostic, HydroDiagnostic, StructuralDiagnostic};
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use parquet::arrow::ArrowWriter;
@@ -966,10 +966,13 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
         .success();
 
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
+    let finding = T.diagnostic(&Diagnostic::Hydro(
+        HydroDiagnostic::PrefillingMinOutflowIgnored {
+            ignored: vec![(0, 0, 20.0)],
+        },
+    ));
     let warning = format!(
-        "{} constraints/hydro_bounds.parquet: A minimum outflow has no effect \
-        before a hydro enters operation or starts filling, or after it leaves operation, at 1 \
-        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)",
+        "{} constraints/hydro_bounds.parquet: {finding}",
         T::WARNING_LABEL
     );
     assert_eq!(stdout.matches(&warning).count(), 1, "stdout: {stdout}");

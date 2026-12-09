@@ -4,8 +4,8 @@
 use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::{
-    Diagnostic, DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
-    ScalarParametersDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+    Diagnostic, DimensionalDiagnostic, HydroDiagnostic, ProductivityResolutionDiagnostic,
+    ReferentialDiagnostic, ScalarParametersDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
@@ -1273,6 +1273,412 @@ impl PtBr {
             ),
         }
     }
+
+    fn initial_storage_label(legacy_format: bool, seed: f64) -> String {
+        if legacy_format {
+            format!("armazenamento inicial ({seed})")
+        } else {
+            format!("armazenamento inicial (storage_hm3 = {seed})")
+        }
+    }
+
+    fn filling_seed_label(legacy_format: bool, seed: f64) -> String {
+        if legacy_format {
+            format!("semente de filling_storage ({seed})")
+        } else {
+            format!("semente de storage_hm3 em boundary_conditions.json ({seed})")
+        }
+    }
+
+    fn stage_label(stage_id: Option<i32>) -> String {
+        stage_id.map_or_else(|| "todos".to_owned(), |s| s.to_string())
+    }
+
+    fn unit_groups_word(count: usize) -> &'static str {
+        plural(
+            count,
+            "grupo de unidades geradoras",
+            "grupos de unidades geradoras",
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per hydro diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn hydro(d: &HydroDiagnostic) -> String {
+        match d {
+            HydroDiagnostic::CascadeCycle { hydro_ids } => format!(
+                "a cascata de usinas hidrelétricas contém um ciclo envolvendo os ids de usina \
+                 hidrelétrica: [{}]",
+                hydro_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            HydroDiagnostic::StorageBoundsInverted {
+                hydro_id,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => format!(
+                "Hydro {hydro_id}: min_storage_hm3 ({min_storage_hm3}) > max_storage_hm3 \
+                 ({max_storage_hm3}); os limites de armazenamento são inconsistentes"
+            ),
+            HydroDiagnostic::TurbinedBoundsInverted {
+                hydro_id,
+                min_turbined_m3s,
+                max_turbined_m3s,
+            } => format!(
+                "Hydro {hydro_id}: min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s \
+                 ({max_turbined_m3s}); os limites de vazão turbinada são inconsistentes"
+            ),
+            HydroDiagnostic::OutflowBoundsInverted {
+                hydro_id,
+                min_outflow_m3s,
+                max_outflow_m3s,
+            } => format!(
+                "Hydro {hydro_id}: min_outflow_m3s ({min_outflow_m3s}) > max_outflow_m3s \
+                 ({max_outflow_m3s}); os limites de vazão defluente são inconsistentes"
+            ),
+            HydroDiagnostic::SpillageBoundsInverted {
+                hydro_id,
+                min_spillage_m3s,
+                max_spillage_m3s,
+            } => format!(
+                "Hydro {hydro_id}: min_spillage_m3s ({min_spillage_m3s}) > max_spillage_m3s \
+                 ({max_spillage_m3s}); os limites de vertimento são inconsistentes"
+            ),
+            HydroDiagnostic::GenerationBoundsInverted {
+                hydro_id,
+                min_generation_mw,
+                max_generation_mw,
+            } => format!(
+                "Hydro {hydro_id}: min_generation_mw ({min_generation_mw}) > max_generation_mw \
+                 ({max_generation_mw}); os limites de geração são inconsistentes"
+            ),
+            HydroDiagnostic::StageStorageBoundsInverted { pairs } => {
+                let pair_word = plural(pairs.len(), "par", "pares");
+                format!(
+                    "min_storage_hm3 excede max_storage_hm3 em {} {pair_word} (UHE, estágio), de \
+                     modo que nenhum armazenamento satisfaz esses estágios: {}",
+                    pairs.len(),
+                    pairs
+                        .iter()
+                        .map(|(hydro_id, stage_id, floor, ceiling)| {
+                            format!("Hydro {hydro_id} no estágio {stage_id} ({floor} > {ceiling})")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            HydroDiagnostic::DiversionWithoutChannel {
+                hydro_id,
+                stage_id,
+                block_id,
+                field,
+                value,
+            } => {
+                let block = block_id.map_or(String::new(), |b| format!(" block_id={b}"));
+                format!(
+                    "Hydro {hydro_id}: a linha de hydro_bounds em stage_id={stage_id}{block} \
+                     define {field}={value}, mas a usina hidrelétrica não declara canal de \
+                     desvio; sem canal, a coluna de desvio é [0, 0]"
+                )
+            }
+            HydroDiagnostic::EntryNotBeforeExit {
+                entity_kind,
+                id,
+                entry_stage_id,
+                exit_stage_id,
+            } => format!(
+                "{entity_kind} {id}: entry_stage_id ({entry_stage_id}) >= exit_stage_id \
+                 ({exit_stage_id}); a entrada deve preceder a saída"
+            ),
+            HydroDiagnostic::FillingStartStageUnknown {
+                hydro_id,
+                start_stage_id,
+            } => format!(
+                "Hydro {hydro_id}: filling.start_stage_id ({start_stage_id}) não é um id de \
+                 estágio válido do estudo"
+            ),
+            HydroDiagnostic::FillingWithoutEntry { hydro_id } => format!(
+                "Hydro {hydro_id}: filling está definido, mas entry_stage_id está ausente; uma \
+                 configuração de filling exige um entry_stage_id como destino do enchimento (um \
+                 entry_stage_id sozinho, sem filling, é uma janela de entrada em operação válida, \
+                 sem fase de enchimento)"
+            ),
+            HydroDiagnostic::FillingStartNotBeforeEntry {
+                hydro_id,
+                start_stage_id,
+                entry_stage_id,
+            } => format!(
+                "Hydro {hydro_id}: filling.start_stage_id ({start_stage_id}) deve ser menor que \
+                 entry_stage_id ({entry_stage_id}); a fase de enchimento deve preceder a operação"
+            ),
+            HydroDiagnostic::FillingSeedNotBelowDeadVolume {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+            } => format!(
+                "Hydro {hydro_id}: {} deve estar em [0, min_storage_hm3) = [0, {min_storage_hm3}); \
+                 a semente deve ser estritamente menor que o volume morto",
+                Self::filling_seed_label(*legacy_format, *seed)
+            ),
+            HydroDiagnostic::FillingHydroHasExit {
+                hydro_id,
+                exit_stage_id,
+            } => format!(
+                "Hydro {hydro_id}: exit_stage_id ({exit_stage_id}) está definido em uma usina \
+                 hidrelétrica em fase de enchimento; uma usina em enchimento só tem entrada, e a \
+                 saída é mal posta para um reservatório que carrega estado"
+            ),
+            HydroDiagnostic::FillingSeedNotEmpty {
+                hydro_id,
+                legacy_format,
+                seed,
+                start_stage_id,
+            } => format!(
+                "Hydro {hydro_id}: {} deve ser 0 (reservatório vazio) quando start_stage_id \
+                 ({start_stage_id}) > 0; uma fase PreFilling mantém o armazenamento fixo na \
+                 semente antes de a barragem existir",
+                Self::filling_seed_label(*legacy_format, *seed)
+            ),
+            HydroDiagnostic::InitialStorageOutOfRange {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => format!(
+                "Hydro {hydro_id}: {} deve estar em [min_storage_hm3, max_storage_hm3] = \
+                 [{min_storage_hm3}, {max_storage_hm3}]",
+                Self::initial_storage_label(*legacy_format, *seed)
+            ),
+            HydroDiagnostic::FillingHydroSeedInStorage { hydro_id } => format!(
+                "Hydro {hydro_id}: tem uma configuração de filling, então seu armazenamento \
+                 inicial pertence a filling_storage, não a storage"
+            ),
+            HydroDiagnostic::NonFillingHydroSeedInFillingStorage { hydro_id } => format!(
+                "Hydro {hydro_id}: não tem configuração de filling, então seu armazenamento \
+                 inicial pertence a storage, não a filling_storage"
+            ),
+            HydroDiagnostic::InitialStorageBelowFirstStageMinimum {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+                stage_id,
+            } => format!(
+                "Hydro {hydro_id}: {} está abaixo do armazenamento mínimo ({min_storage_hm3}) ao \
+                 fim do estágio {stage_id}, seu primeiro estágio em operação; esse estágio deve \
+                 atingi-lo com a própria afluência",
+                Self::initial_storage_label(*legacy_format, *seed)
+            ),
+            HydroDiagnostic::InitialStorageAboveFirstStageMaximum {
+                hydro_id,
+                legacy_format,
+                seed,
+                max_storage_hm3,
+                stage_id,
+            } => format!(
+                "Hydro {hydro_id}: {} está acima do armazenamento máximo ({max_storage_hm3}) ao \
+                 fim do estágio {stage_id}, seu primeiro estágio em operação; esse estágio deve \
+                 liberar o excedente",
+                Self::initial_storage_label(*legacy_format, *seed)
+            ),
+            HydroDiagnostic::HardStorageFloorRises { rises } => {
+                let pair_word = plural(rises.len(), "par", "pares");
+                format!(
+                    "O armazenamento mínimo sobe acima do piso do estágio anterior em {} \
+                     {pair_word} (UHE, estágio), de modo que um estágio cuja afluência não cobre \
+                     a elevação é inviável: {}",
+                    rises.len(),
+                    rises
+                        .iter()
+                        .map(|(hydro_id, stage_id, floor, incoming)| {
+                            format!("Hydro {hydro_id} no estágio {stage_id} ({floor} > {incoming})")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            HydroDiagnostic::PrefillingMinOutflowIgnored { ignored } => {
+                let pair_word = plural(ignored.len(), "par", "pares");
+                format!(
+                    "Uma vazão defluente mínima não tem efeito antes de uma usina hidrelétrica \
+                     entrar em operação ou iniciar o enchimento, ou depois de ela sair de \
+                     operação, em {} {pair_word} (UHE, estágio): {}",
+                    ignored.len(),
+                    ignored
+                        .iter()
+                        .map(|(hydro_id, stage_id, min_outflow)| {
+                            format!("Hydro {hydro_id} no estágio {stage_id} ({min_outflow})")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            HydroDiagnostic::GeometryVolumeNotIncreasing {
+                hydro_id,
+                previous_volume_hm3,
+                volume_hm3,
+            } => format!(
+                "Hydro {hydro_id}: os valores de volume_hm3 não são estritamente crescentes \
+                 ({previous_volume_hm3} e depois {volume_hm3}); a curva de geometria deve ter \
+                 volume estritamente crescente"
+            ),
+            HydroDiagnostic::GeometryHeightDecreasing {
+                hydro_id,
+                previous_height_m,
+                height_m,
+            } => format!(
+                "Hydro {hydro_id}: os valores de height_m decrescem ({previous_height_m} e depois \
+                 {height_m}); a curva de geometria deve ter altura não decrescente com o volume"
+            ),
+            HydroDiagnostic::GeometryAreaDecreasing {
+                hydro_id,
+                previous_area_km2,
+                area_km2,
+            } => format!(
+                "Hydro {hydro_id}: os valores de area_km2 decrescem ({previous_area_km2} e depois \
+                 {area_km2}); a curva de geometria deve ter área não decrescente com o volume"
+            ),
+            HydroDiagnostic::EvaporationWithoutGeometry {
+                hydro_name,
+                hydro_id,
+            } => format!(
+                "a usina hidrelétrica {hydro_name} (id={hydro_id}) tem evaporation_coefficients_mm, \
+                 mas não tem dados de geometria em hydro_geometry.parquet; a linearização da \
+                 evaporação exige dados da curva área-volume"
+            ),
+            HydroDiagnostic::FphaGeometryDoesNotCoverStorage {
+                hydro_name,
+                hydro_id,
+                geometry_min_hm3,
+                geometry_max_hm3,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => format!(
+                "Hydro {hydro_name} (id={hydro_id}): o intervalo de volume de \
+                 hydro_geometry.parquet [{geometry_min_hm3}, {geometry_max_hm3}] hm³ não cobre seu \
+                 intervalo de armazenamento [{min_storage_hm3}, {max_storage_hm3}] hm³, no qual \
+                 seus planos da FPHA calculados são ajustados; estenda a geometria para cobri-lo"
+            ),
+            HydroDiagnostic::FphaVolumeCoefficientNegative {
+                hydro_id,
+                stage_id,
+                plane_id,
+                gamma_v,
+            } => format!(
+                "Hydro {hydro_id} (estágio={}, plano={plane_id}): gamma_v ({gamma_v}) deve ser \
+                 não negativo (>= 0); a potência não deve diminuir com o volume/a queda (zero é \
+                 válido para usinas de queda constante)",
+                Self::stage_label(*stage_id)
+            ),
+            HydroDiagnostic::FphaSpillageCoefficientPositive {
+                hydro_id,
+                stage_id,
+                plane_id,
+                gamma_s,
+            } => format!(
+                "Hydro {hydro_id} (estágio={}, plano={plane_id}): gamma_s ({gamma_s}) deve ser \
+                 não positivo (<= 0); a potência não deve aumentar com o vertimento",
+                Self::stage_label(*stage_id)
+            ),
+            HydroDiagnostic::FphaStageWithoutPlanes { hydro_id, stage_id } => format!(
+                "Hydro {hydro_id} (estágio={}): nenhum plano da FPHA definido; é necessário pelo \
+                 menos 1 plano",
+                Self::stage_label(*stage_id)
+            ),
+            HydroDiagnostic::TailraceFlowNoEffect {
+                hydro_name,
+                hydro_id,
+            } => format!(
+                "Hydro {hydro_name} (id={hydro_id}): tailrace_flow não tem efeito porque a usina \
+                 hidrelétrica não usa a FPHA em nenhum estágio do estudo; selecione a FPHA em \
+                 extensions/production_models.json ou remova tailrace_flow"
+            ),
+            HydroDiagnostic::UnitGroupDuplicateId {
+                hydro_id,
+                unit_group_id,
+            } => format!(
+                "Hydro {hydro_id}: o id de grupo de unidades geradoras {unit_group_id} é \
+                 declarado mais de uma vez; os ids de grupo de unidades geradoras devem ser \
+                 únicos dentro de uma usina"
+            ),
+            HydroDiagnostic::UnitGroupTurbinedBoundsInverted {
+                hydro_id,
+                unit_group_id,
+                min_turbined_m3s,
+                max_turbined_m3s,
+            } => format!(
+                "grupo de unidades geradoras {unit_group_id} de Hydro {hydro_id}: \
+                 min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s ({max_turbined_m3s}); \
+                 os limites de vazão turbinada do grupo de unidades geradoras são inconsistentes"
+            ),
+            HydroDiagnostic::UnitGroupGenerationBoundsInverted {
+                hydro_id,
+                unit_group_id,
+                min_generation_mw,
+                max_generation_mw,
+            } => format!(
+                "grupo de unidades geradoras {unit_group_id} de Hydro {hydro_id}: \
+                 min_generation_mw ({min_generation_mw}) > max_generation_mw \
+                 ({max_generation_mw}); os limites de geração do grupo de unidades geradoras são \
+                 inconsistentes"
+            ),
+            HydroDiagnostic::UnitGroupTurbinedMaximaExceedPlant {
+                hydro_id,
+                unit_group_sum_m3s,
+                unit_group_count,
+                plant_max_turbined_m3s,
+            } => format!(
+                "Hydro {hydro_id}: a soma de max_turbined_m3s de {unit_group_count} {} é \
+                 {unit_group_sum_m3s}, excedendo o max_turbined_m3s da própria usina \
+                 ({plant_max_turbined_m3s}); o valor da usina é o envelope, então declarar \
+                 grupos de unidades geradoras não pode aumentar a capacidade de uma usina",
+                Self::unit_groups_word(*unit_group_count)
+            ),
+            HydroDiagnostic::UnitGroupGenerationMaximaExceedPlant {
+                hydro_id,
+                unit_group_sum_mw,
+                unit_group_count,
+                plant_max_generation_mw,
+            } => format!(
+                "Hydro {hydro_id}: a soma de max_generation_mw de {unit_group_count} {} é \
+                 {unit_group_sum_mw}, excedendo o max_generation_mw da própria usina \
+                 ({plant_max_generation_mw}); o valor da usina é o envelope, então declarar \
+                 grupos de unidades geradoras não pode aumentar a capacidade de uma usina",
+                Self::unit_groups_word(*unit_group_count)
+            ),
+            HydroDiagnostic::UnitGroupTurbinedMinimaBelowPlant {
+                hydro_id,
+                unit_group_sum_m3s,
+                unit_group_count,
+                plant_min_turbined_m3s,
+            } => format!(
+                "Hydro {hydro_id}: a soma de min_turbined_m3s de {unit_group_count} {} é \
+                 {unit_group_sum_m3s}, abaixo do min_turbined_m3s da própria usina \
+                 ({plant_min_turbined_m3s}); o mínimo declarado da usina é um piso que seus \
+                 grupos de unidades geradoras devem conseguir cobrir",
+                Self::unit_groups_word(*unit_group_count)
+            ),
+            HydroDiagnostic::UnitGroupGenerationMinimaBelowPlant {
+                hydro_id,
+                unit_group_sum_mw,
+                unit_group_count,
+                plant_min_generation_mw,
+            } => format!(
+                "Hydro {hydro_id}: a soma de min_generation_mw de {unit_group_count} {} é \
+                 {unit_group_sum_mw}, abaixo do min_generation_mw da própria usina \
+                 ({plant_min_generation_mw}); o mínimo declarado da usina é um piso que seus \
+                 grupos de unidades geradoras devem conseguir cobrir",
+                Self::unit_groups_word(*unit_group_count)
+            ),
+        }
+    }
 }
 
 #[cfg_attr(
@@ -1328,7 +1734,7 @@ impl DiagnosticText for PtBr {
             Diagnostic::ProductivityResolution(d) => Self::productivity_resolution(d),
             Diagnostic::ScalarParameters(d) => Self::scalar_parameters(d),
             Diagnostic::Referential(d) => Self::referential(d),
-            Diagnostic::Hydro(d) => d.to_string(),
+            Diagnostic::Hydro(d) => Self::hydro(d),
             Diagnostic::Stages(d) => d.to_string(),
             Diagnostic::Season(d) => d.to_string(),
             Diagnostic::Thermal(d) => d.to_string(),

@@ -54,6 +54,7 @@ const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
     "productivity_resolution",
     "scalar_parameters",
     "referential",
+    "hydro",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
