@@ -5,6 +5,7 @@
 use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::Diagnostic;
+use novomodelo_io::{LoadError, OutputError, ValidationEntry};
 
 pub mod en;
 pub mod pt_br;
@@ -275,6 +276,8 @@ pub trait ErrorText {
         stage_id: u32,
         solver_message: impl Display,
     ) -> String;
+    fn load_error(&self, err: &LoadError) -> String;
+    fn output_error(&self, err: &OutputError) -> String;
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String;
     fn validate_serialize_error(&self, err: impl Display) -> String;
     fn case_dir_not_found(&self, path: impl Display) -> String;
@@ -356,6 +359,29 @@ pub trait DiagnosticText {
     /// Renders the finding's location for the `(entity)` part of its line, from the typed locator
     /// when the finding carries one, else the recorded `entity` string verbatim.
     fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String>;
+}
+
+/// The error description with each finding rendered through the catalog; `description` itself
+/// when the error carries no findings.
+pub fn localized_description(
+    text: &impl DiagnosticText,
+    description: &str,
+    entries: &[ValidationEntry],
+) -> String {
+    if entries.is_empty() {
+        return description.to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            entry.line_at(
+                text.entity(entry.diagnostic(), entry.entity.as_deref())
+                    .as_deref(),
+                text.diagnostic(entry.diagnostic()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Text of the non-diagnostic status lines.

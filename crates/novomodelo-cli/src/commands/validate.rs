@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::Args;
 use console::{Term, style};
-use novomodelo_io::{LoadError, ReportEntry, ValidationEntry, validate_case_with_artifacts};
+use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
     PolicyLoadSummary, ValidateFailure, ValidateRequest, validate_study,
@@ -36,7 +36,7 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, DiagnosticText, ErrorText};
+use crate::i18n::{Active as T, CommandText, DiagnosticText, ErrorText, localized_description};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
@@ -124,25 +124,6 @@ impl ValidateBoundaryOutput {
     }
 }
 
-/// The error description with each finding rendered through the catalog; `description` itself
-/// when the error carries no findings.
-fn localized_description(description: &str, entries: &[ValidationEntry]) -> String {
-    if entries.is_empty() {
-        return description.to_owned();
-    }
-    entries
-        .iter()
-        .map(|entry| {
-            entry.line_at(
-                T.entity(entry.diagnostic(), entry.entity.as_deref())
-                    .as_deref(),
-                T.diagnostic(entry.diagnostic()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn constraint_description_lines(
     description: &str,
     warning_count: usize,
@@ -221,6 +202,12 @@ fn failure_cli_error(class: ErrorClass, report: String, other: CliError) -> CliE
     }
 }
 
+/// The human report of a load failure, which follows the locale, and its `--json` message, which
+/// stays library text.
+fn load_failure_texts(err: &LoadError) -> (String, String) {
+    (T.load_error(err), err.to_string())
+}
+
 /// Render a pre-solver failure (human, or the `--json` error object).
 /// `stdout_sink` is `None` under `--json`, where the error object replaces the
 /// human report.
@@ -229,12 +216,13 @@ fn render_failure(
     json: bool,
     kind: &str,
     report: &str,
+    json_message: &str,
     case_dir: &Path,
 ) -> Result<(), CliError> {
     if let Some(term) = stdout_sink {
         print_prep_error(term, report, case_dir);
     }
-    emit_json_error(json, kind, report)
+    emit_json_error(json, kind, json_message)
 }
 
 /// Serialize `output` as `novomodelo validate --json`'s single stdout JSON object.
@@ -284,7 +272,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         Ok(result) => result,
         Err(err) => {
             let kind = err.kind();
-            let message = err.to_string();
+            let (report, message) = load_failure_texts(&err);
             match err {
                 LoadError::IoError { path, source } => {
                     emit_json_error(args.json, kind, &message)?;
@@ -299,7 +287,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                 } => {
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
-                        let localized = localized_description(&description, &entries);
+                        let localized = localized_description(&T, &description, &entries);
                         format_constraint_description(term, &localized, 0, &args.case_dir);
                     }
                     emit_json_error(args.json, kind, &description)?;
@@ -310,7 +298,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                 }
                 _ => {
                     emit_json_error(args.json, kind, &message)?;
-                    return Err(CliError::Internal { message });
+                    return Err(CliError::Internal { message: report });
                 }
             }
         }
@@ -334,8 +322,15 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     }) {
         Ok(validated) => validated,
         Err(ValidateFailure::ConfigLoad(err)) => {
-            let report = err.to_string();
-            render_failure(stdout_sink, args.json, err.kind(), &report, &args.case_dir)?;
+            let (report, json_message) = load_failure_texts(&err);
+            render_failure(
+                stdout_sink,
+                args.json,
+                err.kind(),
+                &report,
+                &json_message,
+                &args.case_dir,
+            )?;
             return Err(match err {
                 LoadError::IoError { .. } => CliError::from(err),
                 _ => CliError::Validation {
@@ -351,6 +346,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                 args.json,
                 failure.kind(),
                 &report,
+                &report,
                 &args.case_dir,
             )?;
             return Err(failure_cli_error(
@@ -365,6 +361,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                 stdout_sink,
                 args.json,
                 &failure.kind(),
+                &report,
                 &report,
                 &args.case_dir,
             )?;
@@ -423,7 +420,7 @@ mod tests {
         Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
     };
     use novomodelo_io::validation::referential::EntityLocator;
-    use novomodelo_io::{ReportEntry, ValidationReport};
+    use novomodelo_io::{ReportEntry, ValidationEntry, ValidationReport};
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
@@ -493,6 +490,22 @@ mod tests {
     }
 
     #[test]
+    fn config_load_failure_keeps_the_json_message_in_library_text() {
+        let err = LoadError::SchemaError {
+            path: PathBuf::from("output/policy"),
+            field: "policy.path".to_string(),
+            message: "not a checkpoint directory".to_string(),
+        };
+
+        let (report, json_message) = load_failure_texts(&err);
+
+        let value =
+            serde_json::to_value(ValidateBoundaryOutput::error(err.kind(), &json_message)).unwrap();
+        assert_eq!(value["error"]["message"], err.to_string());
+        assert_eq!(report, T.load_error(&err));
+    }
+
+    #[test]
     fn en_validate_messages_match_base_literals() {
         assert_eq!(
             En.validate_boundary_priced(NaiveDate::from_ymd_opt(2024, 3, 1).unwrap()),
@@ -558,7 +571,7 @@ mod tests {
         );
         let (description, entries) = constraint_error(ctx);
 
-        let rendered = localized_description(&description, &entries);
+        let rendered = localized_description(&T, &description, &entries);
 
         let expected: Vec<String> = entries
             .iter()
@@ -567,7 +580,7 @@ mod tests {
         assert_eq!(rendered.lines().collect::<Vec<_>>(), expected);
         #[cfg(not(feature = "pt-br"))]
         assert_eq!(rendered, description);
-        assert_eq!(localized_description(&description, &[]), description);
+        assert_eq!(localized_description(&T, &description, &[]), description);
     }
 
     #[test]
@@ -589,7 +602,7 @@ mod tests {
         let (description, entries) = constraint_error(ctx);
         let entry = &entries[0];
 
-        let rendered = localized_description(&description, &entries);
+        let rendered = localized_description(&T, &description, &entries);
 
         let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
         assert_eq!(

@@ -5,9 +5,13 @@ use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::validation::referential::EntityLocator;
+use novomodelo_io::{LoadError, OutputError};
 
 use super::en::En;
-use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
+use super::{
+    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText,
+    localized_description,
+};
 
 /// The Brazilian Portuguese locale.
 #[cfg_attr(
@@ -690,6 +694,59 @@ impl ErrorText for PtBr {
         solver_message: impl Display,
     ) -> String {
         format!("erro do solver no cenário {scenario_id}, estágio {stage_id}: {solver_message}")
+    }
+
+    fn load_error(&self, err: &LoadError) -> String {
+        match err {
+            LoadError::IoError { path, source } => {
+                format!("erro de E/S ao ler {}: {source}", path.display())
+            }
+            LoadError::ParseError { path, message } => {
+                format!("erro de análise sintática em {}: {message}", path.display())
+            }
+            LoadError::SchemaError {
+                path,
+                field,
+                message,
+            } => format!(
+                "erro de esquema em {}, campo {field}: {message}",
+                path.display()
+            ),
+            LoadError::ConstraintError {
+                description,
+                entries,
+            } => format!(
+                "violação de restrição: {}",
+                localized_description(self, description, entries)
+            ),
+        }
+    }
+
+    fn output_error(&self, err: &OutputError) -> String {
+        match err {
+            OutputError::IoError { path, source } => {
+                format!("erro de E/S ao acessar {}: {source}", path.display())
+            }
+            OutputError::SerializationError { entity, message } => {
+                format!("erro de serialização da entidade {entity}: {message}")
+            }
+            OutputError::SchemaError {
+                file,
+                column,
+                message,
+            } => format!("erro de esquema em {file}, coluna {column}: {message}"),
+            OutputError::ManifestError {
+                manifest_type,
+                message,
+            } => format!("erro de manifesto para {manifest_type}: {message}"),
+            OutputError::ForeignEntry { dir, entry } => format!(
+                "gravação do checkpoint recusada: {}, encontrado em {}, não faz parte de um \
+                 checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); mova-o para \
+                 outro local ou grave o checkpoint em outro diretório",
+                entry.display(),
+                dir.display()
+            ),
+        }
     }
 
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {

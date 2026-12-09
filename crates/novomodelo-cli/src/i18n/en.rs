@@ -3,6 +3,7 @@
 use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::Diagnostic;
+use novomodelo_io::{LoadError, OutputError};
 
 use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
 
@@ -663,6 +664,14 @@ impl ErrorText for En {
         solver_message: impl Display,
     ) -> String {
         format!("solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}")
+    }
+
+    fn load_error(&self, err: &LoadError) -> String {
+        err.to_string()
+    }
+
+    fn output_error(&self, err: &OutputError) -> String {
+        err.to_string()
     }
 
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {

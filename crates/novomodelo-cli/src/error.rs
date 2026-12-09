@@ -271,7 +271,7 @@ impl From<novomodelo_io::LoadError> for CliError {
                 context: path.display().to_string(),
             },
             other => Self::Validation {
-                report: other.to_string(),
+                report: T.load_error(&other),
                 already_rendered: false,
             },
         }
@@ -286,11 +286,11 @@ impl From<novomodelo_io::OutputError> for CliError {
                 context: path.display().to_string(),
             },
             refusal @ OutputError::ForeignEntry { .. } => Self::Validation {
-                report: refusal.to_string(),
+                report: T.output_error(&refusal),
                 already_rendered: false,
             },
             other => Self::Internal {
-                message: other.to_string(),
+                message: T.output_error(&other),
             },
         }
     }
@@ -385,7 +385,10 @@ mod tests {
     use super::*;
     use crate::golden::render_cases;
     use crate::i18n::en::En;
+    use crate::i18n::localized_description;
     use novomodelo_comm::CommError;
+    use novomodelo_io::validation::ValidationContext;
+    use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
     use std::collections::BTreeSet;
@@ -696,6 +699,43 @@ mod tests {
     }
 
     #[test]
+    fn run_constraint_render_ends_with_the_validate_render() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        ctx.record(
+            "system/buses.json",
+            None::<&str>,
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
+        );
+        let Err(LoadError::ConstraintError {
+            description,
+            entries,
+        }) = ctx.into_result()
+        else {
+            unreachable!("an error finding fails the context");
+        };
+        let validate_render = localized_description(&T, &description, &entries);
+
+        let cli_err = CliError::from(LoadError::ConstraintError {
+            description,
+            entries,
+        });
+
+        let CliError::Validation { report, .. } = cli_err else {
+            unreachable!("a constraint violation maps to CliError::Validation");
+        };
+        assert!(report.ends_with(&validate_render), "{report}");
+    }
+
+    #[test]
     fn from_sddp_error_infeasible_maps_to_solver() {
         let sddp_err = Infeasible {
             stage: 5,
@@ -995,7 +1035,7 @@ mod tests {
             dir: std::path::PathBuf::from("out/policy"),
             entry: std::path::PathBuf::from("out/policy/notes.txt"),
         };
-        let display = refusal.to_string();
+        let display = T.output_error(&refusal);
         let cli_err = CliError::from(CheckpointWrite {
             iteration: 2,
             source: refusal,
@@ -1019,7 +1059,7 @@ mod tests {
             dir: std::path::PathBuf::from("out/policy"),
             entry: std::path::PathBuf::from("out/policy/notes.txt"),
         };
-        let display = err.to_string();
+        let display = T.output_error(&err);
         let cli_err = CliError::from(err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),

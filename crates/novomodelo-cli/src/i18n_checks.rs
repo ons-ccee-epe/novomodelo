@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use novomodelo_io::{LoadError, OutputError};
+
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 use crate::i18n::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
@@ -334,6 +336,14 @@ fn error_cases() -> Vec<Case> {
         method!(wire_version_mismatch(3, 4)),
         method!(sim_lp_infeasible(5, 3, "primal infeasible")),
         method!(sim_solver_error(10, 7, "numerical difficulties")),
+        method!(load_error(&LoadError::parse(
+            "stages.json",
+            "unexpected end of input"
+        ))),
+        method!(output_error(&OutputError::serialization(
+            "hydros",
+            "unsupported field type"
+        ))),
         method!(validation_header(1, 2, "/case/dir")),
         method!(validate_serialize_error("boom")),
         method!(case_dir_not_found("/case/dir")),
@@ -575,6 +585,98 @@ fn pt_br_typed_renders_keep_verbatim_values() {
     assert!(infeasible.contains("primal infeasible"), "{infeasible}");
     let solver = PtBr.sim_solver_error(10, 7, "numerical difficulties");
     assert!(solver.contains("numerical difficulties"), "{solver}");
+}
+
+fn load_error_samples() -> Vec<(&'static str, LoadError)> {
+    vec![
+        (
+            "LoadError::IoError",
+            LoadError::io(
+                "system/hydros.json",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+            ),
+        ),
+        (
+            "LoadError::ParseError",
+            LoadError::parse("stages.json", "unexpected end of input"),
+        ),
+        (
+            "LoadError::SchemaError",
+            LoadError::SchemaError {
+                path: "system/buses.json".into(),
+                field: "voltage".to_string(),
+                message: "must be positive".to_string(),
+            },
+        ),
+        (
+            "LoadError::ConstraintError",
+            LoadError::ConstraintError {
+                description: "hydro cascade contains a cycle".to_string(),
+                entries: Vec::new(),
+            },
+        ),
+    ]
+}
+
+fn output_error_samples() -> Vec<(&'static str, OutputError)> {
+    vec![
+        (
+            "OutputError::IoError",
+            OutputError::io(
+                "simulation/costs/data.parquet",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
+            ),
+        ),
+        (
+            "OutputError::SerializationError",
+            OutputError::serialization("hydros", "unsupported field type"),
+        ),
+        (
+            "OutputError::SchemaError",
+            OutputError::SchemaError {
+                file: "convergence.parquet".to_string(),
+                column: "iteration".to_string(),
+                message: "column type mismatch".to_string(),
+            },
+        ),
+        (
+            "OutputError::ManifestError",
+            OutputError::ManifestError {
+                manifest_type: "policy".to_string(),
+                message: "missing field".to_string(),
+            },
+        ),
+        (
+            "OutputError::ForeignEntry",
+            OutputError::ForeignEntry {
+                dir: "out/policy".into(),
+                entry: "out/policy/notes.txt".into(),
+            },
+        ),
+    ]
+}
+
+#[test]
+fn pt_br_io_errors_differ_from_en() {
+    let load = load_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.load_error(&err), PtBr.load_error(&err)));
+    let output = output_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.output_error(&err), PtBr.output_error(&err)));
+    for (name, en, pt) in load.chain(output) {
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
 }
 
 #[test]
