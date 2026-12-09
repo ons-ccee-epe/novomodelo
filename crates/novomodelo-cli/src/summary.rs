@@ -713,7 +713,7 @@ mod tests {
 
     use console::Term;
 
-    use crate::i18n::{NumberText, SummaryText};
+    use crate::i18n::{Active as T, NumberText, SummaryText};
 
     use super::{
         SimulationSummary, TrainingSummary, format_duration, format_split_duration,
@@ -788,19 +788,15 @@ mod tests {
         t.rows_in_lp_max = 18;
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 2, "lazy run shows pool line + rows-in-LP line");
-        assert!(lines[0].contains("480 active / 1200 generated"));
         // Pool total annotated per-stage (480 / 40 stages = 12.0) — same basis as
         // the per-solve rows-in-LP figures below.
         assert!(
-            lines[0].contains("mean 12.0 active/stage"),
-            "pool line must carry the per-stage average for lazy runs: {:?}",
+            lines[0].contains(&T.training_policy_rows(480, 1200, 0, Some(12.0))),
+            "pool line must carry the counts and the per-stage average for lazy runs: {:?}",
             lines[0]
         );
         assert!(
-            lines[1].contains("Rows in LP/solve")
-                && lines[1].contains("mean 12.0")
-                && lines[1].contains("max 18")
-                && lines[1].contains("over 120 solves"),
+            lines[1].contains(&T.training_rows_in_lp(12.0, 18, 120)),
             "rows-in-LP line: {:?}",
             lines[1]
         );
@@ -811,11 +807,13 @@ mod tests {
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 1, "non-lazy run shows only the pool line");
         assert!(
-            !lines.iter().any(|l| l.contains("Rows in LP/solve")),
+            !lines
+                .iter()
+                .any(|l| l.contains(T::TRAINING_ROWS_IN_LP_LABEL)),
             "non-lazy run must not show the rows-in-LP line: {lines:?}"
         );
         assert!(
-            !lines[0].contains("active/stage"),
+            !lines[0].contains(T::TRAINING_POLICY_PER_STAGE_UNIT),
             "non-lazy run must not annotate the pool line per-stage: {:?}",
             lines[0]
         );
@@ -834,8 +832,7 @@ mod tests {
         let lines = policy_rows_lines(&t);
         assert_eq!(lines.len(), 1);
         assert!(
-            lines[0]
-                .contains("10009 active / 10009 generated (9 this run + 10000 loaded boundary)"),
+            lines[0].contains(&T.training_policy_rows(10_009, 10_009, 10_000, None)),
             "loaded > 0 must split the generated count: {:?}",
             lines[0]
         );
@@ -848,7 +845,7 @@ mod tests {
 
         let lines = policy_rows_lines(&t);
         assert!(
-            !lines[0].contains("loaded boundary"),
+            !lines[0].contains(T::TRAINING_POLICY_LOADED_BOUNDARY_LABEL),
             "loaded == 0 must render exactly as today, with no annotation: {:?}",
             lines[0]
         );
@@ -889,12 +886,14 @@ mod tests {
         let s = training_summary_lines(&make_training_summary()).join("\n");
 
         assert!(
-            s.contains("Training complete"),
-            "training summary must contain 'Training complete'"
+            s.contains(T::TRAINING_COMPLETE_PREFIX),
+            "training summary must contain {:?}",
+            T::TRAINING_COMPLETE_PREFIX
         );
         assert!(
-            !s.contains("Simulation"),
-            "training summary must never mention 'Simulation', got: {s}"
+            !s.contains(T::SIMULATION_COMPLETE_PREFIX),
+            "training summary must never mention {:?}, got: {s}",
+            T::SIMULATION_COMPLETE_PREFIX
         );
     }
 
@@ -916,12 +915,14 @@ mod tests {
         let simulation_s = simulation_summary_lines(&sim).join("\n");
 
         assert!(
-            training_s.contains("Training complete"),
-            "training summary must contain 'Training complete'"
+            training_s.contains(T::TRAINING_COMPLETE_PREFIX),
+            "training summary must contain {:?}",
+            T::TRAINING_COMPLETE_PREFIX
         );
         assert!(
-            simulation_s.contains("Simulation complete"),
-            "simulation summary must contain 'Simulation complete'"
+            simulation_s.contains(T::SIMULATION_COMPLETE_PREFIX),
+            "simulation summary must contain {:?}",
+            T::SIMULATION_COMPLETE_PREFIX
         );
     }
 
@@ -933,9 +934,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.num_sci(100.5);
         assert!(
-            s.contains("1.00500e2"),
-            "summary must contain '1.00500e2' (scientific notation) for lower_bound = 100.5, got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?} (scientific notation) for lower_bound = 100.5, got: {s}"
         );
     }
 
@@ -949,9 +951,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.training_converged_at(38);
         assert!(
-            s.contains("converged at iter 38"),
-            "summary must contain 'converged at iter 38', got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?}, got: {s}"
         );
     }
 
@@ -993,9 +996,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.num_sci(45230.41);
         assert!(
-            s.contains("4.52304e4"),
-            "summary must contain '4.52304e4' (scientific notation) for lower_bound = 45230.41, got: {s}"
+            s.contains(&needle),
+            "summary must contain {needle:?} (scientific notation) for lower_bound = 45230.41, got: {s}"
         );
     }
 
@@ -1018,9 +1022,10 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
+        let needle = T.training_policy_rows(480, 1200, 0, Some(12.0));
         assert!(
-            s.contains("480 active / 1200 generated"),
-            "summary must contain policy row counts, got: {s}"
+            s.contains(&needle),
+            "summary must contain policy row counts {needle:?}, got: {s}"
         );
     }
 
@@ -1030,15 +1035,19 @@ mod tests {
     fn format_time_split_training_forward_line_shows_solve_and_wait() {
         let s = training_summary_lines(&make_training_summary()).join("\n");
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            forward_line.contains("solve") && forward_line.contains("wait"),
+            forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && forward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Forward line must show the solve/wait decomposition, got: {forward_line:?}"
         );
         assert!(
-            s.lines().any(|l| l.contains("Serial")),
+            s.lines()
+                .any(|l| l.contains(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX)),
             "summary must contain a Serial line, got: {s}"
         );
     }
@@ -1051,19 +1060,25 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
-        let backward_line = s.lines().find(|l| l.contains("Backward"));
+        let backward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX));
         assert!(backward_line.is_some(), "expected a Backward line in: {s}");
         let backward_line = backward_line.expect("checked above");
         assert!(
-            !backward_line.contains("solve") && !backward_line.contains("wait"),
+            !backward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && !backward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Backward line must omit the solve/wait decomposition when solve data is absent, got: {backward_line:?}"
         );
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            forward_line.contains("solve") && forward_line.contains("wait"),
+            forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && forward_line.contains(T::TRAINING_PHASE_WAIT_LABEL),
             "Forward line must still decompose into solve/wait when its own data is present, got: {forward_line:?}"
         );
     }
@@ -1076,11 +1091,13 @@ mod tests {
         };
         let s = training_summary_lines(&training).join("\n");
 
-        let forward_line = s.lines().find(|l| l.contains("Forward"));
+        let forward_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX));
         assert!(forward_line.is_some(), "expected a Forward line in: {s}");
         let forward_line = forward_line.expect("checked above");
         assert!(
-            !forward_line.contains("solve"),
+            !forward_line.contains(T::TRAINING_PHASE_SOLVE_LABEL),
             "zero parallelism must never be rendered as 'solve 0', got: {forward_line:?}"
         );
     }
@@ -1120,7 +1137,7 @@ mod tests {
 
         let s = training_summary_lines(&training).join("\n");
         assert!(
-            !s.contains("Time split"),
+            !s.contains(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX),
             "the training Time split block must be omitted entirely when phase-wall data is unavailable, got: {s}"
         );
     }
@@ -1146,24 +1163,23 @@ mod tests {
         let expected_other = (serial_wall - bound - selection).max(scheduling).max(0.0);
 
         let s = training_summary_lines(&training).join("\n");
-        let serial_line = s.lines().find(|l| l.contains("Serial"));
+        let serial_line = s
+            .lines()
+            .find(|l| l.contains(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX));
         assert!(serial_line.is_some(), "expected a Serial line in: {s}");
         let serial_line = serial_line.expect("checked above");
 
-        assert!(
-            serial_line.contains(&format!("bound {}", format_split_duration(bound))),
-            "got: {serial_line}"
+        let breakdown = T.training_serial_breakdown(
+            format_split_duration(bound),
+            format_split_duration(selection),
+            None::<String>,
+            None::<String>,
+            format_split_duration(expected_other),
         );
+        assert!(serial_line.contains(&breakdown), "got: {serial_line}");
         assert!(
-            serial_line.contains(&format!("selection {}", format_split_duration(selection))),
-            "got: {serial_line}"
-        );
-        assert!(
-            serial_line.contains(&format!("other {}", format_split_duration(expected_other))),
-            "got: {serial_line}"
-        );
-        assert!(
-            !serial_line.contains("allreduce") && !serial_line.contains("sync"),
+            !serial_line.contains(T::TRAINING_SERIAL_ALLREDUCE_LABEL)
+                && !serial_line.contains(T::TRAINING_SERIAL_SYNC_LABEL),
             "zero MPI serial components must collapse into other, got: {serial_line}"
         );
     }
@@ -1410,13 +1426,10 @@ mod tests {
         let summary = make_hydro_model_summary_mixed();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(2, 2, 10);
         assert!(
-            s.contains("2 FPHA"),
-            "mixed summary must contain '2 FPHA', got: {s}"
-        );
-        assert!(
-            s.contains("planes"),
-            "mixed summary must contain 'planes', got: {s}"
+            s.contains(&production),
+            "mixed summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("loaded"),
@@ -1438,9 +1451,10 @@ mod tests {
         let summary = make_hydro_model_summary_all_constant();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(4, 0, 0);
         assert!(
-            s.contains("constant"),
-            "all-constant summary must contain 'constant', got: {s}"
+            s.contains(&production),
+            "all-constant summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("FPHA"),
@@ -1479,13 +1493,10 @@ mod tests {
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(0, 2, 7);
         assert!(
-            s.contains("2 FPHA"),
-            "pure-fpha summary must contain '2 FPHA', got: {s}"
-        );
-        assert!(
-            s.contains("7 planes"),
-            "pure-fpha summary must contain '7 planes', got: {s}"
+            s.contains(&production),
+            "pure-fpha summary must contain {production:?}, got: {s}"
         );
         assert!(
             !s.contains("loaded"),
@@ -1508,8 +1519,9 @@ mod tests {
         let s = hydro_model_summary_lines(&summary).join("\n");
 
         assert!(
-            s.contains("Hydro models"),
-            "summary must contain 'Hydro models' header, got: {s}"
+            s.contains(T::HYDRO_MODELS_HEADER),
+            "summary must contain {:?} header, got: {s}",
+            T::HYDRO_MODELS_HEADER
         );
     }
 
@@ -1523,9 +1535,10 @@ mod tests {
             s.contains("10"),
             "mixed summary must contain plane count '10', got: {s}"
         );
+        let production = T.hydro_production(2, 2, 10);
         assert!(
-            s.contains("2 constant"),
-            "mixed summary must contain '2 constant', got: {s}"
+            s.contains(&production),
+            "mixed summary must contain {production:?}, got: {s}"
         );
     }
 
@@ -1535,9 +1548,10 @@ mod tests {
         let summary = make_hydro_model_summary_all_fpha();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let production = T.hydro_production(0, 165, 825);
         assert!(
-            s.contains("165 FPHA"),
-            "all-fpha summary must contain '165 FPHA', got: {s}"
+            s.contains(&production),
+            "all-fpha summary must contain {production:?}, got: {s}"
         );
         assert!(
             s.contains("825"),
@@ -1572,9 +1586,10 @@ mod tests {
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let evaporation = T.hydro_evaporation(1, 1);
         assert!(
-            s.contains("1 linearized"),
-            "evaporation line must contain the literal '1 linearized', got: {s}"
+            s.contains(&evaporation),
+            "evaporation line must contain the literal {evaporation:?}, got: {s}"
         );
         assert!(
             !s.contains("v_ref"),
@@ -1595,9 +1610,10 @@ mod tests {
         let summary = make_hydro_model_summary_mixed();
         let s = hydro_model_summary_lines(&summary).join("\n");
 
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "evaporation line must contain '3 linearized' (count-only), got: {s}"
+            s.contains(&evaporation),
+            "evaporation line must contain {evaporation:?} (count-only), got: {s}"
         );
     }
 
@@ -1638,9 +1654,10 @@ mod tests {
             n_default_midpoint_ref: 2,
         };
         let s = hydro_model_summary_lines(&summary).join("\n");
+        let evaporation = T.hydro_evaporation(2, 0);
         assert!(
-            s.contains("2 linearized"),
-            "all-midpoint must contain '2 linearized', got: {s}"
+            s.contains(&evaporation),
+            "all-midpoint must contain {evaporation:?}, got: {s}"
         );
         assert!(
             !s.contains("v_ref"),
@@ -1676,13 +1693,10 @@ mod tests {
             !s.contains("user"),
             "evaporation reference qualifier 'user' must be relocated out of the display, got: {s}"
         );
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "all-user-supplied must contain '3 linearized', got: {s}"
-        );
-        assert!(
-            s.contains("1 without"),
-            "all-user-supplied must contain '1 without', got: {s}"
+            s.contains(&evaporation),
+            "all-user-supplied must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1714,9 +1728,10 @@ mod tests {
             !s.contains("midpoint"),
             "evaporation reference qualifier 'midpoint' must be relocated out of the display, got: {s}"
         );
+        let evaporation = T.hydro_evaporation(3, 1);
         assert!(
-            s.contains("3 linearized"),
-            "mixed must contain '3 linearized', got: {s}"
+            s.contains(&evaporation),
+            "mixed must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1729,9 +1744,10 @@ mod tests {
             !s.contains("v_ref"),
             "zero-evaporation must NOT contain 'v_ref', got: {s}"
         );
+        let evaporation = T.hydro_evaporation(0, 4);
         assert!(
-            s.contains("0 linearized"),
-            "zero-evaporation must contain '0 linearized', got: {s}"
+            s.contains(&evaporation),
+            "zero-evaporation must contain {evaporation:?}, got: {s}"
         );
     }
 
@@ -1799,28 +1815,34 @@ mod tests {
         let s = setup_summary_lines(&timings).join("\n");
 
         assert!(
-            s.contains("Setup"),
-            "output must contain 'Setup' header, got: {s}"
+            s.contains(T::SETUP_HEADER),
+            "output must contain {:?} header, got: {s}",
+            T::SETUP_HEADER
         );
         assert!(
-            s.contains("Load"),
-            "output must contain 'Load' label, got: {s}"
+            s.contains(T::SETUP_LOAD_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_LOAD_LABEL
         );
         assert!(
-            s.contains("Stochastic fit"),
-            "output must contain 'Stochastic fit' label, got: {s}"
+            s.contains(T::SETUP_STOCHASTIC_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_STOCHASTIC_FIT_LABEL
         );
         assert!(
-            s.contains("Production fit"),
-            "output must contain 'Production fit' label, got: {s}"
+            s.contains(T::SETUP_PRODUCTION_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_PRODUCTION_FIT_LABEL
         );
         assert!(
-            s.contains("Evaporation fit"),
-            "output must contain 'Evaporation fit' label, got: {s}"
+            s.contains(T::SETUP_EVAPORATION_FIT_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_EVAPORATION_FIT_LABEL
         );
         assert!(
-            s.contains("Broadcast"),
-            "output must contain 'Broadcast' label, got: {s}"
+            s.contains(T::SETUP_BROADCAST_LABEL),
+            "output must contain {:?} label, got: {s}",
+            T::SETUP_BROADCAST_LABEL
         );
     }
 
@@ -1891,28 +1913,34 @@ mod tests {
         let report = make_provenance_report_full_estimation();
         let s = provenance_summary_lines(&report).join("\n");
         assert!(
-            s.contains("Model provenance"),
-            "output must contain header 'Model provenance', got: {s}"
+            s.contains(T::PROVENANCE_HEADER),
+            "output must contain header {:?}, got: {s}",
+            T::PROVENANCE_HEADER
         );
         assert!(
-            s.contains("Estimation path:"),
-            "output must contain 'Estimation path:' line, got: {s}"
+            s.contains(T::PROVENANCE_ESTIMATION_PATH_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_ESTIMATION_PATH_LABEL
         );
         assert!(
-            s.contains("Seasonal stats:"),
-            "output must contain 'Seasonal stats:' line, got: {s}"
+            s.contains(T::PROVENANCE_SEASONAL_STATS_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_SEASONAL_STATS_LABEL
         );
         assert!(
-            s.contains("AR coefficients:"),
-            "output must contain 'AR coefficients:' line, got: {s}"
+            s.contains(T::PROVENANCE_AR_COEFFICIENTS_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_AR_COEFFICIENTS_LABEL
         );
         assert!(
-            s.contains("Correlation:"),
-            "output must contain 'Correlation:' line, got: {s}"
+            s.contains(T::PROVENANCE_CORRELATION_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_CORRELATION_LABEL
         );
         assert!(
-            s.contains("Opening tree:"),
-            "output must contain 'Opening tree:' line, got: {s}"
+            s.contains(T::PROVENANCE_OPENING_TREE_LABEL),
+            "output must contain {:?} line, got: {s}",
+            T::PROVENANCE_OPENING_TREE_LABEL
         );
     }
 
@@ -1925,7 +1953,11 @@ mod tests {
             "output must contain 'full_estimation' estimation path, got: {s}"
         );
         assert!(
-            s.contains("(PACF, max order 6)"),
+            s.contains(&T.provenance_ar_coefficients(
+                ProvenanceSource::Estimated,
+                Some("PACF"),
+                Some(6)
+            )),
             "output must include AR method and max order parenthetical, got: {s}"
         );
     }
@@ -1943,8 +1975,9 @@ mod tests {
             "output must contain 'n/a' for NotApplicable sources, got: {s}"
         );
         assert!(
-            !s.contains("max order"),
-            "output must NOT contain 'max order' for deterministic case, got: {s}"
+            !s.contains(T::PROVENANCE_AR_MAX_ORDER_LABEL),
+            "output must NOT contain {:?} for deterministic case, got: {s}",
+            T::PROVENANCE_AR_MAX_ORDER_LABEL
         );
     }
 
@@ -1972,8 +2005,9 @@ mod tests {
             "output must contain 'user_file' for UserFile source, got: {s}"
         );
         assert!(
-            !s.contains("max order"),
-            "output must NOT contain 'max order' when ar_method is None, got: {s}"
+            !s.contains(T::PROVENANCE_AR_MAX_ORDER_LABEL),
+            "output must NOT contain {:?} when ar_method is None, got: {s}",
+            T::PROVENANCE_AR_MAX_ORDER_LABEL
         );
     }
 
@@ -1989,8 +2023,8 @@ mod tests {
             report.inflow.opening_tree_source = source;
             let lines = provenance_summary_lines(&report);
             for expected in [
-                format!("  Correlation:     {name}"),
-                format!("  Opening tree:    {name}"),
+                T.provenance_correlation(name),
+                T.provenance_opening_tree(name),
             ] {
                 assert!(
                     lines.contains(&expected),
@@ -2033,8 +2067,8 @@ mod tests {
             n_evaporation_ref_default_midpoint: 3,
         });
         let s = provenance_summary_lines(&report).join("\n");
-        assert!(s.contains("Model provenance"), "got: {s}");
-        assert!(s.contains("Estimation path:"), "got: {s}");
+        assert!(s.contains(T::PROVENANCE_HEADER), "got: {s}");
+        assert!(s.contains(T::PROVENANCE_ESTIMATION_PATH_LABEL), "got: {s}");
         assert!(
             !s.contains("Hydro production"),
             "hydro-production sub-section must not be rendered, got: {s}"
@@ -2103,22 +2137,20 @@ mod tests {
             .join("\n");
 
         assert!(
-            s.contains("Boundary policy"),
-            "output must contain the 'Boundary policy' header, got: {s}"
+            s.contains(T::BOUNDARY_HEADER),
+            "output must contain the {:?} header, got: {s}",
+            T::BOUNDARY_HEADER
         );
         assert!(
-            s.contains("Cuts loaded:    10000 (priced at 2031-12-01)"),
+            s.contains(&T.boundary_cuts_loaded(10_000, boundary_date)),
             "output must contain the aligned 'Cuts loaded:' row, got: {s}"
         );
         assert!(
-            s.contains("Source:         /case/boundary"),
+            s.contains(&T.boundary_source(Path::new("/case/boundary").display())),
             "output must contain the aligned 'Source:' row, got: {s}"
         );
         assert!(
-            s.contains(
-                "Reconciliation: 2184 copied, 7 fanned out, 3 filled from storage, 5 defaulted to \
-                 0.0, 2 dropped"
-            ),
+            s.contains(&T.boundary_reconciliation(T.boundary_tally(2184, 7, 3, 5, 2))),
             "output must contain the compact reconciliation tally, got: {s}"
         );
     }
@@ -2149,7 +2181,10 @@ mod tests {
             boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
 
         assert_eq!(lines.len(), 4 + 1 + 2);
-        assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
+        assert!(
+            lines[3].starts_with(T::BOUNDARY_RECONCILIATION_LABEL),
+            "{lines:?}"
+        );
         assert_eq!(
             lines[4],
             "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
@@ -2173,7 +2208,7 @@ mod tests {
             .join("\n");
 
         assert!(
-            s.contains("Reconciliation: dimension-only load (entity manifest absent)"),
+            s.contains(&T.boundary_reconciliation(T::BOUNDARY_DIMENSION_ONLY)),
             "output must render the dimension-only notice, got: {s}"
         );
     }

@@ -286,6 +286,7 @@ impl SummaryText for En {
     const PROVENANCE_AR_COEFFICIENTS_LABEL: &'static str = "  AR coefficients: ";
     const PROVENANCE_CORRELATION_LABEL: &'static str = "  Correlation:     ";
     const PROVENANCE_OPENING_TREE_LABEL: &'static str = "  Opening tree:    ";
+    const PROVENANCE_AR_MAX_ORDER_LABEL: &'static str = "max order";
 
     fn provenance_estimation_path(&self, path: impl Display) -> String {
         format!("{}{path}", Self::PROVENANCE_ESTIMATION_PATH_LABEL)
@@ -302,7 +303,10 @@ impl SummaryText for En {
         max_order: Option<usize>,
     ) -> String {
         let ar_detail = match (method, max_order) {
-            (Some(method), Some(max_order)) => format!(" ({method}, max order {max_order})"),
+            (Some(method), Some(max_order)) => format!(
+                " ({method}, {} {max_order})",
+                Self::PROVENANCE_AR_MAX_ORDER_LABEL
+            ),
             _ => String::new(),
         };
         format!(
@@ -359,6 +363,8 @@ impl SummaryText for En {
     const TRAINING_GAP_LABEL: &'static str = "  Gap:          ";
     const TRAINING_GAP_STARTED_AT: &'static str = "(started at ";
     const TRAINING_POLICY_ROWS_LABEL: &'static str = "  Policy rows:  ";
+    const TRAINING_POLICY_PER_STAGE_UNIT: &'static str = "active/stage";
+    const TRAINING_POLICY_LOADED_BOUNDARY_LABEL: &'static str = "loaded boundary";
     const TRAINING_ROWS_IN_LP_LABEL: &'static str = "  Rows in LP/solve:  ";
     const LP_SOLVES_LABEL: &'static str = "  LP solves:    ";
     const TRAINING_AVG_ITER_LABEL: &'static str = "  Avg iter:     ";
@@ -367,6 +373,8 @@ impl SummaryText for En {
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str = "                Serial   ";
     const TRAINING_PHASE_SOLVE_LABEL: &'static str = "solve";
     const TRAINING_PHASE_WAIT_LABEL: &'static str = "wait";
+    const TRAINING_SERIAL_ALLREDUCE_LABEL: &'static str = "allreduce";
+    const TRAINING_SERIAL_SYNC_LABEL: &'static str = "sync";
 
     fn training_complete(&self, duration: impl Display) -> String {
         format!("{}{duration}", Self::TRAINING_COMPLETE_PREFIX)
@@ -422,12 +430,19 @@ impl SummaryText for En {
         mean_active_per_stage: Option<f64>,
     ) -> String {
         let per_stage = match mean_active_per_stage {
-            Some(avg) => format!("  (mean {} active/stage)", self.num_fixed(avg, 1)),
+            Some(avg) => format!(
+                "  (mean {} {})",
+                self.num_fixed(avg, 1),
+                Self::TRAINING_POLICY_PER_STAGE_UNIT
+            ),
             None => String::new(),
         };
         let loaded_annotation = if loaded > 0 {
             let this_run = generated.saturating_sub(loaded);
-            format!(" ({this_run} this run + {loaded} loaded boundary)")
+            format!(
+                " ({this_run} this run + {loaded} {})",
+                Self::TRAINING_POLICY_LOADED_BOUNDARY_LABEL
+            )
         } else {
             String::new()
         };
@@ -519,10 +534,13 @@ impl SummaryText for En {
     ) -> String {
         let mut parts = vec![format!("bound {bound}"), format!("selection {selection}")];
         if let Some(allreduce) = allreduce {
-            parts.push(format!("allreduce {allreduce}"));
+            parts.push(format!(
+                "{} {allreduce}",
+                Self::TRAINING_SERIAL_ALLREDUCE_LABEL
+            ));
         }
         if let Some(sync) = sync {
-            parts.push(format!("sync {sync}"));
+            parts.push(format!("{} {sync}", Self::TRAINING_SERIAL_SYNC_LABEL));
         }
         parts.push(format!("other {other}"));
         format!("   {}", parts.join(" \u{b7} "))

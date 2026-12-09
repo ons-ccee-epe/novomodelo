@@ -214,6 +214,7 @@ impl SummaryText for PtBr {
     const PROVENANCE_AR_COEFFICIENTS_LABEL: &'static str = En::PROVENANCE_AR_COEFFICIENTS_LABEL;
     const PROVENANCE_CORRELATION_LABEL: &'static str = En::PROVENANCE_CORRELATION_LABEL;
     const PROVENANCE_OPENING_TREE_LABEL: &'static str = En::PROVENANCE_OPENING_TREE_LABEL;
+    const PROVENANCE_AR_MAX_ORDER_LABEL: &'static str = En::PROVENANCE_AR_MAX_ORDER_LABEL;
 
     fn provenance_estimation_path(&self, path: impl Display) -> String {
         En.provenance_estimation_path(path)
@@ -281,6 +282,9 @@ impl SummaryText for PtBr {
     const TRAINING_GAP_LABEL: &'static str = En::TRAINING_GAP_LABEL;
     const TRAINING_GAP_STARTED_AT: &'static str = En::TRAINING_GAP_STARTED_AT;
     const TRAINING_POLICY_ROWS_LABEL: &'static str = En::TRAINING_POLICY_ROWS_LABEL;
+    const TRAINING_POLICY_PER_STAGE_UNIT: &'static str = En::TRAINING_POLICY_PER_STAGE_UNIT;
+    const TRAINING_POLICY_LOADED_BOUNDARY_LABEL: &'static str =
+        En::TRAINING_POLICY_LOADED_BOUNDARY_LABEL;
     const TRAINING_ROWS_IN_LP_LABEL: &'static str = En::TRAINING_ROWS_IN_LP_LABEL;
     const LP_SOLVES_LABEL: &'static str = En::LP_SOLVES_LABEL;
     const TRAINING_AVG_ITER_LABEL: &'static str = En::TRAINING_AVG_ITER_LABEL;
@@ -290,6 +294,8 @@ impl SummaryText for PtBr {
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str = En::TRAINING_TIME_SPLIT_SERIAL_PREFIX;
     const TRAINING_PHASE_SOLVE_LABEL: &'static str = En::TRAINING_PHASE_SOLVE_LABEL;
     const TRAINING_PHASE_WAIT_LABEL: &'static str = En::TRAINING_PHASE_WAIT_LABEL;
+    const TRAINING_SERIAL_ALLREDUCE_LABEL: &'static str = En::TRAINING_SERIAL_ALLREDUCE_LABEL;
+    const TRAINING_SERIAL_SYNC_LABEL: &'static str = En::TRAINING_SERIAL_SYNC_LABEL;
 
     fn training_complete(&self, duration: impl Display) -> String {
         En.training_complete(duration)

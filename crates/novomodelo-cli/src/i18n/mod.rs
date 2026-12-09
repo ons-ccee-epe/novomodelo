@@ -126,6 +126,7 @@ pub trait SummaryText {
     const PROVENANCE_AR_COEFFICIENTS_LABEL: &'static str;
     const PROVENANCE_CORRELATION_LABEL: &'static str;
     const PROVENANCE_OPENING_TREE_LABEL: &'static str;
+    const PROVENANCE_AR_MAX_ORDER_LABEL: &'static str;
     fn provenance_estimation_path(&self, path: impl Display) -> String;
     fn provenance_seasonal_stats(&self, source: impl Display) -> String;
     /// The AR method and order are appended only when both are known.
@@ -162,6 +163,8 @@ pub trait SummaryText {
     const TRAINING_GAP_LABEL: &'static str;
     const TRAINING_GAP_STARTED_AT: &'static str;
     const TRAINING_POLICY_ROWS_LABEL: &'static str;
+    const TRAINING_POLICY_PER_STAGE_UNIT: &'static str;
+    const TRAINING_POLICY_LOADED_BOUNDARY_LABEL: &'static str;
     const TRAINING_ROWS_IN_LP_LABEL: &'static str;
     /// Shared by the training and simulation summaries.
     const LP_SOLVES_LABEL: &'static str;
@@ -171,6 +174,8 @@ pub trait SummaryText {
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str;
     const TRAINING_PHASE_SOLVE_LABEL: &'static str;
     const TRAINING_PHASE_WAIT_LABEL: &'static str;
+    const TRAINING_SERIAL_ALLREDUCE_LABEL: &'static str;
+    const TRAINING_SERIAL_SYNC_LABEL: &'static str;
     fn training_complete(&self, duration: impl Display) -> String;
     fn training_iterations(&self, iterations: u64, detail: impl Display) -> String;
     fn training_converged_at(&self, iteration: u64) -> String;
