@@ -4,6 +4,7 @@
 
 use std::fmt::Display;
 
+use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{LoadError, OutputError, ValidationEntry};
 
@@ -260,7 +261,8 @@ pub trait ErrorText {
     const PEER_FAILURE_MESSAGE: &'static str;
     const PEER_FAILURE_CONTEXT: &'static str;
     fn io_error(&self, context: impl Display, source: impl Display) -> String;
-    fn backend_error(&self, err: impl Display) -> String;
+    fn backend_error(&self, err: &BackendError) -> String;
+    fn comm_error(&self, err: &CommError) -> String;
     fn checkpoint_write_prefix(&self, iteration: u64) -> String;
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
     fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String;

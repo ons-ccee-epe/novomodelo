@@ -299,7 +299,7 @@ impl From<novomodelo_io::OutputError> for CliError {
 impl From<novomodelo_comm::BackendError> for CliError {
     fn from(err: BackendError) -> Self {
         Self::Internal {
-            message: T.backend_error(err),
+            message: T.backend_error(&err),
         }
     }
 }
@@ -318,7 +318,7 @@ impl From<novomodelo_sddp::SddpError> for CliError {
                 scenario,
             } => T.lp_infeasible(stage, iteration, scenario),
             Solver(solver_err) => solver_err.to_string(),
-            Communication(comm_err) => comm_err.to_string(),
+            Communication(comm_err) => T.comm_error(&comm_err),
             Validation(msg) => msg,
             WireVersionMismatch { encoded, expected } => T.wire_version_mismatch(encoded, expected),
             Simulation(SimulationError::LpInfeasible {

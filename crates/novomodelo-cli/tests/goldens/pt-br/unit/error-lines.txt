@@ -38,7 +38,7 @@ erro: o processo 0 falhou ao gravar os arquivos de saída da execução; falha e
   -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
 
 # case: backend-error
-erro: erro do backend de comunicação: unknown communication backend 'foobar' (known backends: local)
+erro: erro do backend de comunicação: backend 'foobar' desconhecido (backends conhecidos: local)
   -> isto pode indicar um problema de software ou do ambiente
   -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
 };
@@ -343,7 +344,11 @@ fn error_cases() -> Vec<Case> {
         constant!(PEER_FAILURE_MESSAGE),
         constant!(PEER_FAILURE_CONTEXT),
         method!(io_error("system/hydros.json", "not found")),
-        method!(backend_error("unknown communication backend 'foobar'")),
+        method!(backend_error(&BackendError::InvalidBackend {
+            requested: "foobar".to_string(),
+            available: vec!["local".to_string()],
+        })),
+        method!(comm_error(&CommError::InvalidRoot { root: 4, size: 2 })),
         method!(checkpoint_write_prefix(2)),
         method!(lp_infeasible(12, 3, 47)),
         method!(wire_version_mismatch(3, 4)),
@@ -768,6 +773,117 @@ fn pt_br_io_errors_differ_from_en() {
             "{name}: the Portuguese text equals the English text"
         );
     }
+}
+
+fn comm_error_samples() -> Vec<(&'static str, CommError)> {
+    vec![
+        (
+            "CommError::CollectiveFailed",
+            CommError::CollectiveFailed {
+                operation: "allgatherv",
+                mpi_error_code: 1,
+                message: "timed out".to_string(),
+            },
+        ),
+        (
+            "CommError::InvalidBufferSize",
+            CommError::InvalidBufferSize {
+                operation: "allreduce",
+                expected: 8,
+                actual: 6,
+            },
+        ),
+        (
+            "CommError::InvalidRoot",
+            CommError::InvalidRoot { root: 4, size: 2 },
+        ),
+        (
+            "CommError::InvalidCommunicator",
+            CommError::InvalidCommunicator,
+        ),
+        (
+            "CommError::AllocationFailed",
+            CommError::AllocationFailed {
+                requested_bytes: 4096,
+                message: "cannot allocate memory".to_string(),
+            },
+        ),
+    ]
+}
+
+fn backend_error_samples() -> Vec<(&'static str, BackendError)> {
+    vec![
+        (
+            "BackendError::BackendNotAvailable",
+            BackendError::BackendNotAvailable {
+                requested: "mpi".to_string(),
+                available: vec!["local".to_string()],
+            },
+        ),
+        (
+            "BackendError::InvalidBackend",
+            BackendError::InvalidBackend {
+                requested: "foobar".to_string(),
+                available: vec!["local".to_string(), "mpi".to_string()],
+            },
+        ),
+        (
+            "BackendError::InitializationFailed",
+            BackendError::InitializationFailed {
+                backend: "mpi".to_string(),
+                source: "MPI_Init failed".into(),
+            },
+        ),
+        (
+            "BackendError::MissingConfiguration",
+            BackendError::MissingConfiguration {
+                backend: "tcp".to_string(),
+                missing_vars: vec!["NOVOMODELO_TCP_HOST".to_string()],
+            },
+        ),
+    ]
+}
+
+#[test]
+fn pt_br_comm_errors_differ_from_en() {
+    let comm = comm_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.comm_error(&err), PtBr.comm_error(&err)));
+    let backend = backend_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.backend_error(&err), PtBr.backend_error(&err)));
+    for (name, en, pt) in comm.chain(backend) {
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_comm_errors_keep_identifiers_and_inflect_counts() {
+    let missing = PtBr.backend_error(&BackendError::MissingConfiguration {
+        backend: "tcp".to_string(),
+        missing_vars: vec![
+            "NOVOMODELO_TCP_HOST".to_string(),
+            "NOVOMODELO_TCP_PORT".to_string(),
+        ],
+    });
+    assert!(
+        missing.contains("'tcp'") && missing.contains("NOVOMODELO_TCP_HOST, NOVOMODELO_TCP_PORT"),
+        "{missing}"
+    );
+    let one_rank = PtBr.comm_error(&CommError::InvalidRoot { root: 3, size: 1 });
+    assert!(one_rank.ends_with("apenas 1 processo"), "{one_rank}");
+    let many_ranks = PtBr.comm_error(&CommError::InvalidRoot { root: 4, size: 2 });
+    assert!(many_ranks.ends_with("apenas 2 processos"), "{many_ranks}");
 }
 
 #[test]

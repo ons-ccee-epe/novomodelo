@@ -2,6 +2,7 @@
 
 use std::fmt::Display;
 
+use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{LoadError, OutputError};
 
@@ -629,8 +630,12 @@ impl ErrorText for En {
         format!("I/O error in {context}: {source}")
     }
 
-    fn backend_error(&self, err: impl Display) -> String {
+    fn backend_error(&self, err: &BackendError) -> String {
         format!("communication backend error: {err}")
+    }
+
+    fn comm_error(&self, err: &CommError) -> String {
+        err.to_string()
     }
 
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {

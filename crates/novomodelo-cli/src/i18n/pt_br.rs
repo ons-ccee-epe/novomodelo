@@ -3,6 +3,7 @@
 
 use std::fmt::Display;
 
+use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::config::InflowNonNegativityMethod;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
@@ -669,8 +670,71 @@ impl ErrorText for PtBr {
         format!("erro de E/S em {context}: {source}")
     }
 
-    fn backend_error(&self, err: impl Display) -> String {
-        format!("erro do backend de comunicação: {err}")
+    fn backend_error(&self, err: &BackendError) -> String {
+        let body = match err {
+            BackendError::BackendNotAvailable {
+                requested,
+                available,
+            } => format!(
+                "o backend '{requested}' não está disponível nesta compilação (disponíveis: {})",
+                available.join(", ")
+            ),
+            BackendError::InvalidBackend {
+                requested,
+                available,
+            } => format!(
+                "backend '{requested}' desconhecido (backends conhecidos: {})",
+                available.join(", ")
+            ),
+            BackendError::InitializationFailed { backend, source } => {
+                format!("falha na inicialização do backend '{backend}': {source}")
+            }
+            BackendError::MissingConfiguration {
+                backend,
+                missing_vars,
+            } => format!(
+                "o backend '{backend}' requer configuração ausente: {}",
+                missing_vars.join(", ")
+            ),
+        };
+        format!("erro do backend de comunicação: {body}")
+    }
+
+    fn comm_error(&self, err: &CommError) -> String {
+        match err {
+            CommError::CollectiveFailed {
+                operation,
+                mpi_error_code,
+                message,
+            } => format!(
+                "falha na operação coletiva '{operation}' com código de erro MPI \
+                 {mpi_error_code}: {message}"
+            ),
+            CommError::InvalidBufferSize {
+                operation,
+                expected,
+                actual,
+            } => format!(
+                "tamanho de buffer inválido para '{operation}': esperava-se {expected} {}, \
+                 recebeu-se {actual}",
+                plural(*expected, "elemento", "elementos")
+            ),
+            CommError::InvalidRoot { root, size } => format!(
+                "processo raiz {root} inválido: o comunicador tem apenas {size} {}",
+                plural(*size, "processo", "processos")
+            ),
+            CommError::InvalidCommunicator => {
+                "o comunicador está em um estado inválido (o MPI pode ter sido finalizado)"
+                    .to_string()
+            }
+            CommError::AllocationFailed {
+                requested_bytes,
+                message,
+            } => format!(
+                "falha na alocação de {requested_bytes} {} de memória compartilhada: {message}",
+                plural(*requested_bytes, "byte", "bytes")
+            ),
+        }
     }
 
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {
