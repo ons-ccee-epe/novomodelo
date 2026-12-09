@@ -17,6 +17,8 @@ use std::path::Path;
 
 use novomodelo_sddp::{BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport};
 
+use crate::i18n::{Active as T, NumberText};
+
 fn hydro_model_summary_lines(summary: &HydroModelSummary) -> Vec<String> {
     vec![
         console::style("Hydro models").bold().to_string(),
@@ -340,18 +342,6 @@ pub fn print_boundary_summary(
     for line in boundary_summary_lines(loaded, boundary_date, path, report) {
         let _ = out.write_line(&line);
     }
-}
-
-fn fmt_sci(v: f64) -> String {
-    let raw = format!("{v:.5e}");
-    if let Some(pos) = raw.find('e') {
-        let mantissa = &raw[..pos];
-        let exp_str = &raw[pos + 1..];
-        if let Ok(exp) = exp_str.parse::<i32>() {
-            return format!("{mantissa}e{exp}");
-        }
-    }
-    raw
 }
 
 /// Training convergence metrics and timing for display in the post-run summary.
@@ -722,12 +712,12 @@ fn training_summary_lines(t: &TrainingSummary) -> Vec<String> {
     ));
     lines.push(format!(
         "  Lower bound:  {} $/stage",
-        fmt_sci(t.lower_bound)
+        T.num_sci(t.lower_bound)
     ));
     lines.push(format!(
         "  Upper bound:  {} +/- {} $/stage",
-        fmt_sci(t.upper_bound),
-        fmt_sci(t.upper_bound_std)
+        T.num_sci(t.upper_bound),
+        T.num_sci(t.upper_bound_std)
     ));
     if let Some(initial) = t.initial_gap_percent {
         lines.push(format!(
@@ -778,7 +768,10 @@ fn simulation_summary_lines(sim: &SimulationSummary) -> Vec<String> {
             0.0
         };
         lines.push(format!(
-            "  Expected cost: {mean:.5e} +/- {ci95:.5e} (std: {std:.5e})"
+            "  Expected cost: {} +/- {} (std: {})",
+            T.num_sci(mean),
+            T.num_sci(ci95),
+            T.num_sci(std)
         ));
     }
     lines.push(format!(
@@ -835,6 +828,8 @@ mod tests {
     use std::path::PathBuf;
 
     use console::Term;
+
+    use crate::i18n::NumberText;
 
     use super::{
         SimulationSummary, TrainingSummary, format_duration, format_split_duration,
@@ -2854,5 +2849,41 @@ mod tests {
             ),
         ];
         assert_golden("unit/execution-topology.txt", &render_cases(&cases));
+    }
+
+    fn base_fmt_sci(v: f64) -> String {
+        let raw = format!("{v:.5e}");
+        if let Some(pos) = raw.find('e') {
+            let mantissa = &raw[..pos];
+            let exp_str = &raw[pos + 1..];
+            if let Ok(exp) = exp_str.parse::<i32>() {
+                return format!("{mantissa}e{exp}");
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn num_sci_matches_the_base_summary_formatter() {
+        for v in [
+            0.0,
+            -0.0,
+            1.0,
+            -2.5,
+            1e-5,
+            1e10,
+            2.06161e7,
+            5e-324,
+            f64::MAX,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert_eq!(
+                crate::i18n::en::En.num_sci(v),
+                base_fmt_sci(v),
+                "value {v:e}"
+            );
+        }
     }
 }

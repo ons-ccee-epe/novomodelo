@@ -30,15 +30,12 @@ use console::Term;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
 use novomodelo_core::TrainingEvent;
 
+use crate::i18n::{Active as T, NumberText};
+
 const TRAINING_TEMPLATE: &str =
     "Training   {bar:40} {pos}/{len} iter  {msg}  [{elapsed_precise} < {eta_precise}]";
 const SIMULATION_TEMPLATE: &str =
     "Simulation {bar:40} {pos}/{len} scenarios  {msg}  [{elapsed_precise} < {eta_precise}]";
-
-/// Format a floating-point value as scientific notation (6 significant digits).
-fn fmt_sci(v: f64) -> String {
-    format!("{v:.5e}")
-}
 
 /// Format a millisecond count as `HH:MM:SS`.
 ///
@@ -314,8 +311,8 @@ impl BarRenderer {
                 bar.set_position(iteration);
                 bar.set_message(format!(
                     "LB: {}  UB: {}  gap: {gap_pct:.5}%  fwd: {forward_ms}ms / bwd: {backward_ms}ms",
-                    fmt_sci(lower_bound),
-                    fmt_sci(upper_bound)
+                    T.num_sci(lower_bound),
+                    T.num_sci(upper_bound)
                 ));
             }
             TrainingEvent::TrainingFinished {
@@ -328,8 +325,8 @@ impl BarRenderer {
                     bar.set_position(iterations);
                     bar.finish_with_message(format!(
                         "LB: {}  UB: {}  done",
-                        fmt_sci(final_lb),
-                        fmt_sci(final_ub)
+                        T.num_sci(final_lb),
+                        T.num_sci(final_ub)
                     ));
                     // Force a newline after the finished bar so the summary
                     // printed by the main thread starts on a fresh line.
@@ -464,8 +461,8 @@ impl LineRenderer {
                 let _ = self.out.write_line(&format!(
                     "Training   {iteration}/{max} iter  LB: {lb}  UB: {ub}  gap: {gap_pct:.5}%  fwd: {forward_ms}ms / bwd: {backward_ms}ms  {time_cell}",
                     max = self.max_iterations,
-                    lb = fmt_sci(lower_bound),
-                    ub = fmt_sci(upper_bound),
+                    lb = T.num_sci(lower_bound),
+                    ub = T.num_sci(upper_bound),
                 ));
             }
             TrainingEvent::SimulationProgress {

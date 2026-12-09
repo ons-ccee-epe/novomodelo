@@ -57,6 +57,9 @@ mpi = ["novomodelo-comm/mpi"]
 ## setup-rebuild two-constructor parity test, and the legacy-twin output comparison.
 slow-tests = []
 
+## Build the binary with Brazilian Portuguese terminal text.
+pt-br = []
+
 [dev-dependencies]
 arrow = { version = "60", default-features = false }
 assert_cmd = "2"

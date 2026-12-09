@@ -10,6 +10,7 @@
 mod banner;
 mod commands;
 mod error;
+mod i18n;
 mod progress;
 mod summary;
 mod templates;
