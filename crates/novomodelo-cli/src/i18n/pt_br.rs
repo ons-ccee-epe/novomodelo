@@ -4,7 +4,7 @@
 use std::fmt::Display;
 
 use super::en::En;
-use super::{ErrorText, NumberText, ProgressText, SummaryText};
+use super::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The Brazilian Portuguese locale.
 #[cfg_attr(
@@ -472,5 +472,33 @@ impl ErrorText for PtBr {
         solver_message: impl Display,
     ) -> String {
         En.sim_solver_error(scenario_id, stage_id, solver_message)
+    }
+
+    fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {
+        En.validation_header(errors, warnings, path)
+    }
+
+    fn validate_serialize_error(&self, err: impl Display) -> String {
+        En.validate_serialize_error(err)
+    }
+
+    fn case_dir_not_found(&self, path: impl Display) -> String {
+        En.case_dir_not_found(path)
+    }
+}
+
+impl CommandText for PtBr {
+    fn validate_valid_case(
+        &self,
+        buses: usize,
+        hydros: usize,
+        thermals: usize,
+        lines: usize,
+    ) -> String {
+        En.validate_valid_case(buses, hydros, thermals, lines)
+    }
+
+    fn validate_boundary_priced(&self, boundary_date: impl Display) -> String {
+        En.validate_boundary_priced(boundary_date)
     }
 }

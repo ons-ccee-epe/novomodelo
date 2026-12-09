@@ -266,6 +266,21 @@ pub trait ErrorText {
         stage_id: u32,
         solver_message: impl Display,
     ) -> String;
+    fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String;
+    fn validate_serialize_error(&self, err: impl Display) -> String;
+    fn case_dir_not_found(&self, path: impl Display) -> String;
+}
+
+/// Text of the non-diagnostic status lines.
+pub trait CommandText {
+    fn validate_valid_case(
+        &self,
+        buses: usize,
+        hydros: usize,
+        thermals: usize,
+        lines: usize,
+    ) -> String;
+    fn validate_boundary_priced(&self, boundary_date: impl Display) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

@@ -36,7 +36,7 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
-use crate::i18n::{Active as T, ErrorText};
+use crate::i18n::{Active as T, CommandText, ErrorText};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
@@ -130,14 +130,9 @@ fn constraint_description_lines(
     path: &Path,
 ) -> Vec<String> {
     let error_lines: Vec<&str> = description.lines().collect();
-    let mut lines = vec![format!(
-        "Validation: {} errors, {} warnings in {}",
-        error_lines.len(),
-        warning_count,
-        path.display()
-    )];
+    let mut lines = vec![T.validation_header(error_lines.len(), warning_count, path.display())];
     for line in error_lines {
-        lines.push(format!("{} {line}", style("error:").red().bold()));
+        lines.push(format!("{} {line}", style(T::ERROR_LABEL).red().bold()));
     }
     lines
 }
@@ -159,11 +154,7 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     if warnings.is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![format!(
-        "Validation: 0 errors, {} warnings in {}",
-        warnings.len(),
-        case_dir.display()
-    )];
+    let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
         let location = if let Some(entity) = &entry.entity {
             format!("{} ({})", entry.file, entity)
@@ -181,8 +172,8 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
 
 fn prep_error_lines(report: &str, case_dir: &Path) -> Vec<String> {
     vec![
-        format!("Validation: 1 errors, 0 warnings in {}", case_dir.display()),
-        format!("{} {report}", style("error:").red().bold()),
+        T.validation_header(1, 0, case_dir.display()),
+        format!("{} {report}", style(T::ERROR_LABEL).red().bold()),
     ]
 }
 
@@ -228,7 +219,7 @@ fn render_failure(
 /// Stdout carries exactly one JSON object and no human-readable text.
 fn emit_validate_json(output: &ValidateBoundaryOutput) -> Result<(), CliError> {
     let json = serde_json::to_string_pretty(output).map_err(|e| CliError::Internal {
-        message: format!("failed to serialize validate output: {e}"),
+        message: T.validate_serialize_error(e),
     })?;
     println!("{json}");
     Ok(())
@@ -260,7 +251,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         return Err(CliError::Io {
             source: std::io::Error::new(
                 std::io::ErrorKind::NotFound,
-                format!("case directory not found: {}", args.case_dir.display()),
+                T.case_dir_not_found(args.case_dir.display()),
             ),
             context: args.case_dir.display().to_string(),
         });
@@ -368,8 +359,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     }
 
     let system = &validated.system;
-    let _ = stdout.write_line(&format!(
-        "Valid case: {} buses, {} hydros, {} thermals, {} lines",
+    let _ = stdout.write_line(&T.validate_valid_case(
         system.n_buses(),
         system.n_hydros(),
         system.n_thermals(),
@@ -384,10 +374,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         let _ = stdout.write_line(&line);
     }
     if let Some(boundary) = &validated.boundary {
-        let _ = stdout.write_line(&format!(
-            "boundary policy priced at {}",
-            boundary.boundary_date
-        ));
+        let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
         let reconciliation = boundary.cuts.report();
         let _ = stdout.write_line(&reconciliation.summary_line());
         for line in reconciliation.par_order_difference_lines() {
@@ -409,6 +396,7 @@ mod tests {
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
+    use crate::i18n::en::En;
 
     fn make_report() -> ValidationReport {
         ValidationReport {
@@ -456,6 +444,31 @@ mod tests {
             CliError::from(unreadable),
         );
         assert_eq!(io.exit_code(), 2);
+    }
+
+    #[test]
+    fn json_error_message_is_library_text() {
+        let err = LoadError::IoError {
+            path: PathBuf::from("system/buses.json"),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+        };
+        let value =
+            serde_json::to_value(ValidateBoundaryOutput::error(err.kind(), &err.to_string()))
+                .unwrap();
+        assert_eq!(value["error"]["phase"], err.kind());
+        assert_eq!(value["error"]["message"], err.to_string());
+    }
+
+    #[test]
+    fn en_validate_messages_match_base_literals() {
+        assert_eq!(
+            En.validate_boundary_priced(NaiveDate::from_ymd_opt(2024, 3, 1).unwrap()),
+            "boundary policy priced at 2024-03-01"
+        );
+        assert_eq!(
+            En.validate_serialize_error("boom"),
+            "failed to serialize validate output: boom"
+        );
     }
 
     #[test]

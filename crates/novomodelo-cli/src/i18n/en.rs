@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use super::{ErrorText, NumberText, ProgressText, SummaryText};
+use super::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The English locale.
 #[cfg_attr(
@@ -637,5 +637,33 @@ impl ErrorText for En {
         solver_message: impl Display,
     ) -> String {
         format!("solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}")
+    }
+
+    fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {
+        format!("Validation: {errors} errors, {warnings} warnings in {path}")
+    }
+
+    fn validate_serialize_error(&self, err: impl Display) -> String {
+        format!("failed to serialize validate output: {err}")
+    }
+
+    fn case_dir_not_found(&self, path: impl Display) -> String {
+        format!("case directory not found: {path}")
+    }
+}
+
+impl CommandText for En {
+    fn validate_valid_case(
+        &self,
+        buses: usize,
+        hydros: usize,
+        thermals: usize,
+        lines: usize,
+    ) -> String {
+        format!("Valid case: {buses} buses, {hydros} hydros, {thermals} thermals, {lines} lines")
+    }
+
+    fn validate_boundary_priced(&self, boundary_date: impl Display) -> String {
+        format!("boundary policy priced at {boundary_date}")
     }
 }
