@@ -123,21 +123,32 @@ impl ValidateBoundaryOutput {
     }
 }
 
+fn constraint_description_lines(
+    description: &str,
+    warning_count: usize,
+    path: &Path,
+) -> Vec<String> {
+    let error_lines: Vec<&str> = description.lines().collect();
+    let mut lines = vec![format!(
+        "Validation: {} errors, {} warnings in {}",
+        error_lines.len(),
+        warning_count,
+        path.display()
+    )];
+    for line in error_lines {
+        lines.push(format!("{} {line}", style("error:").red().bold()));
+    }
+    lines
+}
+
 fn format_constraint_description(
     term: &Term,
     description: &str,
     warning_count: usize,
     path: &Path,
 ) {
-    let error_lines: Vec<&str> = description.lines().collect();
-    let _ = term.write_line(&format!(
-        "Validation: {} errors, {} warnings in {}",
-        error_lines.len(),
-        warning_count,
-        path.display()
-    ));
-    for line in error_lines {
-        let _ = term.write_line(&format!("{} {line}", style("error:").red().bold()));
+    for line in constraint_description_lines(description, warning_count, path) {
+        let _ = term.write_line(&line);
     }
 }
 
@@ -167,12 +178,17 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     lines
 }
 
+fn prep_error_lines(report: &str, case_dir: &Path) -> Vec<String> {
+    vec![
+        format!("Validation: 1 errors, 0 warnings in {}", case_dir.display()),
+        format!("{} {report}", style("error:").red().bold()),
+    ]
+}
+
 fn print_prep_error(term: &Term, report: &str, case_dir: &Path) {
-    let _ = term.write_line(&format!(
-        "Validation: 1 errors, 0 warnings in {}",
-        case_dir.display()
-    ));
-    let _ = term.write_line(&format!("{} {report}", style("error:").red().bold()));
+    for line in prep_error_lines(report, case_dir) {
+        let _ = term.write_line(&line);
+    }
 }
 
 /// The exit a failure takes, from its [`ErrorClass`]. `report` has already been
@@ -589,5 +605,46 @@ mod tests {
             .join("\n\n");
         let text = format!("{}\n", console::strip_ansi_codes(&text));
         crate::golden::assert_golden("unit/validate-report-lines.txt", &text);
+    }
+
+    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
+        let text = cases
+            .iter()
+            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        format!("{}\n", console::strip_ansi_codes(&text))
+    }
+
+    #[test]
+    fn golden_validate_constraint_lines() {
+        let case_dir = Path::new("/case/dir");
+        let cases = [
+            (
+                "one-error-no-warnings",
+                constraint_description_lines("thermal 'T1' has negative capacity", 0, case_dir),
+            ),
+            (
+                "two-errors-three-warnings",
+                constraint_description_lines(
+                    "bus 'B1' has no deficit segments\nhydro 'H1' references unknown bus 'B9'",
+                    3,
+                    case_dir,
+                ),
+            ),
+        ];
+        crate::golden::assert_golden("unit/validate-constraint-lines.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_validate_prep_error_lines() {
+        let cases = [(
+            "report",
+            prep_error_lines(
+                "scenarios/inflow_seasonal_stats.parquet: file not found",
+                Path::new("/case/dir"),
+            ),
+        )];
+        crate::golden::assert_golden("unit/validate-prep-error-lines.txt", &render_cases(&cases));
     }
 }

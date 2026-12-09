@@ -166,19 +166,21 @@ fn pin_schema_urls(content: &str) -> String {
     )
 }
 
-fn print_summary(stderr: &Term, template: &templates::Template, directory: &std::path::Path) {
+fn init_summary_lines(template: &templates::Template, directory: &std::path::Path) -> Vec<String> {
     let check = style("✔").green().bold();
     let dim_arrow = style("->").yellow();
 
-    let _ = stderr.write_line(&format!(
-        "Created {} case directory from template '{}':",
-        style(directory.display().to_string()).bold(),
-        style(template.name).cyan()
-    ));
-    let _ = stderr.write_line("");
+    let mut lines = vec![
+        format!(
+            "Created {} case directory from template '{}':",
+            style(directory.display().to_string()).bold(),
+            style(template.name).cyan()
+        ),
+        String::new(),
+    ];
 
     for file in template.files {
-        let _ = stderr.write_line(&format!(
+        lines.push(format!(
             "  {} {}  {}",
             check,
             style(file.relative_path).bold(),
@@ -186,19 +188,26 @@ fn print_summary(stderr: &Term, template: &templates::Template, directory: &std:
         ));
     }
 
-    let _ = stderr.write_line("");
-    let _ = stderr.write_line("Next steps:");
-    let _ = stderr.write_line(&format!(
+    lines.push(String::new());
+    lines.push("Next steps:".to_string());
+    lines.push(format!(
         "  {} novomodelo validate {}",
         dim_arrow,
         directory.display()
     ));
-    let _ = stderr.write_line(&format!(
+    lines.push(format!(
         "  {} novomodelo run {} --output {}/results",
         dim_arrow,
         directory.display(),
         directory.display()
     ));
+    lines
+}
+
+fn print_summary(stderr: &Term, template: &templates::Template, directory: &std::path::Path) {
+    for line in init_summary_lines(template, directory) {
+        let _ = stderr.write_line(&line);
+    }
 }
 
 #[cfg(test)]
@@ -372,5 +381,14 @@ mod tests {
         assert!(execute(args).is_ok());
         assert!(pre_existing.exists());
         assert!(tmp.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn golden_init_summary_lines() {
+        let template = templates::find_template("1dtoy").unwrap();
+        let lines = init_summary_lines(template, std::path::Path::new("case"));
+        let text = format!("# case: 1dtoy\n{}", lines.join("\n"));
+        let text = format!("{}\n", console::strip_ansi_codes(&text));
+        crate::golden::assert_golden("unit/init-summary-lines.txt", &text);
     }
 }
