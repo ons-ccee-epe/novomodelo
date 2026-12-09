@@ -14,7 +14,10 @@ pub use super::productivity_resolution::ProductivityResolutionDiagnostic;
 pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
-pub use super::semantic::{HydroDiagnostic, SeasonDiagnostic, StagesDiagnostic};
+pub use super::semantic::{
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, HydroDiagnostic, PumpingDiagnostic,
+    SeasonDiagnostic, StagesDiagnostic, ThermalDiagnostic,
+};
 pub use super::structural::StructuralDiagnostic;
 
 /// A validation finding.
@@ -38,6 +41,14 @@ pub enum Diagnostic {
     Stages(StagesDiagnostic),
     /// Layer 5b: season semantics.
     Season(SeasonDiagnostic),
+    /// Layer 5a: thermal semantics.
+    Thermal(ThermalDiagnostic),
+    /// Layer 5a: pumping-station semantics.
+    Pumping(PumpingDiagnostic),
+    /// Layer 5a: bound-override semantics.
+    BlockBounds(BlockBoundsDiagnostic),
+    /// Layer 5a: bus deficit override semantics.
+    BusDeficitOverrides(BusDeficitOverridesDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -61,6 +72,10 @@ impl Diagnostic {
             Self::Hydro(diagnostic) => diagnostic.rule(),
             Self::Stages(diagnostic) => diagnostic.rule(),
             Self::Season(diagnostic) => diagnostic.rule(),
+            Self::Thermal(diagnostic) => diagnostic.rule(),
+            Self::Pumping(diagnostic) => diagnostic.rule(),
+            Self::BlockBounds(diagnostic) => diagnostic.rule(),
+            Self::BusDeficitOverrides(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -93,6 +108,13 @@ impl Diagnostic {
             .chain(named("hydro", HydroDiagnostic::samples()))
             .chain(named("stages", StagesDiagnostic::samples()))
             .chain(named("season", SeasonDiagnostic::samples()))
+            .chain(named("thermal", ThermalDiagnostic::samples()))
+            .chain(named("pumping", PumpingDiagnostic::samples()))
+            .chain(named("block_bounds", BlockBoundsDiagnostic::samples()))
+            .chain(named(
+                "bus_deficit_overrides",
+                BusDeficitOverridesDiagnostic::samples(),
+            ))
             .collect()
     }
 }
@@ -109,6 +131,10 @@ impl fmt::Display for Diagnostic {
             Self::Hydro(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Stages(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Season(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Thermal(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Pumping(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::BlockBounds(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::BusDeficitOverrides(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -168,6 +194,30 @@ impl From<SeasonDiagnostic> for Diagnostic {
     }
 }
 
+impl From<ThermalDiagnostic> for Diagnostic {
+    fn from(diagnostic: ThermalDiagnostic) -> Self {
+        Self::Thermal(diagnostic)
+    }
+}
+
+impl From<PumpingDiagnostic> for Diagnostic {
+    fn from(diagnostic: PumpingDiagnostic) -> Self {
+        Self::Pumping(diagnostic)
+    }
+}
+
+impl From<BlockBoundsDiagnostic> for Diagnostic {
+    fn from(diagnostic: BlockBoundsDiagnostic) -> Self {
+        Self::BlockBounds(diagnostic)
+    }
+}
+
+impl From<BusDeficitOverridesDiagnostic> for Diagnostic {
+    fn from(diagnostic: BusDeficitOverridesDiagnostic) -> Self {
+        Self::BusDeficitOverrides(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -216,6 +266,26 @@ mod tests {
             "season",
             include_str!("semantic/season.rs"),
             "SeasonDiagnostic",
+        ),
+        (
+            "thermal",
+            include_str!("semantic/thermal.rs"),
+            "ThermalDiagnostic",
+        ),
+        (
+            "pumping",
+            include_str!("semantic/pumping.rs"),
+            "PumpingDiagnostic",
+        ),
+        (
+            "block_bounds",
+            include_str!("semantic/block_bounds.rs"),
+            "BlockBoundsDiagnostic",
+        ),
+        (
+            "bus_deficit_overrides",
+            include_str!("semantic/bus_deficit_overrides.rs"),
+            "BusDeficitOverridesDiagnostic",
         ),
     ];
 

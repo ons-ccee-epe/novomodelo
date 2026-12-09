@@ -13,11 +13,525 @@
 //! and the resolver ever sees it.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use novomodelo_core::{EntityId, Hydro, HydroUnitGroup};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 use super::envelope_tolerance;
+
+// ── BlockBoundsDiagnostic ─────────────────────────────────────────────────────
+
+/// A finding of the bound-override checks; the variants carry the values its message is
+/// built from, and the `Display` text is the English rendering. A `family` field is the
+/// entity type of the overridden entity and a `row_label` field the name of the override
+/// table, both verbatim identifiers; a `group_id` field is `Some` for a hydro unit group row.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BlockBoundsDiagnostic {
+    /// An override row's `block_id` is negative or not below the stage's block count.
+    BlockIdOutOfRange {
+        /// Entity type of the row.
+        family: &'static str,
+        /// Entity id of the row.
+        entity_id: i32,
+        /// Hydro unit group id, for a group row.
+        group_id: Option<i32>,
+        /// Override table of the row.
+        row_label: &'static str,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row.
+        block_id: i32,
+        /// Number of blocks the stage declares.
+        block_count: usize,
+    },
+    /// An override row's `stage_id` is not a study stage.
+    StageUnknown {
+        /// Entity type of the row.
+        family: &'static str,
+        /// Entity id of the row.
+        entity_id: i32,
+        /// Hydro unit group id, for a group row.
+        group_id: Option<i32>,
+        /// Override table of the row.
+        row_label: &'static str,
+        /// Stage id of the row.
+        stage_id: i32,
+    },
+    /// A bus deficit override repeats one segment of one `(bus, stage, block)` key.
+    BusDeficitSegmentDuplicate {
+        /// Bus id.
+        bus_id: i32,
+        /// `segment_index` of the repeated segment.
+        segment_index: i32,
+        /// Stage id of the key.
+        stage_id: i32,
+        /// Block id of the key; `None` for a stage-wide row.
+        block_id: Option<i32>,
+    },
+    /// Two override rows set one column for one `(entity, stage, block)` key.
+    ColumnDuplicate {
+        /// Entity type of the rows.
+        family: &'static str,
+        /// Entity id of the rows.
+        entity_id: i32,
+        /// Hydro unit group id, for group rows.
+        group_id: Option<i32>,
+        /// Override table of the rows.
+        row_label: &'static str,
+        /// The column set twice.
+        column: &'static str,
+        /// Stage id of the rows.
+        stage_id: i32,
+        /// Block id of the rows; `None` for stage-wide rows.
+        block_id: Option<i32>,
+    },
+    /// A `hydro_bounds` row sets a storage bound together with a `block_id`.
+    BlockIdOnStorageBound {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// The storage column the row sets.
+        column: &'static str,
+        /// Block id of the row.
+        block_id: i32,
+    },
+    /// A `hydro_bounds` row sets `filling_min_rate_m3s` together with a `block_id`.
+    BlockIdOnFillingRate {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row.
+        block_id: i32,
+    },
+    /// A `hydro_bounds` row sets `water_withdrawal_m3s` together with a `block_id`.
+    BlockIdOnWaterWithdrawal {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row.
+        block_id: i32,
+    },
+    /// A `thermal_bounds` row of an anticipated thermal carries a `block_id`.
+    BlockIdOnAnticipatedThermal {
+        /// Thermal id.
+        thermal_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row.
+        block_id: i32,
+    },
+    /// A `hydro_bounds` row raises a maximum above the hydro's declared value.
+    BoundRaisesPlantCapacity {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row, when it names one.
+        block_id: Option<i32>,
+        /// The column the row raises.
+        column: &'static str,
+        /// The value the row sets.
+        value: f64,
+        /// The hydro's declared value of the column.
+        declared: f64,
+    },
+    /// A `hydro_bounds` row sets `max_storage_hm3` above the reservoir's maximum.
+    BoundAboveReservoirMaximum {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row, when it names one.
+        block_id: Option<i32>,
+        /// The value the row sets (hm³).
+        value: f64,
+        /// The reservoir's `max_storage_hm3`.
+        reservoir_max_storage_hm3: f64,
+    },
+    /// A `hydro_bounds` row sets `min_storage_hm3` below the reservoir's dead volume.
+    BoundBelowReservoirMinimum {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row, when it names one.
+        block_id: Option<i32>,
+        /// The value the row sets (hm³).
+        value: f64,
+        /// The reservoir's `min_storage_hm3`.
+        reservoir_min_storage_hm3: f64,
+    },
+    /// A `hydro_unit_group_bounds` row raises a maximum above the group's declared value.
+    BoundRaisesGroupCapacity {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Hydro unit group id.
+        group_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row, when it names one.
+        block_id: Option<i32>,
+        /// The column the row raises.
+        column: &'static str,
+        /// The value the row sets.
+        value: f64,
+        /// The group's declared value of the column.
+        declared: f64,
+    },
+}
+
+impl BlockBoundsDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::BlockIdOutOfRange { .. } => &rules::SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE,
+            Self::StageUnknown { .. } => &rules::SEMANTIC_BOUND_ROW_STAGE_UNKNOWN,
+            Self::BusDeficitSegmentDuplicate { .. } | Self::ColumnDuplicate { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_DUPLICATE
+            }
+            Self::BlockIdOnStorageBound { .. }
+            | Self::BlockIdOnFillingRate { .. }
+            | Self::BlockIdOnWaterWithdrawal { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN
+            }
+            Self::BlockIdOnAnticipatedThermal { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_BLOCK_ON_ANTICIPATED_THERMAL
+            }
+            Self::BoundRaisesPlantCapacity { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY
+            }
+            Self::BoundAboveReservoirMaximum { .. } | Self::BoundBelowReservoirMinimum { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE
+            }
+            Self::BoundRaisesGroupCapacity { .. } => {
+                &rules::SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "BlockIdOutOfRange",
+                Self::BlockIdOutOfRange {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    stage_id: 2,
+                    block_id: 5,
+                    block_count: 3,
+                },
+            ),
+            (
+                "StageUnknown",
+                Self::StageUnknown {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    stage_id: 9,
+                },
+            ),
+            (
+                "BusDeficitSegmentDuplicate",
+                Self::BusDeficitSegmentDuplicate {
+                    bus_id: 1,
+                    segment_index: 0,
+                    stage_id: 2,
+                    block_id: None,
+                },
+            ),
+            (
+                "ColumnDuplicate",
+                Self::ColumnDuplicate {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    column: "max_generation_mw",
+                    stage_id: 2,
+                    block_id: None,
+                },
+            ),
+            (
+                "BlockIdOnStorageBound",
+                Self::BlockIdOnStorageBound {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    column: "min_storage_hm3",
+                    block_id: 1,
+                },
+            ),
+            (
+                "BlockIdOnFillingRate",
+                Self::BlockIdOnFillingRate {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+            ),
+            (
+                "BlockIdOnWaterWithdrawal",
+                Self::BlockIdOnWaterWithdrawal {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+            ),
+            (
+                "BlockIdOnAnticipatedThermal",
+                Self::BlockIdOnAnticipatedThermal {
+                    thermal_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+            ),
+            (
+                "BoundRaisesPlantCapacity",
+                Self::BoundRaisesPlantCapacity {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    column: "max_turbined_m3s",
+                    value: 600.5,
+                    declared: 500.0,
+                },
+            ),
+            (
+                "BoundAboveReservoirMaximum",
+                Self::BoundAboveReservoirMaximum {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    value: 1200.5,
+                    reservoir_max_storage_hm3: 1000.0,
+                },
+            ),
+            (
+                "BoundBelowReservoirMinimum",
+                Self::BoundBelowReservoirMinimum {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    value: 50.5,
+                    reservoir_min_storage_hm3: 100.0,
+                },
+            ),
+            (
+                "BoundRaisesGroupCapacity",
+                Self::BoundRaisesGroupCapacity {
+                    hydro_id: 3,
+                    group_id: 2,
+                    stage_id: 1,
+                    block_id: None,
+                    column: "max_generation_mw",
+                    value: 350.5,
+                    declared: 300.0,
+                },
+            ),
+        ]
+    }
+}
+
+fn write_block_id_on_stage_level_column(
+    f: &mut fmt::Formatter<'_>,
+    hydro_id: i32,
+    stage_id: i32,
+    column: &str,
+    block_id: i32,
+    reason: &str,
+) -> fmt::Result {
+    write!(
+        f,
+        "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id} sets \
+         {column} with block_id={block_id}, but {reason}; remove the block_id \
+         or move the value to a stage-wide row"
+    )
+}
+
+#[allow(clippy::too_many_lines)]
+impl fmt::Display for BlockBoundsDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BlockIdOutOfRange {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                stage_id,
+                block_id,
+                block_count,
+            } => write!(
+                f,
+                "{family} {entity_id}{}: {row_label} row at stage_id={stage_id} has \
+                 block_id={block_id} but stage {stage_id} declares only {block_count} block(s) \
+                 (valid range: 0..{block_count})",
+                group_id_message_clause(*group_id)
+            ),
+            Self::StageUnknown {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                stage_id,
+            } => write!(
+                f,
+                "{family} {entity_id}{}: {row_label} override names stage_id={stage_id}, \
+                 which is not a declared study stage",
+                group_id_message_clause(*group_id)
+            ),
+            Self::BusDeficitSegmentDuplicate {
+                bus_id,
+                segment_index,
+                stage_id,
+                block_id,
+            } => write!(
+                f,
+                "Bus {bus_id}: penalty_overrides_bus_deficit sets depth_mw of segment_index={segment_index} twice for \
+                 stage_id={stage_id}, {}",
+                block_scope(*block_id)
+            ),
+            Self::ColumnDuplicate {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                column,
+                stage_id,
+                block_id,
+            } => write!(
+                f,
+                "{family} {entity_id}{}: {row_label} sets {column} twice for \
+                 stage_id={stage_id}, {}",
+                group_id_message_clause(*group_id),
+                block_scope(*block_id)
+            ),
+            Self::BlockIdOnStorageBound {
+                hydro_id,
+                stage_id,
+                column,
+                block_id,
+            } => write_block_id_on_stage_level_column(
+                f,
+                *hydro_id,
+                *stage_id,
+                column,
+                *block_id,
+                "storage bounds are stage-level and have no per-block variable",
+            ),
+            Self::BlockIdOnFillingRate {
+                hydro_id,
+                stage_id,
+                block_id,
+            } => write_block_id_on_stage_level_column(
+                f,
+                *hydro_id,
+                *stage_id,
+                "filling_min_rate_m3s",
+                *block_id,
+                "the filling schedule is stage-level and has no per-block variable",
+            ),
+            Self::BlockIdOnWaterWithdrawal {
+                hydro_id,
+                stage_id,
+                block_id,
+            } => write_block_id_on_stage_level_column(
+                f,
+                *hydro_id,
+                *stage_id,
+                "water_withdrawal_m3s",
+                *block_id,
+                "water withdrawal is stage-level and has no per-block variable",
+            ),
+            Self::BlockIdOnAnticipatedThermal {
+                thermal_id,
+                stage_id,
+                block_id,
+            } => write!(
+                f,
+                "Thermal {thermal_id}: thermal_bounds row at stage_id={stage_id} \
+                 carries block_id={block_id}, but thermal {thermal_id} declares \
+                 anticipated_config; its commitment decision is stage-level while \
+                 delivery-stage reconciliation compares each block's bounds, so \
+                 per-block bounds can make a valid commitment unsatisfiable at \
+                 training time"
+            ),
+            Self::BoundRaisesPlantCapacity {
+                hydro_id,
+                stage_id,
+                block_id,
+                column,
+                value,
+                declared,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                 {column}={value}, raising it above the plant's declared {column} ({declared}) in \
+                 system/hydros.json; declare the plant at its final (post-uprate) {column} instead \
+                 and add hydro_bounds rows tightening the earlier stages down to their true value",
+                block_id_clause(*block_id)
+            ),
+            Self::BoundAboveReservoirMaximum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_max_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                 max_storage_hm3={value}, above the reservoir's max_storage_hm3 ({reservoir_max_storage_hm3}) in \
+                 system/hydros.json; a stage's storage bounds must lie within the \
+                 reservoir's range",
+                block_id_clause(*block_id)
+            ),
+            Self::BoundBelowReservoirMinimum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_min_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{} sets \
+                 min_storage_hm3={value}, below the reservoir's min_storage_hm3 ({reservoir_min_storage_hm3}) in \
+                 system/hydros.json; a stage's storage bounds must lie within the \
+                 reservoir's range",
+                block_id_clause(*block_id)
+            ),
+            Self::BoundRaisesGroupCapacity {
+                hydro_id,
+                group_id,
+                stage_id,
+                block_id,
+                column,
+                value,
+                declared,
+            } => write!(
+                f,
+                "Hydro unit group {hydro_id}{}: hydro_unit_group_bounds row at stage_id={stage_id}{} \
+                 sets {column}={value}, raising it above the group's declared {column} ({declared}) in \
+                 system/hydros.json; declare the group at its final (post-uprate) {column} instead and \
+                 add hydro_unit_group_bounds rows tightening the earlier stages down to their true value",
+                group_id_message_clause(Some(*group_id)),
+                block_id_clause(*block_id)
+            ),
+        }
+    }
+}
 
 /// Per-family constants the rejection messages need: the capitalized family
 /// name, the row's id-field name, the row-kind label, and the source Parquet
@@ -132,12 +646,21 @@ fn group_id_message_clause(group_id: Option<i32>) -> String {
     }
 }
 
-/// `", block_id={b}"` for `Some(b)`, else empty — shared by the two
-/// declared-capacity-raise emitters.
+/// `", block_id={b}"` for `Some(b)`, else empty — shared by the capacity and
+/// reservoir-range messages.
 fn block_id_clause(block_id: Option<i32>) -> String {
     match block_id {
         Some(b) => format!(", block_id={b}"),
         None => String::new(),
+    }
+}
+
+/// `"block_id={b}"` for `Some(b)`, else `"stage-wide"` — the key scope the duplicate-row
+/// messages name.
+fn block_scope(block_id: Option<i32>) -> String {
+    match block_id {
+        Some(b) => format!("block_id={b}"),
+        None => "stage-wide".to_string(),
     }
 }
 
@@ -273,21 +796,21 @@ fn check_row(
     let b_i64 = i64::from(b);
     let k_i64 = i64::try_from(k).unwrap_or(i64::MAX);
     if b_i64 < 0 || b_i64 >= k_i64 {
-        let family = meta.family;
         let entity_label = meta.entity_label;
-        let row_label = meta.row_label;
         let group_entity = group_id_entity_clause(group_id);
-        let group_message = group_id_message_clause(group_id);
         let entity_str = format!("{entity_label}={entity_id}{group_entity}, stage_id={stage_id}");
-        ctx.emit(
-            &rules::SEMANTIC_BOUND_ROW_BLOCK_OUT_OF_RANGE,
+        ctx.record(
             meta.file,
             Some(entity_str),
-            format!(
-                "{family} {entity_id}{group_message}: {row_label} row at stage_id={stage_id} has \
-                 block_id={b} but stage {stage_id} declares only {k} block(s) \
-                 (valid range: 0..{k})"
-            ),
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                family: meta.family,
+                entity_id,
+                group_id,
+                row_label: meta.row_label,
+                stage_id,
+                block_id: b,
+                block_count: k,
+            },
         );
     }
 }
@@ -402,20 +925,19 @@ fn check_row_stage_range(
         return;
     }
 
-    let family = meta.family;
     let entity_label = meta.entity_label;
-    let row_label = meta.row_label;
     let group_entity = group_id_entity_clause(group_id);
-    let group_message = group_id_message_clause(group_id);
     let entity_str = format!("{entity_label}={entity_id}{group_entity}, stage_id={stage_id}");
-    ctx.emit(
-        &rules::SEMANTIC_BOUND_ROW_STAGE_UNKNOWN,
+    ctx.record(
         meta.file,
         Some(entity_str),
-        format!(
-            "{family} {entity_id}{group_message}: {row_label} override names stage_id={stage_id}, \
-             which is not a declared study stage"
-        ),
+        BlockBoundsDiagnostic::StageUnknown {
+            family: meta.family,
+            entity_id,
+            group_id,
+            row_label: meta.row_label,
+            stage_id,
+        },
     );
 }
 
@@ -701,22 +1223,18 @@ fn check_duplicate_bus_deficit_rows(data: &ParsedData, ctx: &mut ValidationConte
         }
         last_reported = Some(key);
         let (bus_id, stage_id, block_id, segment_index) = key;
-        let block_str = match block_id {
-            Some(b) => format!("block_id={b}"),
-            None => "stage-wide".to_string(),
-        };
-        ctx.emit(
-            &rules::SEMANTIC_BOUND_ROW_DUPLICATE,
+        ctx.record(
             BUS_DEFICIT.file,
             Some(format!(
                 "{}={bus_id}, stage_id={stage_id}",
                 BUS_DEFICIT.entity_label
             )),
-            format!(
-                "{} {bus_id}: {} sets depth_mw of segment_index={segment_index} twice for \
-                 stage_id={stage_id}, {block_str}",
-                BUS_DEFICIT.family, BUS_DEFICIT.row_label
-            ),
+            BlockBoundsDiagnostic::BusDeficitSegmentDuplicate {
+                bus_id,
+                segment_index,
+                stage_id,
+                block_id,
+            },
         );
     }
 }
@@ -743,59 +1261,25 @@ fn check_row_columns(
         if seen.insert((entity_id, group_id, stage_id, block_id, column)) {
             continue;
         }
-        let family = meta.family;
         let entity_label = meta.entity_label;
-        let row_label = meta.row_label;
         let group_entity = group_id_entity_clause(group_id);
-        let group_message = group_id_message_clause(group_id);
-        let block_str = match block_id {
-            Some(b) => format!("block_id={b}"),
-            None => "stage-wide".to_string(),
-        };
-        ctx.emit(
-            &rules::SEMANTIC_BOUND_ROW_DUPLICATE,
+        ctx.record(
             meta.file,
             Some(format!(
                 "{entity_label}={entity_id}{group_entity}, stage_id={stage_id}"
             )),
-            format!(
-                "{family} {entity_id}{group_message}: {row_label} sets {column} twice for \
-                 stage_id={stage_id}, {block_str}"
-            ),
+            BlockBoundsDiagnostic::ColumnDuplicate {
+                family: meta.family,
+                entity_id,
+                group_id,
+                row_label: meta.row_label,
+                column,
+                stage_id,
+                block_id,
+            },
         );
     }
 }
-
-/// One bound column with no per-block LP variable, and the reason to surface
-/// in its rejection message.
-///
-/// Hand-synced against `novomodelo_core::resolved::HydroBlockOverride`'s
-/// excluded fields, which mirror [`crate::constraints::bounds`]'s
-/// `## Block eligibility` table — the struct field set is the actual
-/// eligibility check; this table is not derived from it at compile time.
-struct IneligibleColumn {
-    name: &'static str,
-    reason: &'static str,
-}
-
-const INELIGIBLE_HYDRO_COLUMNS: [IneligibleColumn; 4] = [
-    IneligibleColumn {
-        name: "min_storage_hm3",
-        reason: "storage bounds are stage-level and have no per-block variable",
-    },
-    IneligibleColumn {
-        name: "max_storage_hm3",
-        reason: "storage bounds are stage-level and have no per-block variable",
-    },
-    IneligibleColumn {
-        name: "filling_min_rate_m3s",
-        reason: "the filling schedule is stage-level and has no per-block variable",
-    },
-    IneligibleColumn {
-        name: "water_withdrawal_m3s",
-        reason: "water withdrawal is stage-level and has no per-block variable",
-    },
-];
 
 /// [`rules::SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN`]: rejects a `block_id` on a hydro
 /// bound column with no per-block LP variable: [`resolve_bounds`] never reads the column
@@ -805,48 +1289,58 @@ const INELIGIBLE_HYDRO_COLUMNS: [IneligibleColumn; 4] = [
 /// the same `block_id` is rejected — one finding per ineligible column
 /// present, never a partial application.
 ///
+/// The ineligible columns are hand-synced against
+/// `novomodelo_core::resolved::HydroBlockOverride`'s excluded fields, which
+/// mirror [`crate::constraints::bounds`]'s `## Block eligibility` table — the
+/// struct field set is the actual eligibility check; the columns listed here
+/// are not derived from it at compile time.
+///
 /// [`resolve_bounds`]: crate::resolution::resolve_bounds
 pub(super) fn check_block_id_on_ineligible_column(data: &ParsedData, ctx: &mut ValidationContext) {
     for row in &data.hydro_bounds {
-        let Some(b) = row.block_id else { continue };
-        let values = [
-            row.min_storage_hm3,
-            row.max_storage_hm3,
-            row.filling_min_rate_m3s,
-            row.water_withdrawal_m3s,
+        let Some(block_id) = row.block_id else {
+            continue;
+        };
+        let (hydro_id, stage_id) = (row.hydro_id.0, row.stage_id);
+        let findings = [
+            row.min_storage_hm3
+                .map(|_| BlockBoundsDiagnostic::BlockIdOnStorageBound {
+                    hydro_id,
+                    stage_id,
+                    column: "min_storage_hm3",
+                    block_id,
+                }),
+            row.max_storage_hm3
+                .map(|_| BlockBoundsDiagnostic::BlockIdOnStorageBound {
+                    hydro_id,
+                    stage_id,
+                    column: "max_storage_hm3",
+                    block_id,
+                }),
+            row.filling_min_rate_m3s
+                .map(|_| BlockBoundsDiagnostic::BlockIdOnFillingRate {
+                    hydro_id,
+                    stage_id,
+                    block_id,
+                }),
+            row.water_withdrawal_m3s
+                .map(|_| BlockBoundsDiagnostic::BlockIdOnWaterWithdrawal {
+                    hydro_id,
+                    stage_id,
+                    block_id,
+                }),
         ];
-        for (column, value) in INELIGIBLE_HYDRO_COLUMNS.iter().zip(values) {
-            if value.is_some() {
-                emit_ineligible_column_error(&HYDRO, row.hydro_id.0, row.stage_id, b, column, ctx);
-            }
+        for finding in findings.into_iter().flatten() {
+            ctx.record(
+                HYDRO.file,
+                Some(format!(
+                    "{}={hydro_id}, stage_id={stage_id}",
+                    HYDRO.entity_label
+                )),
+                finding,
+            );
         }
     }
-}
-
-fn emit_ineligible_column_error(
-    meta: &FamilyMeta,
-    entity_id: i32,
-    stage_id: i32,
-    block_id: i32,
-    column: &IneligibleColumn,
-    ctx: &mut ValidationContext,
-) {
-    let family = meta.family;
-    let entity_label = meta.entity_label;
-    let row_label = meta.row_label;
-    let name = column.name;
-    let reason = column.reason;
-    let entity_str = format!("{entity_label}={entity_id}, stage_id={stage_id}");
-    ctx.emit(
-        &rules::SEMANTIC_BOUND_ROW_BLOCK_ON_STAGE_COLUMN,
-        meta.file,
-        Some(entity_str),
-        format!(
-            "{family} {entity_id}: {row_label} row at stage_id={stage_id} sets \
-             {name} with block_id={block_id}, but {reason}; remove the block_id \
-             or move the value to a stage-wide row"
-        ),
-    );
 }
 
 /// Rejects any non-null `block_id` on a `thermal_bounds` row targeting a
@@ -883,18 +1377,14 @@ pub(super) fn check_block_id_on_anticipated_thermal(
         let thermal_id = row.thermal_id.0;
         let stage_id = row.stage_id;
         let entity_str = format!("thermal_id={thermal_id}, stage_id={stage_id}");
-        ctx.emit(
-            &rules::SEMANTIC_BOUND_ROW_BLOCK_ON_ANTICIPATED_THERMAL,
+        ctx.record(
             THERMAL.file,
             Some(entity_str),
-            format!(
-                "Thermal {thermal_id}: thermal_bounds row at stage_id={stage_id} \
-                 carries block_id={b}, but thermal {thermal_id} declares \
-                 anticipated_config; its commitment decision is stage-level while \
-                 delivery-stage reconciliation compares each block's bounds, so \
-                 per-block bounds can make a valid commitment unsatisfiable at \
-                 training time"
-            ),
+            BlockBoundsDiagnostic::BlockIdOnAnticipatedThermal {
+                thermal_id,
+                stage_id,
+                block_id: b,
+            },
         );
     }
 }
@@ -959,21 +1449,19 @@ fn emit_raises_declared_capacity_error(
     value: f64,
     ctx: &mut ValidationContext,
 ) {
-    let family = HYDRO.family;
-    let row_label = HYDRO.row_label;
     let entity_label = HYDRO.entity_label;
     let entity_str = format!("{entity_label}={entity_id}, stage_id={stage_id}");
-    let block_str = block_id_clause(block_id);
-    ctx.emit(
-        &rules::SEMANTIC_BOUND_ROW_RAISES_PLANT_CAPACITY,
+    ctx.record(
         HYDRO.file,
         Some(entity_str),
-        format!(
-            "{family} {entity_id}: {row_label} row at stage_id={stage_id}{block_str} sets \
-             {column}={value}, raising it above the plant's declared {column} ({declared}) in \
-             system/hydros.json; declare the plant at its final (post-uprate) {column} instead \
-             and add hydro_bounds rows tightening the earlier stages down to their true value"
-        ),
+        BlockBoundsDiagnostic::BoundRaisesPlantCapacity {
+            hydro_id: entity_id,
+            stage_id,
+            block_id,
+            column,
+            value,
+            declared,
+        },
     );
 }
 
@@ -990,32 +1478,36 @@ pub(super) fn check_bound_widens_reservoir_range(data: &ParsedData, ctx: &mut Va
             continue;
         };
         let (floor, ceiling) = (hydro.min_storage_hm3, hydro.max_storage_hm3);
+        let (hydro_id, stage_id, block_id) = (row.hydro_id.0, row.stage_id, row.block_id);
         let above = row
             .max_storage_hm3
             .filter(|&value| value > ceiling + envelope_tolerance(ceiling))
-            .map(|value| ("max_storage_hm3", value, "above", ceiling));
+            .map(|value| BlockBoundsDiagnostic::BoundAboveReservoirMaximum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_max_storage_hm3: ceiling,
+            });
         let below = row
             .min_storage_hm3
             .filter(|&value| value < floor - envelope_tolerance(floor))
-            .map(|value| ("min_storage_hm3", value, "below", floor));
+            .map(|value| BlockBoundsDiagnostic::BoundBelowReservoirMinimum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_min_storage_hm3: floor,
+            });
 
-        for (column, value, side, declared_value) in above.into_iter().chain(below) {
-            let (hydro_id, stage_id) = (row.hydro_id.0, row.stage_id);
-            let block_str = block_id_clause(row.block_id);
-            ctx.emit(
-                &rules::SEMANTIC_BOUND_ROW_WIDENS_RESERVOIR_RANGE,
+        for finding in above.into_iter().chain(below) {
+            ctx.record(
                 HYDRO.file,
                 Some(format!(
                     "{}={hydro_id}, stage_id={stage_id}",
                     HYDRO.entity_label
                 )),
-                format!(
-                    "{} {hydro_id}: {} row at stage_id={stage_id}{block_str} sets \
-                     {column}={value}, {side} the reservoir's {column} ({declared_value}) in \
-                     system/hydros.json; a stage's storage bounds must lie within the \
-                     reservoir's range",
-                    HYDRO.family, HYDRO.row_label
-                ),
+                finding,
             );
         }
     }
@@ -1085,23 +1577,21 @@ fn emit_group_raises_declared_capacity_error(
     value: f64,
     ctx: &mut ValidationContext,
 ) {
-    let family = HYDRO_UNIT_GROUP.family;
-    let row_label = HYDRO_UNIT_GROUP.row_label;
     let entity_label = HYDRO_UNIT_GROUP.entity_label;
     let group_entity = group_id_entity_clause(Some(group_id));
-    let group_message = group_id_message_clause(Some(group_id));
     let entity_str = format!("{entity_label}={hydro_id}{group_entity}, stage_id={stage_id}");
-    let block_str = block_id_clause(block_id);
-    ctx.emit(
-        &rules::SEMANTIC_BOUND_ROW_RAISES_GROUP_CAPACITY,
+    ctx.record(
         HYDRO_UNIT_GROUP.file,
         Some(entity_str),
-        format!(
-            "{family} {hydro_id}{group_message}: {row_label} row at stage_id={stage_id}{block_str} \
-             sets {column}={value}, raising it above the group's declared {column} ({declared}) in \
-             system/hydros.json; declare the group at its final (post-uprate) {column} instead and \
-             add hydro_unit_group_bounds rows tightening the earlier stages down to their true value"
-        ),
+        BlockBoundsDiagnostic::BoundRaisesGroupCapacity {
+            hydro_id,
+            group_id,
+            stage_id,
+            block_id,
+            column,
+            value,
+            declared,
+        },
     );
 }
 
@@ -3584,5 +4074,249 @@ mod tests {
             "message: {}",
             errors[0].message()
         );
+    }
+
+    #[test]
+    fn block_bounds_display_matches_the_pre_migration_text() {
+        use super::BlockBoundsDiagnostic as D;
+
+        let storage_tail = "but storage bounds are stage-level and have no per-block variable; remove the block_id or move the value to a stage-wide row";
+        let table: Vec<(D, &str, String)> = vec![
+            (
+                D::BlockIdOutOfRange {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    stage_id: 2,
+                    block_id: 5,
+                    block_count: 3,
+                },
+                "semantic.5a.35",
+                "Thermal 3: thermal_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
+            ),
+            (
+                D::BlockIdOutOfRange {
+                    family: "Hydro unit group",
+                    entity_id: 3,
+                    group_id: Some(2),
+                    row_label: "hydro_unit_group_bounds",
+                    stage_id: 2,
+                    block_id: -1,
+                    block_count: 3,
+                },
+                "semantic.5a.35",
+                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=2 has block_id=-1 but stage 2 declares only 3 block(s) (valid range: 0..3)".into(),
+            ),
+            (
+                D::StageUnknown {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    stage_id: 9,
+                },
+                "semantic.5a.49",
+                "Thermal 3: thermal_bounds override names stage_id=9, which is not a declared study stage".into(),
+            ),
+            (
+                D::StageUnknown {
+                    family: "Hydro unit group",
+                    entity_id: 3,
+                    group_id: Some(2),
+                    row_label: "hydro_unit_group_bounds",
+                    stage_id: 9,
+                },
+                "semantic.5a.49",
+                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds override names stage_id=9, which is not a declared study stage".into(),
+            ),
+            (
+                D::BusDeficitSegmentDuplicate {
+                    bus_id: 1,
+                    segment_index: 0,
+                    stage_id: 2,
+                    block_id: None,
+                },
+                "semantic.5a.36",
+                "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, stage-wide".into(),
+            ),
+            (
+                D::BusDeficitSegmentDuplicate {
+                    bus_id: 1,
+                    segment_index: 0,
+                    stage_id: 2,
+                    block_id: Some(1),
+                },
+                "semantic.5a.36",
+                "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, block_id=1".into(),
+            ),
+            (
+                D::ColumnDuplicate {
+                    family: "Thermal",
+                    entity_id: 3,
+                    group_id: None,
+                    row_label: "thermal_bounds",
+                    column: "max_generation_mw",
+                    stage_id: 2,
+                    block_id: None,
+                },
+                "semantic.5a.36",
+                "Thermal 3: thermal_bounds sets max_generation_mw twice for stage_id=2, stage-wide".into(),
+            ),
+            (
+                D::ColumnDuplicate {
+                    family: "Hydro unit group",
+                    entity_id: 3,
+                    group_id: Some(2),
+                    row_label: "hydro_unit_group_bounds",
+                    column: "max_generation_mw",
+                    stage_id: 2,
+                    block_id: Some(1),
+                },
+                "semantic.5a.36",
+                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds sets max_generation_mw twice for stage_id=2, block_id=1".into(),
+            ),
+            (
+                D::BlockIdOnStorageBound {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    column: "min_storage_hm3",
+                    block_id: 1,
+                },
+                "semantic.5a.37",
+                format!("Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3 with block_id=1, {storage_tail}"),
+            ),
+            (
+                D::BlockIdOnStorageBound {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    column: "max_storage_hm3",
+                    block_id: 1,
+                },
+                "semantic.5a.37",
+                format!("Hydro 3: hydro_bounds row at stage_id=2 sets max_storage_hm3 with block_id=1, {storage_tail}"),
+            ),
+            (
+                D::BlockIdOnFillingRate {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+                "semantic.5a.37",
+                "Hydro 3: hydro_bounds row at stage_id=2 sets filling_min_rate_m3s with block_id=1, but the filling schedule is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
+            ),
+            (
+                D::BlockIdOnWaterWithdrawal {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+                "semantic.5a.37",
+                "Hydro 3: hydro_bounds row at stage_id=2 sets water_withdrawal_m3s with block_id=1, but water withdrawal is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row".into(),
+            ),
+            (
+                D::BlockIdOnAnticipatedThermal {
+                    thermal_id: 3,
+                    stage_id: 2,
+                    block_id: 1,
+                },
+                "semantic.5a.38",
+                "Thermal 3: thermal_bounds row at stage_id=2 carries block_id=1, but thermal 3 declares anticipated_config; its commitment decision is stage-level while delivery-stage reconciliation compares each block's bounds, so per-block bounds can make a valid commitment unsatisfiable at training time".into(),
+            ),
+            (
+                D::BoundRaisesPlantCapacity {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    column: "max_turbined_m3s",
+                    value: 600.5,
+                    declared: 500.0,
+                },
+                "semantic.5a.43",
+                "Hydro 3: hydro_bounds row at stage_id=2 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
+            ),
+            (
+                D::BoundRaisesPlantCapacity {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: Some(1),
+                    column: "max_turbined_m3s",
+                    value: 600.5,
+                    declared: 500.0,
+                },
+                "semantic.5a.43",
+                "Hydro 3: hydro_bounds row at stage_id=2, block_id=1 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value".into(),
+            ),
+            (
+                D::BoundAboveReservoirMaximum {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    value: 1200.5,
+                    reservoir_max_storage_hm3: 1000.0,
+                },
+                "semantic.5a.68",
+                "Hydro 3: hydro_bounds row at stage_id=2 sets max_storage_hm3=1200.5, above the reservoir's max_storage_hm3 (1000) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+            ),
+            (
+                D::BoundBelowReservoirMinimum {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: None,
+                    value: 50.5,
+                    reservoir_min_storage_hm3: 100.0,
+                },
+                "semantic.5a.68",
+                "Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+            ),
+            (
+                D::BoundBelowReservoirMinimum {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: Some(1),
+                    value: 50.5,
+                    reservoir_min_storage_hm3: 100.0,
+                },
+                "semantic.5a.68",
+                "Hydro 3: hydro_bounds row at stage_id=2, block_id=1 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range".into(),
+            ),
+            (
+                D::BoundRaisesGroupCapacity {
+                    hydro_id: 3,
+                    group_id: 2,
+                    stage_id: 1,
+                    block_id: None,
+                    column: "max_generation_mw",
+                    value: 350.5,
+                    declared: 300.0,
+                },
+                "semantic.5a.45",
+                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=1 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
+            ),
+            (
+                D::BoundRaisesGroupCapacity {
+                    hydro_id: 3,
+                    group_id: 2,
+                    stage_id: 1,
+                    block_id: Some(0),
+                    column: "max_generation_mw",
+                    value: 350.5,
+                    declared: 300.0,
+                },
+                "semantic.5a.45",
+                "Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=1, block_id=0 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value".into(),
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

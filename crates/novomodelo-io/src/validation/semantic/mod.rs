@@ -35,9 +35,13 @@
 
 use super::{ValidationContext, schema::ParsedData};
 
+pub use block_bounds::BlockBoundsDiagnostic;
+pub use bus_deficit_overrides::BusDeficitOverridesDiagnostic;
 pub use hydro::HydroDiagnostic;
+pub use pumping::PumpingDiagnostic;
 pub use season::SeasonDiagnostic;
 pub use stages::StagesDiagnostic;
+pub use thermal::ThermalDiagnostic;
 
 mod block_bounds;
 mod bus_deficit_overrides;
