@@ -3010,6 +3010,7 @@ mod mpi {
 
         use tempfile::TempDir;
 
+        use crate::common::i18n::{Active as T, ErrorText};
         use crate::common::{case_dir, copy_dir_recursive, make_valid_case, mpiexec, novomodelo};
         use crate::{make_training_lp_infeasible, rewrite_json, run_case};
 
@@ -3139,7 +3140,7 @@ mod mpi {
                 }
                 if run.requested.contains_key(&0) {
                     assert!(
-                        run.stderr.contains("LP infeasible at stage 0"),
+                        run.stderr.contains(&T.lp_infeasible(0, 1, 0)),
                         "rank 0 aborted without its infeasibility diagnostic\n{run}"
                     );
                 }
@@ -3169,7 +3170,8 @@ mod mpi {
                 }
                 if !run.requested.is_empty() {
                     assert!(
-                        run.stderr.contains("LP infeasible at scenario"),
+                        run.stderr
+                            .contains(&T.sim_lp_infeasible(1000, 0, "LP infeasible")),
                         "a rank aborted without its simulation infeasibility diagnostic\n{run}"
                     );
                 }

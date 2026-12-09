@@ -196,10 +196,17 @@ fn golden_schema_export() {
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_golden("e2e/schema-export.stdout", &stdout);
-    let rules = [Rule::Substitute {
-        expected: schemas_str.to_owned(),
-        placeholder: "<DIR>",
-    }];
+    let written = std::fs::read_dir(&schemas).unwrap().count();
+    let rules = [
+        Rule::Substitute {
+            expected: schemas_str.to_owned(),
+            placeholder: "<DIR>",
+        },
+        Rule::Substitute {
+            expected: written.to_string(),
+            placeholder: "<N>",
+        },
+    ];
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_golden("e2e/schema-export.stderr", &normalize(&stderr, &rules));
 }

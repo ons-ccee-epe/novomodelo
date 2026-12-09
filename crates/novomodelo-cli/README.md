@@ -81,10 +81,6 @@ case files `init` generates are identical to the English build. There is no
 runtime language switch: the language is fixed when the binary is compiled.
 Published release binaries are English.
 
-The test suite does not support `--features pt-br` together with `--features mpi`.
-Two MPI-gated tests in `tests/cli_run.rs` match English error text that the
-Portuguese build translates, so they fail under that combination.
-
 ### Text that stays in English
 
 - Library diagnostics, errors and warnings, including validation reports.
