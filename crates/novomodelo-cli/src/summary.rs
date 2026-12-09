@@ -416,11 +416,12 @@ pub struct SimulationSummary {
     pub parallelism: u32,
 }
 
+#[allow(clippy::cast_precision_loss)]
 fn format_duration(ms: u64) -> String {
     let total_secs = ms / 1000;
     if total_secs < 60 {
-        let frac = (ms % 1000) / 100;
-        format!("{total_secs}.{frac}s")
+        let tenths = ms / 100;
+        format!("{}s", T.num_fixed(tenths as f64 / 10.0, 1))
     } else if total_secs < 3600 {
         let mins = total_secs / 60;
         let secs = total_secs % 60;
@@ -434,7 +435,7 @@ fn format_duration(ms: u64) -> String {
 
 fn format_convergence_detail(converged: bool, converged_at: Option<u64>, reason: &str) -> String {
     if converged && let Some(iter) = converged_at {
-        return format!("converged at iter {iter}");
+        return T.training_converged_at(iter);
     }
     reason.to_string()
 }
@@ -472,7 +473,7 @@ fn format_pct(pct: f64) -> String {
     if pct > 0.0 && pct < 1.0 {
         "<1%".to_string()
     } else {
-        format!("{pct:.0}%")
+        format!("{}%", T.num_fixed(pct, 0))
     }
 }
 
@@ -509,11 +510,10 @@ fn format_phase_solve_wait(
         return String::new();
     }
     let solve = per_worker_mean_seconds(solve_cumulative, parallelism, phase_wall);
-    format!(
-        "   solve {} \u{b7} wait {} ({} of phase)",
+    T.training_phase_solve_wait(
         format_split_duration(solve),
         format_split_duration(wait),
-        format_pct(pct_of(wait, phase_wall))
+        format_pct(pct_of(wait, phase_wall)),
     )
 }
 
@@ -525,24 +525,25 @@ fn format_serial_breakdown(t: &TrainingSummary, serial_wall: f64) -> String {
     let cut_sync = t.serial_cut_sync_seconds.unwrap_or(0.0);
     let scheduling = t.serial_scheduling_seconds.unwrap_or(0.0);
 
-    let mut parts = vec![
-        format!("bound {}", format_split_duration(bound)),
-        format!("selection {}", format_split_duration(selection)),
-    ];
+    let allreduce = (allreduce > 0.0).then_some(allreduce);
+    let cut_sync = (cut_sync > 0.0).then_some(cut_sync);
     let mut accounted = bound + selection;
-    if allreduce > 0.0 {
-        parts.push(format!("allreduce {}", format_split_duration(allreduce)));
+    if let Some(allreduce) = allreduce {
         accounted += allreduce;
     }
-    if cut_sync > 0.0 {
-        parts.push(format!("sync {}", format_split_duration(cut_sync)));
+    if let Some(cut_sync) = cut_sync {
         accounted += cut_sync;
     }
     // Floor at `scheduling` so known component is never hidden below the residual clamp.
     let other = (serial_wall - accounted).max(scheduling).max(0.0);
-    parts.push(format!("other {}", format_split_duration(other)));
 
-    format!("   {}", parts.join(" \u{b7} "))
+    T.training_serial_breakdown(
+        format_split_duration(bound),
+        format_split_duration(selection),
+        allreduce.map(format_split_duration),
+        cut_sync.map(format_split_duration),
+        format_split_duration(other),
+    )
 }
 
 /// Three-line training `Time split` block; empty when phase-wall timing unavailable.
@@ -554,8 +555,7 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
     let total_s = t.total_time_ms as f64 / 1000.0;
 
     vec![
-        format!(
-            "  Time split:   Forward  {} ({}){}",
+        T.training_time_split_forward(
             format_split_duration(forward_wall),
             format_pct(pct_of(forward_wall, total_s)),
             format_phase_solve_wait(
@@ -563,10 +563,9 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
                 t.forward_wait_seconds,
                 t.parallelism,
                 forward_wall,
-            )
+            ),
         ),
-        format!(
-            "                Backward {} ({}){}",
+        T.training_time_split_backward(
             format_split_duration(backward_wall),
             format_pct(pct_of(backward_wall, total_s)),
             format_phase_solve_wait(
@@ -574,13 +573,12 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
                 t.backward_wait_seconds,
                 t.parallelism,
                 backward_wall,
-            )
+            ),
         ),
-        format!(
-            "                Serial   {} ({}){}",
+        T.training_time_split_serial(
             format_split_duration(serial_wall),
             format_pct(pct_of(serial_wall, total_s)),
-            format_serial_breakdown(t, serial_wall)
+            format_serial_breakdown(t, serial_wall),
         ),
     ]
 }
@@ -589,33 +587,23 @@ fn format_time_split_training(t: &TrainingSummary) -> Vec<String> {
 /// Lazy runs annotate the pool total per-stage so it's comparable to per-solve rows-in-LP figures.
 /// Boundary-loaded cuts split the generated count when `total_rows_loaded > 0`.
 fn policy_rows_lines(t: &TrainingSummary) -> Vec<String> {
-    let per_stage = if t.rows_in_lp_solve_count > 0 && t.num_stages > 0 {
+    let mean_active_per_stage = if t.rows_in_lp_solve_count > 0 && t.num_stages > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg = t.total_rows_active as f64 / f64::from(t.num_stages);
-        format!("  (mean {avg:.1} active/stage)")
+        Some(avg)
     } else {
-        String::new()
+        None
     };
-    let loaded_annotation = if t.total_rows_loaded > 0 {
-        let this_run = t.total_rows_generated.saturating_sub(t.total_rows_loaded);
-        format!(
-            " ({this_run} this run + {} loaded boundary)",
-            t.total_rows_loaded
-        )
-    } else {
-        String::new()
-    };
-    let mut out = vec![format!(
-        "  Policy rows:  {} active / {} generated{loaded_annotation}{per_stage}",
-        t.total_rows_active, t.total_rows_generated
+    let mut out = vec![T.training_policy_rows(
+        t.total_rows_active,
+        t.total_rows_generated,
+        t.total_rows_loaded,
+        mean_active_per_stage,
     )];
     if t.rows_in_lp_solve_count > 0 {
         #[allow(clippy::cast_precision_loss)]
         let mean = t.rows_in_lp_total as f64 / t.rows_in_lp_solve_count as f64;
-        out.push(format!(
-            "  Rows in LP/solve:  mean {mean:.1}, max {}  (over {} solves)",
-            t.rows_in_lp_max, t.rows_in_lp_solve_count
-        ));
+        out.push(T.training_rows_in_lp(mean, t.rows_in_lp_max, t.rows_in_lp_solve_count));
     }
     out
 }
@@ -626,36 +614,24 @@ fn training_summary_lines(t: &TrainingSummary) -> Vec<String> {
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
-        "{} ({} iterations, {convergence_detail})",
-        console::style(format!("Training complete in {duration}")).bold(),
-        t.iterations
+        "{} {}",
+        console::style(T.training_complete(duration)).bold(),
+        T.training_iterations(t.iterations, convergence_detail)
     ));
-    lines.push(format!(
-        "  Lower bound:  {} $/stage",
-        T.num_sci(t.lower_bound)
-    ));
-    lines.push(format!(
-        "  Upper bound:  {} +/- {} $/stage",
-        T.num_sci(t.upper_bound),
-        T.num_sci(t.upper_bound_std)
-    ));
-    if let Some(initial) = t.initial_gap_percent {
-        lines.push(format!(
-            "  Gap:          {:.5}% (started at {:.5}%)",
-            t.gap_percent, initial
-        ));
-    } else {
-        lines.push(format!("  Gap:          {:.5}%", t.gap_percent));
-    }
+    lines.push(T.training_lower_bound(t.lower_bound));
+    lines.push(T.training_upper_bound(t.upper_bound, t.upper_bound_std));
+    lines.push(T.training_gap(t.gap_percent, t.initial_gap_percent));
     lines.extend(policy_rows_lines(t));
-    lines.push(format!(
-        "  LP solves:    {} ({} first-try, {} retried, {} failed)",
-        t.total_lp_solves, t.total_first_try, t.total_retried, t.total_failed
+    lines.push(T.lp_solves(
+        t.total_lp_solves,
+        t.total_first_try,
+        t.total_retried,
+        t.total_failed,
     ));
     if t.iterations > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg_iter_ms = t.total_time_ms as f64 / t.iterations as f64;
-        lines.push(format!("  Avg iter:     {avg_iter_ms:.0}ms"));
+        lines.push(T.training_avg_iter(avg_iter_ms));
     }
     lines.extend(format_time_split_training(t));
     lines
@@ -673,50 +649,38 @@ fn simulation_summary_lines(sim: &SimulationSummary) -> Vec<String> {
 
     let mut lines: Vec<String> = Vec::new();
     lines.push(format!(
-        "{} ({} scenarios)",
-        console::style(format!("Simulation complete in {duration}")).bold(),
-        sim.n_scenarios
+        "{} {}",
+        console::style(T.simulation_complete(duration)).bold(),
+        T.simulation_scenarios(sim.n_scenarios)
     ));
-    lines.push(format!(
-        "  Completed: {}  Failed: {}",
-        sim.completed, sim.failed
-    ));
+    lines.push(T.simulation_completed_failed(sim.completed, sim.failed));
     if let (Some(mean), Some(std)) = (sim.mean_cost, sim.std_cost) {
         let ci95 = if sim.n_scenarios >= 2 {
             1.96 * std / (f64::from(sim.n_scenarios)).sqrt()
         } else {
             0.0
         };
-        lines.push(format!(
-            "  Expected cost: {} +/- {} (std: {})",
-            T.num_sci(mean),
-            T.num_sci(ci95),
-            T.num_sci(std)
-        ));
+        lines.push(T.simulation_expected_cost(mean, ci95, std));
     }
-    lines.push(format!(
-        "  LP solves:    {} ({} first-try, {} retried, {} failed)",
-        sim.total_lp_solves, sim.total_first_try, sim.total_retried, sim.total_failed_solves
+    lines.push(T.lp_solves(
+        sim.total_lp_solves,
+        sim.total_first_try,
+        sim.total_retried,
+        sim.total_failed_solves,
     ));
     if sim.completed > 0 {
         #[allow(clippy::cast_precision_loss)]
         let avg_s = sim.total_time_ms as f64 / 1000.0 / f64::from(sim.completed);
-        lines.push(format!("  Avg/scenario: {avg_s:.3}s"));
+        lines.push(T.simulation_avg_scenario(avg_s));
     }
     #[allow(clippy::cast_precision_loss)]
     let total_s = sim.total_time_ms as f64 / 1000.0;
     let solver = per_worker_mean_seconds(sim.total_solve_time_seconds, sim.parallelism, total_s);
     let other = (total_s - solver).max(0.0);
-    lines.push(format!(
-        "  Time split:   Solver {} ({:.0}%)",
-        format_split_duration(solver),
-        pct_of(solver, total_s)
-    ));
-    lines.push(format!(
-        "                Other  {} ({:.0}%)",
-        format_split_duration(other),
-        pct_of(other, total_s)
-    ));
+    lines.push(
+        T.simulation_time_split_solver(format_split_duration(solver), pct_of(solver, total_s)),
+    );
+    lines.push(T.simulation_time_split_other(format_split_duration(other), pct_of(other, total_s)));
     lines
 }
 
@@ -730,9 +694,9 @@ pub fn print_simulation_summary(out: &Term, sim: &SimulationSummary) {
 fn output_path_line(output_dir: &Path, write_secs: f64) -> String {
     format!(
         "{} {}/ {}",
-        console::style("Output written to").bold(),
+        console::style(T::OUTPUT_WRITTEN_LABEL).bold(),
         console::style(output_dir.display()).dim(),
-        console::style(format!("({write_secs:.1}s)")).dim()
+        console::style(T.output_write_duration(write_secs)).dim()
     )
 }
 
@@ -2835,6 +2799,63 @@ mod tests {
         for (node_list, cpus_per_task, expected) in cases {
             let line = En.execution_slurm("7", node_list, cpus_per_task);
             assert_eq!(line.strip_prefix(En::EXECUTION_SLURM_LABEL), Some(expected));
+        }
+    }
+
+    #[test]
+    fn en_training_serial_breakdown_lists_only_the_present_mpi_parts() {
+        use crate::i18n::en::En;
+
+        let cases = [
+            (
+                None,
+                None,
+                "   bound 1ms \u{b7} selection 2ms \u{b7} other 5ms",
+            ),
+            (
+                Some("3ms"),
+                None,
+                "   bound 1ms \u{b7} selection 2ms \u{b7} allreduce 3ms \u{b7} other 5ms",
+            ),
+            (
+                None,
+                Some("4ms"),
+                "   bound 1ms \u{b7} selection 2ms \u{b7} sync 4ms \u{b7} other 5ms",
+            ),
+            (
+                Some("3ms"),
+                Some("4ms"),
+                "   bound 1ms \u{b7} selection 2ms \u{b7} allreduce 3ms \u{b7} sync 4ms \u{b7} other 5ms",
+            ),
+        ];
+        for (allreduce, sync, expected) in cases {
+            assert_eq!(
+                En.training_serial_breakdown("1ms", "2ms", allreduce, sync, "5ms"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn format_duration_matches_base_for_every_millisecond_below_a_minute() {
+        fn base_format_duration(ms: u64) -> String {
+            let total_secs = ms / 1000;
+            if total_secs < 60 {
+                let frac = (ms % 1000) / 100;
+                format!("{total_secs}.{frac}s")
+            } else if total_secs < 3600 {
+                let mins = total_secs / 60;
+                let secs = total_secs % 60;
+                format!("{mins}m {secs}s")
+            } else {
+                let hours = total_secs / 3600;
+                let mins = (total_secs % 3600) / 60;
+                format!("{hours}h {mins}m")
+            }
+        }
+
+        for ms in (0..60_000).chain((60_000..=7_200_000).step_by(997)) {
+            assert_eq!(format_duration(ms), base_format_duration(ms), "ms {ms}");
         }
     }
 }

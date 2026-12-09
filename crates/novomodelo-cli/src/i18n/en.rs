@@ -253,4 +253,233 @@ impl SummaryText for En {
             "{copied} copied, {fanned_out} fanned out, {filled_from_storage} filled from storage, {defaulted_to_zero} defaulted to 0.0, {dropped} dropped"
         )
     }
+
+    const TRAINING_COMPLETE_PREFIX: &'static str = "Training complete in ";
+    const TRAINING_LOWER_BOUND_LABEL: &'static str = "  Lower bound:  ";
+    const TRAINING_UPPER_BOUND_LABEL: &'static str = "  Upper bound:  ";
+    const TRAINING_GAP_LABEL: &'static str = "  Gap:          ";
+    const TRAINING_GAP_STARTED_AT: &'static str = "(started at ";
+    const TRAINING_POLICY_ROWS_LABEL: &'static str = "  Policy rows:  ";
+    const TRAINING_ROWS_IN_LP_LABEL: &'static str = "  Rows in LP/solve:  ";
+    const LP_SOLVES_LABEL: &'static str = "  LP solves:    ";
+    const TRAINING_AVG_ITER_LABEL: &'static str = "  Avg iter:     ";
+    const TRAINING_TIME_SPLIT_FORWARD_PREFIX: &'static str = "  Time split:   Forward  ";
+    const TRAINING_TIME_SPLIT_BACKWARD_PREFIX: &'static str = "                Backward ";
+    const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str = "                Serial   ";
+
+    fn training_complete(&self, duration: impl Display) -> String {
+        format!("{}{duration}", Self::TRAINING_COMPLETE_PREFIX)
+    }
+
+    fn training_iterations(&self, iterations: u64, detail: impl Display) -> String {
+        format!("({iterations} iterations, {detail})")
+    }
+
+    fn training_converged_at(&self, iteration: u64) -> String {
+        format!("converged at iter {iteration}")
+    }
+
+    fn training_lower_bound(&self, lower_bound: f64) -> String {
+        format!(
+            "{}{} $/stage",
+            Self::TRAINING_LOWER_BOUND_LABEL,
+            self.num_sci(lower_bound)
+        )
+    }
+
+    fn training_upper_bound(&self, upper_bound: f64, upper_bound_std: f64) -> String {
+        format!(
+            "{}{} +/- {} $/stage",
+            Self::TRAINING_UPPER_BOUND_LABEL,
+            self.num_sci(upper_bound),
+            self.num_sci(upper_bound_std)
+        )
+    }
+
+    fn training_gap(&self, gap_percent: f64, initial_gap_percent: Option<f64>) -> String {
+        match initial_gap_percent {
+            Some(initial) => format!(
+                "{}{}% {}{}%)",
+                Self::TRAINING_GAP_LABEL,
+                self.num_fixed(gap_percent, 5),
+                Self::TRAINING_GAP_STARTED_AT,
+                self.num_fixed(initial, 5)
+            ),
+            None => format!(
+                "{}{}%",
+                Self::TRAINING_GAP_LABEL,
+                self.num_fixed(gap_percent, 5)
+            ),
+        }
+    }
+
+    fn training_policy_rows(
+        &self,
+        active: u64,
+        generated: u64,
+        loaded: u64,
+        mean_active_per_stage: Option<f64>,
+    ) -> String {
+        let per_stage = match mean_active_per_stage {
+            Some(avg) => format!("  (mean {} active/stage)", self.num_fixed(avg, 1)),
+            None => String::new(),
+        };
+        let loaded_annotation = if loaded > 0 {
+            let this_run = generated.saturating_sub(loaded);
+            format!(" ({this_run} this run + {loaded} loaded boundary)")
+        } else {
+            String::new()
+        };
+        format!(
+            "{}{active} active / {generated} generated{loaded_annotation}{per_stage}",
+            Self::TRAINING_POLICY_ROWS_LABEL
+        )
+    }
+
+    fn training_rows_in_lp(&self, mean: f64, max: u64, solve_count: u64) -> String {
+        format!(
+            "{}mean {}, max {max}  (over {solve_count} solves)",
+            Self::TRAINING_ROWS_IN_LP_LABEL,
+            self.num_fixed(mean, 1)
+        )
+    }
+
+    fn lp_solves(&self, total: u64, first_try: u64, retried: u64, failed: u64) -> String {
+        format!(
+            "{}{total} ({first_try} first-try, {retried} retried, {failed} failed)",
+            Self::LP_SOLVES_LABEL
+        )
+    }
+
+    fn training_avg_iter(&self, avg_ms: f64) -> String {
+        format!(
+            "{}{}ms",
+            Self::TRAINING_AVG_ITER_LABEL,
+            self.num_fixed(avg_ms, 0)
+        )
+    }
+
+    fn training_time_split_forward(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        solve_wait: impl Display,
+    ) -> String {
+        format!(
+            "{}{duration} ({pct}){solve_wait}",
+            Self::TRAINING_TIME_SPLIT_FORWARD_PREFIX
+        )
+    }
+
+    fn training_time_split_backward(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        solve_wait: impl Display,
+    ) -> String {
+        format!(
+            "{}{duration} ({pct}){solve_wait}",
+            Self::TRAINING_TIME_SPLIT_BACKWARD_PREFIX
+        )
+    }
+
+    fn training_time_split_serial(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        breakdown: impl Display,
+    ) -> String {
+        format!(
+            "{}{duration} ({pct}){breakdown}",
+            Self::TRAINING_TIME_SPLIT_SERIAL_PREFIX
+        )
+    }
+
+    fn training_phase_solve_wait(
+        &self,
+        solve: impl Display,
+        wait: impl Display,
+        wait_pct: impl Display,
+    ) -> String {
+        format!("   solve {solve} \u{b7} wait {wait} ({wait_pct} of phase)")
+    }
+
+    fn training_serial_breakdown(
+        &self,
+        bound: impl Display,
+        selection: impl Display,
+        allreduce: Option<impl Display>,
+        sync: Option<impl Display>,
+        other: impl Display,
+    ) -> String {
+        let mut parts = vec![format!("bound {bound}"), format!("selection {selection}")];
+        if let Some(allreduce) = allreduce {
+            parts.push(format!("allreduce {allreduce}"));
+        }
+        if let Some(sync) = sync {
+            parts.push(format!("sync {sync}"));
+        }
+        parts.push(format!("other {other}"));
+        format!("   {}", parts.join(" \u{b7} "))
+    }
+
+    const SIMULATION_COMPLETE_PREFIX: &'static str = "Simulation complete in ";
+    const SIMULATION_EXPECTED_COST_LABEL: &'static str = "  Expected cost: ";
+    const SIMULATION_EXPECTED_COST_STD: &'static str = "(std: ";
+    const SIMULATION_AVG_SCENARIO_LABEL: &'static str = "  Avg/scenario: ";
+    const SIMULATION_TIME_SPLIT_SOLVER_PREFIX: &'static str = "  Time split:   Solver ";
+    const SIMULATION_TIME_SPLIT_OTHER_PREFIX: &'static str = "                Other  ";
+
+    fn simulation_complete(&self, duration: impl Display) -> String {
+        format!("{}{duration}", Self::SIMULATION_COMPLETE_PREFIX)
+    }
+
+    fn simulation_scenarios(&self, n_scenarios: u32) -> String {
+        format!("({n_scenarios} scenarios)")
+    }
+
+    fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String {
+        format!("  Completed: {completed}  Failed: {failed}")
+    }
+
+    fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String {
+        format!(
+            "{}{} +/- {} {}{})",
+            Self::SIMULATION_EXPECTED_COST_LABEL,
+            self.num_sci(mean),
+            self.num_sci(ci95),
+            Self::SIMULATION_EXPECTED_COST_STD,
+            self.num_sci(std_dev)
+        )
+    }
+
+    fn simulation_avg_scenario(&self, avg_secs: f64) -> String {
+        format!(
+            "{}{}s",
+            Self::SIMULATION_AVG_SCENARIO_LABEL,
+            self.num_fixed(avg_secs, 3)
+        )
+    }
+
+    fn simulation_time_split_solver(&self, duration: impl Display, pct: f64) -> String {
+        format!(
+            "{}{duration} ({}%)",
+            Self::SIMULATION_TIME_SPLIT_SOLVER_PREFIX,
+            self.num_fixed(pct, 0)
+        )
+    }
+
+    fn simulation_time_split_other(&self, duration: impl Display, pct: f64) -> String {
+        format!(
+            "{}{duration} ({}%)",
+            Self::SIMULATION_TIME_SPLIT_OTHER_PREFIX,
+            self.num_fixed(pct, 0)
+        )
+    }
+
+    const OUTPUT_WRITTEN_LABEL: &'static str = "Output written to";
+
+    fn output_write_duration(&self, write_secs: f64) -> String {
+        format!("({}s)", self.num_fixed(write_secs, 1))
+    }
 }

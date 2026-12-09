@@ -106,6 +106,87 @@ pub trait SummaryText {
         defaulted_to_zero: usize,
         dropped: usize,
     ) -> String;
+
+    const TRAINING_COMPLETE_PREFIX: &'static str;
+    const TRAINING_LOWER_BOUND_LABEL: &'static str;
+    const TRAINING_UPPER_BOUND_LABEL: &'static str;
+    const TRAINING_GAP_LABEL: &'static str;
+    const TRAINING_GAP_STARTED_AT: &'static str;
+    const TRAINING_POLICY_ROWS_LABEL: &'static str;
+    const TRAINING_ROWS_IN_LP_LABEL: &'static str;
+    /// Shared by the training and simulation summaries.
+    const LP_SOLVES_LABEL: &'static str;
+    const TRAINING_AVG_ITER_LABEL: &'static str;
+    const TRAINING_TIME_SPLIT_FORWARD_PREFIX: &'static str;
+    const TRAINING_TIME_SPLIT_BACKWARD_PREFIX: &'static str;
+    const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str;
+    fn training_complete(&self, duration: impl Display) -> String;
+    fn training_iterations(&self, iterations: u64, detail: impl Display) -> String;
+    fn training_converged_at(&self, iteration: u64) -> String;
+    fn training_lower_bound(&self, lower_bound: f64) -> String;
+    fn training_upper_bound(&self, upper_bound: f64, upper_bound_std: f64) -> String;
+    fn training_gap(&self, gap_percent: f64, initial_gap_percent: Option<f64>) -> String;
+    /// `loaded` is zero when no boundary policy was loaded.
+    fn training_policy_rows(
+        &self,
+        active: u64,
+        generated: u64,
+        loaded: u64,
+        mean_active_per_stage: Option<f64>,
+    ) -> String;
+    fn training_rows_in_lp(&self, mean: f64, max: u64, solve_count: u64) -> String;
+    fn lp_solves(&self, total: u64, first_try: u64, retried: u64, failed: u64) -> String;
+    fn training_avg_iter(&self, avg_ms: f64) -> String;
+    fn training_time_split_forward(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        solve_wait: impl Display,
+    ) -> String;
+    fn training_time_split_backward(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        solve_wait: impl Display,
+    ) -> String;
+    fn training_time_split_serial(
+        &self,
+        duration: impl Display,
+        pct: impl Display,
+        breakdown: impl Display,
+    ) -> String;
+    fn training_phase_solve_wait(
+        &self,
+        solve: impl Display,
+        wait: impl Display,
+        wait_pct: impl Display,
+    ) -> String;
+    /// The allreduce and sync parts are present only on runs where they are nonzero.
+    fn training_serial_breakdown(
+        &self,
+        bound: impl Display,
+        selection: impl Display,
+        allreduce: Option<impl Display>,
+        sync: Option<impl Display>,
+        other: impl Display,
+    ) -> String;
+
+    const SIMULATION_COMPLETE_PREFIX: &'static str;
+    const SIMULATION_EXPECTED_COST_LABEL: &'static str;
+    const SIMULATION_EXPECTED_COST_STD: &'static str;
+    const SIMULATION_AVG_SCENARIO_LABEL: &'static str;
+    const SIMULATION_TIME_SPLIT_SOLVER_PREFIX: &'static str;
+    const SIMULATION_TIME_SPLIT_OTHER_PREFIX: &'static str;
+    fn simulation_complete(&self, duration: impl Display) -> String;
+    fn simulation_scenarios(&self, n_scenarios: u32) -> String;
+    fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String;
+    fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String;
+    fn simulation_avg_scenario(&self, avg_secs: f64) -> String;
+    fn simulation_time_split_solver(&self, duration: impl Display, pct: f64) -> String;
+    fn simulation_time_split_other(&self, duration: impl Display, pct: f64) -> String;
+
+    const OUTPUT_WRITTEN_LABEL: &'static str;
+    fn output_write_duration(&self, write_secs: f64) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]
