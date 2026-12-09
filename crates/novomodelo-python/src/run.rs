@@ -1023,8 +1023,8 @@ pub(crate) fn build_study_setup(
     // Resolve the boundary-derived state requirements once; carried onto the
     // construction config below so both the layout and the boundary-load reject
     // see them. Mirrors the CLI run path.
-    let boundary_requirements = resolve_boundary_state_requirements(case_dir, &config)
-        .map_err(|e| setup_phase_error(e, None))?;
+    let boundary_requirements = resolve_boundary_state_requirements(case_dir, &config, &system)
+        .map_err(boundary_phase_error)?;
 
     let seed = config
         .training

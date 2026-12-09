@@ -25,7 +25,7 @@ use super::records::{
     StageStatesPayload, StageStatesReadResult, StateHistory,
 };
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `FlatBuffers` `file_identifier` for every policy artifact (`schemas/policy.fbs`).
 /// Written by `finish(root, Some(POLICY_FILE_IDENTIFIER))` and required on read:
@@ -1361,9 +1361,7 @@ pub fn deserialize_stage_cuts(buf: &[u8]) -> Result<StageCutsReadResult, OutputE
     let vtable_pos = resolve_vtable_pos(buf, table_pos)
         .ok_or_else(|| OutputError::serialization(ctx, "invalid soffset_to_vtable"))?;
 
-    let stage_id = field_pos(buf, table_pos, vtable_pos, STAGE_CUTS_FIELD_STAGE_ID)
-        .and_then(|p| read_u32_le(buf, p))
-        .unwrap_or(0);
+    let (stage_id, priced_state_date) = deserialize_stage_cuts_header(buf)?;
 
     let state_dimension = field_pos(buf, table_pos, vtable_pos, STAGE_CUTS_FIELD_STATE_DIMENSION)
         .and_then(|p| read_u32_le(buf, p))
@@ -1438,15 +1436,6 @@ pub fn deserialize_stage_cuts(buf: &[u8]) -> Result<StageCutsReadResult, OutputE
         .and_then(|p| read_i32_le(buf, p))
         .unwrap_or(STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL);
 
-    let priced_state_date = field_pos(
-        buf,
-        table_pos,
-        vtable_pos,
-        STAGE_CUTS_FIELD_PRICED_STATE_DATE,
-    )
-    .and_then(|p| read_i32_le(buf, p))
-    .unwrap_or(STAGE_CUTS_PRICED_STATE_DATE_SENTINEL);
-
     Ok(StageCutsReadResult {
         stage_id,
         state_dimension,
@@ -1460,6 +1449,34 @@ pub fn deserialize_stage_cuts(buf: &[u8]) -> Result<StageCutsReadResult, OutputE
         graph_stage_id,
         priced_state_date,
     })
+}
+
+/// The `stage_id` and `priced_state_date` of a `cuts/` buffer, with the identifier check and the
+/// defaults of [`deserialize_stage_cuts`], which reads both fields through this function.
+pub(super) fn deserialize_stage_cuts_header(buf: &[u8]) -> Result<(u32, i32), OutputError> {
+    let ctx = "stage_cuts";
+    check_file_identifier(buf, ctx)?;
+
+    let table_pos = resolve_root(buf)
+        .ok_or_else(|| OutputError::serialization(ctx, "buffer too short for root offset"))?;
+
+    let vtable_pos = resolve_vtable_pos(buf, table_pos)
+        .ok_or_else(|| OutputError::serialization(ctx, "invalid soffset_to_vtable"))?;
+
+    let stage_id = field_pos(buf, table_pos, vtable_pos, STAGE_CUTS_FIELD_STAGE_ID)
+        .and_then(|p| read_u32_le(buf, p))
+        .unwrap_or(0);
+
+    let priced_state_date = field_pos(
+        buf,
+        table_pos,
+        vtable_pos,
+        STAGE_CUTS_FIELD_PRICED_STATE_DATE,
+    )
+    .and_then(|p| read_i32_le(buf, p))
+    .unwrap_or(STAGE_CUTS_PRICED_STATE_DATE_SENTINEL);
+
+    Ok((stage_id, priced_state_date))
 }
 
 fn deserialize_cut_table(buf: &[u8], cut_table_pos: usize) -> Option<OwnedPolicyCutRecord> {
@@ -1919,6 +1936,19 @@ pub(super) fn read_sorted_bin_files<T, F>(
 where
     F: Fn(&[u8]) -> Result<T, OutputError>,
 {
+    let files = read_bin_files_with_paths(dir, ctx, deser_fn)?;
+    Ok(files.into_iter().map(|(_, record)| record).collect())
+}
+
+/// [`read_sorted_bin_files`] keeping each record's file, in the same unspecified order.
+pub(super) fn read_bin_files_with_paths<T, F>(
+    dir: &Path,
+    ctx: &str,
+    deser_fn: F,
+) -> Result<Vec<(PathBuf, T)>, OutputError>
+where
+    F: Fn(&[u8]) -> Result<T, OutputError>,
+{
     let entries = std::fs::read_dir(dir).map_err(|e| OutputError::io(dir, e))?;
 
     let mut results = Vec::new();
@@ -1930,16 +1960,28 @@ where
             continue;
         }
         let file_path = entry.path();
-        let bytes = std::fs::read(&file_path).map_err(|e| OutputError::io(&file_path, e))?;
-        let record = deser_fn(&bytes).map_err(|e| {
-            OutputError::serialization(
-                ctx,
-                format!("failed to deserialize {}: {e}", file_path.display()),
-            )
-        })?;
-        results.push(record);
+        let record = read_bin_file(&file_path, ctx, &deser_fn)?;
+        results.push((file_path, record));
     }
     Ok(results)
+}
+
+/// Read one `.bin` file and decode it with `deser_fn`, naming the file in a decode error.
+pub(super) fn read_bin_file<T, F>(
+    file_path: &Path,
+    ctx: &str,
+    deser_fn: F,
+) -> Result<T, OutputError>
+where
+    F: Fn(&[u8]) -> Result<T, OutputError>,
+{
+    let bytes = std::fs::read(file_path).map_err(|e| OutputError::io(file_path, e))?;
+    deser_fn(&bytes).map_err(|e| {
+        OutputError::serialization(
+            ctx,
+            format!("failed to deserialize {}: {e}", file_path.display()),
+        )
+    })
 }
 
 #[cfg(test)]

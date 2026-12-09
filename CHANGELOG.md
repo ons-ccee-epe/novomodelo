@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `policy.boundary.path` needs only the source run's `manifest.bin` and the
+  `cuts/` file priced at the study's end date; `states/` and `basis/` are no
+  longer read. A missing file is named with what to copy.
+
 ## [0.23.1] - 2026-12-06
 
 ### Changed

@@ -1413,6 +1413,49 @@ fn boundary_report_summary_prints_and_exits_0() {
     assert!(!stdout.contains("storage: COPY="));
 }
 
+/// A boundary policy reads the manifest and the pool priced at the study's end
+/// date only, so the same policy without `states/` and `basis/` validates
+/// with the same output.
+#[test]
+fn boundary_priced_pool_copy_without_states_validates_like_the_full_policy() {
+    let dir = TempDir::new().unwrap();
+    write_boundary_case(dir.path(), 0);
+    let mut source_config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("config.json")).unwrap()).unwrap();
+    source_config["exports"] = serde_json::json!({ "states": true });
+    write_file(dir.path(), "config.json", &source_config.to_string());
+    run_case(dir.path());
+    let policy = dir.path().join("output/policy");
+    assert!(
+        fs::read_dir(policy.join("states"))
+            .unwrap()
+            .next()
+            .is_some(),
+        "the source run must store trial states"
+    );
+    append_boundary_policy(dir.path(), &policy);
+    let validate = || {
+        novomodelo()
+            .args(["validate", dir.path().to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+
+    let full = validate();
+    assert!(full.status.success());
+    for sub in ["states", "basis"] {
+        fs::remove_dir_all(policy.join(sub)).unwrap();
+    }
+    let copy = validate();
+
+    assert!(
+        copy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copy.stdout)
+    );
+    assert_eq!(copy.stdout, full.stdout);
+}
+
 /// A RELATIVE `policy.boundary.path` resolves against the CASE (input) directory,
 /// not the run's output directory: `"output/policy"` points at
 /// `case_dir/output/policy` (the just-produced checkpoint) and validate exits 0.

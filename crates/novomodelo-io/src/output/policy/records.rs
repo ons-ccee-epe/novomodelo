@@ -8,6 +8,7 @@
 //! correspond to the tables in `schemas/policy.fbs`.
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use chrono::{Datelike, NaiveDate};
 
@@ -754,6 +755,29 @@ pub struct PolicyCheckpoint {
     ///
     /// Empty when no pool stores trial points.
     pub stage_states: Vec<StageStatesReadResult>,
+}
+
+/// The identity of one `cuts/` file, read from its header without decoding its records.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PolicyPoolHeader {
+    /// Pool id, as [`StageCutsReadResult::stage_id`].
+    pub stage_id: u32,
+    /// As [`StageCutsReadResult::priced_state_date`].
+    pub priced_state_date: i32,
+    /// The `cuts/` file holding the pool.
+    pub file: PathBuf,
+}
+
+/// The manifest and the `cuts/` file headers of a value-function artifact, returned by
+/// [`crate::read_policy_cut_index`]; `states/` and `basis/` are not read.
+#[derive(Debug, Clone)]
+pub struct PolicyCutIndex {
+    /// The directory [`crate::resolve_policy_checkpoint`] chose.
+    pub dir: PathBuf,
+    /// Checkpoint manifest read from `manifest.bin`.
+    pub metadata: CheckpointManifest,
+    /// One header per `cuts/` file, ascending by [`PolicyPoolHeader`] order.
+    pub pools: Vec<PolicyPoolHeader>,
 }
 
 #[cfg(test)]

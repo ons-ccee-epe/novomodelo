@@ -21,10 +21,13 @@ use novomodelo_io::BoundaryPolicy;
 use novomodelo_io::Config;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::GraphManifest;
+use novomodelo_io::OutputError;
 use novomodelo_io::OwnedBasisEntry;
 use novomodelo_io::OwnedPolicyBasisRecord;
 use novomodelo_io::OwnedPolicyCutRecord;
-use novomodelo_io::PolicyCheckpoint;
+use novomodelo_io::PolicyCutIndex;
+use novomodelo_io::PolicyPoolHeader;
+use novomodelo_io::ResolvedCheckpoint;
 use novomodelo_io::SEASON_CYCLE_CODE_ABSENT;
 use novomodelo_io::SEASON_CYCLE_CODE_CUSTOM;
 use novomodelo_io::SEASON_CYCLE_CODE_MONTHLY;
@@ -37,7 +40,9 @@ use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use novomodelo_io::encode_slot_date;
 use novomodelo_io::policy_checkpoint_remedy;
-use novomodelo_io::read_policy_checkpoint;
+use novomodelo_io::read_policy_cut_index;
+use novomodelo_io::read_policy_pool;
+use novomodelo_io::resolve_policy_checkpoint;
 use novomodelo_solver::{Basis, BasisStatus};
 use serde::Serialize;
 
@@ -733,58 +738,65 @@ fn boundary_cut_lag_depth(manifest: &[EntitySlot]) -> u32 {
         .unwrap_or(0)
 }
 
-/// The deepest inflow-lag slot any cut pool in the boundary policy at
-/// `boundary_path` references — the number of inflow-lag state slots the current
-/// study must reserve so the loaded cuts project without truncation. Taken as the
-/// max over every pool: the inflow-lag block is a property of the policy's one
-/// state space, so the deepest slot is pool-invariant for a coherent policy and
-/// the max never under-reserves. `0` when the policy carries no inflow-lag slot.
+/// The deepest inflow-lag slot of the pool priced at `boundary_date` in the boundary policy at
+/// `boundary_path` — the pool [`load_boundary_cuts`] selects, and the number of inflow-lag state
+/// slots the current study must reserve so that pool's cuts project without truncation. `0`
+/// when the pool carries no inflow-lag slot.
 ///
 /// # Errors
 ///
-/// Returns [`SddpError::Validation`] if the checkpoint cannot be read or parsed.
-pub fn boundary_policy_required_lag_depth(boundary_path: &Path) -> Result<u32, SddpError> {
-    let checkpoint = read_policy_checkpoint(boundary_path).map_err(|e| {
-        SddpError::Validation(format!(
-            "failed to read boundary policy checkpoint at {}: {e}",
-            boundary_path.display()
-        ))
-    })?;
-    Ok(checkpoint
-        .stage_cuts
-        .iter()
-        .map(|sr| boundary_cut_lag_depth(&sr.entity_manifest))
-        .max()
-        .unwrap_or(0))
+/// Returns [`SddpError::Validation`] if the policy has no readable pool priced at
+/// `boundary_date` (the rejects of [`load_boundary_cuts`] up to the pool read).
+pub fn boundary_policy_required_lag_depth(
+    boundary_path: &Path,
+    boundary_date: NaiveDate,
+) -> Result<u32, SddpError> {
+    let (_, pool) = read_boundary_pool(boundary_path, boundary_date)?;
+    Ok(boundary_cut_lag_depth(&pool.entity_manifest))
 }
 
 /// Resolve the boundary-derived state requirements for a study: the single owner
 /// of the boundary → state-space channel. `config.policy.boundary` absent yields
 /// [`BoundaryStateRequirements::none`] (the lag block sizes from the PAR model
 /// alone); otherwise the requirements are inferred from the source checkpoint's
-/// cuts (the inflow-lag depth via [`boundary_policy_required_lag_depth`]). Every
-/// entry point resolves this once and threads the value onto the
-/// config-projection carriers, so [`resolve_state_layout`](crate::setup::resolve_state_layout)
-/// and the boundary-load reject see the identical requirements on every rank.
+/// cuts (the inflow-lag depth via [`boundary_policy_required_lag_depth`] at the study's boundary
+/// date). Every entry point resolves this once and threads the value onto the config-projection
+/// carriers, so [`resolve_state_layout`](crate::setup::resolve_state_layout) and the
+/// boundary-load reject see the identical requirements on every rank.
 ///
 /// # Errors
 ///
-/// Propagates [`boundary_policy_required_lag_depth`]'s checkpoint read failure.
+/// Returns [`SddpError::Validation`] when the study declares no non-negative stage, and
+/// propagates [`boundary_policy_required_lag_depth`]'s failure.
 pub fn resolve_boundary_state_requirements(
     case_dir: &Path,
     config: &Config,
+    system: &System,
 ) -> Result<BoundaryStateRequirements, SddpError> {
     match config.policy.boundary.as_ref() {
         None => Ok(BoundaryStateRequirements::none()),
         Some(bp) => Ok(BoundaryStateRequirements::present(
-            boundary_policy_required_lag_depth(&bp.checkpoint_path(case_dir))?,
+            boundary_policy_required_lag_depth(
+                &bp.checkpoint_path(case_dir),
+                boundary_date(system, case_dir)?,
+            )?,
         )),
     }
 }
 
+fn boundary_date(system: &System, case_dir: &Path) -> Result<NaiveDate, SddpError> {
+    study_horizon_end(system).ok_or_else(|| {
+        SddpError::Validation(format!(
+            "case {}: the study declares no non-negative stage, so it has no boundary date to \
+             load a boundary policy against",
+            case_dir.display()
+        ))
+    })
+}
+
 /// A resolved boundary pool whose `cuts/<pool>.bin` predates the
 /// self-describing per-pool facts (`cost_scale_factor` reads `None`): no
-/// silent default, no `metadata.json` fallback.
+/// silent default, no fallback to the manifest.
 fn boundary_predates_self_describing_cuts(boundary_path: &Path) -> SddpError {
     SddpError::Validation(format!(
         "boundary policy checkpoint at {} predates self-describing cuts (its resolved \
@@ -895,7 +907,7 @@ fn boundary_checkpoint_undated(boundary_path: &Path) -> SddpError {
     ))
 }
 
-/// Selects the unique pool in `checkpoint` whose own `priced_state_date`
+/// Selects the unique pool in `pools` whose own `priced_state_date`
 /// equals `boundary_date` — an index-based pool lookup could silently pick a
 /// different, wrong future-cost function whose reconciliation tally is
 /// identical, so only a calendar equality check catches the off-by-one.
@@ -905,47 +917,54 @@ fn boundary_checkpoint_undated(boundary_path: &Path) -> SddpError {
 /// equal to a real date. [`load_boundary_cuts`]'s `# Errors` catalogues the
 /// rejects this enforces.
 fn select_boundary_pool<'a>(
-    checkpoint: &'a PolicyCheckpoint,
+    pools: &'a [PolicyPoolHeader],
     boundary_path: &Path,
     boundary_date: NaiveDate,
-) -> Result<&'a StageCutsReadResult, SddpError> {
-    if checkpoint
-        .stage_cuts
-        .iter()
-        .all(|sr| sr.priced_state_date == STAGE_CUTS_PRICED_STATE_DATE_SENTINEL)
+) -> Result<&'a PolicyPoolHeader, SddpError> {
+    if !pools.is_empty()
+        && pools
+            .iter()
+            .all(|header| header.priced_state_date == STAGE_CUTS_PRICED_STATE_DATE_SENTINEL)
     {
         return Err(boundary_checkpoint_undated(boundary_path));
     }
 
     let target = encode_slot_date(boundary_date);
-    // Positional walk: `read_policy_checkpoint` sorts `stage_cuts` by pool id,
-    // which is what orders the tie and available-dates lists below.
-    let matched: Vec<&StageCutsReadResult> = checkpoint
-        .stage_cuts
+    // Positional walk: `read_policy_cut_index` orders `pools` by pool id, which is what orders
+    // the tie and available-dates lists below.
+    let matched: Vec<&PolicyPoolHeader> = pools
         .iter()
-        .filter(|sr| sr.priced_state_date == target)
+        .filter(|header| header.priced_state_date == target)
         .collect();
 
     match matched.as_slice() {
         [] => {
-            let available = checkpoint
-                .stage_cuts
-                .iter()
-                .map(|sr| match decode_slot_date(sr.priced_state_date) {
-                    Some(date) => format!("(pool {}, priced {date})", sr.stage_id),
-                    None => format!("(pool {}, priced {})", sr.stage_id, sr.priced_state_date),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            let available = if pools.is_empty() {
+                "none".to_string()
+            } else {
+                pools
+                    .iter()
+                    .map(|header| match decode_slot_date(header.priced_state_date) {
+                        Some(date) => format!("(pool {}, priced {date})", header.stage_id),
+                        None => format!(
+                            "(pool {}, priced {})",
+                            header.stage_id, header.priced_state_date
+                        ),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             Err(SddpError::Validation(format!(
                 "boundary policy at {}: no pool is priced at the study's boundary date \
-                 {boundary_date} (available: {available})",
+                 {boundary_date} (available: {available}); copy the source run's cuts/ file \
+                 priced at {boundary_date} next to its manifest.bin, or use a source whose \
+                 horizon reaches that date",
                 boundary_path.display()
             )))
         }
         [single] => Ok(*single),
         multiple => {
-            let pool_ids: Vec<u32> = multiple.iter().map(|sr| sr.stage_id).collect();
+            let pool_ids: Vec<u32> = multiple.iter().map(|header| header.stage_id).collect();
             Err(SddpError::Validation(format!(
                 "boundary policy at {}: more than one pool is priced at the study's boundary \
                  date {boundary_date} (pools {pool_ids:?}); boundary injection requires a \
@@ -954,6 +973,43 @@ fn select_boundary_pool<'a>(
             )))
         }
     }
+}
+
+/// Reads the boundary policy's manifest and the one pool priced at `boundary_date`, and nothing
+/// else: no other `cuts/` file is decoded, and `states/` and `basis/` are never opened.
+fn read_boundary_pool(
+    boundary_path: &Path,
+    boundary_date: NaiveDate,
+) -> Result<(PolicyCutIndex, StageCutsReadResult), SddpError> {
+    let read_failed = |e: OutputError| {
+        SddpError::Validation(format!(
+            "failed to read boundary policy checkpoint at {}: {e}",
+            boundary_path.display()
+        ))
+    };
+    let dir = match resolve_policy_checkpoint(boundary_path).map_err(read_failed)? {
+        ResolvedCheckpoint::Found(dir) => dir,
+        ResolvedCheckpoint::NoManifest => {
+            return Err(SddpError::Validation(format!(
+                "boundary policy at {} has no manifest.bin; copy the source run's policy \
+                 directory, or at least its manifest.bin and the cuts/ file priced at \
+                 {boundary_date}",
+                boundary_path.display()
+            )));
+        }
+        ResolvedCheckpoint::NoDirectory => {
+            return Err(SddpError::Validation(format!(
+                "boundary policy at {} does not exist; point policy.boundary.path at the source \
+                 run's policy directory (its manifest.bin and the cuts/ file priced at \
+                 {boundary_date} are enough)",
+                boundary_path.display()
+            )));
+        }
+    };
+    let index = read_policy_cut_index(&dir).map_err(read_failed)?;
+    let header = select_boundary_pool(&index.pools, boundary_path, boundary_date)?;
+    let pool = read_policy_pool(&index, header).map_err(read_failed)?;
+    Ok((index, pool))
 }
 
 /// Word label for a [`SeasonManifest::cycle_code`] discriminant, for
@@ -1140,10 +1196,10 @@ fn check_topology_subset(
 ///
 /// Pool selection ([`select_boundary_pool`]) and the source cost scale are
 /// read entirely from the resolved pool's own `cuts/<pool>.bin`, never from
-/// `metadata.json`'s `graph_manifest`/`producer.cost_scale_factor`. A resolved
+/// the manifest's `graph_manifest`/`producer.cost_scale_factor`. A resolved
 /// pool whose `cost_scale_factor` reads `None`, or which is shared by more
 /// than one node (`node_id == STAGE_CUTS_NODE_ID_SENTINEL`), REJECTS: there is
-/// no silent default and no `metadata.json` fallback, and a boundary source
+/// no silent default and no manifest fallback, and a boundary source
 /// must be a single-node terminal pool.
 ///
 /// The source pool's manifest is compared against the current TERMINAL-stage
@@ -1168,7 +1224,7 @@ fn check_topology_subset(
 /// rebind, so an unverifiable manifest defers to `state_dimension` throughout.
 ///
 /// `check_season_compatibility` is the one study-global fact read from
-/// `metadata.json` rather than a resolved pool's own `cuts/<pool>.bin`: unlike
+/// the manifest rather than a resolved pool's own `cuts/<pool>.bin`: unlike
 /// `cost_scale_factor` and the graph, a season cycle is genuinely study-global
 /// (one per study, not one per pool), has no per-pool counterpart to go stale
 /// against, and duplicating it onto every pool would itself be the drift
@@ -1193,13 +1249,14 @@ fn check_topology_subset(
 /// Returns [`SddpError::PolicySoftwareMismatch`] if the resolved checkpoint was
 /// not written by [`SoftwareIdentity::THIS_BUILD`].
 /// Otherwise returns [`SddpError::Validation`] if:
-/// - The checkpoint cannot be read
+/// - The policy directory does not exist or holds no `manifest.bin`, or its manifest or the
+///   selected `cuts/` file cannot be read; names what to copy
 /// - Every pool in the checkpoint carries
 ///   [`STAGE_CUTS_PRICED_STATE_DATE_SENTINEL`] (a pre-dated checkpoint)
 /// - More than one pool is priced at the boundary date (a branching source's
 ///   terminal date tie); names the boundary date and every matching pool id
-/// - No pool is priced at the boundary date; names the boundary date and
-///   every pool's own `(pool id, priced date)`
+/// - No pool is priced at the boundary date (a `cuts/` directory with no file included);
+///   names the boundary date, every pool's own `(pool id, priced date)` and what to copy
 /// - The resolved pool's `.bin` predates self-describing cuts
 ///   (`cost_scale_factor` reads `None`)
 /// - The resolved pool is shared by more than one node (`node_id` reads the
@@ -1252,18 +1309,11 @@ pub fn load_boundary_cuts(
         destination_inflow_scheme,
     } = *request;
 
-    let checkpoint = read_policy_checkpoint(boundary_path).map_err(|e| {
-        SddpError::Validation(format!(
-            "failed to read boundary policy checkpoint at {}: {e}",
-            boundary_path.display()
-        ))
-    })?;
-
-    let stage_result = select_boundary_pool(&checkpoint, boundary_path, boundary_date)?;
+    let (index, stage_result) = read_boundary_pool(boundary_path, boundary_date)?;
 
     let source_cost_scale_factor = match stage_result.cost_scale_factor {
         None => return Err(boundary_predates_self_describing_cuts(boundary_path)),
-        Some(_) => pool_cost_scale_factor(stage_result)?,
+        Some(_) => pool_cost_scale_factor(&stage_result)?,
     };
 
     if stage_result.node_id == STAGE_CUTS_NODE_ID_SENTINEL {
@@ -1296,7 +1346,7 @@ pub fn load_boundary_cuts(
         check_season_compatibility(
             boundary_path,
             study_seasons,
-            &checkpoint.metadata.season_manifest,
+            &index.metadata.season_manifest,
         )?
     } else {
         Vec::new()
@@ -1329,11 +1379,8 @@ pub fn load_boundary_cuts(
         slots: current_manifest,
         graph: &empty_graph,
     };
-    let proof = validate_policy_load::<BoundaryInjection>(
-        checkpoint.metadata.written_by(),
-        &source,
-        &current,
-    )?;
+    let proof =
+        validate_policy_load::<BoundaryInjection>(index.metadata.written_by(), &source, &current)?;
     debug_assert!(
         proof.warnings.is_empty(),
         "BoundaryInjection sets every CHECK_* flag false, so validate_policy_load never \
@@ -1341,7 +1388,7 @@ pub fn load_boundary_cuts(
         proof.warnings
     );
 
-    let mut records = stage_result.cuts.clone();
+    let mut records = stage_result.cuts;
 
     // Guard only the unverifiable (empty-manifest) branch: a verifiable manifest
     // defers to per-slot reconciliation, which tolerates a differing source/current
@@ -1711,13 +1758,7 @@ pub fn reconcile_boundary_policy(
     let current_manifest = setup.build_terminal_entity_manifest(system);
     let fixed_windows = setup.build_terminal_fixed_post_horizon_windows(system);
 
-    let Some(boundary_date) = study_horizon_end(system) else {
-        return Err(SddpError::Validation(format!(
-            "case {}: the study declares no non-negative stage, so it has no boundary date to \
-             load a boundary policy against",
-            case_dir.display()
-        )));
-    };
+    let boundary_date = boundary_date(system, case_dir)?;
 
     let study_seasons = build_season_manifest(system);
     let cuts = load_boundary_cuts(
@@ -1762,10 +1803,11 @@ mod tests {
         owned_piece_defaults, piece_defaults, stage_cuts_payload_defaults,
     };
     use novomodelo_io::{
-        EntitySlot, GraphManifest, HydroSeasonOrders, ProducerBlock, SEASON_CYCLE_CODE_MONTHLY,
-        SEASON_CYCLE_CODE_WEEKLY, SOFTWARE_NAME, SOFTWARE_VERSION,
-        STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest, SoftwareIdentity, StageCutsPayload,
-        decode_slot_date, encode_slot_date, policy_checkpoint_remedy, read_policy_checkpoint,
+        BasisEntry, EntitySlot, GraphManifest, HydroSeasonOrders, PolicyBasisRecord,
+        PolicyCutRecord, ProducerBlock, SEASON_CYCLE_CODE_MONTHLY, SEASON_CYCLE_CODE_WEEKLY,
+        SOFTWARE_NAME, SOFTWARE_VERSION, STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, SeasonManifest,
+        SoftwareIdentity, StageCutsPayload, StageStatesPayload, decode_slot_date, encode_slot_date,
+        policy_checkpoint_remedy, read_policy_checkpoint,
     };
 
     use super::{
@@ -1776,6 +1818,8 @@ mod tests {
         check_season_compatibility, compare_manifest_slot_identity, inject_boundary_cuts,
         load_boundary_cuts, raw_sampling_scheme, validate_policy_load,
     };
+    use std::path::Path;
+
     use crate::SddpError;
     use crate::StudySetup;
     use crate::policy::orchestration::{StudyHydroSeasonOrders, StudySeasonManifest};
@@ -2393,9 +2437,229 @@ mod tests {
         assert!(result.is_err(), "should fail for non-existent path");
         let msg = result.unwrap_err().to_string();
         assert!(
-            msg.contains("failed to read boundary policy checkpoint"),
-            "error should describe the IO failure: {msg}"
+            msg.contains("does not exist"),
+            "error should say the policy directory is missing: {msg}"
         );
+    }
+
+    /// A two-pool policy written whole: each pool stores one scored cut and one
+    /// trial point, and each node one basis.
+    fn write_policy_with_states_and_bases(dir: &Path) {
+        let manifest = [storage_slot(1)];
+        let coefficients = [1.0_f64];
+        let cuts = [
+            PolicyCutRecord {
+                slot_index: 0,
+                iteration: 1,
+                intercept: 10.0,
+                coefficients: &coefficients,
+                scored: true,
+                ..piece_defaults()
+            },
+            PolicyCutRecord {
+                slot_index: 1,
+                iteration: 2,
+                intercept: 20.0,
+                coefficients: &coefficients,
+                ..piece_defaults()
+            },
+        ];
+        let pools: Vec<StageCutsPayload<'_>> = (0..2)
+            .map(|pool| StageCutsPayload {
+                stage_id: pool,
+                state_dimension: 1,
+                capacity: 2,
+                cuts: &cuts,
+                populated_count: 2,
+                entity_manifest: &manifest,
+                node_id: i32::try_from(pool).unwrap(),
+                priced_state_date: encode_slot_date(fixture_priced_date(pool)),
+                ..stage_cuts_payload_defaults()
+            })
+            .collect();
+        let entries = [BasisEntry {
+            scenario: 0,
+            column_status: &[0],
+            row_status: &[1],
+            piece_row_slots: &[0],
+        }];
+        let bases: Vec<PolicyBasisRecord<'_>> = (0..2)
+            .map(|node| PolicyBasisRecord {
+                stage_id: node,
+                iteration: 2,
+                entries: &entries,
+            })
+            .collect();
+        let states: Vec<StageStatesPayload<'_>> = (0..2)
+            .map(|pool| StageStatesPayload {
+                stage_id: pool,
+                node_id: i32::try_from(pool).unwrap(),
+                state_dimension: 1,
+                count: 1,
+                data: &[0.5],
+                entity_manifest: &manifest,
+                slots: &[0],
+            })
+            .collect();
+        let metadata = test_support::checkpoint_metadata(
+            2,
+            chain_graph_manifest(2),
+            ProducerBlock {
+                total_visited_states: 2,
+                ..producer_block()
+            },
+        );
+        novomodelo_io::write_policy_checkpoint(dir, &pools, &bases, &metadata, &states).unwrap();
+    }
+
+    fn copy_policy_files(from: &Path, to: &Path, files: &[&str]) {
+        for file in files {
+            let target = to.join(file);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(from.join(file), target).unwrap();
+        }
+    }
+
+    fn validation_message(message: String) -> String {
+        SddpError::Validation(message).to_string()
+    }
+
+    #[test]
+    fn boundary_priced_pool_alone_loads_like_the_full_checkpoint() {
+        let full = tempfile::tempdir().unwrap();
+        write_policy_with_states_and_bases(full.path());
+        assert!(full.path().join("states/001.bin").exists());
+        assert!(full.path().join("basis/001.bin").exists());
+        let pool_only = tempfile::tempdir().unwrap();
+        copy_policy_files(
+            full.path(),
+            pool_only.path(),
+            &["manifest.bin", "cuts/001.bin"],
+        );
+        let without_states = tempfile::tempdir().unwrap();
+        copy_policy_files(
+            full.path(),
+            without_states.path(),
+            &["manifest.bin", "cuts/000.bin", "cuts/001.bin"],
+        );
+
+        let current = [storage_slot(1)];
+        let load = |dir: &Path| {
+            load_boundary_cuts(&BoundaryLoadRequest::new(
+                dir,
+                fixture_priced_date(1),
+                1,
+                &current,
+                NEUTRAL_LOADING_FACTOR,
+            ))
+            .unwrap()
+        };
+        let from_full = load(full.path());
+        assert_eq!(from_full.len(), 2);
+        for copy in [&pool_only, &without_states] {
+            let loaded = load(copy.path());
+            assert_eq!(
+                format!("{:?}", &loaded[..]),
+                format!("{:?}", &from_full[..])
+            );
+            assert_eq!(
+                serde_json::to_string(loaded.report()).unwrap(),
+                serde_json::to_string(from_full.report()).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_priced_pool_missing_names_the_date_and_what_to_copy() {
+        let full = tempfile::tempdir().unwrap();
+        write_policy_with_states_and_bases(full.path());
+        let other_pool = tempfile::tempdir().unwrap();
+        copy_policy_files(
+            full.path(),
+            other_pool.path(),
+            &["manifest.bin", "cuts/000.bin"],
+        );
+
+        let date = fixture_priced_date(1);
+        let err = load_boundary_cuts(&BoundaryLoadRequest::new(
+            other_pool.path(),
+            date,
+            1,
+            &[storage_slot(1)],
+            NEUTRAL_LOADING_FACTOR,
+        ))
+        .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            validation_message(format!(
+                "boundary policy at {}: no pool is priced at the study's boundary date {date} \
+                 (available: (pool 0, priced {})); copy the source run's cuts/ file priced at \
+                 {date} next to its manifest.bin, or use a source whose horizon reaches that date",
+                other_pool.path().display(),
+                fixture_priced_date(0)
+            ))
+        );
+    }
+
+    #[test]
+    fn boundary_priced_pool_without_manifest_names_what_to_copy() {
+        let date = fixture_priced_date(1);
+        let load = |path: &Path| {
+            load_boundary_cuts(&BoundaryLoadRequest::new(
+                path,
+                date,
+                1,
+                &[storage_slot(1)],
+                NEUTRAL_LOADING_FACTOR,
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+
+        let no_manifest = tempfile::tempdir().unwrap();
+        std::fs::create_dir(no_manifest.path().join("cuts")).unwrap();
+        assert_eq!(
+            load(no_manifest.path()),
+            validation_message(format!(
+                "boundary policy at {} has no manifest.bin; copy the source run's policy \
+                 directory, or at least its manifest.bin and the cuts/ file priced at {date}",
+                no_manifest.path().display()
+            ))
+        );
+
+        let absent = no_manifest.path().join("absent");
+        assert_eq!(
+            load(&absent),
+            validation_message(format!(
+                "boundary policy at {} does not exist; point policy.boundary.path at the source \
+                 run's policy directory (its manifest.bin and the cuts/ file priced at {date} \
+                 are enough)",
+                absent.display()
+            ))
+        );
+    }
+
+    #[test]
+    fn boundary_priced_pool_empty_cuts_dir_is_not_called_undated() {
+        let full = tempfile::tempdir().unwrap();
+        write_policy_with_states_and_bases(full.path());
+        let empty_cuts = tempfile::tempdir().unwrap();
+        copy_policy_files(full.path(), empty_cuts.path(), &["manifest.bin"]);
+        std::fs::create_dir(empty_cuts.path().join("cuts")).unwrap();
+
+        let msg = load_boundary_cuts(&BoundaryLoadRequest::new(
+            empty_cuts.path(),
+            fixture_priced_date(1),
+            1,
+            &[storage_slot(1)],
+            NEUTRAL_LOADING_FACTOR,
+        ))
+        .unwrap_err()
+        .to_string();
+
+        assert!(msg.contains("(available: none)"), "{msg}");
+        assert!(!msg.contains("priced_state_date"), "{msg}");
     }
 
     /// Build a 2-slot storage manifest with the given hydro ids, both active.
@@ -2920,8 +3184,8 @@ mod tests {
     }
 
     /// `boundary_policy_required_lag_depth` reads the deepest `HydroInflowLag`
-    /// subindex from the checkpoint's own manifest (`12` here), and `0` when the
-    /// policy carries no inflow-lag slot.
+    /// subindex from the manifest of the pool priced at the date (`12` here), and
+    /// `0` when that pool carries no inflow-lag slot.
     #[test]
     fn boundary_policy_required_lag_depth_reads_deepest_lag_slot() {
         let deep = tempfile::tempdir().unwrap();
@@ -2932,11 +3196,17 @@ mod tests {
             &[10.0, 20.0],
             &[storage_slot(1), inflow_lag_slot(1, 12)],
         );
-        assert_eq!(boundary_policy_required_lag_depth(deep.path()).unwrap(), 12);
+        assert_eq!(
+            boundary_policy_required_lag_depth(deep.path(), fixture_priced_date(2)).unwrap(),
+            12
+        );
 
         let flat = tempfile::tempdir().unwrap();
         write_checkpoint_with_manifest(flat.path(), 1, 1, &[10.0], &[storage_slot(1)]);
-        assert_eq!(boundary_policy_required_lag_depth(flat.path()).unwrap(), 0);
+        assert_eq!(
+            boundary_policy_required_lag_depth(flat.path(), fixture_priced_date(0)).unwrap(),
+            0
+        );
     }
 
     /// The boundary requirements fold the depth inferred from the policy's cuts:
@@ -2954,7 +3224,7 @@ mod tests {
             &[10.0, 20.0],
             &[storage_slot(1), inflow_lag_slot(1, 12)],
         );
-        let depth = boundary_policy_required_lag_depth(tmp.path()).unwrap();
+        let depth = boundary_policy_required_lag_depth(tmp.path(), fixture_priced_date(0)).unwrap();
         assert_eq!(
             depth, 12,
             "the depth is inferred from the policy's required lag depth"
@@ -2963,6 +3233,70 @@ mod tests {
             BoundaryStateRequirements::present(depth).inflow_lag_depth(),
             Some(12),
         );
+    }
+
+    #[test]
+    fn boundary_priced_pool_sets_the_lag_depth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shallow = [storage_slot(1)];
+        let deep = [storage_slot(1), inflow_lag_slot(1, 12)];
+        let shallow_coefficients = [1.0_f64];
+        let deep_coefficients = [1.0_f64, 1.0];
+        let shallow_cuts = [PolicyCutRecord {
+            slot_index: 0,
+            coefficients: &shallow_coefficients,
+            is_active: true,
+            ..piece_defaults()
+        }];
+        let deep_cuts = [PolicyCutRecord {
+            slot_index: 0,
+            coefficients: &deep_coefficients,
+            is_active: true,
+            ..piece_defaults()
+        }];
+        let pools = [
+            StageCutsPayload {
+                stage_id: 0,
+                state_dimension: 1,
+                capacity: 1,
+                cuts: &shallow_cuts,
+                populated_count: 1,
+                entity_manifest: &shallow,
+                cost_scale_factor: 1.0,
+                node_id: 0,
+                priced_state_date: encode_slot_date(fixture_priced_date(0)),
+                ..stage_cuts_payload_defaults()
+            },
+            StageCutsPayload {
+                stage_id: 1,
+                state_dimension: 2,
+                capacity: 1,
+                cuts: &deep_cuts,
+                populated_count: 1,
+                entity_manifest: &deep,
+                cost_scale_factor: 1.0,
+                node_id: 1,
+                priced_state_date: encode_slot_date(fixture_priced_date(1)),
+                ..stage_cuts_payload_defaults()
+            },
+        ];
+        let metadata =
+            test_support::checkpoint_metadata(2, chain_graph_manifest(2), producer_block());
+        novomodelo_io::write_policy_checkpoint(tmp.path(), &pools, &[], &metadata, &[]).unwrap();
+
+        assert_eq!(
+            boundary_policy_required_lag_depth(tmp.path(), fixture_priced_date(0)).unwrap(),
+            0,
+            "the shallow pool priced at its date sets the depth, not the deepest pool"
+        );
+        assert_eq!(
+            boundary_policy_required_lag_depth(tmp.path(), fixture_priced_date(1)).unwrap(),
+            12
+        );
+        let msg = boundary_policy_required_lag_depth(tmp.path(), fixture_priced_date(2))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("2030-03"), "the missing date is named: {msg}");
     }
 
     /// Given a checkpoint whose source-stage manifest matches the current study's
