@@ -205,7 +205,7 @@ mod tests {
         let message = |format: BoundaryFormat| {
             let mut ctx = ValidationContext::new();
             build_post_study_calendar(&stages, format, "key", None, &mut ctx);
-            ctx.errors()[0].message.clone()
+            ctx.errors()[0].message().clone()
         };
 
         assert_eq!(

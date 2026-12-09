@@ -1391,7 +1391,10 @@ mod tests {
     fn reservoir_range_errors(data: &ParsedData) -> Vec<ValidationEntry> {
         capacity_raise_errors(data)
             .into_iter()
-            .filter(|e| e.message.contains("must lie within the reservoir's range"))
+            .filter(|e| {
+                e.message()
+                    .contains("must lie within the reservoir's range")
+            })
             .collect()
     }
 
@@ -1451,12 +1454,16 @@ mod tests {
         );
         let err = &errors[0];
         assert!(
-            err.message.contains("block_id=2"),
+            err.message().contains("block_id=2"),
             "message: {}",
-            err.message
+            err.message()
         );
-        assert!(err.message.contains("stage 1"), "message: {}", err.message);
-        assert!(err.message.contains("0..2"), "message: {}", err.message);
+        assert!(
+            err.message().contains("stage 1"),
+            "message: {}",
+            err.message()
+        );
+        assert!(err.message().contains("0..2"), "message: {}", err.message());
         assert_eq!(
             err.entity.as_deref(),
             Some("hydro_id=2, stage_id=1"),
@@ -1541,21 +1548,21 @@ mod tests {
         );
         let block_error = errors
             .iter()
-            .find(|e| e.message.contains("block_id=-1"))
+            .find(|e| e.message().contains("block_id=-1"))
             .unwrap_or_else(|| panic!("expected a block_id range finding: {errors:?}"));
         assert!(
-            block_error.message.contains("valid range: 0.."),
+            block_error.message().contains("valid range: 0.."),
             "message: {}",
-            block_error.message
+            block_error.message()
         );
         let stage_error = errors
             .iter()
-            .find(|e| e.message.contains("stage_id=99"))
+            .find(|e| e.message().contains("stage_id=99"))
             .unwrap_or_else(|| panic!("expected a stage_id range finding: {errors:?}"));
         assert!(
-            stage_error.message.contains("not a declared study stage"),
+            stage_error.message().contains("not a declared study stage"),
             "message: {}",
-            stage_error.message
+            stage_error.message()
         );
     }
 
@@ -1580,11 +1587,11 @@ mod tests {
             1,
             "expected exactly one BusinessRuleViolation, got: {business_rule_errors:?}"
         );
-        assert!(business_rule_errors[0].message.contains("block_id=-1"));
+        assert!(business_rule_errors[0].message().contains("block_id=-1"));
 
         let invalid_value_errors: Vec<_> = bound_errors_of_kind(&data, ErrorKind::InvalidValue)
             .into_iter()
-            .filter(|e| e.message.contains("block_id"))
+            .filter(|e| e.message().contains("block_id"))
             .collect();
         assert!(
             invalid_value_errors.is_empty(),
@@ -1645,9 +1652,9 @@ mod tests {
         );
         for stage_id in ["stage_id=2", "stage_id=3", "stage_id=-1"] {
             assert!(
-                errors.iter().any(|e| e.message.contains("Thermal 1")
-                    && e.message.contains(stage_id)
-                    && e.message.contains("not a declared study stage")),
+                errors.iter().any(|e| e.message().contains("Thermal 1")
+                    && e.message().contains(stage_id)
+                    && e.message().contains("not a declared study stage")),
                 "expected a {stage_id} finding: {errors:?}"
             );
         }
@@ -1679,11 +1686,11 @@ mod tests {
             "only the two undeclared stage_id=0 rows may be rejected: {errors:?}"
         );
         assert!(
-            errors.iter().all(|e| e.message.contains("stage_id=0")),
+            errors.iter().all(|e| e.message().contains("stage_id=0")),
             "the declared stage_id=3 rows must be admitted: {errors:?}"
         );
-        assert!(errors.iter().any(|e| e.message.contains("Thermal 1")));
-        assert!(errors.iter().any(|e| e.message.contains("Hydro 1")));
+        assert!(errors.iter().any(|e| e.message().contains("Thermal 1")));
+        assert!(errors.iter().any(|e| e.message().contains("Hydro 1")));
     }
 
     #[test]
@@ -1719,15 +1726,15 @@ mod tests {
             "expected exactly two errors, got: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Hydro 1")
-                && e.message.contains("stage_id=2")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Hydro 1")
+                && e.message().contains("stage_id=2")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Hydro 1")
-                && e.message.contains("stage_id=-1")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Hydro 1")
+                && e.message().contains("stage_id=-1")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
     }
@@ -1751,15 +1758,15 @@ mod tests {
             "expected exactly two errors, got: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Line 1")
-                && e.message.contains("stage_id=2")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Line 1")
+                && e.message().contains("stage_id=2")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Line 1")
-                && e.message.contains("stage_id=-1")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Line 1")
+                && e.message().contains("stage_id=-1")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
     }
@@ -1783,15 +1790,15 @@ mod tests {
             "expected exactly two errors, got: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Pumping 1")
-                && e.message.contains("stage_id=2")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Pumping 1")
+                && e.message().contains("stage_id=2")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Pumping 1")
-                && e.message.contains("stage_id=-1")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Pumping 1")
+                && e.message().contains("stage_id=-1")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
     }
@@ -1815,15 +1822,15 @@ mod tests {
             "expected exactly two errors, got: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Contract 1")
-                && e.message.contains("stage_id=2")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Contract 1")
+                && e.message().contains("stage_id=2")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
-            errors.iter().any(|e| e.message.contains("Contract 1")
-                && e.message.contains("stage_id=-1")
-                && e.message.contains("not a declared study stage")),
+            errors.iter().any(|e| e.message().contains("Contract 1")
+                && e.message().contains("stage_id=-1")
+                && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
     }
@@ -1853,14 +1860,14 @@ mod tests {
             err.file
         );
         assert!(
-            err.message.contains("stage_id=99"),
+            err.message().contains("stage_id=99"),
             "message: {}",
-            err.message
+            err.message()
         );
         assert!(
-            !err.message.contains("block_id"),
+            !err.message().contains("block_id"),
             "message must not mention block_id: {}",
-            err.message
+            err.message()
         );
     }
 
@@ -1957,7 +1964,10 @@ mod tests {
 
         let errors: Vec<(String, Option<String>, String)> = duplicate_errors(&data)
             .into_iter()
-            .map(|e| (e.file.to_string_lossy().into_owned(), e.entity, e.message))
+            .map(|e| {
+                let message = e.message();
+                (e.file.to_string_lossy().into_owned(), e.entity, message)
+            })
             .collect();
         let file = "constraints/generic_constraint_bounds.parquet".to_owned();
         assert_eq!(
@@ -2054,13 +2064,14 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("max_turbined_m3s") && e.message.contains("block_id=1")),
+                .any(|e| e.message().contains("max_turbined_m3s")
+                    && e.message().contains("block_id=1")),
             "expected a block-row collision naming max_turbined_m3s and block_id=1: {errors:?}"
         );
         assert!(
-            errors
-                .iter()
-                .any(|e| e.message.contains("price_per_mwh") && e.message.contains("stage-wide")),
+            errors.iter().any(
+                |e| e.message().contains("price_per_mwh") && e.message().contains("stage-wide")
+            ),
             "expected a stage-wide collision naming price_per_mwh: {errors:?}"
         );
     }
@@ -2136,9 +2147,9 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains("min_spillage_m3s"),
+            errors[0].message().contains("min_spillage_m3s"),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -2174,7 +2185,7 @@ mod tests {
             1,
             "expected exactly one error, got: {errors:?}"
         );
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(msg.contains("block_id=5"), "message: {msg}");
         assert!(msg.contains("2 block(s)"), "message: {msg}");
         assert!(msg.contains("unit group 3"), "message: {msg}");
@@ -2248,9 +2259,9 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains("min_generation_mw"),
+            errors[0].message().contains("min_generation_mw"),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -2278,19 +2289,19 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("Hydro unit group 1")
-                    && e.message.contains("unit group 3")
-                    && e.message.contains("stage_id=2")
-                    && e.message.contains("not a declared study stage")),
+                .any(|e| e.message().contains("Hydro unit group 1")
+                    && e.message().contains("unit group 3")
+                    && e.message().contains("stage_id=2")
+                    && e.message().contains("not a declared study stage")),
             "expected a stage_id=2 finding: {errors:?}"
         );
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("Hydro unit group 1")
-                    && e.message.contains("unit group 3")
-                    && e.message.contains("stage_id=-1")
-                    && e.message.contains("not a declared study stage")),
+                .any(|e| e.message().contains("Hydro unit group 1")
+                    && e.message().contains("unit group 3")
+                    && e.message().contains("stage_id=-1")
+                    && e.message().contains("not a declared study stage")),
             "expected a stage_id=-1 finding: {errors:?}"
         );
     }
@@ -2311,12 +2322,12 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains(
+            errors[0].message().contains(
                 "Bus 1: penalty_overrides_bus_deficit row at stage_id=1 has block_id=4 but \
                  stage 1 declares only 2 block(s)"
             ),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -2336,12 +2347,12 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains(
+            errors[0].message().contains(
                 "Bus 1: penalty_overrides_bus_deficit override names stage_id=7, which is not a \
                  declared study stage"
             ),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -2361,7 +2372,7 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert_eq!(
-            errors[0].message,
+            errors[0].message(),
             "Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=1 twice for \
              stage_id=0, stage-wide"
         );
@@ -2471,7 +2482,7 @@ mod tests {
                 (
                     e.file.to_string_lossy().into_owned(),
                     e.entity.clone(),
-                    e.message.clone(),
+                    e.message().clone(),
                 )
             })
             .filter(|(file, _, _)| {
@@ -2743,9 +2754,9 @@ mod tests {
             ("water_withdrawal_m3s", 2, 0),
         ] {
             assert!(
-                errors.iter().any(|e| e.message.contains(column)
-                    && e.message.contains(&format!("Hydro {hydro_id}"))
-                    && e.message.contains(&format!("stage_id={stage_id}"))),
+                errors.iter().any(|e| e.message().contains(column)
+                    && e.message().contains(&format!("Hydro {hydro_id}"))
+                    && e.message().contains(&format!("stage_id={stage_id}"))),
                 "expected an error naming {column} on hydro {hydro_id} stage {stage_id}: {errors:?}"
             );
         }
@@ -2932,17 +2943,17 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("Thermal 1") && e.message.contains("stage_id=0")),
+                .any(|e| e.message().contains("Thermal 1") && e.message().contains("stage_id=0")),
             "expected an error naming Thermal 1 at stage_id=0: {errors:?}"
         );
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("Thermal 1") && e.message.contains("stage_id=1")),
+                .any(|e| e.message().contains("Thermal 1") && e.message().contains("stage_id=1")),
             "expected an error naming Thermal 1 at stage_id=1: {errors:?}"
         );
         assert!(
-            !errors.iter().any(|e| e.message.contains("Thermal 2")),
+            !errors.iter().any(|e| e.message().contains("Thermal 2")),
             "no error may name Thermal 2 (the plain thermal): {errors:?}"
         );
     }
@@ -2978,7 +2989,7 @@ mod tests {
             1,
             "expected exactly one error, got: {errors:?}"
         );
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("Thermal 1")
                 && msg.contains("stage_id=0")
@@ -2988,7 +2999,7 @@ mod tests {
         assert!(
             !errors
                 .iter()
-                .any(|e| e.message.contains("no per-block variable")),
+                .any(|e| e.message().contains("no per-block variable")),
             "the ineligible-column rule must not fire on a cost-only row: {errors:?}"
         );
     }
@@ -3022,19 +3033,23 @@ mod tests {
             err.file.to_string_lossy(),
             "constraints/hydro_bounds.parquet"
         );
-        assert!(err.message.contains("Hydro 1"), "message: {}", err.message);
         assert!(
-            err.message.contains("stage_id=0"),
+            err.message().contains("Hydro 1"),
             "message: {}",
-            err.message
+            err.message()
         );
-        assert!(err.message.contains("600"), "message: {}", err.message);
-        assert!(err.message.contains("900"), "message: {}", err.message);
         assert!(
-            !err.message.contains("max_generation_mw"),
+            err.message().contains("stage_id=0"),
+            "message: {}",
+            err.message()
+        );
+        assert!(err.message().contains("600"), "message: {}", err.message());
+        assert!(err.message().contains("900"), "message: {}", err.message());
+        assert!(
+            !err.message().contains("max_generation_mw"),
             "no finding may name max_generation_mw (it is equal to its \
              declared value): {}",
-            err.message
+            err.message()
         );
     }
 
@@ -3133,7 +3148,7 @@ mod tests {
             1,
             "expected exactly one error, got: {errors:?}"
         );
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(msg.contains("Hydro 1"), "message: {msg}");
         assert!(msg.contains("max_generation_mw"), "message: {msg}");
         assert!(msg.contains("400"), "message: {msg}");
@@ -3175,9 +3190,9 @@ mod tests {
             "expected exactly one error (the second row), got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains("stage_id=0"),
+            errors[0].message().contains("stage_id=0"),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -3237,7 +3252,7 @@ mod tests {
         );
         assert_eq!(err.entity.as_deref(), Some("hydro_id=1, stage_id=0"));
         assert_eq!(
-            err.message,
+            err.message(),
             "Hydro 1: hydro_bounds row at stage_id=0 sets max_storage_hm3=500, above the \
              reservoir's max_storage_hm3 (400) in system/hydros.json; a stage's storage \
              bounds must lie within the reservoir's range"
@@ -3258,7 +3273,7 @@ mod tests {
             "expected exactly one error, got: {errors:?}"
         );
         assert_eq!(
-            errors[0].message,
+            errors[0].message(),
             "Hydro 1: hydro_bounds row at stage_id=1 sets min_storage_hm3=20, below the \
              reservoir's min_storage_hm3 (50) in system/hydros.json; a stage's storage \
              bounds must lie within the reservoir's range"
@@ -3369,22 +3384,22 @@ mod tests {
             err.entity
         );
         assert!(
-            err.message.contains("unit group 2"),
+            err.message().contains("unit group 2"),
             "message: {}",
-            err.message
+            err.message()
         );
         assert!(
-            err.message.contains("stage_id=0"),
+            err.message().contains("stage_id=0"),
             "message: {}",
-            err.message
+            err.message()
         );
-        assert!(err.message.contains("600"), "message: {}", err.message);
-        assert!(err.message.contains("850"), "message: {}", err.message);
+        assert!(err.message().contains("600"), "message: {}", err.message());
+        assert!(err.message().contains("850"), "message: {}", err.message());
         assert!(
-            !err.message.contains("max_generation_mw"),
+            !err.message().contains("max_generation_mw"),
             "no finding may name max_generation_mw (it is equal to its \
              declared value): {}",
-            err.message
+            err.message()
         );
     }
 
@@ -3420,7 +3435,7 @@ mod tests {
             "entity string mismatch: {:?}",
             err.entity
         );
-        let msg = &err.message;
+        let msg = &err.message();
         assert!(msg.contains("unit group 2"), "message: {msg}");
         assert!(msg.contains("max_generation_mw"), "message: {msg}");
         assert!(msg.contains("400"), "message: {msg}");
@@ -3457,7 +3472,7 @@ mod tests {
             1,
             "expected exactly one error, got: {errors:?}"
         );
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(msg.contains("unit group 5"), "message: {msg}");
         assert!(msg.contains("300"), "message: {msg}");
         assert!(msg.contains("350"), "message: {msg}");
@@ -3565,9 +3580,9 @@ mod tests {
             "expected exactly one error (the second row), got: {errors:?}"
         );
         assert!(
-            errors[0].message.contains("stage_id=0"),
+            errors[0].message().contains("stage_id=0"),
             "message: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 }

@@ -227,9 +227,9 @@ mod tests {
             "constraints/generic_parameters.json"
         );
         assert!(
-            entry.message.contains("99"),
+            entry.message().contains("99"),
             "message should name the missing hydro id, got: {}",
-            entry.message
+            entry.message()
         );
     }
 
@@ -251,14 +251,14 @@ mod tests {
             "constraints/generic_parameters.json"
         );
         assert!(
-            entry.message.contains('2'),
+            entry.message().contains('2'),
             "message should name actual length 2, got: {}",
-            entry.message
+            entry.message()
         );
         assert!(
-            entry.message.contains('4'),
+            entry.message().contains('4'),
             "message should name expected length 4, got: {}",
-            entry.message
+            entry.message()
         );
     }
 
@@ -278,10 +278,10 @@ mod tests {
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.to_lowercase().contains("duplicate")
-                    && e.message.contains("42")),
+                .any(|e| e.message().to_lowercase().contains("duplicate")
+                    && e.message().contains("42")),
             "expected a duplicate-id error naming id 42, got: {:?}",
-            errors.iter().map(|e| &e.message).collect::<Vec<_>>()
+            errors.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -298,7 +298,7 @@ mod tests {
             "duplicate name 'rho' should produce an error"
         );
         assert!(
-            ctx_dup.errors().iter().any(|e| e.message.contains("rho")),
+            ctx_dup.errors().iter().any(|e| e.message().contains("rho")),
             "error message should name 'rho'"
         );
 
@@ -448,7 +448,7 @@ mod tests {
             !ctx.has_errors(),
             "every ComputedParameter variant with a valid hydro id should produce no errors; \
              got: {:?}",
-            ctx.errors().iter().map(|e| &e.message).collect::<Vec<_>>()
+            ctx.errors().iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 }

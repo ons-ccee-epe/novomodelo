@@ -85,7 +85,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("qmc_sobol"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert_eq!(
             quality_warnings.len(),
@@ -93,7 +93,7 @@ mod tests {
             "expected exactly 1 ModelQuality warning, got: {:?}",
             ctx.warnings()
         );
-        let msg = &quality_warnings[0].message;
+        let msg = &quality_warnings[0].message();
         assert!(
             msg.contains("50"),
             "warning message should contain the branching factor '50', got: {msg}"
@@ -127,7 +127,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("qmc_sobol"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert!(
             quality_warnings.is_empty(),
@@ -159,7 +159,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("qmc_sobol"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert!(
             quality_warnings.is_empty(),
@@ -196,7 +196,7 @@ mod tests {
         let all_warnings = ctx.warnings();
         let quality_warnings: Vec<_> = all_warnings
             .iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("qmc_sobol"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("qmc_sobol"))
             .collect();
         assert_eq!(
             quality_warnings.len(),
@@ -204,7 +204,7 @@ mod tests {
             "expected exactly 1 ModelQuality warning (for stage 0 only), got: {:?}",
             ctx.warnings()
         );
-        let msg = &quality_warnings[0].message;
+        let msg = &quality_warnings[0].message();
         assert!(
             msg.contains("Stage 0"),
             "warning should be for stage 0, got: {msg}"

@@ -1801,7 +1801,7 @@ mod tests {
             !relevant.is_empty(),
             "expected BusinessRuleViolation, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Thermal 1"),
             "message should contain 'Thermal 1', got: {msg}"
@@ -1844,7 +1844,7 @@ mod tests {
             !relevant.is_empty(),
             "expected BusinessRuleViolation, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("not an anticipated thermal"),
             "message should contain 'not an anticipated thermal', got: {msg}"
@@ -1868,7 +1868,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("beyond the leading")
+                    && e.message().contains("beyond the leading")
             })
             .collect();
         assert_eq!(
@@ -1876,7 +1876,7 @@ mod tests {
             1,
             "expected exactly one over-coverage error, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains('2'),
             "message should name over-covered study stage id 2, got: {msg}"
@@ -1899,7 +1899,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("do not tile the leading")
+                    && e.message().contains("do not tile the leading")
             })
             .collect();
         assert_eq!(
@@ -1907,7 +1907,7 @@ mod tests {
             1,
             "expected exactly one under-coverage error, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains('1'),
             "message should name the uncovered study stage id 1, got: {msg}"
@@ -1962,7 +1962,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("beyond the leading")
+                    && e.message().contains("beyond the leading")
             })
             .collect();
         assert_eq!(
@@ -1970,7 +1970,7 @@ mod tests {
             1,
             "expected exactly one over-coverage error, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains('2'),
             "message should name over-covered study stage id 2, got: {msg}"
@@ -2000,7 +2000,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("do not tile the leading")
+                    && e.message().contains("do not tile the leading")
             })
             .collect();
         assert_eq!(
@@ -2009,7 +2009,7 @@ mod tests {
             "expected exactly one gap error, got: {errors:?}"
         );
         assert_eq!(
-            relevant[0].message,
+            relevant[0].message(),
             "Thermal 1: past_anticipated_commitments do not tile the leading 3 delivery \
              stage(s) at coverage 1.0; study stage id(s) [2] are not covered exactly once. \
              Write a commitment window (a committed 0 MW is explicit) for every leading \
@@ -2033,7 +2033,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_stages exceeds study horizon")
+                    && e.message().contains("lead_stages exceeds study horizon")
             })
             .collect();
         assert!(
@@ -2082,7 +2082,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_time exceeds study horizon")
+                    && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
         assert_eq!(
@@ -2090,7 +2090,7 @@ mod tests {
             1,
             "expected exactly one BusinessRuleViolation with 'lead_time exceeds study horizon', got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Thermal 1"),
             "message should contain 'Thermal 1', got: {msg}"
@@ -2151,7 +2151,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_time exceeds study horizon")
+                    && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
         assert!(
@@ -2181,7 +2181,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_time exceeds study horizon")
+                    && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
         assert_eq!(
@@ -2210,7 +2210,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_time exceeds study horizon")
+                    && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
         assert!(
@@ -2240,7 +2240,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("lead_time exceeds study horizon")
+                    && e.message().contains("lead_time exceeds study horizon")
             })
             .collect();
         assert_eq!(
@@ -2337,15 +2337,15 @@ mod tests {
         assert!(
             !errors
                 .iter()
-                .any(|e| e.message.contains("lead_stages exceeds study horizon")),
+                .any(|e| e.message().contains("lead_stages exceeds study horizon")),
             "the widened guard must not fire when the plant reaches a carried post-study \
              stage, got: {errors:?}"
         );
         assert!(
             errors
                 .iter()
-                .any(|e| e.message.contains("no thermal_bounds entry")
-                    && e.message.contains("post_study_stage_index 1")),
+                .any(|e| e.message().contains("no thermal_bounds entry")
+                    && e.message().contains("post_study_stage_index 1")),
             "check_post_study_stages must still reject the missing bound cell on the \
              reached carried stage, got: {errors:?}"
         );
@@ -2735,7 +2735,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("no thermal_bounds entry")
+                    && e.message().contains("no thermal_bounds entry")
             })
             .collect();
         assert_eq!(
@@ -2743,7 +2743,7 @@ mod tests {
             1,
             "expected exactly one missing-bound-cell rejection, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Thermal 1") && msg.contains("post_study_stage_index 0"),
             "message should name the plant and post-study stage 0, got: {msg}"
@@ -2849,9 +2849,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_post_study_stages(&data, &mut ctx);
         assert!(
-            ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("post-study calendar must begin exactly")),
+            ctx.errors().iter().any(|e| e
+                .message()
+                .contains("post-study calendar must begin exactly")),
             "invariant (a) anchor check must still fire, got: {:?}",
             ctx.errors()
         );
@@ -2883,7 +2883,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("Thermal 1"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("Thermal 1"))
             .collect();
         assert_eq!(
             relevant.len(),
@@ -2891,7 +2891,7 @@ mod tests {
             "expected exactly one cadence-transition advisory, got: {:?}",
             ctx.warnings()
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("lead_time"),
             "advisory must cite lead_time as the physically-anchored alternative, got: {msg}"
@@ -2925,7 +2925,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("cadence")),
+                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("cadence")),
             "a uniform calendar must not trigger a cadence-transition advisory, got: {:?}",
             ctx.warnings()
         );
@@ -2988,8 +2988,8 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && (e.message.contains("do not tile the leading")
-                        || e.message.contains("beyond the leading"))
+                    && (e.message().contains("do not tile the leading")
+                        || e.message().contains("beyond the leading"))
             })
             .collect();
         assert!(
@@ -3017,7 +3017,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("do not tile the leading")
+                    && e.message().contains("do not tile the leading")
             })
             .collect();
         assert_eq!(
@@ -3025,7 +3025,7 @@ mod tests {
             1,
             "expected exactly one under-coverage error, got: {errors:?}"
         );
-        let msg = &coverage_errors[0].message;
+        let msg = &coverage_errors[0].message();
         assert!(
             msg.contains('2') && msg.contains('3'),
             "message should name the uncovered study stage ids 2 and 3, got: {msg}"
@@ -3050,9 +3050,9 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("not supported on anticipated thermals")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("not supported on anticipated thermals")),
             "the removed window rejection must not fire"
         );
     }
@@ -3073,9 +3073,9 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("not supported on anticipated thermals")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("not supported on anticipated thermals")),
             "the removed window rejection must not fire"
         );
     }
@@ -3100,7 +3100,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message
+                    && e.message()
                         .contains("outside the plant's commissioning window")
             })
             .collect();
@@ -3109,7 +3109,7 @@ mod tests {
             1,
             "expected exactly one seed-vs-window error (stage 0 only), got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("study stage id 0") && msg.contains("Thermal 1"),
             "error must identify study stage 0 of Thermal 1, got: {msg}"
@@ -3129,7 +3129,7 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         assert!(
             !ctx.errors().iter().any(|e| e
-                .message
+                .message()
                 .contains("outside the plant's commissioning window")),
             "an in-window nonzero seed must not be rejected, got: {:?}",
             ctx.errors()
@@ -3163,9 +3163,9 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("not supported on anticipated thermals")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("not supported on anticipated thermals")),
             "the anticipated-only window rejection must not fire for a plain thermal"
         );
     }
@@ -3180,9 +3180,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("not supported on anticipated thermals")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("not supported on anticipated thermals")),
             "a windowless anticipated thermal must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -3210,7 +3210,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3218,7 +3218,7 @@ mod tests {
             1,
             "expected exactly one bounds-violation error (600 MW window only), got: {errors:?}"
         );
-        let msg0 = &relevant[0].message;
+        let msg0 = &relevant[0].message();
         assert!(
             msg0.contains("Thermal 3"),
             "message should contain 'Thermal 3', got: {msg0}"
@@ -3263,7 +3263,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3271,7 +3271,7 @@ mod tests {
             1,
             "expected exactly one bounds-violation error (50 MW window only), got: {errors:?}"
         );
-        let msg1 = &relevant[0].message;
+        let msg1 = &relevant[0].message();
         assert!(
             msg1.contains("Thermal 5"),
             "message should contain 'Thermal 5', got: {msg1}"
@@ -3336,7 +3336,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3344,7 +3344,7 @@ mod tests {
             1,
             "expected exactly one bounds-violation error, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Thermal 11"),
             "message should contain 'Thermal 11', got: {msg}"
@@ -3408,7 +3408,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3448,7 +3448,8 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the plant's generation bounds")
+                    && e.message()
+                        .contains("outside the plant's generation bounds")
             })
             .collect();
         assert_eq!(
@@ -3458,9 +3459,9 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            relevant[0].message.contains("350"),
+            relevant[0].message().contains("350"),
             "message should contain the offending value 350, got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
     }
 
@@ -3481,9 +3482,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("outside the plant's generation bounds")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("outside the plant's generation bounds")),
             "an in-envelope post-horizon window must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -3507,9 +3508,9 @@ mod tests {
         let mut ctx = ValidationContext::new();
         check_anticipated_thermals(&data, &mut ctx);
         assert!(
-            !ctx.errors()
-                .iter()
-                .any(|e| e.message.contains("outside the plant's generation bounds")),
+            !ctx.errors().iter().any(|e| e
+                .message()
+                .contains("outside the plant's generation bounds")),
             "an explicit zero at the lower bound on a post-horizon window must not be \
              rejected, got: {:?}",
             ctx.errors()
@@ -3540,7 +3541,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3548,7 +3549,7 @@ mod tests {
             1,
             "expected exactly one resolved-box violation, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("delivery stage id 0") && msg.contains("[0, 400]"),
             "message should name delivery stage 0 and the tightened box [0, 400], got: {msg}"
@@ -3577,7 +3578,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("empty resolved generation box")
+                    && e.message().contains("empty resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3586,9 +3587,9 @@ mod tests {
             "expected exactly one empty-box violation, got: {errors:?}"
         );
         assert!(
-            relevant[0].message.contains("delivery stage id 0"),
+            relevant[0].message().contains("delivery stage id 0"),
             "message should name delivery stage 0, got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
     }
 
@@ -3614,15 +3615,15 @@ mod tests {
         );
         assert!(
             relevant[0]
-                .message
+                .message()
                 .contains("outside the plant's commissioning window"),
             "the single report must be check_seed_within_window's, got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
         assert!(
-            !relevant[0].message.contains("resolved generation box"),
+            !relevant[0].message().contains("resolved generation box"),
             "the box check must not also report the dormant stage, got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
     }
 
@@ -3646,7 +3647,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.message.contains("resolved generation box")),
+                .any(|e| e.message().contains("resolved generation box")),
             "a sub-tolerance drift above the resolved box must not be rejected, got: {:?}",
             ctx.errors()
         );
@@ -3666,7 +3667,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3675,9 +3676,9 @@ mod tests {
             "expected exactly one resolved-box violation, got: {errors:?}"
         );
         assert!(
-            relevant[0].message.contains("[0, 500]"),
+            relevant[0].message().contains("[0, 500]"),
             "with no override the resolved box must equal the static bounds [0, 500], got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
     }
 
@@ -3757,7 +3758,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("outside the resolved generation box")
+                    && e.message().contains("outside the resolved generation box")
             })
             .collect();
         assert_eq!(
@@ -3766,9 +3767,9 @@ mod tests {
             "expected exactly one bounds error (600 MW window only), got: {errors:?}"
         );
         assert!(
-            relevant[0].message.contains("600"),
+            relevant[0].message().contains("600"),
             "error must contain value 600, got: {}",
-            relevant[0].message
+            relevant[0].message()
         );
     }
 
@@ -3795,7 +3796,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Thermal 10"),
             "message should contain 'Thermal 10', got: {msg}"
@@ -3871,7 +3872,7 @@ mod tests {
             !relevant.is_empty(),
             "expected BusinessRuleViolation, got: {errors:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("bad_constraint"),
             "message should contain constraint name, got: {msg}"
@@ -3999,7 +4000,7 @@ mod tests {
             1,
             "expected exactly one SemanticAmbiguity warning, got: {warnings:?}"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("ambiguous_constraint"),
             "warning should name the constraint, got: {msg}"
@@ -4085,7 +4086,7 @@ mod tests {
         check(data, &mut ctx);
         ctx.errors()
             .iter()
-            .map(|e| (e.file.to_string_lossy().into_owned(), e.message.clone()))
+            .map(|e| (e.file.to_string_lossy().into_owned(), e.message().clone()))
             .collect()
     }
 

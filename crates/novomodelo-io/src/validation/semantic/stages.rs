@@ -941,7 +941,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("probability"),
             "message should contain 'probability', got: {msg}"
@@ -1084,14 +1084,14 @@ mod tests {
         let model_quality: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("inflow lags"))
+            .filter(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags"))
             .collect();
         assert_eq!(
             model_quality.len(),
             1,
             "expected exactly one inflow-lags ModelQuality warning, got: {model_quality:?}"
         );
-        let msg = &model_quality[0].message;
+        let msg = &model_quality[0].message();
         assert!(
             msg.contains("PAR"),
             "warning should mention PAR(p>0), got: {msg}"
@@ -1117,7 +1117,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("inflow lags")),
+                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
             "no inflow-lags warning when any stage enables inflow_lags"
         );
     }
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("inflow lags")),
+                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("inflow lags")),
             "no inflow-lags warning for white-noise (order 0) models"
         );
     }
@@ -1206,7 +1206,7 @@ mod tests {
     }
 
     fn errs_contain(ctx: &ValidationContext, needle: &str) -> bool {
-        ctx.errors().iter().any(|e| e.message.contains(needle))
+        ctx.errors().iter().any(|e| e.message().contains(needle))
     }
 
     /// The once-computed `stage_slot_occupancy` vector must agree, for a stage
@@ -1334,7 +1334,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("identical")),
+                .any(|w| w.message().contains("identical")),
             "distinct-realization fan must not warn recombinable"
         );
 
@@ -1390,7 +1390,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("identical")),
+                .any(|w| w.message().contains("identical")),
             "distinct-realization tree must not warn recombinable"
         );
     }
@@ -1445,9 +1445,9 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.message.contains("scenario_id 2 is out of range")
-                    && e.message.contains("[0, 2)")
-                    && e.message.contains("inflow")),
+                .any(|e| e.message().contains("scenario_id 2 is out of range")
+                    && e.message().contains("[0, 2)")
+                    && e.message().contains("inflow")),
             "scenario_id == raw_c must be rejected naming value, class and bound: {:?}",
             ctx.errors()
         );
@@ -1623,7 +1623,7 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("structurally identical")),
+                    && w.message().contains("structurally identical")),
             "identical sibling subtrees must warn: {:?}",
             ctx.warnings()
         );
@@ -1672,7 +1672,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.message
+                e.message()
                     .contains("source_id 99 does not refer to a declared node")
             })
             .collect();
@@ -1859,8 +1859,8 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("stage 1")
-                    && w.message.contains("sampling_method is ignored")),
+                    && w.message().contains("stage 1")
+                    && w.message().contains("sampling_method is ignored")),
             "multi-node stage must warn naming the stage: {:?}",
             ctx.warnings()
         );
@@ -1906,9 +1906,9 @@ mod tests {
         assert_eq!(errors.len(), 1, "expected exactly one error: {errors:?}");
         assert_eq!(errors[0].kind, ErrorKind::InvalidValue);
         assert!(
-            errors[0].message.contains("stage 3"),
+            errors[0].message().contains("stage 3"),
             "message must name stage 3: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(ctx.into_result().is_err());
     }
@@ -1929,9 +1929,9 @@ mod tests {
         for (index, value) in [(1, "0"), (2, "-5"), (3, "NaN")] {
             assert!(
                 errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                    && e.message.contains("stage 0")
-                    && e.message.contains(&format!("block {index}"))
-                    && e.message.contains(&format!("duration_hours {value},"))),
+                    && e.message().contains("stage 0")
+                    && e.message().contains(&format!("block {index}"))
+                    && e.message().contains(&format!("duration_hours {value},"))),
                 "expected an error naming stage 0, block {index}, duration_hours {value}: \
                  {errors:?}"
             );

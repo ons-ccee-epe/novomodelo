@@ -1403,7 +1403,7 @@ mod tests {
         let all = ctx.warnings();
         let ordering: Vec<_> = all
             .iter()
-            .filter(|w| w.message.starts_with("Penalty ordering violation:"))
+            .filter(|w| w.message().starts_with("Penalty ordering violation:"))
             .collect();
         assert!(
             ordering.is_empty(),
@@ -1419,10 +1419,10 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
-                    w.message
+                    w.message()
                         .starts_with("Penalty ordering violation: max(deficit_segment_costs)")
                 })
-                .map(|w| w.message.clone())
+                .map(|w| w.message().clone())
                 .collect()
         };
 
@@ -1485,10 +1485,10 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .filter(|w| {
-                    w.message
+                    w.message()
                         .starts_with("Penalty ordering violation: min(flow_violation_costs)")
                 })
-                .map(|w| w.message.clone())
+                .map(|w| w.message().clone())
                 .collect()
         };
 
@@ -1558,7 +1558,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.message
+                w.message()
                     .starts_with("Penalty ordering violation: spillage_cost")
             })
             .collect();
@@ -1569,10 +1569,10 @@ mod tests {
         );
         assert!(
             warnings[0]
-                .message
+                .message()
                 .contains("spillage_cost (0) should be > 0"),
             "got: {}",
-            warnings[0].message
+            warnings[0].message()
         );
     }
 
@@ -1601,8 +1601,8 @@ mod tests {
         let flow_warnings = |ctx: &ValidationContext| -> Vec<String> {
             ctx.warnings()
                 .iter()
-                .filter(|w| w.message.starts_with("Penalty ordering violation: min("))
-                .map(|w| w.message.clone())
+                .filter(|w| w.message().starts_with("Penalty ordering violation: min("))
+                .map(|w| w.message().clone())
                 .collect()
         };
 
@@ -1671,8 +1671,8 @@ mod tests {
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
         ctx.warnings()
             .iter()
-            .filter(|w| w.message.starts_with(FPHA_PRICE_PREFIX))
-            .map(|w| w.message.clone())
+            .filter(|w| w.message().starts_with(FPHA_PRICE_PREFIX))
+            .map(|w| w.message().clone())
             .collect()
     }
 
@@ -1881,7 +1881,7 @@ mod tests {
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
         ctx.warnings()
             .into_iter()
-            .filter(|w| w.message.starts_with(ZERO_TURBINING_PREFIX))
+            .filter(|w| w.message().starts_with(ZERO_TURBINING_PREFIX))
             .cloned()
             .collect()
     }
@@ -2034,14 +2034,14 @@ mod tests {
             assert_eq!(entry.entity.as_deref(), Some(entity));
             for needle in expected {
                 assert!(
-                    entry.message.contains(needle),
+                    entry.message().contains(needle),
                     "missing {needle:?} in: {}",
-                    entry.message
+                    entry.message()
                 );
             }
         }
         let messages = |entries: &[ValidationEntry]| -> Vec<String> {
-            entries.iter().map(|e| e.message.clone()).collect()
+            entries.iter().map(|e| e.message().clone()).collect()
         };
         assert_eq!(messages(&warnings), messages(&reversed));
     }
@@ -2058,7 +2058,7 @@ mod tests {
         let warnings = zero_turbining_warnings(&data);
 
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
-        let msg = &warnings[0].message;
+        let msg = &warnings[0].message();
         assert!(
             msg.ends_with(
                 "so the hydro turbines water at 0 MW, or reports fpha_violation_mw where \
@@ -2083,7 +2083,7 @@ mod tests {
         let warnings = zero_turbining_warnings(&data);
 
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
-        let msg = &warnings[0].message;
+        let msg = &warnings[0].message();
         assert!(
             msg.contains("1 (stage, plane) pair(s) at stages 1 "),
             "got: {msg}"
@@ -2120,16 +2120,16 @@ mod tests {
         assert_eq!(low.len(), 1, "exactly one warning: {low:?}");
         assert!(
             low[0]
-                .message
+                .message()
                 .contains("reads -50 MW (stage 0, plane 0, storage 200 hm³)"),
             "got: {}",
-            low[0].message
+            low[0].message()
         );
         assert_eq!(unwindowed.len(), 1, "exactly one warning: {unwindowed:?}");
         assert!(
-            unwindowed[0].message.contains("storage 0 hm³"),
+            unwindowed[0].message().contains("storage 0 hm³"),
             "got: {}",
-            unwindowed[0].message
+            unwindowed[0].message()
         );
     }
 
@@ -2306,7 +2306,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message.contains("stationarity"))
+            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -2315,9 +2315,10 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            rejections[0].message.contains("Hydro 1") && rejections[0].message.contains("season 0"),
+            rejections[0].message().contains("Hydro 1")
+                && rejections[0].message().contains("season 0"),
             "message should name the hydro and season, got: {}",
-            rejections[0].message
+            rejections[0].message()
         );
     }
 
@@ -2360,7 +2361,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("stationarity"))
+            .filter(|e| e.message().contains("stationarity"))
             .collect();
         assert!(
             rejections.is_empty(),
@@ -2386,7 +2387,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("stationarity"))
+            .filter(|e| e.message().contains("stationarity"))
             .collect();
         assert!(
             rejections.is_empty(),
@@ -2424,8 +2425,8 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("stationarity")
-                    && e.message.contains("season_definitions")
+                    && e.message().contains("stationarity")
+                    && e.message().contains("season_definitions")
             })
             .collect();
         assert!(
@@ -2466,7 +2467,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message.contains("stationarity")
+                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("stationarity")
             })
             .collect();
         assert!(
@@ -2478,7 +2479,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message.contains("stationarity"))
+            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -2529,7 +2530,7 @@ mod tests {
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message.contains("stationarity"))
+            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("stationarity"))
             .collect();
         assert_eq!(
             rejections.len(),
@@ -2538,10 +2539,10 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            !rejections[0].message.contains("singular"),
+            !rejections[0].message().contains("singular"),
             "the explosive effective annual system should be a typed rejection, \
              not a singular closure, got: {}",
-            rejections[0].message
+            rejections[0].message()
         );
     }
 
@@ -2586,7 +2587,7 @@ mod tests {
             "error should reference load_factors.json"
         );
         assert!(
-            errors[0].message.contains("99"),
+            errors[0].message().contains("99"),
             "message should mention invalid block_id 99"
         );
     }
@@ -2631,7 +2632,7 @@ mod tests {
             .iter()
             .filter(|w| w.kind == ErrorKind::ModelQuality)
             .filter(|w| {
-                let msg = w.message.to_lowercase();
+                let msg = w.message().to_lowercase();
                 msg.contains("deterministic") || msg.contains("no effect")
             })
             .collect();
@@ -2692,7 +2693,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("season_definitions is required")
+                    && e.message().contains("season_definitions is required")
             })
             .collect();
         assert!(
@@ -2734,7 +2735,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::ModelQuality && w.message.contains("has 3 observations")
+                w.kind == ErrorKind::ModelQuality && w.message().contains("has 3 observations")
             })
             .collect();
         assert!(
@@ -2762,7 +2763,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("hydro 2 has no observations")
+                    && e.message().contains("hydro 2 has no observations")
             })
             .collect();
         assert!(
@@ -2818,8 +2819,8 @@ mod tests {
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
         ctx.errors()
             .into_iter()
-            .filter(|e| e.message.contains("estimation.history_years"))
-            .map(|e| e.message.clone())
+            .filter(|e| e.message().contains("estimation.history_years"))
+            .map(|e| e.message().clone())
             .collect()
     }
 
@@ -2888,7 +2889,9 @@ mod tests {
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
         let expected = format!("hydro 1 season 0 has {n} observations");
         assert!(
-            ctx.warnings().iter().any(|w| w.message.contains(&expected)),
+            ctx.warnings()
+                .iter()
+                .any(|w| w.message().contains(&expected)),
             "{:?}",
             ctx.warnings()
         );
@@ -2960,7 +2963,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.file.to_string_lossy().contains("inflow_history.parquet")
-                    && e.message.contains("season_definitions")
+                    && e.message().contains("season_definitions")
             })
             .collect();
         assert!(
@@ -3163,7 +3166,7 @@ mod tests {
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("system/hydros.json")
-                    && e.message.contains("filling schedule is insufficient")
+                    && e.message().contains("filling schedule is insufficient")
             })
             .collect();
         assert_eq!(
@@ -3172,7 +3175,7 @@ mod tests {
             "expected exactly 1 sufficiency error, got: {:?}",
             ctx.errors()
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Hydro 7"),
             "message should name Hydro 7, got: {msg}"
@@ -3206,7 +3209,7 @@ mod tests {
             let sufficiency: Vec<_> = ctx
                 .errors()
                 .into_iter()
-                .filter(|e| e.message.contains("filling schedule is insufficient"))
+                .filter(|e| e.message().contains("filling schedule is insufficient"))
                 .collect();
             assert!(
                 sufficiency.is_empty(),
@@ -3254,7 +3257,7 @@ mod tests {
             let sufficiency: Vec<_> = ctx
                 .errors()
                 .into_iter()
-                .filter(|e| e.message.contains("filling schedule is insufficient"))
+                .filter(|e| e.message().contains("filling schedule is insufficient"))
                 .collect();
             assert_eq!(
                 sufficiency.len(),
@@ -3263,9 +3266,9 @@ mod tests {
             );
             if let Some(error) = sufficiency.first() {
                 assert!(
-                    error.message.contains("min_storage 110"),
+                    error.message().contains("min_storage 110"),
                     "the message must name the override, got: {}",
-                    error.message
+                    error.message()
                 );
             }
         }
@@ -3290,7 +3293,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("filling schedule is insufficient"))
+            .filter(|e| e.message().contains("filling schedule is insufficient"))
             .collect();
         assert!(
             relevant.is_empty(),
@@ -3318,7 +3321,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("filling schedule is insufficient"))
+            .filter(|e| e.message().contains("filling schedule is insufficient"))
             .collect();
         assert!(
             relevant.is_empty(),
@@ -3357,7 +3360,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("filling schedule is insufficient"))
+            .filter(|e| e.message().contains("filling schedule is insufficient"))
             .collect();
         assert!(
             relevant.is_empty(),
@@ -3391,7 +3394,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("filling schedule is insufficient"))
+            .filter(|e| e.message().contains("filling schedule is insufficient"))
             .collect();
         assert_eq!(
             relevant.len(),
@@ -3424,7 +3427,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("filling schedule is insufficient"))
+            .filter(|e| e.message().contains("filling schedule is insufficient"))
             .collect();
         assert!(
             relevant.is_empty(),
@@ -3480,7 +3483,7 @@ mod tests {
     }
 
     fn error_msgs(ctx: &ValidationContext) -> Vec<String> {
-        ctx.errors().iter().map(|e| e.message.clone()).collect()
+        ctx.errors().iter().map(|e| e.message().clone()).collect()
     }
 
     // ── A1: exact scenario_id set ─────────────────────────────────────────────
@@ -3602,7 +3605,7 @@ mod tests {
         let ctx = run(&data);
         assert!(
             ctx.errors().iter().any(|e| {
-                e.message.contains("resolves to no declared study stage")
+                e.message().contains("resolves to no declared study stage")
                     && e.file
                         .to_string_lossy()
                         .contains("external_inflow_scenarios")
@@ -3624,7 +3627,7 @@ mod tests {
         let ctx = run(&data);
         assert!(
             ctx.errors().iter().any(|e| {
-                e.message.contains("resolves to no declared study stage")
+                e.message().contains("resolves to no declared study stage")
                     && e.file.to_string_lossy().contains("external_load_scenarios")
             }),
             "an out-of-range load stage_id must be rejected, got: {:?}",
@@ -3644,7 +3647,7 @@ mod tests {
         let ctx = run(&data);
         assert!(
             ctx.errors().iter().any(|e| {
-                e.message.contains("resolves to no declared study stage")
+                e.message().contains("resolves to no declared study stage")
                     && e.file.to_string_lossy().contains("external_ncs_scenarios")
             }),
             "an out-of-range ncs stage_id must be rejected, got: {:?}",
@@ -3803,7 +3806,7 @@ mod tests {
         let prefix_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("prefix-coherence"))
+            .filter(|w| w.message().contains("prefix-coherence"))
             .collect();
         assert_eq!(
             prefix_warnings.len(),
@@ -3811,7 +3814,7 @@ mod tests {
             "the disagreeing edge 0->2 must warn exactly once, got: {:?}",
             ctx.warnings()
         );
-        let msg = &prefix_warnings[0].message;
+        let msg = &prefix_warnings[0].message();
         assert!(
             msg.contains("0->2") && msg.contains("10") && msg.contains("20"),
             "the warning names the edge and both values, got: {msg}"
@@ -3825,7 +3828,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("prefix-coherence")),
+                .any(|w| w.message().contains("prefix-coherence")),
             "identical trunk columns must not warn, got: {:?}",
             ctx.warnings()
         );
@@ -3855,7 +3858,7 @@ mod tests {
         let prefix_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("prefix-coherence"))
+            .filter(|w| w.message().contains("prefix-coherence"))
             .collect();
         assert_eq!(
             prefix_warnings.len(),
@@ -3864,18 +3867,18 @@ mod tests {
             ctx.warnings()
         );
         assert!(
-            prefix_warnings[0].message.contains("0->2"),
+            prefix_warnings[0].message().contains("0->2"),
             "edge 0->2 (declared first) must warn first, got: {prefix_warnings:?}"
         );
         assert!(
-            prefix_warnings[1].message.contains("3->2"),
+            prefix_warnings[1].message().contains("3->2"),
             "edge 3->2 (declared second) must warn second, got: {prefix_warnings:?}"
         );
         for w in &prefix_warnings {
             assert!(
-                w.message.contains("10") && w.message.contains("20"),
+                w.message().contains("10") && w.message().contains("20"),
                 "each edge's own warning must name both disagreeing values, got: {}",
-                w.message
+                w.message()
             );
         }
     }
@@ -3938,7 +3941,7 @@ mod tests {
         let prefix_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("prefix-coherence"))
+            .filter(|w| w.message().contains("prefix-coherence"))
             .collect();
         assert_eq!(
             prefix_warnings.len(),
@@ -3947,7 +3950,7 @@ mod tests {
              shallow edge (sn < that stage) must not inherit the cached \
              disagreement, got: {prefix_warnings:?}"
         );
-        let msg = &prefix_warnings[0].message;
+        let msg = &prefix_warnings[0].message();
         assert!(
             msg.contains("0->2") && !msg.contains("1->2"),
             "the warning must be attributed to the deep edge 0->2, not the \
@@ -4013,7 +4016,7 @@ mod tests {
         let prefix_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("prefix-coherence"))
+            .filter(|w| w.message().contains("prefix-coherence"))
             .collect();
         assert_eq!(
             prefix_warnings.len(),
@@ -4021,7 +4024,7 @@ mod tests {
             "declaration order must not change the outcome, got: {prefix_warnings:?}"
         );
         assert!(
-            prefix_warnings[0].message.contains("0->2"),
+            prefix_warnings[0].message().contains("0->2"),
             "the warning must still be attributed to the deep edge, got: {:?}",
             prefix_warnings[0]
         );
@@ -4353,7 +4356,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("deterministic inflow")),
+                .any(|w| w.message().contains("deterministic inflow")),
             "SEMANTIC_INFLOW_STD_ZERO must be suppressed for an External inflow class: {:?}",
             ctx.warnings()
         );
@@ -4381,7 +4384,7 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("deterministic inflow")),
+                    && w.message().contains("deterministic inflow")),
             "SEMANTIC_INFLOW_STD_ZERO must still fire for a generated class: {:?}",
             ctx.warnings()
         );
@@ -4421,7 +4424,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("deterministic inflow")),
+                .any(|w| w.message().contains("deterministic inflow")),
             "a nonzero std_m3s must not warn: {:?}",
             ctx.warnings()
         );

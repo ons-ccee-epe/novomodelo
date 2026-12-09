@@ -433,14 +433,14 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
+            errors[0].message().contains("Hydro 2"),
             "error message should contain 'Hydro 2', got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("stage 1"),
+            errors[0].message().contains("stage 1"),
             "error message should contain 'stage 1', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -485,14 +485,14 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Southeast"),
+            errors[0].message().contains("Southeast"),
             "error should mention group name 'Southeast', got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("3 entities"),
+            errors[0].message().contains("3 entities"),
             "error should mention '3 entities', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -534,9 +534,9 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("North"),
+            errors[0].message().contains("North"),
             "error should mention group name 'North', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -589,17 +589,17 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains('1'),
+            errors[0].message().contains('1'),
             "error should mention hydro ID 1, got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
             errors[0]
-                .message
+                .message()
                 .to_lowercase()
                 .contains("fpha hyperplanes"),
             "error should mention 'FPHA hyperplanes', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -630,9 +630,9 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
+            errors[0].message().contains("Hydro 2"),
             "error should name hydro 2, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -664,9 +664,9 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Hydro 2"),
+            errors[0].message().contains("Hydro 2"),
             "error should name hydro 2, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -740,7 +740,7 @@ mod tests {
             validate_dimensional_consistency(&data, &mut ctx);
             ctx.errors()
                 .into_iter()
-                .map(|e| e.message.clone())
+                .map(|e| e.message().clone())
                 .collect::<Vec<_>>()
         };
 
@@ -852,14 +852,14 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("Bus 2"),
+            errors[0].message().contains("Bus 2"),
             "error should mention 'Bus 2', got: {}",
-            errors[0].message
+            errors[0].message()
         );
         assert!(
-            errors[0].message.contains("stage 1"),
+            errors[0].message().contains("stage 1"),
             "error should mention 'stage 1', got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -889,9 +889,9 @@ mod tests {
         );
         assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
         assert!(
-            errors[0].message.contains("nonexistent_profile"),
+            errors[0].message().contains("nonexistent_profile"),
             "error should mention the missing profile name, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -931,8 +931,8 @@ mod tests {
         assert!(
             ctx.errors().iter().any(|e| {
                 e.kind == ErrorKind::DimensionMismatch
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("minimum 1 required")
+                    && e.message().contains("Hydro 1")
+                    && e.message().contains("minimum 1 required")
             }),
             "FPHA hydro with zero geometry rows must fail with minimum-1, got: {:?}",
             ctx.errors()

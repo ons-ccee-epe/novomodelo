@@ -1283,7 +1283,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1, "exactly 1 InvalidValue error expected");
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Hydro 5"),
             "message should contain 'Hydro 5', got: {msg}"
@@ -1355,7 +1355,7 @@ mod tests {
             .collect();
         let plant_level: Vec<_> = turbine_errors
             .iter()
-            .filter(|e| !e.message.contains("unit group"))
+            .filter(|e| !e.message().contains("unit group"))
             .collect();
         assert_eq!(
             plant_level.len(),
@@ -1363,17 +1363,17 @@ mod tests {
             "expected exactly 1 plant-level InvalidValue error, got: {:?}",
             turbine_errors
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
         assert!(
-            plant_level[0].message.contains("Hydro 2"),
+            plant_level[0].message().contains("Hydro 2"),
             "message should contain 'Hydro 2', got: {}",
-            plant_level[0].message
+            plant_level[0].message()
         );
         let group_level: Vec<_> = turbine_errors
             .iter()
-            .filter(|e| e.message.contains("unit group"))
+            .filter(|e| e.message().contains("unit group"))
             .collect();
         assert_eq!(
             group_level.len(),
@@ -1382,13 +1382,13 @@ mod tests {
              reach the plant's inconsistent minimum, got: {:?}",
             turbine_errors
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
         assert!(
-            group_level[0].message.contains("min_turbined_m3s"),
+            group_level[0].message().contains("min_turbined_m3s"),
             "the companion group-level finding must be the turbined floor, got: {}",
-            group_level[0].message
+            group_level[0].message()
         );
     }
 
@@ -1464,10 +1464,10 @@ mod tests {
         assert_eq!(errors[0].kind, ErrorKind::InvalidValue);
         assert!(
             errors[0]
-                .message
+                .message()
                 .contains("min_spillage_m3s (10) > max_spillage_m3s (5)"),
             "got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -1519,7 +1519,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::InvalidValue && e.message.contains("min_diversion_m3s")
+                e.kind == ErrorKind::InvalidValue && e.message().contains("min_diversion_m3s")
             })
             .collect();
         assert_eq!(
@@ -1529,9 +1529,9 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            findings[0].message.contains("Hydro 7"),
+            findings[0].message().contains("Hydro 7"),
             "message should name Hydro 7, got: {}",
-            findings[0].message
+            findings[0].message()
         );
     }
 
@@ -1559,7 +1559,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.message.contains("min_diversion_m3s")),
+                .any(|e| e.message().contains("min_diversion_m3s")),
             "a zero floor resolves the channel-less diversion column to [0, 0] (feasible), \
              so it must not be rejected, got: {:?}",
             ctx.errors()
@@ -1596,7 +1596,7 @@ mod tests {
         assert!(
             !ctx.errors()
                 .iter()
-                .any(|e| e.message.contains("min_diversion_m3s")),
+                .any(|e| e.message().contains("min_diversion_m3s")),
             "a hydro with a declared diversion channel should not trigger the \
              no-channel finding, got: {:?}",
             ctx.errors()
@@ -1619,8 +1619,8 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message.contains("diversion"))
-            .map(|e| e.message.clone())
+            .filter(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("diversion"))
+            .map(|e| e.message().clone())
             .collect()
     }
 
@@ -1836,9 +1836,9 @@ mod tests {
             errs.len(),
             1,
             "expected 1 InvalidValue for pumping ordering, got: {:?}",
-            errs.iter().map(|e| &e.message).collect::<Vec<_>>()
+            errs.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
-        assert!(errs[0].message.contains("PumpingStation 5"));
+        assert!(errs[0].message().contains("PumpingStation 5"));
     }
 
     /// An NCS with entry >= exit produces an InvalidValue error citing
@@ -1865,7 +1865,7 @@ mod tests {
             })
             .collect();
         assert_eq!(errs.len(), 1, "expected 1 InvalidValue for NCS ordering");
-        assert!(errs[0].message.contains("NonControllableSource 7"));
+        assert!(errs[0].message().contains("NonControllableSource 7"));
     }
 
     /// An energy contract with entry >= exit produces an InvalidValue error citing
@@ -1896,7 +1896,7 @@ mod tests {
             1,
             "expected 1 InvalidValue for contract ordering (entry == exit)"
         );
-        assert!(errs[0].message.contains("EnergyContract 9"));
+        assert!(errs[0].message().contains("EnergyContract 9"));
     }
 
     /// A filling hydro's window IS applied (the `FillingConfig` drives its
@@ -1933,7 +1933,7 @@ mod tests {
             warnings.is_empty(),
             "a filling hydro's window is applied; no ModelQuality warning \
              is expected, got: {:?}",
-            warnings.iter().map(|e| &e.message).collect::<Vec<_>>()
+            warnings.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -1970,7 +1970,7 @@ mod tests {
             warnings.is_empty(),
             "a non-filling hydro's window is applied; no ModelQuality warning is \
              expected, got: {:?}",
-            warnings.iter().map(|e| &e.message).collect::<Vec<_>>()
+            warnings.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -2038,7 +2038,10 @@ mod tests {
             model_quality.is_empty(),
             "thermal/line/NCS/pumping windows are applied; no ModelQuality \
              warning is expected, got: {:?}",
-            model_quality.iter().map(|e| &e.message).collect::<Vec<_>>()
+            model_quality
+                .iter()
+                .map(|e| e.message())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2066,7 +2069,10 @@ mod tests {
             model_quality.is_empty(),
             "a windowed energy contract's window is applied; no ModelQuality \
              warning is expected, got: {:?}",
-            model_quality.iter().map(|e| &e.message).collect::<Vec<_>>()
+            model_quality
+                .iter()
+                .map(|e| e.message())
+                .collect::<Vec<_>>()
         );
     }
 
@@ -2095,7 +2101,7 @@ mod tests {
                 e.kind == ErrorKind::InvalidValue
                     && e.file.to_string_lossy() == "system/hydros.json"
             })
-            .map(|e| e.message.clone())
+            .map(|e| e.message().clone())
             .collect()
     }
 
@@ -2243,7 +2249,7 @@ mod tests {
                 .warnings()
                 .into_iter()
                 .filter(|e| e.kind == ErrorKind::ModelQuality)
-                .map(|e| e.message.clone())
+                .map(|e| e.message().clone())
                 .collect();
             assert!(
                 warnings.is_empty(),
@@ -2538,7 +2544,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty(), "should have BusinessRuleViolation");
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("Hydro 3"),
             "message should contain 'Hydro 3', got: {msg}"
@@ -2574,7 +2580,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty());
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("height"),
             "message should mention 'height', got: {msg}"
@@ -2629,7 +2635,9 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation && e.message.contains("height"))
+            .filter(|e| {
+                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("height")
+            })
             .collect();
         assert_eq!(
             relevant.len(),
@@ -2688,7 +2696,7 @@ mod tests {
         let relevant: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation && e.message.contains("area"))
+            .filter(|e| e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("area"))
             .collect();
         assert_eq!(
             relevant.len(),
@@ -2968,7 +2976,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidValue)
             .collect();
         assert_eq!(relevant.len(), 1);
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(msg.contains("Hydro 5"), "message must contain 'Hydro 5'");
         assert!(msg.contains("storage"), "message must contain 'storage'");
     }
@@ -3019,7 +3027,7 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::BusinessRuleViolation)
             .collect();
         assert!(!relevant.is_empty(), "should have BusinessRuleViolation");
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(msg.contains("Hydro 3"), "must contain 'Hydro 3': {msg}");
         assert!(msg.contains("volume"), "must contain 'volume': {msg}");
     }
@@ -3085,20 +3093,20 @@ mod tests {
             duplicates.len(),
             1,
             "expected exactly 1 DuplicateId, got: {:?}",
-            duplicates.iter().map(|e| &e.message).collect::<Vec<_>>()
+            duplicates.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            duplicates[0].message.contains("Hydro 1"),
+            duplicates[0].message().contains("Hydro 1"),
             "message should name Hydro 1, got: {}",
-            duplicates[0].message
+            duplicates[0].message()
         );
         assert!(
-            duplicates[0].message.contains('4'),
+            duplicates[0].message().contains('4'),
             "message should name group id 4, got: {}",
-            duplicates[0].message
+            duplicates[0].message()
         );
         assert!(
-            !ctx.errors().iter().any(|e| e.message.contains("Hydro 2")),
+            !ctx.errors().iter().any(|e| e.message().contains("Hydro 2")),
             "hydro 2 reusing hydro 1's group id must produce no finding, got: {:?}",
             ctx.errors()
         );
@@ -3143,39 +3151,39 @@ mod tests {
             "expected exactly 2 InvalidValue findings, got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
         assert!(
             invalid_values
                 .iter()
-                .any(|e| e.message.contains("unit group 3")
-                    && e.message.contains("min_turbined_m3s")),
+                .any(|e| e.message().contains("unit group 3")
+                    && e.message().contains("min_turbined_m3s")),
             "expected a min_turbined_m3s violation naming group 3, got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
         assert!(
             invalid_values
                 .iter()
-                .any(|e| e.message.contains("unit group 5")
-                    && e.message.contains("min_generation_mw")),
+                .any(|e| e.message().contains("unit group 5")
+                    && e.message().contains("min_generation_mw")),
             "expected a min_generation_mw violation naming group 5, got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
         assert!(
             !invalid_values
                 .iter()
-                .any(|e| e.message.contains("unit group 13")),
+                .any(|e| e.message().contains("unit group 13")),
             "the consistent group 13 must produce no finding, got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
     }
@@ -3221,10 +3229,10 @@ mod tests {
             "expected exactly 1 InvalidValue (generation envelope only), got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
-        let msg = &invalid_values[0].message;
+        let msg = &invalid_values[0].message();
         assert!(
             msg.contains("Hydro 9"),
             "message should name Hydro 9, got: {msg}"
@@ -3246,7 +3254,9 @@ mod tests {
             "the exactly-equal turbined column must not be named, got: {msg}"
         );
         assert!(
-            !ctx.errors().iter().any(|e| e.message.contains("Hydro 11")),
+            !ctx.errors()
+                .iter()
+                .any(|e| e.message().contains("Hydro 11")),
             "the no-declared-groups plant must produce zero findings, got: {:?}",
             ctx.errors()
         );
@@ -3294,10 +3304,10 @@ mod tests {
             "expected exactly 1 InvalidValue (generation floor only), got: {:?}",
             invalid_values
                 .iter()
-                .map(|e| &e.message)
+                .map(|e| e.message())
                 .collect::<Vec<_>>()
         );
-        let msg = &invalid_values[0].message;
+        let msg = &invalid_values[0].message();
         assert!(
             msg.contains("Hydro 9"),
             "message should name Hydro 9, got: {msg}"
@@ -3319,7 +3329,9 @@ mod tests {
             "the exactly-equal turbined column must not be named, got: {msg}"
         );
         assert!(
-            !ctx.errors().iter().any(|e| e.message.contains("Hydro 11")),
+            !ctx.errors()
+                .iter()
+                .any(|e| e.message().contains("Hydro 11")),
             "the no-declared-groups plant must produce zero findings, got: {:?}",
             ctx.errors()
         );
@@ -3385,9 +3397,10 @@ mod tests {
         entries
             .iter()
             .filter(|e| {
-                e.file.to_string_lossy() == "initial_conditions.json" && e.message.contains(needle)
+                e.file.to_string_lossy() == "initial_conditions.json"
+                    && e.message().contains(needle)
             })
-            .map(|e| e.message.clone())
+            .map(|e| e.message().clone())
             .collect()
     }
 
@@ -3498,13 +3511,13 @@ mod tests {
         let errors = ctx.errors();
         let range: Vec<_> = errors
             .iter()
-            .filter(|e| e.message.contains("must lie in"))
+            .filter(|e| e.message().contains("must lie in"))
             .collect();
         assert_eq!(range.len(), 1, "got: {errors:?}");
         assert_eq!(range[0].file.to_string_lossy(), "boundary_conditions.json");
         assert_eq!(range[0].entity.as_deref(), Some("Hydro 1"));
         assert_eq!(
-            range[0].message,
+            range[0].message(),
             "Hydro 1: initial storage (storage_hm3 = 50) must lie in \
              [min_storage_hm3, max_storage_hm3] = [100, 1000]"
         );
@@ -3526,7 +3539,7 @@ mod tests {
         let warnings = ctx.warnings();
         let first_stage: Vec<_> = warnings
             .iter()
-            .filter(|w| w.message.contains("first operating stage"))
+            .filter(|w| w.message().contains("first operating stage"))
             .collect();
         assert_eq!(first_stage.len(), 1, "got: {warnings:?}");
         assert_eq!(
@@ -3535,10 +3548,10 @@ mod tests {
         );
         assert!(
             first_stage[0]
-                .message
+                .message()
                 .starts_with("Hydro 1: initial storage (storage_hm3 = 500) lies below"),
             "got: {}",
-            first_stage[0].message
+            first_stage[0].message()
         );
     }
 
@@ -3570,7 +3583,7 @@ mod tests {
         data.boundary_format = format;
         let mut ctx = ValidationContext::new();
         check_filling_guards(&data, &mut ctx);
-        ctx.errors().iter().map(|e| e.message.clone()).collect()
+        ctx.errors().iter().map(|e| e.message().clone()).collect()
     }
 
     #[test]
@@ -3768,12 +3781,15 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.warnings()
             .into_iter()
-            .filter(|e| e.message.contains("rises above the previous stage's floor"))
+            .filter(|e| {
+                e.message()
+                    .contains("rises above the previous stage's floor")
+            })
             .map(|e| {
                 assert_eq!(e.kind, ErrorKind::ModelQuality);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
-                e.message.clone()
+                e.message().clone()
             })
             .collect()
     }
@@ -3957,12 +3973,12 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.warnings()
             .into_iter()
-            .filter(|e| e.message.contains("A minimum outflow has no effect"))
+            .filter(|e| e.message().contains("A minimum outflow has no effect"))
             .map(|e| {
                 assert_eq!(e.kind, ErrorKind::ModelQuality);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
-                e.message.clone()
+                e.message().clone()
             })
             .collect()
     }
@@ -4030,14 +4046,14 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.message
+                e.message()
                     .contains("min_storage_hm3 exceeds max_storage_hm3")
             })
             .map(|e| {
                 assert_eq!(e.kind, ErrorKind::InvalidValue);
                 assert_eq!(e.file.to_string_lossy(), "constraints/hydro_bounds.parquet");
                 assert_eq!(e.entity, None);
-                e.message.clone()
+                e.message().clone()
             })
             .collect()
     }
@@ -4134,7 +4150,7 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.errors()
             .into_iter()
-            .filter(|e| e.message.contains("does not cover its storage range"))
+            .filter(|e| e.message().contains("does not cover its storage range"))
             .cloned()
             .collect()
     }
@@ -4194,8 +4210,12 @@ mod tests {
             "system/hydro_geometry.parquet"
         );
         assert_eq!(entry.entity.as_deref(), Some("Hydro Hydro 1 (id=1)"));
-        assert!(entry.message.contains("[10, 1000]"), "{}", entry.message);
-        assert!(entry.message.contains("[0, 1000]"), "{}", entry.message);
+        assert!(
+            entry.message().contains("[10, 1000]"),
+            "{}",
+            entry.message()
+        );
+        assert!(entry.message().contains("[0, 1000]"), "{}", entry.message());
     }
 
     #[test]
@@ -4207,9 +4227,9 @@ mod tests {
         );
         assert_eq!(entries.len(), 1, "got: {entries:?}");
         assert!(
-            entries[0].message.contains("[0, 900]"),
+            entries[0].message().contains("[0, 900]"),
             "{}",
-            entries[0].message
+            entries[0].message()
         );
     }
 
@@ -4311,7 +4331,7 @@ mod tests {
         validate_semantic_hydro_thermal(&data, &mut ctx);
         ctx.warnings()
             .into_iter()
-            .filter(|e| e.message.contains("tailrace_flow has no effect"))
+            .filter(|e| e.message().contains("tailrace_flow has no effect"))
             .cloned()
             .collect()
     }

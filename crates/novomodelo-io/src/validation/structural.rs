@@ -776,7 +776,7 @@ mod tests {
             let mut ctx = ValidationContext::new();
             let _manifest = validate_structure(dir.path(), &mut ctx);
 
-            let message = &ctx.warnings()[0].message;
+            let message = &ctx.warnings()[0].message();
             assert!(message.contains("'boundary_conditions.json'"), "{message}");
             assert!(message.contains("`post_study_water_stages`"), "{message}");
             assert!(!message.contains("scripts/"), "{message}");
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(entry.kind, ErrorKind::BusinessRuleViolation);
         assert!(
             entry
-                .message
+                .message()
                 .contains("'initial_conditions.json' and 'post_study_stages.json'")
         );
     }
@@ -820,7 +820,7 @@ mod tests {
         let entry = ctx.errors()[0];
         assert_eq!(entry.kind, ErrorKind::FileNotFound);
         assert_eq!(
-            entry.message,
+            entry.message(),
             "required file 'boundary_conditions.json' (or the deprecated \
              'initial_conditions.json') not found in case directory"
         );
@@ -1293,14 +1293,16 @@ mod tests {
             entry.file.display()
         );
         assert!(
-            entry.message.contains("constraints/exchange_factors.json"),
+            entry
+                .message()
+                .contains("constraints/exchange_factors.json"),
             "message should name the removed file, got: {}",
-            entry.message
+            entry.message()
         );
         assert!(
-            entry.message.contains("constraints/line_bounds.parquet"),
+            entry.message().contains("constraints/line_bounds.parquet"),
             "message should name the replacement file, got: {}",
-            entry.message
+            entry.message()
         );
     }
 
@@ -1341,10 +1343,10 @@ mod tests {
         );
         assert!(
             entry
-                .message
+                .message()
                 .contains("constraints/generic_parameters.json"),
             "message should name the replacement path, got: {}",
-            entry.message
+            entry.message()
         );
     }
 

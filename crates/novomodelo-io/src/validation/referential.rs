@@ -1494,7 +1494,7 @@ mod tests {
             1,
             "expected exactly 1 InvalidReference error"
         );
-        let msg = &inv_ref[0].message;
+        let msg = &inv_ref[0].message();
         assert!(
             msg.contains("Line 5"),
             "message should contain 'Line 5', got: {msg}"
@@ -1531,7 +1531,7 @@ mod tests {
             !inv_ref.is_empty(),
             "expected at least 1 InvalidReference error"
         );
-        let msg = &inv_ref[0].message;
+        let msg = &inv_ref[0].message();
         assert!(
             msg.contains("Hydro 3"),
             "message should contain 'Hydro 3', got: {msg}"
@@ -1571,14 +1571,14 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
-        let outflow = &inv_ref[0].message;
+        let outflow = &inv_ref[0].message();
         assert!(
             outflow.contains("Hydro 3")
                 && outflow.contains("100")
                 && outflow.contains("tailrace_flow.outflow_influences.hydro_id"),
             "got: {outflow}"
         );
-        let incremental = &inv_ref[1].message;
+        let incremental = &inv_ref[1].message();
         assert!(
             incremental.contains("200")
                 && incremental.contains("tailrace_flow.incremental_inflow_influences.hydro_id"),
@@ -1677,7 +1677,7 @@ mod tests {
             3,
             "expected exactly 3 InvalidReference errors, got {}: {:?}",
             inv_ref.len(),
-            inv_ref.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv_ref.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -1728,9 +1728,9 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("Hydro 10 unit group 0"));
-        assert!(!inv[0].message.contains("Hydro 10 references"));
-        assert!(inv[0].message.contains("Bus 999"));
+        assert!(inv[0].message().contains("Hydro 10 unit group 0"));
+        assert!(!inv[0].message().contains("Hydro 10 references"));
+        assert!(inv[0].message().contains("Bus 999"));
     }
 
     /// Hydro with `downstream_id = None` must not produce any error.
@@ -1788,8 +1788,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("diversion.downstream_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("diversion.downstream_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// Given a two-hydro study with buses `{0, 1}` declared, where hydro 1's
@@ -1832,19 +1832,19 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("Hydro 2 unit group 7"),
+            inv[0].message().contains("Hydro 2 unit group 7"),
             "message should name Hydro 2 unit group 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
-        assert!(inv[0].message.contains("Bus 42"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("Bus 42"));
+        assert!(inv[0].message().contains("bus_id"));
         assert!(
-            !inv.iter().any(|e| e.message.contains("Hydro 1")),
+            !inv.iter().any(|e| e.message().contains("Hydro 1")),
             "hydro 1's valid-bus group must produce no finding, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -1879,8 +1879,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("source_hydro_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("source_hydro_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// PumpingStation referencing a non-existent bus produces 1 error.
@@ -1901,8 +1901,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("bus_id"));
-        assert!(inv[0].message.contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
     }
 
     /// PumpingStation referencing a non-existent destination hydro produces 1 error.
@@ -1923,8 +1923,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("destination_hydro_id"));
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("destination_hydro_id"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// `InflowSeasonalStatsRow` referencing non-existent hydro produces 1 error.
@@ -1949,8 +1949,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     /// `LoadSeasonalStatsRow` referencing non-existent bus produces 1 error.
@@ -1975,8 +1975,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("777"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
     }
 
     /// `CorrelationEntity` with a dangling inflow reference and one with an
@@ -2025,10 +2025,10 @@ mod tests {
             2,
             "expected errors for invalid hydro and unknown entity_type"
         );
-        assert!(inv.iter().any(|e| e.message.contains("999")));
+        assert!(inv.iter().any(|e| e.message().contains("999")));
         assert!(
             inv.iter()
-                .any(|e| e.message.contains("unknown entity_type"))
+                .any(|e| e.message().contains("unknown entity_type"))
         );
     }
 
@@ -2092,8 +2092,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("thermal_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("thermal_id"));
     }
 
     /// `HydroBoundsRow` referencing a non-existent hydro produces 1 error.
@@ -2117,8 +2117,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("555"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("555"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     /// A `hydro_unit_group_bounds` row naming unit group 4 on Hydro 7 (which
@@ -2161,11 +2161,11 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(inv[0].file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet"));
-        assert!(inv[0].message.contains("unit group 4"));
-        assert!(inv[0].message.contains("Hydro 7"));
+        assert!(inv[0].message().contains("unit group 4"));
+        assert!(inv[0].message().contains("Hydro 7"));
     }
 
     /// A `hydro_unit_group_bounds` row with `hydro_id = 99` (no such plant)
@@ -2207,11 +2207,11 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference (hydro_id only), got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
-        assert!(inv[0].message.contains("Hydro 99"));
-        assert!(inv[0].message.contains("hydro_id"));
-        assert!(!inv[0].message.contains("hydro_unit_group_id"));
+        assert!(inv[0].message().contains("Hydro 99"));
+        assert!(inv[0].message().contains("hydro_id"));
+        assert!(!inv[0].message().contains("hydro_unit_group_id"));
     }
 
     /// Every `hydro_unit_group_bounds` row names a declared `(plant, group)`
@@ -2272,7 +2272,7 @@ mod tests {
         assert!(
             inv.is_empty(),
             "expected no hydro_unit_group_bounds errors, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -2299,8 +2299,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("333"));
-        assert!(inv[0].message.contains("line_id"));
+        assert!(inv[0].message().contains("333"));
+        assert!(inv[0].message().contains("line_id"));
     }
 
     /// `GenericConstraintBoundsRow` referencing a non-existent constraint produces 1 error.
@@ -2326,8 +2326,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("888"));
-        assert!(inv[0].message.contains("constraint_id"));
+        assert!(inv[0].message().contains("888"));
+        assert!(inv[0].message().contains("constraint_id"));
     }
 
     /// A bounds row with neither endpoint present emits exactly one finding
@@ -2360,7 +2360,7 @@ mod tests {
             1,
             "expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 1"));
+        assert!(inv[0].message().contains("constraint 1"));
     }
 
     fn symbolic_constraint(
@@ -2473,8 +2473,8 @@ mod tests {
             1,
             "the folded upper (60 + -30 = 30) is below the lower (50); expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 5"));
-        assert!(inv[0].message.contains("bound_upper"));
+        assert!(inv[0].message().contains("constraint 5"));
+        assert!(inv[0].message().contains("bound_upper"));
     }
 
     /// A `@param`-bearing remainder that COULD invert its endpoint is not
@@ -2588,7 +2588,7 @@ mod tests {
             1,
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("GenericConstraint 5"));
+        assert!(inv[0].message().contains("GenericConstraint 5"));
     }
 
     /// A bounds row with `bound_upper < bound_lower` (an inverted interval)
@@ -2620,8 +2620,8 @@ mod tests {
             1,
             "expected exactly 1 InvalidValue, got: {inv:?}"
         );
-        assert!(inv[0].message.contains("constraint 1"));
-        assert!(inv[0].message.contains("bound_upper"));
+        assert!(inv[0].message().contains("constraint 1"));
+        assert!(inv[0].message().contains("bound_upper"));
     }
 
     /// A bounds row with `bound_upper == bound_lower` (a degenerate equal band)
@@ -2763,8 +2763,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("777"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("777"));
+        assert!(inv[0].message().contains("bus_id"));
     }
 
     /// `NcsPenaltyOverrideRow` referencing a non-existent NCS source produces 1 error.
@@ -2788,8 +2788,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("444"));
-        assert!(inv[0].message.contains("source_id"));
+        assert!(inv[0].message().contains("444"));
+        assert!(inv[0].message().contains("source_id"));
     }
 
     /// `NcsPenaltyOverrideRow` with a valid NCS source produces no error.
@@ -2834,8 +2834,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("bus_id"));
         assert!(
             inv[0]
                 .entity
@@ -2870,8 +2870,8 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("stage_id"));
+        assert!(inv[0].message().contains("999"));
+        assert!(inv[0].message().contains("stage_id"));
         assert!(
             inv[0]
                 .entity
@@ -2946,7 +2946,7 @@ mod tests {
             .filter(|e| e.file.to_str().unwrap_or("").contains("ncs_bounds"))
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// Valid `NcsFactorEntry` with an existing NCS ID and valid stage produces no errors.
@@ -3001,7 +3001,7 @@ mod tests {
             })
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     /// `NcsFactorEntry` with an invalid `stage_id` produces `InvalidReference`.
@@ -3034,7 +3034,7 @@ mod tests {
             })
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("999"));
+        assert!(inv[0].message().contains("999"));
     }
 
     // ── AnticipatedDecision referential validation ─────────────────────
@@ -3084,14 +3084,14 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("99"),
+            inv[0].message().contains("99"),
             "error message must name Thermal 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Thermal"),
+            inv[0].message().contains("Thermal"),
             "error message must include 'Thermal', got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3138,9 +3138,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3189,9 +3189,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3252,9 +3252,9 @@ mod tests {
                 "{label}: expected exactly 1 InvalidReference, got: {inv:?}"
             );
             assert!(
-                inv[0].message.contains(expected),
+                inv[0].message().contains(expected),
                 "{label}: error message must contain {expected:?}, got: {}",
-                inv[0].message
+                inv[0].message()
             );
         }
     }
@@ -3304,9 +3304,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3355,9 +3355,9 @@ mod tests {
             "expected exactly 1 InvalidReference, got: {inv:?}"
         );
         assert!(
-            inv[0].message.contains("non-existent Hydro 99"),
+            inv[0].message().contains("non-existent Hydro 99"),
             "error message must name non-existent Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3436,22 +3436,22 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 9"),
+            inv[0].message().contains("bus 9"),
             "message must name bus 9, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message().contains("Hydro 7"),
             "message must name Hydro 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("GenericConstraint 1 term[0]"),
+            inv[0].message().contains("GenericConstraint 1 term[0]"),
             "message must name the constraint's term label, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3518,7 +3518,7 @@ mod tests {
         assert!(
             inv.is_empty(),
             "expected no InvalidReference against generic_constraints.json, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
     }
 
@@ -3566,17 +3566,17 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("Hydro 99"),
+            inv[0].message().contains("Hydro 99"),
             "message must name Hydro 99, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            !inv[0].message.contains("bus"),
+            !inv[0].message().contains("bus"),
             "message must not carry a bus finding, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3624,17 +3624,17 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidReference, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 777"),
+            inv[0].message().contains("bus 777"),
             "message must name bus 777, got: {}",
-            inv[0].message
+            inv[0].message()
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message().contains("Hydro 7"),
             "message must name Hydro 7, got: {}",
-            inv[0].message
+            inv[0].message()
         );
     }
 
@@ -3692,7 +3692,7 @@ mod tests {
                 entry.file,
                 std::path::Path::new("constraints/generic_constraints.json"),
                 "wrong file label on: {}",
-                entry.message
+                entry.message()
             );
         }
     }
@@ -3728,7 +3728,7 @@ mod tests {
             std::path::Path::new("boundary_conditions.json")
         );
         assert_eq!(inv[0].entity.as_deref(), Some("hydros[hydro_id=999]"));
-        assert!(inv[0].message.contains("hydro_id"));
+        assert!(inv[0].message().contains("hydro_id"));
     }
 
     #[test]
@@ -3842,7 +3842,7 @@ mod tests {
                     std::path::Path::new("constraints/generic_constraints.json"),
                     "{entry:?}"
                 );
-                (entry.entity.clone(), entry.message.clone())
+                (entry.entity.clone(), entry.message().clone())
             })
             .collect()
     }
@@ -4188,13 +4188,13 @@ mod tests {
         );
 
         let file = std::path::Path::new("constraints/generic_constraints.json");
-        let errors: Vec<&str> = ctx
+        let errors: Vec<String> = ctx
             .errors()
             .into_iter()
             .map(|entry| {
                 assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
                 assert_eq!(entry.file, file, "{entry:?}");
-                entry.message.as_str()
+                entry.message()
             })
             .collect();
         let c7 = "GenericConstraint 7 term";
@@ -4219,12 +4219,12 @@ mod tests {
                     .to_string(),
             ]
         );
-        let warnings: Vec<&str> = ctx
+        let warnings: Vec<String> = ctx
             .warnings()
             .into_iter()
             .map(|entry| {
                 assert_eq!(entry.file, file, "{entry:?}");
-                entry.message.as_str()
+                entry.message()
             })
             .collect();
         assert_eq!(

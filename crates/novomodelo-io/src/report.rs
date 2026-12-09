@@ -137,7 +137,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             kind: format!("{:?}", entry.kind),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
-            message: entry.message.clone(),
+            message: entry.message(),
         })
         .collect();
 
@@ -148,7 +148,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             kind: format!("{:?}", entry.kind),
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
-            message: entry.message.clone(),
+            message: entry.message(),
         })
         .collect();
 

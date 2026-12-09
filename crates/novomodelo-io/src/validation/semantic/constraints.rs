@@ -776,7 +776,7 @@ mod tests {
     ) -> String {
         let errors = interior_errors(&make_data_storage_ref(block_mode, 3, variable));
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains(accessor),
             "message should name `{accessor}`, got: {msg}"
@@ -872,7 +872,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, initial(Some(1)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("storage_constraint") && msg.contains("interior boundary"),
             "message should name the constraint and the interior requirement, got: {msg}"
@@ -960,7 +960,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, initial(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("block 5 which does not exist") && msg.contains("K = 3"),
             "message should be the out-of-range message, got: {msg}"
@@ -972,7 +972,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, final_(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("block 5 which does not exist") && msg.contains("K = 3"),
             "message should be the out-of-range message, got: {msg}"
@@ -984,7 +984,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Chronological, 3, initial(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        assert!(errors[0].message.contains("block 5 which does not exist"));
+        assert!(errors[0].message().contains("block 5 which does not exist"));
     }
 
     #[test]
@@ -992,7 +992,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Chronological, 3, final_(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        assert!(errors[0].message.contains("block 5 which does not exist"));
+        assert!(errors[0].message().contains("block 5 which does not exist"));
     }
 
     #[test]
@@ -1030,7 +1030,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, evaporation(Some(2)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("hydro_evaporation(1, 2)")
                 && msg.contains("parallel with 3 blocks")
@@ -1087,9 +1087,10 @@ mod tests {
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
         assert!(
-            errors[0].message.contains("ambiguous") && errors[0].message.contains("name a block"),
+            errors[0].message().contains("ambiguous")
+                && errors[0].message().contains("name a block"),
             "message should ask for an explicit block, got: {}",
-            errors[0].message
+            errors[0].message()
         );
     }
 
@@ -1098,7 +1099,7 @@ mod tests {
         let data = make_data_storage_ref(BlockMode::Parallel, 3, evaporation(Some(5)));
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        let msg = &errors[0].message;
+        let msg = &errors[0].message();
         assert!(
             msg.contains("hydro_evaporation(1, 5)") && msg.contains("block 5 which does not exist"),
             "message should be the evaporation out-of-range message, got: {msg}"
@@ -1110,7 +1111,7 @@ mod tests {
         data.hydros = vec![make_hydro(7, None)];
         let errors = interior_errors(&data);
         assert_eq!(errors.len(), 1, "expected one error, got: {errors:?}");
-        errors[0].message.clone()
+        errors[0].message().clone()
     }
 
     fn evaporation_of_hydro_7(block_id: Option<usize>) -> VariableRef {
@@ -1248,7 +1249,7 @@ mod tests {
             (1, [2, 1], vec![out_of_range(1, 4, 1)]),
         ] {
             let errors = interior_errors(&generation_of_block_data(block, block_counts, &[3, 4]));
-            let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+            let messages: Vec<String> = errors.iter().map(ValidationEntry::message).collect();
             assert_eq!(messages, expected, "block {block}, counts {block_counts:?}");
             for error in &errors {
                 assert_eq!(error.entity.as_deref(), Some("constraint[id=701]"));
@@ -1298,7 +1299,7 @@ mod tests {
             for &variable in &terms {
                 let call = variable_call(&variable);
                 let errors = interior_errors(&make_data_storage_ref(block_mode, 3, variable));
-                let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+                let messages: Vec<String> = errors.iter().map(ValidationEntry::message).collect();
                 assert_eq!(
                     messages,
                     [format!(
@@ -1442,7 +1443,7 @@ mod tests {
             .iter()
             .map(|e| {
                 assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
-                e.message.clone()
+                e.message().clone()
             })
             .collect();
         assert_eq!(messages.len(), 1, "expected one warning, got: {messages:?}");
@@ -1556,7 +1557,7 @@ mod tests {
             .iter()
             .map(|e| {
                 assert_eq!(e.kind, ErrorKind::SemanticAmbiguity);
-                e.message.clone()
+                e.message().clone()
             })
             .collect();
         assert_eq!(messages.len(), 1, "expected one warning, got: {messages:?}");
@@ -1652,7 +1653,7 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         check_productivity_tag_pairing(&data, &mut ctx);
-        ctx.warnings().iter().map(|e| e.message.clone()).collect()
+        ctx.warnings().iter().map(|e| e.message().clone()).collect()
     }
 
     #[test]
@@ -1769,7 +1770,7 @@ mod tests {
             (-1.0, final_(Some(0))),
         ]);
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(
             messages,
             [
@@ -1805,7 +1806,7 @@ mod tests {
         let messages = |data: &ParsedData| -> Vec<String> {
             volume_refusal_entries(data)
                 .into_iter()
-                .map(|e| e.message)
+                .map(|e| e.message())
                 .collect()
         };
         let named = |from: &str| {
@@ -1877,7 +1878,7 @@ mod tests {
             let data = volume_constraint_data(vec![(1.0, outflow_volume()), (1.0, variable)]);
             let messages: Vec<String> = volume_refusal_entries(&data)
                 .into_iter()
-                .map(|e| e.message)
+                .map(|e| e.message())
                 .collect();
             assert_eq!(messages, [volume_refusal(&call)], "{call}");
         }
@@ -1984,7 +1985,7 @@ mod tests {
             None,
         );
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(messages, [per_block_refusal("k")]);
         assert_eq!(entries[0].kind, ErrorKind::BusinessRuleViolation);
         assert_eq!(
@@ -2019,7 +2020,7 @@ mod tests {
             );
             let messages: Vec<String> = volume_refusal_entries(&data)
                 .into_iter()
-                .map(|entry| entry.message)
+                .map(|entry| entry.message())
                 .collect();
             assert_eq!(messages, [per_block_refusal("k")], "{case}");
         }
@@ -2070,10 +2071,10 @@ mod tests {
         ]);
         let mut ctx = ValidationContext::new();
         validate_semantic_hydro_thermal(&data, &mut ctx);
-        let messages: Vec<&str> = ctx
+        let messages: Vec<String> = ctx
             .errors()
             .into_iter()
-            .map(|e| e.message.as_str())
+            .map(ValidationEntry::message)
             .filter(|m| m.contains(VOLUME_REFUSAL_TAIL))
             .collect();
         assert_eq!(
@@ -2117,7 +2118,7 @@ mod tests {
             bounds_row(0, Some(2), Some(1.0), None),
         ];
         let entries = volume_refusal_entries(&data);
-        let messages: Vec<&str> = entries.iter().map(|e| e.message.as_str()).collect();
+        let messages: Vec<String> = entries.iter().map(ValidationEntry::message).collect();
         assert_eq!(
             messages,
             [block_bound_refusal(0, 1), block_bound_refusal(0, 2)]
@@ -2170,7 +2171,7 @@ mod tests {
         data.generic_scenario = scenario;
         volume_refusal_entries(&data)
             .into_iter()
-            .map(|entry| entry.message)
+            .map(|entry| entry.message())
             .collect()
     }
 

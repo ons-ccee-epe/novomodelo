@@ -463,14 +463,14 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("slot 3")
-                    && e.message.contains("Hydro 7")),
+                    && e.message().contains("slot 3")
+                    && e.message().contains("Hydro 7")),
             "expected a slot-3 gap naming Hydro 7, got: {errors:?}"
         );
         assert!(
             !errors
                 .iter()
-                .any(|e| e.message.contains("slot") && e.message.contains("Hydro 1")),
+                .any(|e| e.message().contains("slot") && e.message().contains("Hydro 1")),
             "hydro 1's full coverage must not error, got: {errors:?}"
         );
     }
@@ -556,7 +556,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.kind == ErrorKind::ModelQuality && w.message.contains("slot 12")),
+                .any(|w| w.kind == ErrorKind::ModelQuality && w.message().contains("slot 12")),
             "expected a slot-12 zero-fill info diagnostic, got: {:?}",
             ctx.warnings()
         );
@@ -588,9 +588,9 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("slot 10")
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("Hydro 2")),
+                    && e.message().contains("slot 10")
+                    && e.message().contains("Hydro 1")
+                    && e.message().contains("Hydro 2")),
             "expected a slot-10 gap naming both hydros, got: {errors:?}"
         );
     }
@@ -621,8 +621,8 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains("Hydro 1")
-                && e.message.contains("study")),
+                && e.message().contains("Hydro 1")
+                && e.message().contains("study")),
             "a conditioning window extending past study_start must error, got: {errors:?}"
         );
     }
@@ -682,7 +682,7 @@ mod tests {
                 .chain(legacy.warnings().iter())
                 .all(|e| {
                     e.file.to_string_lossy() == "initial_conditions.json"
-                        && e.message.contains("recent_observations")
+                        && e.message().contains("recent_observations")
                 }),
             "control: legacy wording, got: {:?}",
             legacy.errors()
@@ -698,10 +698,10 @@ mod tests {
         for entry in errors.into_iter().chain(warnings) {
             assert_eq!(entry.file.to_string_lossy(), "boundary_conditions.json");
             assert!(
-                entry.message.contains("recent_inflows")
-                    && !entry.message.contains("recent_observations"),
+                entry.message().contains("recent_inflows")
+                    && !entry.message().contains("recent_observations"),
                 "got: {}",
-                entry.message
+                entry.message()
             );
         }
     }
@@ -727,14 +727,14 @@ mod tests {
             let errors = ctx.errors();
             let gaps: Vec<_> = errors
                 .iter()
-                .filter(|e| e.message.contains("slot 3"))
+                .filter(|e| e.message().contains("slot 3"))
                 .collect();
             assert_eq!(gaps.len(), 1, "got: {errors:?}");
             assert_eq!(
                 gaps[0].file.to_string_lossy(),
                 "scenarios/inflow_history.parquet"
             );
-            gaps[0].message.clone()
+            gaps[0].message().clone()
         };
 
         let mut legacy = ValidationContext::new();
@@ -775,10 +775,10 @@ mod tests {
         );
         assert!(
             warnings[0]
-                .message
+                .message()
                 .ends_with("provide season_map/season_id or recent_inflows"),
             "got: {}",
-            warnings[0].message
+            warnings[0].message()
         );
     }
 
@@ -811,7 +811,7 @@ mod tests {
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
                     && w.entity.as_deref() == Some("Hydro 1")
-                    && w.message.contains(&format!("{expected_fraction}"))
+                    && w.message().contains(&format!("{expected_fraction}"))
             })
             .collect();
         assert_eq!(
@@ -865,8 +865,8 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("no resolvable season")
-                    && w.message.contains("hydro 1")),
+                    && w.message().contains("no resolvable season")
+                    && w.message().contains("hydro 1")),
             "expected the unresolvable-season zero-fill warning, got: {:?}",
             ctx.warnings()
         );
@@ -915,7 +915,7 @@ mod tests {
             ctx.errors()
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("monthly-exclusive")),
+                    && e.message().contains("monthly-exclusive")),
             "expected a monthly-exclusive reject from inflow_seeding, got: {:?}",
             ctx.errors()
         );
@@ -935,8 +935,8 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("Weekly")
-                    && e.message.contains("monthly-exclusive")),
+                    && e.message().contains("Weekly")
+                    && e.message().contains("monthly-exclusive")),
             "expected a Weekly PAR(p)-A monthly-exclusive reject, got: {errors:?}"
         );
     }
@@ -1025,16 +1025,16 @@ mod tests {
         assert!(
             warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality
                 && w.file.ends_with("inflow_history.parquet")
-                && w.message.contains('2')
-                && w.message.contains("-30")
-                && w.message.contains("hydro 2")),
+                && w.message().contains('2')
+                && w.message().contains("-30")
+                && w.message().contains("hydro 2")),
             "expected the history warning to name the count and the worst offender, got: {warnings:?}"
         );
         assert!(
             warnings.iter().any(|w| w.kind == ErrorKind::ModelQuality
                 && w.file.ends_with("initial_conditions.json")
-                && w.message.contains("-4")
-                && w.message.contains("hydro 1")),
+                && w.message().contains("-4")
+                && w.message().contains("hydro 1")),
             "expected the observation warning to name its own worst offender, got: {warnings:?}"
         );
     }
@@ -1066,7 +1066,7 @@ mod tests {
             let warnings = ctx.warnings();
             assert_eq!(warnings.len(), 2, "{method:?}: {warnings:?}");
             assert!(
-                warnings.iter().all(|w| w.message.contains(expected)),
+                warnings.iter().all(|w| w.message().contains(expected)),
                 "{method:?} must state its treatment, got: {warnings:?}"
             );
         }

@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(ctx.error_count(), 1, "expected exactly one conflict error");
         let err = ctx.errors()[0];
         assert_eq!(err.kind, ErrorKind::SchemaViolation);
-        let msg = &err.message;
+        let msg = &err.message();
         assert!(
             msg.contains("conflict for (hydro_id=0, stage_id=0)"),
             "message should identify the pair, got: {msg}"
@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(ctx.error_count(), 1, "expected exactly one gap error");
         let err = ctx.errors()[0];
         assert_eq!(err.kind, ErrorKind::DimensionMismatch);
-        let msg = &err.message;
+        let msg = &err.message();
         assert!(
             msg.contains("no productivity_mw_per_m3s available for (hydro_id=0, stage_id=0)"),
             "message should describe the gap, got: {msg}"

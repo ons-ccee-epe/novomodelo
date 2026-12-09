@@ -168,7 +168,7 @@ mod tests {
             !relevant.is_empty(),
             "asymmetric matrix should produce BusinessRuleViolation"
         );
-        let msg = &relevant[0].message;
+        let msg = &relevant[0].message();
         assert!(
             msg.contains("symmetric"),
             "message should contain 'symmetric', got: {msg}"
@@ -263,7 +263,7 @@ mod tests {
             .iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("must share the same entity_type")
+                    && e.message().contains("must share the same entity_type")
             })
             .collect();
         assert_eq!(
@@ -274,7 +274,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("entity_type")),
+                .any(|w| w.message().contains("entity_type")),
             "mixed entity types must not warn, got: {:?}",
             ctx.warnings()
         );

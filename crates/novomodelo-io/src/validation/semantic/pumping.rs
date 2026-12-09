@@ -134,9 +134,9 @@ mod tests {
             inv.len(),
             1,
             "expected exactly 1 InvalidValue error, got: {:?}",
-            inv.iter().map(|e| &e.message).collect::<Vec<_>>()
+            inv.iter().map(|e| e.message()).collect::<Vec<_>>()
         );
-        let msg = &inv[0].message;
+        let msg = &inv[0].message();
         assert!(
             msg.contains("source_hydro_id == destination_hydro_id"),
             "message should describe the degenerate transfer, got: {msg}"
@@ -228,9 +228,9 @@ mod tests {
         ctx.errors()
             .into_iter()
             .filter(|e| {
-                e.kind == ErrorKind::BusinessRuleViolation && e.message.contains("PumpingStation")
+                e.kind == ErrorKind::BusinessRuleViolation && e.message().contains("PumpingStation")
             })
-            .map(|e| e.message.clone())
+            .map(|e| e.message().clone())
             .collect()
     }
 

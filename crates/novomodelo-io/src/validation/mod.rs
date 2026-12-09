@@ -116,8 +116,15 @@ pub struct ValidationEntry {
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
     pub entity: Option<String>,
-    /// Human-readable description of the problem.
-    pub message: String,
+    text: String,
+}
+
+impl ValidationEntry {
+    /// The finding's English text.
+    #[must_use]
+    pub fn message(&self) -> String {
+        self.text.clone()
+    }
 }
 
 // ── ValidationContext ─────────────────────────────────────────────────────────
@@ -164,7 +171,7 @@ impl ValidationContext {
             kind: rule.kind,
             file: file.into(),
             entity: entity.map(Into::into),
-            message: message.into(),
+            text: message.into(),
         });
     }
 
@@ -241,9 +248,9 @@ impl ValidationContext {
             .map(|e| {
                 let file = e.file.display();
                 if let Some(entity) = &e.entity {
-                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.message)
+                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.text)
                 } else {
-                    format!("[{:?}] {file}: {}", e.kind, e.message)
+                    format!("[{:?}] {file}: {}", e.kind, e.text)
                 }
             })
             .collect();

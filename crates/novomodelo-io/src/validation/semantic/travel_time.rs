@@ -489,8 +489,8 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains("Hydro 1")
-                && e.message.contains("travel_time_hours")),
+                && e.message().contains("Hydro 1")
+                && e.message().contains("travel_time_hours")),
             "error must name the offending hydro, got: {errors:?}"
         );
     }
@@ -508,7 +508,7 @@ mod tests {
         assert!(
             ctx.errors()
                 .iter()
-                .any(|e| e.kind == ErrorKind::InvalidValue && e.message.contains("Hydro 3")),
+                .any(|e| e.kind == ErrorKind::InvalidValue && e.message().contains("Hydro 3")),
         );
     }
 
@@ -548,8 +548,8 @@ mod tests {
             ctx.warnings()
                 .iter()
                 .any(|w| w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("Hydro 1")
-                    && w.message.contains("undeclared")),
+                    && w.message().contains("Hydro 1")
+                    && w.message().contains("undeclared")),
             "expected an advisory naming the hydro, got: {:?}",
             ctx.warnings()
         );
@@ -588,7 +588,7 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("negligible") && w.message.contains("Hydro 1")),
+                .any(|w| w.message().contains("negligible") && w.message().contains("Hydro 1")),
             "expected a negligible-ratio advisory, got: {:?}",
             ctx.warnings()
         );
@@ -608,7 +608,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("negligible")),
+                .any(|w| w.message().contains("negligible")),
             "a non-negligible ratio must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -633,7 +633,8 @@ mod tests {
         assert!(
             ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("economically inert") && w.message.contains("stage 1")),
+                .any(|w| w.message().contains("economically inert")
+                    && w.message().contains("stage 1")),
             "expected the first-onset inert-stage advisory, got: {:?}",
             ctx.warnings()
         );
@@ -652,7 +653,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("economically inert")),
+                .any(|w| w.message().contains("economically inert")),
             "a short travel time within every stage's reach must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -684,7 +685,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("past_defluences")),
+                .any(|w| w.message().contains("past_defluences")),
             "full coverage must not advise, got: {:?}",
             ctx.warnings()
         );
@@ -712,9 +713,9 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("48")
-                    && e.message.contains("uncovered")),
+                    && e.message().contains("Hydro 1")
+                    && e.message().contains("48")
+                    && e.message().contains("uncovered")),
             "error must name the hydro, t_v, and the uncovered span, got: {errors:?}"
         );
     }
@@ -736,8 +737,8 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("Hydro 1")
-                    && e.message.contains("uncovered")),
+                    && e.message().contains("Hydro 1")
+                    && e.message().contains("uncovered")),
             "error must name the hydro and the uncovered span, got: {errors:?}"
         );
     }
@@ -762,8 +763,8 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.iter().any(|e| e.kind == ErrorKind::InvalidValue
-                && e.message.contains("Hydro 1")
-                && e.message.contains("after the study start")),
+                && e.message().contains("Hydro 1")
+                && e.message().contains("after the study start")),
             "error must flag the future-dated window naming the hydro, got: {errors:?}"
         );
     }
@@ -786,7 +787,7 @@ mod tests {
         let errors = uncovered.errors();
         assert_eq!(errors.len(), 1, "got: {errors:?}");
         assert_eq!(errors[0].file.to_string_lossy(), "boundary_conditions.json");
-        assert!(errors[0].message.contains("past_defluences"));
+        assert!(errors[0].message().contains("past_defluences"));
 
         data.initial_conditions.past_defluences = vec![defluence_window(
             1,
@@ -798,7 +799,7 @@ mod tests {
         let errors = future.errors();
         assert_eq!(errors.len(), 1, "got: {errors:?}");
         assert_eq!(errors[0].file.to_string_lossy(), "boundary_conditions.json");
-        assert!(errors[0].message.contains("past_defluences"));
+        assert!(errors[0].message().contains("past_defluences"));
     }
 
     // ── Row 6: chronological confluence with heterogeneous travel time ───────
@@ -848,8 +849,8 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.iter().any(|e| e.kind == ErrorKind::NotImplemented
-                && e.message.contains("Hydro 3")
-                && e.message.contains("chronological confluence")),
+                && e.message().contains("Hydro 3")
+                && e.message().contains("chronological confluence")),
             "error must name the downstream plant and the condition, got: {errors:?}"
         );
     }
@@ -912,8 +913,8 @@ mod tests {
             errors
                 .iter()
                 .any(|e| e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("Hydro 2")
-                    && e.message.contains("stage 0")),
+                    && e.message().contains("Hydro 2")
+                    && e.message().contains("stage 0")),
             "error must name the downstream plant and the offending stage, got: {errors:?}"
         );
     }
@@ -961,7 +962,7 @@ mod tests {
         assert!(
             !ctx.warnings()
                 .iter()
-                .any(|w| w.message.contains("exit_stage_id")),
+                .any(|w| w.message().contains("exit_stage_id")),
             "a downstream exit inside the arrival window must not warn, got: {:?}",
             ctx.warnings()
         );

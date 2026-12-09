@@ -189,7 +189,7 @@ mod tests {
         assert_eq!(finding.file, std::path::Path::new(FILE));
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(
-            finding.message,
+            finding.message(),
             "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide lists \
              segment_index [0] but bus 1 has 2 deficit segment(s) (valid range: 0..2, each \
              exactly once)"
@@ -205,18 +205,18 @@ mod tests {
         assert_eq!(extra.len(), 1, "{extra:?}");
         assert!(
             extra[0]
-                .message
+                .message()
                 .contains("stage_id=0, block_id=1 lists segment_index [0, 1, 2]"),
             "{}",
-            extra[0].message
+            extra[0].message()
         );
 
         let gapped = completeness_findings(&data(buses, key_rows(1, 0, Some(1), &[0, 2])));
         assert_eq!(gapped.len(), 1, "{gapped:?}");
         assert!(
-            gapped[0].message.contains("lists segment_index [0, 2]"),
+            gapped[0].message().contains("lists segment_index [0, 2]"),
             "{}",
-            gapped[0].message
+            gapped[0].message()
         );
     }
 
@@ -255,9 +255,11 @@ mod tests {
         let short = completeness_findings(&data(buses, rows(&[0, 1])));
         assert_eq!(short.len(), 1, "{short:?}");
         assert!(
-            short[0].message.contains("bus 2 has 3 deficit segment(s)"),
+            short[0]
+                .message()
+                .contains("bus 2 has 3 deficit segment(s)"),
             "{}",
-            short[0].message
+            short[0].message()
         );
     }
 
@@ -274,7 +276,7 @@ mod tests {
             .errors()
             .into_iter()
             .filter(|e| {
-                e.message
+                e.message()
                     .contains("lists segment_index [0] but bus 1 has 2")
             })
             .collect();
@@ -304,7 +306,7 @@ mod tests {
         assert_eq!(finding.file, std::path::Path::new(FILE));
         assert_eq!(finding.entity.as_deref(), Some("bus_id=1, stage_id=0"));
         assert_eq!(
-            finding.message,
+            finding.message(),
             "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide: \
              segment_index=0: depth_mw must be >= 0.0, got -1"
         );
@@ -320,9 +322,9 @@ mod tests {
 
             assert_eq!(findings.len(), 1, "{depth}: {findings:?}");
             assert!(
-                findings[0].message.contains("depth_mw must be finite"),
+                findings[0].message().contains("depth_mw must be finite"),
                 "{}",
-                findings[0].message
+                findings[0].message()
             );
         }
     }
@@ -336,10 +338,10 @@ mod tests {
         assert_eq!(early_null.len(), 1, "{early_null:?}");
         assert!(
             early_null[0]
-                .message
+                .message()
                 .contains("segment_index=1: only the last deficit segment may have depth_mw: null"),
             "{}",
-            early_null[0].message
+            early_null[0].message()
         );
 
         let capped_last = curve_findings(&data(
@@ -349,10 +351,10 @@ mod tests {
         assert_eq!(capped_last.len(), 1, "{capped_last:?}");
         assert!(
             capped_last[0]
-                .message
+                .message()
                 .contains("segment_index=1: the last deficit segment must have depth_mw: null"),
             "{}",
-            capped_last[0].message
+            capped_last[0].message()
         );
     }
 
@@ -366,10 +368,10 @@ mod tests {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert!(
             findings[0]
-                .message
+                .message()
                 .contains("stage_id=0, block_id=1: segment_index=0"),
             "{}",
-            findings[0].message
+            findings[0].message()
         );
     }
 

@@ -589,7 +589,7 @@ mod tests {
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
                     && e.file == std::path::Path::new("stages.json")
-                    && e.message.contains("season_definitions")
+                    && e.message().contains("season_definitions")
             })
             .collect();
         assert!(
@@ -623,8 +623,8 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("stage 5")
-                    && e.message.contains("season_id 15")
+                    && e.message().contains("stage 5")
+                    && e.message().contains("season_id 15")
             })
             .collect();
         assert_eq!(
@@ -636,10 +636,10 @@ mod tests {
         // The error message must include the valid range.
         assert!(
             undefined_season_errors[0]
-                .message
+                .message()
                 .contains("season_definitions"),
             "error message should mention season_definitions; got: {}",
-            undefined_season_errors[0].message
+            undefined_season_errors[0].message()
         );
     }
 
@@ -696,7 +696,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("season_definitions")
+                    && e.message().contains("season_definitions")
             })
             .collect();
         assert_eq!(
@@ -707,10 +707,10 @@ mod tests {
         );
         let has_stage3 = undefined_season_errors
             .iter()
-            .any(|e| e.message.contains("stage 3") && e.message.contains("season_id 20"));
+            .any(|e| e.message().contains("stage 3") && e.message().contains("season_id 20"));
         let has_stage7 = undefined_season_errors
             .iter()
-            .any(|e| e.message.contains("stage 7") && e.message.contains("season_id 55"));
+            .any(|e| e.message().contains("stage 7") && e.message().contains("season_id 55"));
         assert!(has_stage3, "expected an error for stage 3 / season_id 20");
         assert!(has_stage7, "expected an error for stage 7 / season_id 55");
     }
@@ -1076,9 +1076,9 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("incompatible durations")
+                    && e.message().contains("incompatible durations")
             })
-            .map(|e| e.message.clone())
+            .map(|e| e.message().clone())
             .collect()
     }
 
@@ -1258,7 +1258,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("has no inflow observations")
+                    && w.message().contains("has no inflow observations")
             })
             .collect();
         assert!(
@@ -1280,7 +1280,7 @@ mod tests {
         let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("has no inflow observations"))
+            .filter(|w| w.message().contains("has no inflow observations"))
             .collect();
         assert!(
             no_observation_warnings.is_empty(),
@@ -1304,14 +1304,14 @@ mod tests {
         let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("has no inflow observations"))
+            .filter(|w| w.message().contains("has no inflow observations"))
             .collect();
         assert_eq!(
             no_observation_warnings.len(),
             1,
             "{no_observation_warnings:?}"
         );
-        assert!(no_observation_warnings[0].message.contains("season 5"));
+        assert!(no_observation_warnings[0].message().contains("season 5"));
     }
 
     #[test]
@@ -1331,14 +1331,14 @@ mod tests {
         let no_observation_warnings: Vec<_> = ctx
             .warnings()
             .into_iter()
-            .filter(|w| w.message.contains("has no inflow observations"))
+            .filter(|w| w.message().contains("has no inflow observations"))
             .collect();
         assert_eq!(
             no_observation_warnings.len(),
             1,
             "{no_observation_warnings:?}"
         );
-        assert!(no_observation_warnings[0].message.contains("season 5"));
+        assert!(no_observation_warnings[0].message().contains("season 5"));
     }
 
     /// Given a study where season 5 has zero observations in inflow_history and
@@ -1361,7 +1361,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("has no inflow observations")
+                    && w.message().contains("has no inflow observations")
             })
             .collect();
         assert_eq!(
@@ -1369,7 +1369,7 @@ mod tests {
             1,
             "expected exactly one SEMANTIC_SEASON_WITHOUT_OBSERVATIONS warning for season 5; got: {no_observation_warnings:?}"
         );
-        let msg = &no_observation_warnings[0].message;
+        let msg = &no_observation_warnings[0].message();
         assert!(
             msg.contains("season 5"),
             "warning message must mention season 5; got: {msg}"
@@ -1394,7 +1394,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("has no inflow observations")
+                    && w.message().contains("has no inflow observations")
             })
             .collect();
         assert!(
@@ -1428,7 +1428,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("not referenced by any stage")
+                    && w.message().contains("not referenced by any stage")
             })
             .collect();
         assert!(
@@ -1501,7 +1501,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::ModelQuality
-                    && w.message.contains("not referenced by any stage")
+                    && w.message().contains("not referenced by any stage")
             })
             .collect();
         assert_eq!(
@@ -1509,7 +1509,7 @@ mod tests {
             1,
             "expected exactly one SEMANTIC_SEASON_UNREFERENCED warning for season 3; got: {unreferenced_season_warnings:?}"
         );
-        let msg = &unreferenced_season_warnings[0].message;
+        let msg = &unreferenced_season_warnings[0].message();
         assert!(
             msg.contains("season 3"),
             "warning message must mention season 3; got: {msg}"
@@ -1545,7 +1545,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.kind == ErrorKind::BusinessRuleViolation && w.message.contains("aggregated")
+                w.kind == ErrorKind::BusinessRuleViolation && w.message().contains("aggregated")
             })
             .collect();
         assert!(
@@ -1612,7 +1612,7 @@ mod tests {
             .into_iter()
             .filter(|w| {
                 w.kind == ErrorKind::BusinessRuleViolation
-                    && w.message.contains("will be aggregated")
+                    && w.message().contains("will be aggregated")
             })
             .collect();
         assert_eq!(
@@ -1620,7 +1620,7 @@ mod tests {
             1,
             "expected exactly one SEMANTIC_HISTORY_FINER_THAN_SEASON aggregation warning; got: {finer_history_warnings:?}"
         );
-        let msg = &finer_history_warnings[0].message;
+        let msg = &finer_history_warnings[0].message();
         assert!(
             msg.contains("hydro 1"),
             "warning must mention hydro 1; got: {msg}"
@@ -1716,7 +1716,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("coarser-than-season")
+                    && e.message().contains("coarser-than-season")
             })
             .collect();
         assert!(
@@ -1727,9 +1727,9 @@ mod tests {
         // All errors must mention "cannot be disaggregated".
         for e in &coarser_errors {
             assert!(
-                e.message.contains("cannot be disaggregated"),
+                e.message().contains("cannot be disaggregated"),
                 "error message must mention 'cannot be disaggregated'; got: {}",
-                e.message
+                e.message()
             );
         }
     }
@@ -1873,7 +1873,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("coarser-than-season")
+                    && e.message().contains("coarser-than-season")
             })
             .collect();
         assert!(
@@ -1917,7 +1917,7 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("coarser-than-season")
+                    && e.message().contains("coarser-than-season")
             })
             .collect();
         assert!(
@@ -1926,9 +1926,9 @@ mod tests {
         );
         // The error must specifically reference hydro 1, season 6, year 2005.
         let target = coarser_errors.iter().find(|e| {
-            e.message.contains("hydro 1")
-                && e.message.contains("season 6")
-                && e.message.contains("year 2005")
+            e.message().contains("hydro 1")
+                && e.message().contains("season 6")
+                && e.message().contains("year 2005")
         });
         assert!(
             target.is_some(),
@@ -1957,7 +1957,7 @@ mod tests {
         let missing_week_1: Vec<_> = ctx
             .errors()
             .into_iter()
-            .filter(|e| e.message.contains("season 0 year 2015"))
+            .filter(|e| e.message().contains("season 0 year 2015"))
             .collect();
         assert!(
             missing_week_1.is_empty(),
@@ -1967,7 +1967,7 @@ mod tests {
             .warnings()
             .into_iter()
             .filter(|w| {
-                w.message
+                w.message()
                     .contains("has 2 observations for season 51 year 2015")
             })
             .collect();
