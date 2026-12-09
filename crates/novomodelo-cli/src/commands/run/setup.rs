@@ -1586,19 +1586,18 @@ mod tests {
 
     #[test]
     fn en_rank_checked_artifacts_match_base_labels() {
-        let base = [
-            "opening tree",
-            "PAR model",
-            "hydro model set",
-            "load model",
-            "non-controllable source model",
-            "training historical inflow library",
-            "simulation historical inflow library",
-            "stage LP template set",
-        ];
-        assert_eq!(En::RANK_CHECKED_ARTIFACTS.len(), base.len());
-        for (index, label) in base.into_iter().enumerate() {
-            assert_eq!(En::RANK_CHECKED_ARTIFACTS[index], label, "label {index}");
-        }
+        assert_eq!(
+            En::RANK_CHECKED_ARTIFACTS,
+            [
+                "opening tree",
+                "PAR model",
+                "hydro model set",
+                "load model",
+                "non-controllable source model",
+                "training historical inflow library",
+                "simulation historical inflow library",
+                "stage LP template set",
+            ]
+        );
     }
 }

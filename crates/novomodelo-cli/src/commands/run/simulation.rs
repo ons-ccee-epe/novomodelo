@@ -787,6 +787,10 @@ mod tests {
                 "simulation path length exchange error: peer lost",
             ),
             (
+                En.length_exchange_error(En::SIMULATION_SOLVER_STATS_CONTEXT, "peer lost"),
+                "simulation solver stats length exchange error: peer lost",
+            ),
+            (
                 En.simulation_path_gather_error("peer lost"),
                 "simulation path gather error: peer lost",
             ),
@@ -802,9 +806,5 @@ mod tests {
         for (actual, expected) in cases {
             assert_eq!(actual, expected);
         }
-        assert_eq!(
-            En.length_exchange_error(En::SIMULATION_SOLVER_STATS_CONTEXT, "peer lost"),
-            "simulation solver stats length exchange error: peer lost"
-        );
     }
 }

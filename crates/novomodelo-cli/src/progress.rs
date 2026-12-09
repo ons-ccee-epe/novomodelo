@@ -1110,10 +1110,6 @@ mod tests {
         );
     }
 
-    // -------------------------------------------------------------------
-    // Log mode coverage
-    // -------------------------------------------------------------------
-
     #[test]
     fn test_log_mode_training_events_round_trip() {
         let (tx, rx) = mpsc::channel::<TrainingEvent>();
