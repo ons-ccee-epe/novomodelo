@@ -13,13 +13,13 @@ The catalog under `crates/novomodelo-cli/src/i18n/` holds every localized termin
 
 - **Terminology.** The single source is `novomodelo-docs/.claude/rules/glossario-traducao-ptbr.md` (repository `novomodelo-docs`), section `Mensagens do terminal`. Do not coin a translation that the glossary does not list.
 - **Dispatch.** Both locales always compile; only `Active` is cfg'd, as a re-export. No trait method has a default body. Dispatch is static.
-- **Self-contained.** No `crate::` path and no `#[cfg(test)]` under `src/i18n/**`. Signatures use std or dependency types only, because `tests/common` includes the catalog with `#[path]`.
+- **Self-contained.** No `crate::` path and no `#[cfg(test)]` under `src/i18n/**`. Signatures use std or dependency types only, so that `tests/common` can include the catalog with `#[path]`.
 - **Item shapes.** Fixed text is an associated `&'static str` const. Parametrized text is a method returning `String`. Counts are passed raw so each locale inflects them. Verbatim values (paths, identifiers, library errors, styled fragments) are `impl Display` arguments. The catalog never calls `console::style`.
 - **Tracing bodies.** A CLI-authored tracing message body at `warn` or `error` level is an `ErrorText` item; `CommandText` holds only non-diagnostic status lines.
 - **Numbers.** Format numbers only through `NumberText`. Both locales use `.` as the decimal separator and the same scientific format.
 - **Never translated.** Commands and flags, paths, JSON keys, rule IDs and bracketed kinds, counter labels, solver names, MPI thread-level names, ISO dates, units (`ms`, `s`, `%`), the issue URL, `termination_reason` and provenance tokens, and embedded solver or serde text.
 - **Typography.** Accents are precomposed (NFC). indicatif template placeholders stay verbatim. Label widths are per locale; bar labels are 11 columns.
 - **Output boundary.** No catalog output reaches `validate --json` stdout or any file writer.
-- **Mask anchors.** A label that a golden test uses as a mask anchor is a padded `const`, and every locale's method that prints the label builds its output from that const, never from a re-typed copy. Otherwise the anchor occurs zero times in that locale's output and the golden harness panics.
+- **Mask anchors.** A label that a golden test uses as a mask anchor is a `const` (padded when the label is column-aligned), and every locale's method that prints the label builds its output from that const, never from a re-typed copy. Otherwise the anchor occurs zero times in that locale's output and the golden harness panics.
 - **Call-site import.** `use crate::i18n::{Active as T, <Area>Text};` is the sanctioned form, an exception to `imports.md` §2(i).
 - **Delegation.** Outside `impl NumberText for PtBr`, a delegation to `En` marks an untranslated item, and the pt-br binary prints English for it until it is translated. `impl NumberText for PtBr` delegates permanently because both locales share the numeric format.
