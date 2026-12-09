@@ -3,12 +3,15 @@
 
 use std::fmt::Display;
 
+use novomodelo_io::config::InflowNonNegativityMethod;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic, Diagnostic,
-    DimensionalDiagnostic, HydroDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
+    CorrelationDiagnostic, Diagnostic, DimensionalDiagnostic, HydroDiagnostic,
+    InflowSeedingDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
     ProductivityResolutionDiagnostic, PumpingDiagnostic, ReferentialDiagnostic,
-    ScalarParametersDiagnostic, SchemaDiagnostic, SeasonDiagnostic, StagesDiagnostic,
-    StructuralDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
+    ScalarParametersDiagnostic, ScenariosDiagnostic, SchemaDiagnostic, SeasonDiagnostic,
+    SobolDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
+    TravelTimeDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
@@ -2517,6 +2520,473 @@ impl PtBr {
         }
     }
 
+    fn affected_hydros(count: usize) -> &'static str {
+        plural(count, "UHE afetada", "UHE afetadas")
+    }
+
+    fn stage_id_runs(ids: &[i32]) -> String {
+        let mut runs: Vec<(i32, i32)> = Vec::new();
+        for &id in ids {
+            match runs.last_mut() {
+                Some((_, end)) if end.checked_add(1) == Some(id) => *end = id,
+                _ => runs.push((id, id)),
+            }
+        }
+        runs.iter()
+            .map(|&(start, end)| {
+                if start == end {
+                    start.to_string()
+                } else {
+                    format!("{start}-{end}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per scenarios diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn scenarios(d: &ScenariosDiagnostic) -> String {
+        match d {
+            ScenariosDiagnostic::DeficitNotAboveGenerationViolation {
+                max_deficit_cost,
+                generation_violation_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => format!(
+                "Violação da ordenação de penalidades: max(deficit_segment_costs) \
+                 ({max_deficit_cost}) deve ser > generation_violation_below_cost \
+                 ({generation_violation_cost}) (ambos em $/MWh) -- {hydro_count} {}, pior caso: \
+                 Hydro {worst_hydro_id}",
+                Self::affected_hydros(*hydro_count)
+            ),
+            ScenariosDiagnostic::FlowViolationNotAboveResource {
+                min_flow_violation_cost,
+                max_resource_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => format!(
+                "Violação da ordenação de penalidades: min(flow_violation_costs) \
+                 ({min_flow_violation_cost}) deve ser > max(resource_costs) \
+                 ({max_resource_cost}) (ambos em $/(m³/s·h)) -- {hydro_count} {}, pior caso: \
+                 Hydro {worst_hydro_id}",
+                Self::affected_hydros(*hydro_count)
+            ),
+            ScenariosDiagnostic::SpillageCostNotPositive {
+                spillage_cost,
+                hydro_count,
+                worst_hydro_id,
+            } => format!(
+                "Violação da ordenação de penalidades: spillage_cost ({spillage_cost}) deve ser \
+                 > 0 (um vertimento gratuito deixa o PL degenerado) -- {hydro_count} {}, pior \
+                 caso: Hydro {worst_hydro_id}",
+                Self::affected_hydros(*hydro_count)
+            ),
+            ScenariosDiagnostic::FphaPriceNotAboveDeficitPlusGeneration {
+                fpha_violation_cost,
+                max_deficit_cost,
+                generation_violation_cost,
+                pair_count,
+                hydro_count,
+                hydro_id,
+                stage_id,
+            } => format!(
+                "Violação da ordenação de preços da FPHA: fpha_violation_cost \
+                 ({fpha_violation_cost}) deve ser > max(deficit_segment_costs) \
+                 ({max_deficit_cost}) + generation_violation_below_cost \
+                 ({generation_violation_cost}) (todos em $/MWh) -- {pair_count} {} (UHE, \
+                 estágio) em estágios com FPHA, {hydro_count} {}, menor margem: Hydro {hydro_id} \
+                 no estágio {stage_id}",
+                plural(*pair_count, "par", "pares"),
+                Self::affected_hydros(*hydro_count)
+            ),
+            ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
+                hydro_id,
+                pair_count,
+                stage_ids,
+                power_mw,
+                stage_id,
+                plane_id,
+                storage_hm3,
+            } => {
+                let pair_word = plural(*pair_count, "par", "pares");
+                let at_stages = plural(stage_ids.len(), "no estágio", "nos estágios");
+                let fall = plural(*pair_count, "fica", "ficam");
+                let runs = Self::stage_id_runs(stage_ids);
+                format!(
+                    "Plano da FPHA abaixo de zero com vazão turbinada nula: Hydro {hydro_id} -- \
+                     {pair_count} {pair_word} (estágio, plano) {at_stages} {runs} {fall} abaixo \
+                     de 0 MW sem vazão turbinada e sem vertimento; o menor valor é {power_mw} MW \
+                     (estágio {stage_id}, plano {plane_id}, armazenamento {storage_hm3} hm³), de \
+                     modo que a usina hidrelétrica turbina água gerando 0 MW ou reporta \
+                     fpha_violation_mw onde a vazão turbinada não consegue elevar o plano a 0 MW"
+                )
+            }
+            ScenariosDiagnostic::InflowStdZero { hydro_id, stage_id } => format!(
+                "Hydro {hydro_id} estágio {stage_id}: std_m3s é 0.0, o que indica afluência \
+                 determinística (sem componente estocástico); verifique se isso é intencional"
+            ),
+            ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
+                hydro_id,
+                stage_ids,
+            } => format!(
+                "Hydro {hydro_id}: a verificação de estacionariedade do PAR não consegue \
+                 resolver um período sazonal para {} {stage_ids:?} com coeficientes AR de ordem \
+                 não nula (sem season_definitions e sem season_id por estágio); adicione \
+                 season_definitions a stages.json ou um season_id {}",
+                plural(stage_ids.len(), "o estágio", "os estágios"),
+                plural(
+                    stage_ids.len(),
+                    "no estágio afetado",
+                    "nos estágios afetados"
+                )
+            ),
+            ScenariosDiagnostic::ArCoefficientClosureSingular { hydro_id } => format!(
+                "Hydro {hydro_id}: a verificação de estacionariedade do PAR encontrou o \
+                 fechamento da autocorrelação periódica singular para os coeficientes AR em \
+                 inflow_ar_coefficients.parquet"
+            ),
+            ScenariosDiagnostic::ArCoefficientAutocorrelationOutOfRange {
+                hydro_id,
+                season,
+                lag,
+                rho,
+            } => format!(
+                "Hydro {hydro_id} período sazonal {season}: a verificação de estacionariedade do \
+                 PAR rejeitou inflow_ar_coefficients.parquet -- a autocorrelação implícita \
+                 ρ(defasagem {lag}) = {rho} está fora de [-1, 1]"
+            ),
+            ScenariosDiagnostic::ArCoefficientResidualVarianceNotPositive {
+                hydro_id,
+                season,
+                r_squared,
+            } => format!(
+                "Hydro {hydro_id} período sazonal {season}: a verificação de estacionariedade do \
+                 PAR rejeitou inflow_ar_coefficients.parquet -- a variância residual implícita \
+                 r² = {r_squared} é igual ou inferior ao piso numérico"
+            ),
+            ScenariosDiagnostic::ArCoefficientMonodromyNotStable {
+                hydro_id,
+                spectral_radius,
+            } => format!(
+                "Hydro {hydro_id}: a verificação de estacionariedade do PAR rejeitou \
+                 inflow_ar_coefficients.parquet -- o raio espectral da monodromia periódica = \
+                 {spectral_radius} é igual ou superior a 1"
+            ),
+            ScenariosDiagnostic::ExternalSchemeWithoutData { class } => format!(
+                "a classe {class} usa o esquema 'external', mas nenhum dado de \
+                 external_{class}_scenarios.parquet foi encontrado; o esquema external exige o \
+                 arquivo de cenários correspondente"
+            ),
+            ScenariosDiagnostic::ExternalStageUnresolved { message } => message.clone(),
+            ScenariosDiagnostic::ExternalDuplicateRow {
+                class,
+                stage_id,
+                scenario_id,
+                entity_id,
+            } => format!(
+                "a biblioteca externa de {class} tem uma linha duplicada no estágio {stage_id} \
+                 para scenario_id {scenario_id}, entidade {entity_id}; cada (entidade, \
+                 scenario_id) deve aparecer exatamente uma vez por estágio"
+            ),
+            ScenariosDiagnostic::ExternalScenarioIdSetMismatch {
+                class,
+                stage_id,
+                entity_id,
+                realization_count,
+                out_of_range,
+                missing,
+            } => format!(
+                "a biblioteca externa de {class} no estágio {stage_id}, entidade {entity_id}: o \
+                 conjunto de scenario_id deve ser exatamente {{0..{}}} ({realization_count} \
+                 {}); fora do intervalo {out_of_range:?}, ausentes {missing:?}",
+                realization_count.saturating_sub(1),
+                plural(*realization_count, "realização", "realizações")
+            ),
+            ScenariosDiagnostic::ExternalColumnCountDisagreement {
+                first_class,
+                second_class,
+                stage_id,
+                first_count,
+                second_count,
+            } => format!(
+                "as classes externas '{first_class}' e '{second_class}' divergem na contagem \
+                 bruta de colunas no estágio {stage_id}: {first_count} vs {second_count}; todas \
+                 as classes externas que ocupam slot devem declarar um único eixo de realizações \
+                 compartilhado"
+            ),
+            ScenariosDiagnostic::ExternalPrefixIncoherent {
+                class,
+                source_column,
+                target_column,
+                source_node_id,
+                target_node_id,
+                stage_id,
+                entity_id,
+                source_value,
+                target_value,
+            } => format!(
+                "coerência de prefixo: as colunas {source_column} e {target_column} da classe \
+                 externa '{class}' (aresta {source_node_id}->{target_node_id}) divergem no \
+                 estágio {stage_id}, entidade {entity_id}: {source_value} vs {target_value}; um \
+                 nó reproduz o próprio histórico da coluna para a qual aponta, não o caminho \
+                 misto"
+            ),
+            ScenariosDiagnostic::LoadFactorBlockNotInStage {
+                entry_index,
+                block_id,
+                stage_block_indices,
+                stage_id,
+            } => format!(
+                "LoadFactorEntry[{entry_index}] tem block_id {block_id}, que não está no \
+                 conjunto de patamares {stage_block_indices:?} do estágio {stage_id}"
+            ),
+            ScenariosDiagnostic::EstimationWithoutSeasonDefinitions => "season_definitions é \
+                 obrigatório em stages.json ao estimar a partir de inflow_history.parquet; \
+                 adicione uma seção season_definitions a stages.json"
+                .to_owned(),
+            ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro_id } => format!(
+                "a usina hidrelétrica {hydro_id} não tem observações em inflow_history.parquet, \
+                 mas a estimação é necessária; adicione dados históricos de afluência para essa \
+                 usina"
+            ),
+            ScenariosDiagnostic::EstimationFewObservations {
+                hydro_id,
+                season_id,
+                observation_count,
+                min_observations,
+            } => format!(
+                "a usina hidrelétrica {hydro_id} tem {observation_count} {} no período sazonal \
+                 {season_id} (mínimo recomendado: {min_observations}); a precisão da estimação \
+                 pode ser insuficiente com tão poucas observações",
+                plural(*observation_count, "observação", "observações")
+            ),
+            ScenariosDiagnostic::EstimationHistoryYearsOutsideHistory {
+                from_year,
+                to_year,
+                first_history_year,
+                last_history_year,
+            } => format!(
+                "estimation.history_years ({from_year} a {to_year}) ultrapassa os anos de \
+                 scenarios/inflow_history.parquet ({first_history_year} a {last_history_year}); \
+                 restrinja o intervalo a esses anos"
+            ),
+            ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
+                hydro_id,
+                entry_stage_id,
+                start_stage_id,
+                capacity_hm3,
+                required_hm3,
+                min_storage_hm3,
+                seed_hm3,
+            } => format!(
+                "Hydro {hydro_id}: o cronograma de enchimento é insuficiente para atingir o \
+                 volume morto antes do estágio {entry_stage_id}; a capacidade acumulada à taxa \
+                 mínima nos estágios [{start_stage_id}, {entry_stage_id}) é {capacity_hm3} hm3, \
+                 mas são necessários {required_hm3} hm3 (min_storage {min_storage_hm3} - semente \
+                 {seed_hm3})"
+            ),
+        }
+    }
+
+    fn correlation(d: &CorrelationDiagnostic) -> String {
+        match d {
+            CorrelationDiagnostic::DiagonalNotOne {
+                group,
+                index,
+                value,
+                tolerance,
+            } => format!(
+                "CorrelationGroup '{group}': a entrada diagonal matrix[{index}][{index}] é \
+                 {value}, esperado 1.0 (±{tolerance}); a diagonal da matriz de correlação deve \
+                 ser 1.0"
+            ),
+            CorrelationDiagnostic::OffDiagonalOutOfRange {
+                group,
+                row,
+                column,
+                value,
+            } => format!(
+                "CorrelationGroup '{group}': a entrada fora da diagonal matrix[{row}][{column}] é \
+                 {value}, fora do intervalo válido [-1.0, 1.0]; os coeficientes de correlação \
+                 devem estar em [-1.0, 1.0]"
+            ),
+            CorrelationDiagnostic::NotSymmetric {
+                group,
+                row,
+                column,
+                value,
+                mirrored_value,
+                tolerance,
+            } => format!(
+                "CorrelationGroup '{group}': a matriz de correlação não é simétrica em \
+                 ({row},{column}): matrix[{row}][{column}]={value}, mas \
+                 matrix[{column}][{row}]={mirrored_value}; a tolerância é {tolerance}"
+            ),
+            CorrelationDiagnostic::MixedEntityTypes {
+                group,
+                first_entity_id,
+                first_entity_type,
+                entity_id,
+                entity_type,
+            } => format!(
+                "CorrelationGroup '{group}': a entidade {first_entity_id} tem o tipo \
+                 '{first_entity_type}', mas a entidade {entity_id} tem o tipo '{entity_type}'; \
+                 todas as entidades de um grupo devem compartilhar o mesmo entity_type"
+            ),
+        }
+    }
+
+    fn sobol(d: &SobolDiagnostic) -> String {
+        match d {
+            SobolDiagnostic::OpeningCountNotPowerOfTwo {
+                stage_id,
+                num_openings,
+            } => {
+                let suggestion = if *num_openings > 0 {
+                    let lower = 1usize << num_openings.ilog2();
+                    format!("considere {lower} ou {}", lower << 1)
+                } else {
+                    "considere uma potência de 2 positiva".to_owned()
+                };
+                format!(
+                    "Stage {stage_id}: qmc_sobol com num_openings={num_openings}, que não é uma \
+                     potência de 2; as sequências de Sobol têm uniformidade ótima em potências de \
+                     2 ({suggestion})"
+                )
+            }
+        }
+    }
+
+    fn recent_inflows_key(legacy_format: bool) -> &'static str {
+        if legacy_format {
+            "recent_observations"
+        } else {
+            "recent_inflows"
+        }
+    }
+
+    fn hydro_labels(hydro_ids: &[i32]) -> String {
+        hydro_ids
+            .iter()
+            .map(|id| format!("Hydro {id}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn negative_inflow_treatment(method: InflowNonNegativityMethod) -> &'static str {
+        match method {
+            InflowNonNegativityMethod::None => {
+                "`none` não adiciona água a uma afluência negativa, de modo que um estágio pode \
+                 se tornar inviável"
+            }
+            InflowNonNegativityMethod::Truncation => {
+                "`truncation` eleva a afluência negativa a zero sem custo"
+            }
+            InflowNonNegativityMethod::Penalty => {
+                "`penalty` permite que o PL adicione água a uma afluência negativa ao custo de \
+                 penalties.json hydro.inflow_nonnegativity_cost"
+            }
+            InflowNonNegativityMethod::TruncationWithPenalty => {
+                "`truncation_with_penalty` permite que o PL eleve a afluência negativa até zero \
+                 ao custo de penalties.json hydro.inflow_nonnegativity_cost"
+            }
+        }
+    }
+
+    fn inflow_seeding(d: &InflowSeedingDiagnostic) -> String {
+        match d {
+            InflowSeedingDiagnostic::NegativeRecord {
+                field,
+                count,
+                worst_value_m3s,
+                worst_hydro_id,
+                method,
+            } => format!(
+                "{count} {} de {field} {} (o mais negativo é {worst_value_m3s} m³/s na usina \
+                 hidrelétrica {worst_hydro_id}); {} como vazão incremental, e o método de não \
+                 negatividade da afluência {}",
+                plural(*count, "valor", "valores"),
+                plural(*count, "é negativo", "são negativos"),
+                plural(*count, "aceito", "aceitos"),
+                Self::negative_inflow_treatment(*method)
+            ),
+            InflowSeedingDiagnostic::AnnualComponentNotMonthly {
+                annual_component_row_count,
+                cycle_type,
+            } => format!(
+                "o estudo fornece {annual_component_row_count} {} de componente anual de \
+                 afluência sob um ciclo sazonal {cycle_type:?}; o modelo PAR(p)-A (a extensão \
+                 anual, de memória longa) é exclusivo do ciclo mensal por projeto — declare um \
+                 ciclo sazonal Monthly ou remova o componente anual",
+                plural(*annual_component_row_count, "linha", "linhas")
+            ),
+            InflowSeedingDiagnostic::ReadSlotUncovered {
+                slot,
+                hydro_ids,
+                legacy_format,
+            } => format!(
+                "a tendência hidrológica do slot de defasagem {slot} exige cobertura total \
+                 (coverage == 1.0) na carga de dados, mas não está totalmente coberta para: {}; \
+                 forneça janelas de inflow_history/{} que abranjam a ocorrência do período \
+                 sazonal do slot {slot}",
+                Self::hydro_labels(hydro_ids),
+                Self::recent_inflows_key(*legacy_format)
+            ),
+            InflowSeedingDiagnostic::UnreadSlotUncovered { slot, hydro_ids } => format!(
+                "a tendência hidrológica do slot de defasagem {slot} não está totalmente coberta \
+                 para: {}; o slot {slot} excede max(max_AR_order, L_state - n_fin) e nunca é \
+                 lido na fronteira terminal, de modo que a tendência parcial ou nula nele é \
+                 inofensiva",
+                Self::hydro_labels(hydro_ids)
+            ),
+            InflowSeedingDiagnostic::ConditioningPastStudyStart {
+                hydro_id,
+                window_start,
+                window_end,
+                study_start,
+                legacy_format,
+            } => format!(
+                "Hydro {hydro_id}: a janela de {} [{window_start}, {window_end}) se estende além \
+                 do início do estudo {study_start}, para dentro do próprio estudo resolvido; uma \
+                 janela de condicionamento deve ficar inteiramente no período pré-estudo",
+                Self::recent_inflows_key(*legacy_format)
+            ),
+            InflowSeedingDiagnostic::PartialCurrentPeriod {
+                hydro_id,
+                period_start,
+                period_end,
+                coverage,
+                legacy_format,
+            } => format!(
+                "Hydro {hydro_id}: o período em andamento [{period_start}, {period_end}) é \
+                 coberto apenas na fração {coverage} por inflow_history/{}; a tendência \
+                 hidrológica do acumulador reflete esse período parcial",
+                Self::recent_inflows_key(*legacy_format)
+            ),
+            InflowSeedingDiagnostic::FirstSeasonUnresolved {
+                hydro_ids,
+                legacy_format,
+            } => format!(
+                "{} {}: as defasagens iniciais de afluência recebem semente 0 — nenhum período \
+                 sazonal pode ser resolvido; forneça season_map/season_id ou {}",
+                plural(
+                    hydro_ids.len(),
+                    "a usina hidrelétrica",
+                    "as usinas hidrelétricas"
+                ),
+                hydro_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                Self::recent_inflows_key(*legacy_format)
+            ),
+        }
+    }
+
     fn post_study_calendar(d: &PostStudyCalendarDiagnostic) -> String {
         match d {
             PostStudyCalendarDiagnostic::StageSpanNotPositive {
@@ -2881,10 +3351,10 @@ impl DiagnosticText for PtBr {
             Diagnostic::Pumping(d) => Self::pumping(d),
             Diagnostic::BlockBounds(d) => Self::block_bounds(d),
             Diagnostic::BusDeficitOverrides(d) => Self::bus_deficit_overrides(d),
-            Diagnostic::Scenarios(d) => d.to_string(),
-            Diagnostic::Correlation(d) => d.to_string(),
-            Diagnostic::Sobol(d) => d.to_string(),
-            Diagnostic::InflowSeeding(d) => d.to_string(),
+            Diagnostic::Scenarios(d) => Self::scenarios(d),
+            Diagnostic::Correlation(d) => Self::correlation(d),
+            Diagnostic::Sobol(d) => Self::sobol(d),
+            Diagnostic::InflowSeeding(d) => Self::inflow_seeding(d),
             Diagnostic::PostStudyCalendar(d) => Self::post_study_calendar(d),
             Diagnostic::PostStudyFormat(d) => Self::post_study_format(d),
             Diagnostic::TravelTime(d) => Self::travel_time(d),

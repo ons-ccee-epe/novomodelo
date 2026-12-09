@@ -47,26 +47,6 @@ const COVERED_TRAITS: &[&str] = &[
     "CommandText",
 ];
 
-const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
-    "structural",
-    "schema",
-    "dimensional",
-    "productivity_resolution",
-    "scalar_parameters",
-    "referential",
-    "hydro",
-    "stages",
-    "season",
-    "thermal",
-    "pumping",
-    "block_bounds",
-    "bus_deficit_overrides",
-    "post_study_calendar",
-    "post_study_format",
-    "travel_time",
-    "constraints",
-];
-
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ("num_sci", "both locales share the numeric format"),
     ("num_fixed", "both locales share the numeric format"),
@@ -163,6 +143,10 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     (
         "schema.FileConstraintViolated",
         "carries the library error's full text verbatim",
+    ),
+    (
+        "scenarios.ExternalStageUnresolved",
+        "carries the stage-id resolver's full text verbatim",
     ),
 ];
 
@@ -591,10 +575,6 @@ fn pt_br_differs_from_en() {
 #[test]
 fn pt_br_diagnostics_differ_from_en() {
     for (name, diagnostic) in Diagnostic::samples() {
-        let family = name.split_once('.').map_or(&*name, |(family, _)| family);
-        if !TRANSLATED_DIAGNOSTIC_FAMILIES.contains(&family) {
-            continue;
-        }
         if IDENTICAL_ALLOWED
             .iter()
             .any(|(allowed, _)| *allowed == name)
