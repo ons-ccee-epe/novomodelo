@@ -4,6 +4,8 @@
 
 use std::fmt::Display;
 
+use novomodelo_io::validation::diagnostic::Diagnostic;
+
 pub mod en;
 pub mod pt_br;
 
@@ -344,6 +346,16 @@ pub trait ErrorText {
     fn broadcast_length_conversion_error(&self, err: impl Display) -> String;
     fn broadcast_data_error(&self, err: impl Display) -> String;
     fn broadcast_deserialization_error(&self, err: impl Display) -> String;
+}
+
+/// Text of the library's validation findings.
+pub trait DiagnosticText {
+    /// Renders a library validation finding.
+    fn diagnostic(&self, diagnostic: &Diagnostic) -> String;
+
+    /// Renders the finding's location for the `(entity)` part of its line, from the typed locator
+    /// when the finding carries one, else the recorded `entity` string verbatim.
+    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String>;
 }
 
 /// Text of the non-diagnostic status lines.

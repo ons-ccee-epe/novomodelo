@@ -134,8 +134,14 @@ impl ValidationEntry {
     /// The finding as one `[Kind] file (entity): text` line.
     #[must_use]
     pub fn line(&self, text: impl std::fmt::Display) -> String {
+        self.line_at(self.entity.as_deref(), text)
+    }
+
+    /// The finding's line with `entity` in place of the recorded entity.
+    #[must_use]
+    pub fn line_at(&self, entity: Option<&str>, text: impl std::fmt::Display) -> String {
         let file = self.file.display();
-        if let Some(entity) = &self.entity {
+        if let Some(entity) = entity {
             format!("[{:?}] {file} ({entity}): {text}", self.kind)
         } else {
             format!("[{:?}] {file}: {text}", self.kind)

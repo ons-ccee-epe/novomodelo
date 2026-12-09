@@ -214,6 +214,36 @@ impl ReferentialDiagnostic {
         }
     }
 
+    /// The locator of the referring row, entity, term or data read, for a finding recorded
+    /// under one; its `Display` is the finding's recorded entity.
+    #[must_use]
+    pub fn locator(&self) -> Option<EntityLocator> {
+        match self {
+            Self::UndeclaredEntity { location, .. }
+            | Self::UndeclaredTermEntity { location, .. } => Some(*location),
+            Self::BusWithoutUnitGroup {
+                constraint_id,
+                term_index,
+                ..
+            }
+            | Self::UndeclaredStubContract {
+                constraint_id,
+                term_index,
+                ..
+            } => Some(EntityLocator::ConstraintTerm {
+                constraint_id: *constraint_id,
+                term_index: *term_index,
+            }),
+            Self::UnknownCorrelationEntityType { .. }
+            | Self::UndeclaredUnitGroup { .. }
+            | Self::GenericBoundsWithoutEndpoint { .. }
+            | Self::GenericBoundsInverted { .. }
+            | Self::GenericBoundReferenceWithoutRows { .. }
+            | Self::NcsBoundsInvalidStage { .. }
+            | Self::NcsFactorInvalidStage { .. } => None,
+        }
+    }
+
     /// One finding per variant, named by the variant.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
@@ -4683,6 +4713,81 @@ mod tests {
                 "{c7}[1] references Contract 5 which is a stub entity with no LP effect"
             )]
         );
+    }
+
+    #[test]
+    fn locator_matches_the_recorded_entity() {
+        use crate::constraints::scenario::ConstraintScenario;
+        use crate::validation::diagnostic::Diagnostic;
+        use novomodelo_core::VariableRef;
+
+        let constraint = generic_constraint(
+            7,
+            vec![
+                VariableRef::HydroGeneration {
+                    hydro_id: EntityId(14),
+                    block_id: None,
+                    bus_id: Some(EntityId(5)),
+                },
+                VariableRef::ContractImport {
+                    contract_id: EntityId(5),
+                    block_id: None,
+                },
+            ],
+        );
+        let layer = ScenarioLayer {
+            data_atoms: vec![(EntityId(500), bus_load_value(97, None))],
+            constraints: vec![ConstraintScenario {
+                constraint_id: EntityId(7),
+                active_when: None,
+                endpoint_shift: Some(ScalarExpr::param(EntityId(500))),
+            }],
+            ..ScenarioLayer::default()
+        };
+        let mut data = plant_14_case(vec![constraint], layer);
+        let mut hydro_2 = make_hydro(2, None);
+        hydro_2.unit_groups = vec![make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0)];
+        data.hydros.push(hydro_2);
+
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let mut located = Vec::new();
+        for entry in ctx.errors().into_iter().chain(ctx.warnings()) {
+            if let Diagnostic::Referential(d) = entry.diagnostic()
+                && let Some(locator) = d.locator()
+            {
+                assert_eq!(
+                    entry.entity.as_deref(),
+                    Some(locator.to_string().as_str()),
+                    "{entry:?}"
+                );
+                located.push(locator);
+            }
+        }
+        let expected = [
+            EntityLocator::UnitGroup {
+                hydro_id: 2,
+                unit_group_id: 7,
+            },
+            EntityLocator::ConstraintTerm {
+                constraint_id: 7,
+                term_index: 0,
+            },
+            EntityLocator::ConstraintTerm {
+                constraint_id: 7,
+                term_index: 1,
+            },
+            EntityLocator::DataRead {
+                constraint_id: Some(7),
+                kind: DataReadKind::BusLoadValue,
+                id: 97,
+            },
+        ];
+        assert_eq!(located.len(), expected.len(), "{located:?}");
+        for locator in expected {
+            assert!(located.contains(&locator), "{locator:?} in {located:?}");
+        }
     }
 
     #[test]

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::Args;
 use console::{Term, style};
-use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
+use novomodelo_io::{LoadError, ReportEntry, ValidationEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
     PolicyLoadSummary, ValidateFailure, ValidateRequest, validate_study,
@@ -36,7 +36,7 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, ErrorText};
+use crate::i18n::{Active as T, CommandText, DiagnosticText, ErrorText};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
@@ -124,6 +124,25 @@ impl ValidateBoundaryOutput {
     }
 }
 
+/// The error description with each finding rendered through the catalog; `description` itself
+/// when the error carries no findings.
+fn localized_description(description: &str, entries: &[ValidationEntry]) -> String {
+    if entries.is_empty() {
+        return description.to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            entry.line_at(
+                T.entity(entry.diagnostic(), entry.entity.as_deref())
+                    .as_deref(),
+                T.diagnostic(entry.diagnostic()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn constraint_description_lines(
     description: &str,
     warning_count: usize,
@@ -156,15 +175,21 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
     }
     let mut lines = vec![T.validation_header(0, warnings.len(), case_dir.display())];
     for entry in warnings {
-        let location = if let Some(entity) = &entry.entity {
+        let (entity, message) = match &entry.diagnostic {
+            Some(diagnostic) => (
+                T.entity(diagnostic, entry.entity.as_deref()),
+                T.diagnostic(diagnostic),
+            ),
+            None => (entry.entity.clone(), entry.message.clone()),
+        };
+        let location = if let Some(entity) = entity {
             format!("{} ({})", entry.file, entity)
         } else {
             entry.file.clone()
         };
         lines.push(format!(
-            "{} {location}: {}",
-            style(T::WARNING_LABEL).yellow().bold(),
-            entry.message
+            "{} {location}: {message}",
+            style(T::WARNING_LABEL).yellow().bold()
         ));
     }
     lines
@@ -268,10 +293,14 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                         context: path.display().to_string(),
                     });
                 }
-                LoadError::ConstraintError { description, .. } => {
+                LoadError::ConstraintError {
+                    description,
+                    entries,
+                } => {
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
-                        format_constraint_description(term, &description, 0, &args.case_dir);
+                        let localized = localized_description(&description, &entries);
+                        format_constraint_description(term, &localized, 0, &args.case_dir);
                     }
                     emit_json_error(args.json, kind, &description)?;
                     return Err(CliError::Validation {
@@ -389,6 +418,11 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use novomodelo_io::config::RawSamplingScheme;
+    use novomodelo_io::validation::ValidationContext;
+    use novomodelo_io::validation::diagnostic::{
+        Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
+    };
+    use novomodelo_io::validation::referential::EntityLocator;
     use novomodelo_io::{ReportEntry, ValidationReport};
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
@@ -499,6 +533,104 @@ mod tests {
             output.contains(&T.validation_header(0, 1, path.display())),
             "expected summary header with counts, got: {output}"
         );
+    }
+
+    fn constraint_error(ctx: ValidationContext) -> (String, Vec<ValidationEntry>) {
+        let Err(LoadError::ConstraintError {
+            description,
+            entries,
+        }) = ctx.into_result()
+        else {
+            unreachable!("an error finding fails the context");
+        };
+        (description, entries)
+    }
+
+    #[test]
+    fn validate_renders_findings_through_the_catalog() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        let (description, entries) = constraint_error(ctx);
+
+        let rendered = localized_description(&description, &entries);
+
+        let expected: Vec<String> = entries
+            .iter()
+            .map(|entry| entry.line(T.diagnostic(entry.diagnostic())))
+            .collect();
+        assert_eq!(rendered.lines().collect::<Vec<_>>(), expected);
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(rendered, description);
+        assert_eq!(localized_description(&description, &[]), description);
+    }
+
+    #[test]
+    fn validate_renders_the_entity_from_the_locator() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("Hydro 5 unit group 2"),
+            ReferentialDiagnostic::UndeclaredEntity {
+                location: EntityLocator::UnitGroup {
+                    hydro_id: 5,
+                    unit_group_id: 2,
+                },
+                target_entity: "Bus",
+                id: 42,
+                field: "bus_id",
+            },
+        );
+        let (description, entries) = constraint_error(ctx);
+        let entry = &entries[0];
+
+        let rendered = localized_description(&description, &entries);
+
+        let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
+        assert_eq!(
+            rendered,
+            entry.line_at(entity.as_deref(), T.diagnostic(entry.diagnostic()))
+        );
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(rendered, entry.line(entry.message()));
+
+        let structural = Diagnostic::from(StructuralDiagnostic::RequiredFileMissing {
+            file: "system/hydros.json",
+        });
+        assert_eq!(T.entity(&structural, Some("x")), Some("x".to_owned()));
+        assert_eq!(T.entity(&structural, None), None);
+    }
+
+    #[test]
+    fn report_lines_render_warnings_through_the_catalog() {
+        let diagnostic = Diagnostic::from(ReferentialDiagnostic::UndeclaredStubContract {
+            constraint_id: 1,
+            term_index: 0,
+            contract_id: 3,
+        });
+        let warning = ReportEntry {
+            kind: "UnusedEntity".to_string(),
+            file: "constraints/generic_constraints.json".to_string(),
+            entity: Some("GenericConstraint 1 term[0]".to_string()),
+            message: diagnostic.to_string(),
+            diagnostic: Some(diagnostic.clone()),
+        };
+
+        let lines = report_lines(&[warning], Path::new("/case/dir"));
+
+        let entity = T.entity(&diagnostic, Some("GenericConstraint 1 term[0]"));
+        let expected = format!(
+            "{} constraints/generic_constraints.json ({}): {}",
+            style(T::WARNING_LABEL).yellow().bold(),
+            entity.unwrap(),
+            T.diagnostic(&diagnostic)
+        );
+        assert_eq!(lines[1], expected);
     }
 
     fn boundary_envelope(report: BoundaryReconciliationReport) -> serde_json::Value {

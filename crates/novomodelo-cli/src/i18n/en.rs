@@ -2,7 +2,9 @@
 
 use std::fmt::Display;
 
-use super::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
+use novomodelo_io::validation::diagnostic::Diagnostic;
+
+use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The English locale.
 #[cfg_attr(
@@ -893,6 +895,21 @@ impl ErrorText for En {
 
     fn broadcast_deserialization_error(&self, err: impl Display) -> String {
         format!("deserialization error: {err}")
+    }
+}
+
+impl DiagnosticText for En {
+    fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
+        diagnostic.to_string()
+    }
+
+    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String> {
+        if let Diagnostic::Referential(d) = diagnostic
+            && let Some(locator) = d.locator()
+        {
+            return Some(locator.to_string());
+        }
+        entity.map(str::to_owned)
     }
 }
 

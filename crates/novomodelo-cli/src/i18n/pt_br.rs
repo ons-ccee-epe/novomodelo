@@ -3,8 +3,11 @@
 
 use std::fmt::Display;
 
+use novomodelo_io::validation::diagnostic::Diagnostic;
+use novomodelo_io::validation::referential::EntityLocator;
+
 use super::en::En;
-use super::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
+use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The Brazilian Portuguese locale.
 #[cfg_attr(
@@ -924,6 +927,66 @@ impl ErrorText for PtBr {
 
     fn broadcast_deserialization_error(&self, err: impl Display) -> String {
         format!("erro de desserialização: {err}")
+    }
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+#[allow(
+    clippy::match_same_arms,
+    reason = "one arm per locator variant, each rendering English until its translation lands"
+)]
+fn entity_locator(l: &EntityLocator) -> String {
+    match l {
+        EntityLocator::Row { .. } => l.to_string(),
+        EntityLocator::Entity { .. } => l.to_string(),
+        EntityLocator::UnitGroup { .. } => l.to_string(),
+        EntityLocator::CorrelationEntity { .. } => l.to_string(),
+        EntityLocator::BoundaryPlant { .. } => l.to_string(),
+        EntityLocator::ConstraintTerm { .. } => l.to_string(),
+        EntityLocator::DataRead { .. } => l.to_string(),
+    }
+}
+
+impl DiagnosticText for PtBr {
+    fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
+        match diagnostic {
+            Diagnostic::Structural(d) => d.to_string(),
+            Diagnostic::Schema(d) => d.to_string(),
+            Diagnostic::Dimensional(d) => d.to_string(),
+            Diagnostic::ProductivityResolution(d) => d.to_string(),
+            Diagnostic::ScalarParameters(d) => d.to_string(),
+            Diagnostic::Referential(d) => d.to_string(),
+            Diagnostic::Hydro(d) => d.to_string(),
+            Diagnostic::Stages(d) => d.to_string(),
+            Diagnostic::Season(d) => d.to_string(),
+            Diagnostic::Thermal(d) => d.to_string(),
+            Diagnostic::Pumping(d) => d.to_string(),
+            Diagnostic::BlockBounds(d) => d.to_string(),
+            Diagnostic::BusDeficitOverrides(d) => d.to_string(),
+            Diagnostic::Scenarios(d) => d.to_string(),
+            Diagnostic::Correlation(d) => d.to_string(),
+            Diagnostic::Sobol(d) => d.to_string(),
+            Diagnostic::InflowSeeding(d) => d.to_string(),
+            Diagnostic::PostStudyCalendar(d) => d.to_string(),
+            Diagnostic::PostStudyFormat(d) => d.to_string(),
+            Diagnostic::TravelTime(d) => d.to_string(),
+            Diagnostic::Constraints(d) => d.to_string(),
+        }
+    }
+
+    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String> {
+        if let Diagnostic::Referential(d) = diagnostic
+            && let Some(locator) = d.locator()
+        {
+            return Some(entity_locator(&locator));
+        }
+        entity.map(str::to_owned)
     }
 }
 
