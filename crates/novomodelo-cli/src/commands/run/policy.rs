@@ -128,6 +128,7 @@ pub(super) fn apply_training_policy(
                 print_boundary_summary(
                     &ctx.stdout,
                     reconciled.cuts.len(),
+                    reconciled.cuts.active_count(),
                     reconciled.boundary_date,
                     &reconciled.checkpoint_path,
                     reconciled.cuts.report(),

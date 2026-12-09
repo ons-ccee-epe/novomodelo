@@ -19,7 +19,8 @@ use novomodelo_comm::{BackendKind, CommError, Communicator, create_communicator}
 use novomodelo_core::{System, TrainingEvent};
 use novomodelo_io::Config;
 use novomodelo_io::config::{
-    BoundaryPolicy, CheckpointingConfig, SelectionMethod, StoppingRuleConfig, TrainingSelection,
+    BoundaryPolicy, BoundaryRowSet, CheckpointingConfig, SelectionMethod, StoppingRuleConfig,
+    TrainingSelection,
 };
 use novomodelo_io::output::policy::{
     BasisEntry, PolicyBasisRecord, PolicyCheckpoint, deserialize_stage_basis,
@@ -816,6 +817,7 @@ impl BoundaryCase {
         let policy = BoundaryPolicy {
             path: source.policy_dir.to_str().expect("utf-8 path").to_string(),
             strict: false,
+            cut_set: BoundaryRowSet::Active,
         };
         Self {
             rows: source.rows[boundary.stages - 1],

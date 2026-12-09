@@ -1378,6 +1378,25 @@ fn append_simulation_only_policy(dir: &Path) {
     );
 }
 
+/// The `(cuts, active)` counts of the boundary line `novomodelo validate` prints.
+fn boundary_cut_counts(dir: &Path) -> (usize, usize) {
+    let output = novomodelo()
+        .args(["validate", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    let counts = stdout
+        .lines()
+        .find(|line| line.starts_with("boundary policy priced at "))
+        .and_then(|line| line.split_once(": "))
+        .and_then(|(_, counts)| counts.strip_suffix(" active"))
+        .and_then(|counts| counts.split_once(" cuts, "));
+    assert!(counts.is_some(), "no boundary counts in: {stdout}");
+    let (cuts, active) = counts.unwrap();
+    (cuts.parse().unwrap(), active.parse().unwrap())
+}
+
 fn validate_json(dir: &Path) -> (std::process::Output, serde_json::Value) {
     let output = novomodelo()
         .args(["validate", dir.to_str().unwrap(), "--json"])
@@ -2059,7 +2078,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_cuts() {
 
 /// A `dynamic` simulation of every cut reads only the active cuts of the terminal
 /// pool, so it is refused over the `policy.boundary` rows of a `level1` run that
-/// deactivated one; the same boundary validates under `simulation.cut_set = active`.
+/// deactivated one; the same boundary validates under `simulation.cut_set = active`,
+/// and under `policy.boundary.cut_set = all`, which activates every boundary row.
 #[test]
 fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     let dir = TempDir::new().unwrap();
@@ -2088,6 +2108,8 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     });
     let (output, value) = validate_json(dir.path());
     assert_eq!(output.status.code(), Some(0), "{value}");
+    let (cuts, active) = boundary_cut_counts(dir.path());
+    assert!(active < cuts, "power: a boundary row must be inactive");
 
     edit_json(&config, |config| {
         config["simulation"]["cut_set"] = serde_json::json!("all");
@@ -2104,6 +2126,13 @@ fn validate_rejects_a_dynamic_simulation_over_deactivated_boundary_cuts() {
     ] {
         assert!(message.contains(fragment), "got: {value}");
     }
+
+    edit_json(&config, |config| {
+        config["policy"]["boundary"]["cut_set"] = serde_json::json!("all");
+    });
+    let (output, value) = validate_json(dir.path());
+    assert_eq!(output.status.code(), Some(0), "{value}");
+    assert_eq!(boundary_cut_counts(dir.path()), (cuts, cuts));
 }
 
 /// A run that fails in-band writes its policy to `policy.partial`, whose bases

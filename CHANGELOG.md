@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the
+  boundary pool, also those the source run deactivated; `active`, the default,
+  only the cuts it left active. The boundary summary of `novomodelo run` and
+  `novomodelo validate` counts the active cuts.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed

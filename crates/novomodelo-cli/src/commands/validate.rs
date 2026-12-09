@@ -368,8 +368,10 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     }
     if let Some(boundary) = &validated.boundary {
         let _ = stdout.write_line(&format!(
-            "boundary policy priced at {}",
-            boundary.boundary_date
+            "boundary policy priced at {}: {} cuts, {} active",
+            boundary.boundary_date,
+            boundary.cuts.len(),
+            boundary.cuts.active_count()
         ));
         let reconciliation = boundary.cuts.report();
         let _ = stdout.write_line(&reconciliation.summary_line());

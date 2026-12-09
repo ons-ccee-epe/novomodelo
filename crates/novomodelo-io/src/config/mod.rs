@@ -40,8 +40,8 @@ pub use modeling::{
     InflowResidualDistribution, ModelingConfig,
 };
 pub use policy::{
-    BoundaryPolicy, CheckpointSchedule, CheckpointingConfig, PolicyConfig, PolicyDirIntent,
-    PolicyMode,
+    BoundaryPolicy, BoundaryRowSet, CheckpointSchedule, CheckpointingConfig, PolicyConfig,
+    PolicyDirIntent, PolicyMode,
 };
 pub use scenario_source::{
     HistoricalYearRange, Openings, RawClassConfigEntry, RawHistoricalYearsConfig,
@@ -1978,6 +1978,7 @@ mod tests {
             boundary: Some(BoundaryPolicy {
                 path: "../monthly/policy".to_string(),
                 strict: true,
+                cut_set: BoundaryRowSet::All,
             }),
         };
         let json = serde_json::to_string(&original).unwrap();
@@ -1985,6 +1986,7 @@ mod tests {
         let boundary = restored.boundary.unwrap();
         assert_eq!(boundary.path, "../monthly/policy");
         assert!(boundary.strict);
+        assert_eq!(boundary.cut_set, BoundaryRowSet::All);
     }
 
     /// `policy.boundary` carrying only `path` deserializes with
@@ -2476,6 +2478,21 @@ mod tests {
         assert!(
             matches!(&err, LoadError::SchemaError { field, message, .. }
                 if field == "simulation.cut_set" && message.contains("unknown variant `every`")),
+            "expected the unknown-value SchemaError naming the key, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn with_overrides_names_the_boundary_cut_set_key() {
+        let overrides = override_map(&[(
+            "policy.boundary",
+            serde_json::json!({ "path": "boundary", "cut_set": "every" }),
+        )]);
+        let err =
+            Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { field, message, .. }
+                if field == "policy.boundary.cut_set" && message.contains("unknown variant `every`")),
             "expected the unknown-value SchemaError naming the key, got: {err:?}"
         );
     }

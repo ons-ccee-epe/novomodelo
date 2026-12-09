@@ -37,6 +37,7 @@ def _set_boundary_policy(
     source_policy_dir: pathlib.Path,
     *,
     strict: bool | None = None,
+    cut_set: str | None = None,
 ) -> None:
     """Point `case_dir`'s `config.json` at `source_policy_dir` as a boundary
     source, merging into whatever `policy` block the case already declares.
@@ -47,9 +48,68 @@ def _set_boundary_policy(
     boundary: dict[str, object] = {"path": str(source_policy_dir)}
     if strict is not None:
         boundary["strict"] = strict
+    if cut_set is not None:
+        boundary["cut_set"] = cut_set
     policy["boundary"] = boundary
     config["policy"] = policy
     config_path.write_text(json.dumps(config))
+
+
+def test_boundary_cut_set_all_loads_every_source_cut_active(
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`policy.boundary.cut_set = all` loads every cut of a source pool its
+    `level1` selection deactivated cuts of as active; the default `active`
+    loads the flags as written.
+    """
+    import novomodelo.run
+
+    source_output = tmp_path / "source"
+    novomodelo.run.run(
+        VALID_CASE,
+        output_dir=str(source_output),
+        config_overrides={
+            "training.cut_selection": {
+                "selection": {"method": "level1", "check_frequency": 1}
+            },
+            "training.stopping_rules": [{"type": "iteration_limit", "limit": 4}],
+            "simulation.enabled": False,
+        },
+    )
+
+    target_case = tmp_path / "target"
+    shutil.copytree(VALID_CASE, target_case)
+    stages_path = target_case / "stages.json"
+    stages = json.loads(stages_path.read_text())
+    stages["stages"] = stages["stages"][:2]
+    stages_path.write_text(json.dumps(stages))
+
+    def logged_counts(cut_set: str | None) -> tuple[int, int]:
+        _set_boundary_policy(target_case, source_output / "policy", cut_set=cut_set)
+        caplog.clear()
+        caplog.set_level(logging.INFO, logger="novomodelo")
+        novomodelo.run.run(
+            str(target_case),
+            output_dir=str(tmp_path / f"target_output_{cut_set}"),
+            config_overrides={
+                "training.stopping_rules": [{"type": "iteration_limit", "limit": 1}],
+                "simulation.enabled": False,
+            },
+        )
+        logged = "\n".join(
+            r.getMessage() for r in caplog.records if r.name == "novomodelo"
+        )
+        counts = re.search(
+            r"boundary cuts: (\d+) loaded from .* \((\d+) active", logged
+        )
+        assert counts, (
+            f"expected the boundary cut counts in the novomodelo log: {logged}"
+        )
+        return int(counts.group(1)), int(counts.group(2))
+
+    cuts, active = logged_counts(None)
+    assert active < cuts, "power: the source must have deactivated a boundary cut"
+    assert logged_counts("all") == (cuts, cuts)
 
 
 def test_boundary_load_reports_source_date_and_reconciliation(
@@ -84,8 +144,14 @@ def test_boundary_load_reports_source_date_and_reconciliation(
     assert priced_at, (
         f"expected a 'priced at <date>' clause in the novomodelo log: {logged}"
     )
-    assert re.search(r"boundary cuts:\s*\d+\s*loaded from", logged), (
-        f"expected the loaded cut count in the novomodelo log: {logged}"
+    counts = re.search(
+        r"boundary cuts: (\d+) loaded from .* \((\d+) active, priced at", logged
+    )
+    assert counts, (
+        f"expected the loaded and active cut counts in the novomodelo log: {logged}"
+    )
+    assert counts.group(1) == counts.group(2), (
+        f"every cut of a source run without cut selection is active: {logged}"
     )
     assert "boundary reconciliation:" in logged, (
         "expected the unchanged reconciliation summary line in the novomodelo "

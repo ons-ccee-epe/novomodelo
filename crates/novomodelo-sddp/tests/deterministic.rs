@@ -12668,7 +12668,7 @@ mod water_terminal_fcf_valuation {
 
     use chrono::NaiveDate;
     use novomodelo_core::EntityId;
-    use novomodelo_io::BoundaryPolicy;
+    use novomodelo_io::{BoundaryPolicy, BoundaryRowSet};
     use novomodelo_sddp::setup::StageIdx;
     use novomodelo_sddp::test_support::{ProbeCuts, prep_for_counterfactual_probe};
     use novomodelo_sddp::workspace::SolverWorkspace;
@@ -12702,6 +12702,7 @@ mod water_terminal_fcf_valuation {
         BoundaryPolicy {
             path: "unused".to_string(),
             strict: false,
+            cut_set: BoundaryRowSet::Active,
         }
     }
 

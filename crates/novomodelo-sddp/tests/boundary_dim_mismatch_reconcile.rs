@@ -37,10 +37,11 @@ use novomodelo_core::{
     PostStudyThermalBound, System, SystemBuilder, WaterBucketStages,
 };
 use novomodelo_io::config::{
-    BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-    InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
-    PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig,
-    TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+    BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, ExportsConfig,
+    InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig,
+    ParallelismConfig, PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode,
+    StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+    UpperBoundEvaluationConfig,
 };
 use novomodelo_io::test_support::{piece_defaults, stage_cuts_payload_defaults};
 use novomodelo_io::{
@@ -604,6 +605,7 @@ fn run_config() -> Config {
             boundary: Some(BoundaryPolicy {
                 path: "unused-boundary-checkpoint".to_string(),
                 strict: false,
+                cut_set: BoundaryRowSet::Active,
             }),
             ..PolicyConfig::default()
         },

@@ -2728,11 +2728,16 @@ subset of the pool.
 
 The boundary check runs on the pool `terminal_boundary_pool` builds, which
 `inject_boundary_cuts` installs, so what is checked is what is installed. Its
-rows are `Prefix` rows that keep the `scored` and active flags of their source
-records: a `level1` source of a longer horizon, whose interior pool is priced at
-the study's boundary date, supplies a scored inactive row, which `All` includes;
-a source that stored no trial states, such as a capped one, supplies an unscored
-inactive row, which `All` leaves out with its flag, and that pairing loads.
+rows are `Prefix` rows that keep the `scored` flag of their source records and,
+under `policy.boundary.cut_set = active` (`BoundaryRowSet::Active`, the default),
+their active flag: a `level1` source of a longer horizon, whose interior pool is
+priced at the study's boundary date, supplies a scored inactive row, which `All`
+includes; a source that stored no trial states, such as a capped one, supplies an
+unscored inactive row, which `All` leaves out with its flag, and that pairing
+loads. Under `BoundaryRowSet::All`, `load_boundary_cuts` sets the active flag of
+every record, so the boundary pool holds no inactive row and the check passes it;
+a resume that changes the key differs from its checkpoint in an active flag and
+is refused (`a_resume_refuses_a_boundary_that_no_longer_matches_its_checkpoint`).
 
 The wrong-but-compiling alternatives:
 

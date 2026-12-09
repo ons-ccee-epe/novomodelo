@@ -47,6 +47,11 @@
       "additionalProperties": false,
       "description": "Boundary-row configuration for terminal-stage FCF coupling.\n\nWhen present, the solver loads rows from a source Novomodelo policy\ncheckpoint and injects them as fixed boundary conditions at the\nterminal stage of the current study. The loader selects the source pool\nwhose priced state date equals this study's last stage `end_date`.",
       "properties": {
+        "cut_set": {
+          "$ref": "#/$defs/BoundaryRowSet",
+          "default": "active",
+          "description": "Which rows of the boundary pool this run holds. `active` keeps the\nactive flag the source run wrote on each row, so a row its selection\nmethod deactivated or `max_active_per_stage` evicted stays out of every\nLP of this run. `all` holds every row of the pool. A `resume` is refused\nwhen the value changes the rows the interrupted run held."
+        },
         "path": {
           "description": "Path to the source policy checkpoint directory (a different study's\noutput). Resolved relative to the case (input) directory, like every\nother input; an absolute path is used as-is. NOT relative to this run's\noutput directory. Only its `manifest.bin` and the `cuts/` file priced at\nthis study's last stage `end_date` are needed; `states/` and `basis/` are\nnever opened. Every file in `cuts/` must still be a valid cuts file, since\nthe loader reads each one's header to find that pool.",
           "type": "string"
@@ -61,6 +66,21 @@
         "path"
       ],
       "type": "object"
+    },
+    "BoundaryRowSet": {
+      "description": "The rows of the boundary pool a run holds\n(`config.json → policy.boundary.cut_set`).",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every row of the pool, whatever its active flag.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "Only the rows the source run left active.",
+          "type": "string"
+        }
+      ]
     },
     "CheckpointingConfig": {
       "additionalProperties": false,

@@ -291,13 +291,14 @@ fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> 
 
 fn boundary_summary_lines(
     loaded: usize,
+    active: usize,
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
 ) -> Vec<String> {
     let mut lines = vec![
         console::style("Boundary policy").bold().to_string(),
-        format!("  Cuts loaded:    {loaded} (priced at {boundary_date})"),
+        format!("  Cuts loaded:    {loaded} ({active} active, priced at {boundary_date})"),
         format!("  Source:         {}", path.display()),
         format!(
             "  Reconciliation: {}",
@@ -323,11 +324,12 @@ fn boundary_summary_lines(
 pub fn print_boundary_summary(
     out: &Term,
     loaded: usize,
+    active: usize,
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
 ) {
-    for line in boundary_summary_lines(loaded, boundary_date, path, report) {
+    for line in boundary_summary_lines(loaded, active, boundary_date, path, report) {
         let _ = out.write_line(&line);
     }
 }
@@ -2210,8 +2212,13 @@ mod tests {
     fn format_boundary_summary_reconciled_renders_house_style() {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        );
         let s = lines.join("\n");
 
         assert!(
@@ -2219,7 +2226,7 @@ mod tests {
             "output must contain the 'Boundary policy' header, got: {s}"
         );
         assert!(
-            s.contains("Cuts loaded:    10000 (priced at 2031-12-01)"),
+            s.contains("Cuts loaded:    10000 (405 active, priced at 2031-12-01)"),
             "output must contain the aligned 'Cuts loaded:' row, got: {s}"
         );
         assert!(
@@ -2239,8 +2246,13 @@ mod tests {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
@@ -2259,6 +2271,7 @@ mod tests {
         };
         let lines = boundary_summary_lines(
             10_000,
+            405,
             boundary_date,
             Path::new("/case/boundary"),
             &without_drop,
@@ -2283,8 +2296,13 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
         assert!(
@@ -2315,8 +2333,13 @@ mod tests {
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
 
-        let lines =
-            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let lines = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        );
 
         assert_eq!(lines.len(), 4 + 1 + 1 + 2);
         assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
@@ -2340,8 +2363,14 @@ mod tests {
     fn format_boundary_summary_dimension_only_renders_notice() {
         let report = BoundaryReconciliationReport::default();
         let boundary_date = NaiveDate::from_ymd_opt(2030, 2, 1).unwrap();
-        let s = boundary_summary_lines(500, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let s = boundary_summary_lines(
+            500,
+            500,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        )
+        .join("\n");
 
         assert!(
             s.contains("Reconciliation: dimension-only load (entity manifest absent)"),
@@ -2356,13 +2385,20 @@ mod tests {
         print_boundary_summary(
             &Term::buffered_stderr(),
             10_000,
+            405,
             boundary_date,
             Path::new("/case/boundary"),
             &report,
         );
 
-        let s = boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let s = boundary_summary_lines(
+            10_000,
+            405,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &report,
+        )
+        .join("\n");
         assert!(
             s.contains("2031-12-01"),
             "the rendered line must contain the ISO date: {s}"

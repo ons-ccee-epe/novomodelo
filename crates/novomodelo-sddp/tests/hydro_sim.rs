@@ -1972,11 +1972,11 @@ mod transit_seed_round_trip {
         SystemBuilder,
     };
     use novomodelo_io::config::{
-        BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
-        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
-        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
-        UpperBoundEvaluationConfig,
+        BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, ExportsConfig,
+        InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
+        TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::SimulationScenarioResult;
     use novomodelo_sddp::simulation::types::SimulationTransitSeedResult;
@@ -2176,6 +2176,7 @@ mod transit_seed_round_trip {
                 boundary: boundary_on.then(|| BoundaryPolicy {
                     path: "unused".to_string(),
                     strict: false,
+                    cut_set: BoundaryRowSet::Active,
                 }),
                 ..PolicyConfig::default()
             },
@@ -2909,10 +2910,11 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
         PostStudyStages, PostStudyThermalBound, System, SystemBuilder, WaterBucketStages,
     };
     use novomodelo_io::config::{
-        BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
-        PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig,
-        TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+        BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, ExportsConfig,
+        InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig,
+        ParallelismConfig, PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode,
+        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::indexer::StateDim;
     use novomodelo_sddp::setup::StageIdx;
@@ -3179,6 +3181,7 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                 boundary: Some(BoundaryPolicy {
                     path: "unused-boundary-checkpoint".to_string(),
                     strict: false,
+                    cut_set: BoundaryRowSet::Active,
                 }),
                 ..PolicyConfig::default()
             },

@@ -1,6 +1,6 @@
 //! Policy directory and checkpointing configuration types for `config.json → policy`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -75,6 +75,36 @@ pub struct BoundaryPolicy {
     /// its count.
     #[serde(default)]
     pub strict: bool,
+
+    /// Which rows of the boundary pool this run holds. `active` keeps the
+    /// active flag the source run wrote on each row, so a row its selection
+    /// method deactivated or `max_active_per_stage` evicted stays out of every
+    /// LP of this run. `all` holds every row of the pool. A `resume` is refused
+    /// when the value changes the rows the interrupted run held.
+    #[serde(default, deserialize_with = "deserialize_boundary_row_set")]
+    pub cut_set: BoundaryRowSet,
+}
+
+/// Prefixes the derived error with the key, as `simulation.cut_set` does:
+/// `parse_config` takes the first backticked word as the field.
+fn deserialize_boundary_row_set<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BoundaryRowSet, D::Error> {
+    BoundaryRowSet::deserialize(deserializer)
+        .map_err(|e| de::Error::custom(format_args!("`policy.boundary.cut_set`: {e}")))
+}
+
+/// The rows of the boundary pool a run holds
+/// (`config.json → policy.boundary.cut_set`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum BoundaryRowSet {
+    /// Every row of the pool, whatever its active flag.
+    All,
+    /// Only the rows the source run left active.
+    #[default]
+    Active,
 }
 
 impl BoundaryPolicy {
@@ -352,8 +382,26 @@ impl CheckpointSchedule {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::CheckpointSchedule;
+    use super::{BoundaryPolicy, BoundaryRowSet, CheckpointSchedule};
     use std::num::NonZeroU64;
+
+    #[test]
+    fn boundary_cut_set_defaults_to_active() {
+        let absent: BoundaryPolicy = serde_json::from_str(r#"{"path": "b"}"#).unwrap();
+        assert_eq!(absent.cut_set, BoundaryRowSet::Active);
+
+        let all: BoundaryPolicy =
+            serde_json::from_str(r#"{"path": "b", "cut_set": "all"}"#).unwrap();
+        assert_eq!(all.cut_set, BoundaryRowSet::All);
+
+        let err = serde_json::from_str::<BoundaryPolicy>(r#"{"path": "b", "cut_set": "some"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`policy.boundary.cut_set`: unknown variant `some`"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn schedule_fires_at_the_first_iteration_and_every_interval_after() {
