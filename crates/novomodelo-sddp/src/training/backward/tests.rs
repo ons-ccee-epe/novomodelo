@@ -1,4 +1,5 @@
 use crate::SddpError;
+use novomodelo_io::config::InflowResidualDistribution;
 
 /// Test-only backward-pass shim that owns per-call scratch, so the tests in
 /// this module can exercise the backward pass without threading a full
@@ -612,6 +613,7 @@ fn single_workspace<S: SolverInterface + Send>(
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
@@ -642,6 +644,7 @@ fn transit_bucket_only_workspace(
         current_state: Vec::new(),
         scratch: ScratchBuffers::for_test(0),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }
@@ -738,106 +741,66 @@ fn make_stochastic_context_with_ar(
     branching_factor: usize,
     ar_coefficients: &[f64],
 ) -> novomodelo_stochastic::StochasticContext {
-    use chrono::NaiveDate;
-    use novomodelo_core::entities::hydro::{Hydro, HydroGenerationModel, HydroPenalties};
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::{
-        Bus, DeficitSegment, EntityId, SystemBuilder,
+        DeficitSegment, EntityId, SystemBuilder,
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowModel,
         },
-        temporal::{
-            Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
-            StageStateConfig,
-        },
+        temporal::{Block, NoiseMethod, ScenarioSourceConfig, Stage},
     };
     use novomodelo_stochastic::context::{
         ClassSchemes, OpeningTreeInputs, build_stochastic_context,
     };
     use std::collections::BTreeMap;
 
-    let bus = Bus {
-        id: EntityId(0),
-        name: "B0".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
-        id: EntityId(1),
-        name: "H1".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        downstream_id: None,
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 100.0,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 100.0,
-        specific_productivity_mw_per_m3s_per_m: None,
-        min_generation_mw: 0.0,
-        max_generation_mw: 100.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
+    let bus = builders::make_bus(
+        EntityId(0),
+        BusSpec {
+            name: "B0".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
         },
-    };
-    hydro.declare_mirror_unit_group(EntityId(0));
+    );
+    let hydro = builders::make_hydro(
+        EntityId(1),
+        HydroSpec {
+            name: "H1".to_string(),
+            max_storage_hm3: 100.0,
+            max_turbined_m3s: 100.0,
+            max_generation_mw: 100.0,
+            penalties: HydroPenalties {
+                inflow_nonnegativity_cost: 1000.0,
+                ..HydroPenalties::uniform(0.0)
+            },
+            ..HydroSpec::default()
+        },
+    );
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    let make_stage = |idx: usize| Stage {
-        index: idx,
-        id: idx as i32,
-        start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-        season_id: Some(0),
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: true,
-            inflow_lags: false,
-        },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor,
-            noise_method: NoiseMethod::Saa,
-        },
-    };
-
-    let stages: Vec<Stage> = (0..n_stages).map(make_stage).collect();
+    let stages: Vec<Stage> = (0..n_stages)
+        .map(|idx| {
+            builders::make_stage(
+                idx,
+                StageSpec {
+                    season_id: Some(0),
+                    blocks: vec![Block {
+                        index: 0,
+                        name: "S".to_string(),
+                        duration_hours: 744.0,
+                    }],
+                    scenario_config: ScenarioSourceConfig {
+                        branching_factor,
+                        noise_method: NoiseMethod::Saa,
+                    },
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
 
     #[allow(clippy::cast_possible_truncation)]
     let inflow = |stage_idx: usize| InflowModel {
@@ -1018,6 +981,7 @@ fn single_stage_system_produces_no_cuts() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1101,6 +1065,7 @@ fn two_stage_system_two_trial_states_generates_two_cuts_at_stage_0() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1140,7 +1105,7 @@ fn two_stage_system_two_trial_states_generates_two_cuts_at_stage_0() {
 
 #[test]
 fn cut_inserted_with_correct_stage_iteration_and_forward_pass_index() {
-    // Acceptance criterion: iteration=2, forward_passes=3, global
+    // iteration=2, forward_passes=3, global
     // trial point m=1 → fcf.add_cut(NodeId(0),stage=0, iteration=2, fpi=1, ...).
     // slot = warm_start + 2*3 + 1 = 7.
     let n_stages = 2_usize;
@@ -1191,6 +1156,7 @@ fn cut_inserted_with_correct_stage_iteration_and_forward_pass_index() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1275,6 +1241,7 @@ fn no_cuts_generated_at_last_stage() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1312,86 +1279,6 @@ fn no_cuts_generated_at_last_stage() {
     }
     // The last stage (4) must have no cuts.
     assert_eq!(fcf.active_cuts(4).count(), 0, "stage 4 must have no cuts");
-}
-
-#[test]
-fn elapsed_ms_is_non_negative() {
-    let n_stages = 2_usize;
-    let stochastic = make_stochastic_context(n_stages, 2);
-    let state = test_support::state_layout(1, 0);
-    let templates = vec![minimal_template_1_0(); n_stages];
-
-    let n_state = state.n_state;
-    let forward_passes = 1_u32;
-    let mut fcf =
-        FutureCostFunction::new(n_stages, n_state, forward_passes, 10, &vec![0; n_stages]);
-    let (mut exchange, records) = exchange_and_records(n_state, &[vec![5.0]], n_stages);
-
-    let horizon = HorizonMode::Finite {
-        num_stages: n_stages,
-    };
-    let risk_measures = vec![RiskMeasure::Expectation; n_stages];
-
-    let solution = solution_1_0(10.0, 0.0);
-    let solver = MockSolver::always_ok(solution);
-    let comm = StubComm;
-    let mut workspaces = single_workspace(solver, n_state);
-    let mut basis_store = empty_basis_store(exchange.local_count(), n_stages);
-
-    let mut csb = CutSyncBuffers::with_distribution(n_state, 64, 1, exchange.local_count());
-    let state_boxes = permissive_state_boxes(n_state, n_stages);
-    let result = run_backward_pass(&mut BackwardPassInputs {
-        workspaces: &mut workspaces,
-        basis_store: &mut basis_store,
-        ctx: &StageContextFixture::new(
-            &templates,
-            &state_boxes,
-            &equipment_free_geometry(&vec![0; templates.len()]),
-        )
-        .without_inflow_entries(1)
-        .ctx(),
-        frozen: &mut templates.clone(),
-        fcf: &mut fcf,
-        cut_batches: &mut empty_cut_batches(templates.len()),
-        training_ctx: &TrainingContext {
-            node_graph: &crate::test_support::chain_node_graph(&stochastic),
-            horizon: &horizon,
-            state: &state,
-            cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
-            study_dims: &test_support::study_dims(),
-            inflow_method: &InflowNonNegativityMethod::None,
-            stochastic: &stochastic,
-            initial_state: &[],
-            inflow_scheme: SamplingScheme::InSample,
-            load_scheme: SamplingScheme::InSample,
-            ncs_scheme: SamplingScheme::InSample,
-            stages: &[],
-            historical_library: None,
-            external_inflow_library: None,
-            external_load_library: None,
-            external_ncs_library: None,
-            lag_accum_seed: &[],
-            lag_weight_seed: &[],
-            dcs: None,
-        },
-        comm: &comm,
-        records: &records,
-        iteration: 0,
-        local_work: exchange.local_count(),
-        fwd_offset: 0,
-        risk_measures: &risk_measures,
-        exchange: &mut exchange,
-        cut_activity_tolerance: 0.0,
-        cut_sync_bufs: &mut csb,
-        event_sender: None,
-
-        traversal: &Traversal::default(),
-        enumerated_state: &EnumeratedForwardScratch::default(),
-    })
-    .unwrap();
-
-    // elapsed_ms is u64, so it is always >= 0.
-    let _ = result.elapsed_ms;
 }
 
 #[test]
@@ -1440,6 +1327,7 @@ fn infeasible_solver_returns_sddp_infeasible_error() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1555,6 +1443,7 @@ fn cut_coefficients_and_intercept_match_dual_extraction_formula() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1651,6 +1540,7 @@ fn cut_gradient_sign_physically_correct() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1758,6 +1648,7 @@ fn cut_is_tight_at_trial_state() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1855,6 +1746,7 @@ fn single_rank_backward_pass_with_local_backend_produces_correct_fcf() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -1896,7 +1788,7 @@ fn single_rank_backward_pass_with_local_backend_produces_correct_fcf() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn forward_pass_index_matches_global_scenario_index() {
-    // Acceptance criterion: when a cut is generated for global trial point
+    // When a cut is generated for global trial point
     // m=5, then `fcf.add_cut(NodeId(0),stage, iteration, 5, ...)` is called with
     // forward_pass_index = m = 5.
     //
@@ -1963,6 +1855,7 @@ fn forward_pass_index_matches_global_scenario_index() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2057,6 +1950,7 @@ fn warm_start_uses_prepopulated_forward_basis() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2144,6 +2038,7 @@ fn multi_opening_subsequent_openings_use_internal_hotstart() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2237,6 +2132,7 @@ fn backward_solver_error_propagates() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2303,7 +2199,6 @@ fn test_backward_pass_parallel_cut_determinism() {
     #[allow(clippy::cast_possible_truncation)]
     let forward_passes = n_trial_states as u32;
 
-    // Build 8 distinct trial-point states.
     let states: Vec<Vec<f64>> = (0..n_trial_states).map(|i| vec![i as f64 + 1.0]).collect();
     let (mut exchange, records) = exchange_and_records(n_state, &states, n_stages);
 
@@ -2326,6 +2221,7 @@ fn test_backward_pass_parallel_cut_determinism() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }];
@@ -2350,6 +2246,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2392,6 +2289,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -2412,6 +2310,7 @@ fn test_backward_pass_parallel_cut_determinism() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2499,111 +2398,72 @@ fn make_stochastic_context_with_load(
     mean_mw: f64,
     std_mw: f64,
 ) -> novomodelo_stochastic::StochasticContext {
-    use chrono::NaiveDate;
-    use novomodelo_core::entities::hydro::{Hydro, HydroGenerationModel, HydroPenalties};
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::scenario::{CorrelationModel, InflowModel, LoadModel};
-    use novomodelo_core::temporal::{
-        Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
-        StageStateConfig,
-    };
-    use novomodelo_core::{Bus, DeficitSegment, EntityId, SystemBuilder};
+    use novomodelo_core::temporal::{Block, NoiseMethod, ScenarioSourceConfig, Stage};
+    use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
     use novomodelo_stochastic::context::{
         ClassSchemes, OpeningTreeInputs, build_stochastic_context,
     };
 
-    let bus0 = Bus {
-        id: EntityId(0),
-        name: "B0".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    let bus1 = Bus {
-        id: EntityId(1),
-        name: "B1".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
-        id: EntityId(10),
-        name: "H10".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        downstream_id: None,
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 100.0,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 100.0,
-        specific_productivity_mw_per_m3s_per_m: None,
-        min_generation_mw: 0.0,
-        max_generation_mw: 100.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
+    let bus0 = builders::make_bus(
+        EntityId(0),
+        BusSpec {
+            name: "B0".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
         },
-    };
-    hydro.declare_mirror_unit_group(EntityId(0));
+    );
+    let bus1 = builders::make_bus(
+        EntityId(1),
+        BusSpec {
+            name: "B1".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
+        },
+    );
+    let hydro = builders::make_hydro(
+        EntityId(10),
+        HydroSpec {
+            name: "H10".to_string(),
+            max_storage_hm3: 100.0,
+            max_turbined_m3s: 100.0,
+            max_generation_mw: 100.0,
+            penalties: HydroPenalties {
+                inflow_nonnegativity_cost: 1000.0,
+                ..HydroPenalties::uniform(0.0)
+            },
+            ..HydroSpec::default()
+        },
+    );
 
-    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-    let make_stage = |idx: usize| Stage {
-        index: idx,
-        id: idx as i32,
-        start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-        season_id: Some(0),
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: true,
-            inflow_lags: false,
-        },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor,
-            noise_method: NoiseMethod::Saa,
-        },
-    };
-
-    let stages: Vec<Stage> = (0..n_stages).map(make_stage).collect();
+    let stages: Vec<Stage> = (0..n_stages)
+        .map(|idx| {
+            builders::make_stage(
+                idx,
+                StageSpec {
+                    season_id: Some(0),
+                    blocks: vec![Block {
+                        index: 0,
+                        name: "S".to_string(),
+                        duration_hours: 744.0,
+                    }],
+                    scenario_config: ScenarioSourceConfig {
+                        branching_factor,
+                        noise_method: NoiseMethod::Saa,
+                    },
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let inflow_models: Vec<InflowModel> = (0..n_stages)
@@ -2726,6 +2586,7 @@ fn backward_pass_load_patches_applied() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2753,6 +2614,7 @@ fn backward_pass_load_patches_applied() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2802,7 +2664,7 @@ fn backward_pass_load_patches_applied() {
 /// stays empty.
 #[test]
 #[allow(clippy::too_many_lines)]
-fn backward_pass_no_load_buses_unchanged() {
+fn backward_pass_no_load_buses_patches_only_inflow_rows() {
     let n_stages = 2_usize;
     let n_openings = 2_usize;
     let stochastic = make_stochastic_context(n_stages, n_openings);
@@ -2853,6 +2715,7 @@ fn backward_pass_no_load_buses_unchanged() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -2882,6 +2745,7 @@ fn backward_pass_no_load_buses_unchanged() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -2981,6 +2845,7 @@ fn backward_pass_cut_coefficients_unaffected() {
         current_state: Vec::with_capacity(n_state),
         scratch: ScratchBuffers::for_test(1),
         scratch_basis: Basis::new(0, 0),
+        basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     };
@@ -3007,6 +2872,7 @@ fn backward_pass_cut_coefficients_unaffected() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -3072,7 +2938,7 @@ fn backward_pass_cut_coefficients_unaffected() {
 /// called per-stage inside the loop) and exercises the full code path.
 #[test]
 #[allow(clippy::too_many_lines)]
-fn per_stage_cut_sync_invariant_after_bug1_fix() {
+fn per_stage_cut_sync_runs_inside_the_backward_loop() {
     use novomodelo_comm::LocalBackend;
 
     let n_stages = 4_usize;
@@ -3121,6 +2987,7 @@ fn per_stage_cut_sync_invariant_after_bug1_fix() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -3165,11 +3032,6 @@ fn per_stage_cut_sync_invariant_after_bug1_fix() {
         "terminal stage must have 0 cuts"
     );
 
-    // Verify cut_sync_time_ms was captured (structural evidence that
-    // sync_level_records was called inside the backward loop).
-    // For single-rank LocalBackend, sync is a no-op, so time should be
-    // very small but the field must be populated (not default/garbage).
-    // We just verify it's a valid non-negative value.
     assert!(
         result.cut_sync_time_ms < 10_000,
         "cut_sync_time_ms should be reasonable, got {}",
@@ -3258,6 +3120,7 @@ fn backward_iteration_3_over_three_old_cuts<C: Communicator>(
                 cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
                 study_dims: &test_support::study_dims(),
                 inflow_method: &InflowNonNegativityMethod::None,
+                inflow_residual: InflowResidualDistribution::Normal,
                 stochastic: &stochastic,
                 initial_state: &[],
                 inflow_scheme: SamplingScheme::InSample,
@@ -3544,6 +3407,7 @@ fn active_count_after_one_binding_solve(cut_row_dual: f64, tolerance: f64) -> u6
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -3663,6 +3527,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -3693,6 +3558,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -3723,7 +3589,6 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
     })
     .unwrap();
 
-    // Confirm all 6 trial points produced cuts at stage 0.
     assert_eq!(
         result.cuts_generated, local_work,
         "n_workers={n_workers}: expected {local_work} cuts, got {}",
@@ -3735,7 +3600,7 @@ fn run_backward_pass_with_n_workers(n_workers: usize) -> FutureCostFunction {
 
 #[test]
 fn work_stealing_produces_identical_results_across_worker_counts() {
-    // Acceptance criterion: the FCF state after running the backward pass
+    // The FCF state after running the backward pass
     // with 1 workspace must be bit-identical to the state after running
     // with 3 workspaces, given the same inputs. This verifies that the
     // sort-by-trial_state_idx post-processing in the work-stealing
@@ -3868,7 +3733,7 @@ fn decompose_four_workers_different_solve_times() {
     assert_eq!(scheduling_ms, 50, "scheduling overhead = wall - max_worker");
 }
 
-/// Acceptance criterion: `setup_time_ms` is the sum of all workers' non-solve
+/// `setup_time_ms` is the sum of all workers' non-solve
 /// work.
 ///
 /// Workers have setup costs (load+add+bounds+basis): 20, 25, 15, 22 ms.
@@ -3982,6 +3847,7 @@ fn allgatherv_single_rank_two_workers_stage_stats_has_per_worker_entries() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4013,6 +3879,7 @@ fn allgatherv_single_rank_two_workers_stage_stats_has_per_worker_entries() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -4165,6 +4032,7 @@ fn allgatherv_dual_rank_stub_stage_stats_contains_both_ranks() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4196,6 +4064,7 @@ fn allgatherv_dual_rank_stub_stage_stats_contains_both_ranks() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -4297,6 +4166,7 @@ fn run_one_trial_state_with_stores(
         cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &[],
         inflow_scheme: SamplingScheme::InSample,
@@ -4431,6 +4301,7 @@ fn pin_folded_pins_transit_bucket_incoming_columns_per_stage_visit() {
         cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, 1),
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &[],
         inflow_scheme: SamplingScheme::InSample,
@@ -4534,6 +4405,7 @@ fn per_child_backward_isolates_column_basis_and_pool_metadata() {
         cut_state_layouts: &cut_state_layouts,
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &[],
         inflow_scheme: SamplingScheme::External,
@@ -4856,6 +4728,7 @@ fn handshake_passes_with_local_backend() {
             current_state: Vec::with_capacity(n_state),
             scratch: ScratchBuffers::for_test(1),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum: BackwardAccumulators::default(),
             worker_timing_buf: WorkerPhaseTimings::default(),
         })
@@ -4886,6 +4759,7 @@ fn handshake_passes_with_local_backend() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -5035,6 +4909,7 @@ fn handshake_rejects_nonuniform_workers() {
             cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
             study_dims: &test_support::study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -5227,6 +5102,7 @@ fn dcs_active_workspace() -> Vec<SolverWorkspace<ActiveSolver>> {
         cut_state_layouts: &cut_state_layouts,
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &initial_state,
         inflow_scheme: SamplingScheme::InSample,
@@ -5313,6 +5189,7 @@ fn run_dcs_backward_trial_state_at(
         cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &[],
         inflow_scheme: SamplingScheme::InSample,
@@ -5469,8 +5346,8 @@ fn backward_dcs_cut_equals_all_cuts_cut() {
     );
 }
 
-/// `dcs = None` ⇒ the frozen all-cuts path is taken and the cut is identical
-/// to the pre-DCS baseline (same fixture run with `None`).
+/// `dcs = None` ⇒ the frozen all-cuts path is taken, and two runs of the same
+/// fixture produce identical cuts.
 #[test]
 fn backward_dcs_off_is_identical_to_baseline() {
     let (cut_a, coefficients_a, _) = run_dcs_backward_trial_state(None, 5);
@@ -5714,7 +5591,7 @@ fn backward_dcs_exactness_sweep() {
 /// frozen template as its core, the LP would carry the spurious floor-10
 /// constraint and the produced cut would be `theta = 10, gradient = 5` —
 /// observably different from the correct all-cuts cut. Loading the cut-free
-/// base (the fix) ignores this frozen row, so the DCS cut matches all-cuts.
+/// base ignores this frozen row, so the DCS cut matches all-cuts.
 fn dcs_frozen_template_with_one_cut() -> StageTemplate {
     StageTemplate {
         num_cols: 3,
@@ -5735,8 +5612,8 @@ fn dcs_frozen_template_with_one_cut() -> StageTemplate {
     }
 }
 
-/// Regression for the frozen-template-as-core bug: when freeze is active
-/// (`frozen_template.num_rows > template_num_rows`), the DCS path must load
+/// When freeze is active (`frozen_template.num_rows > template_num_rows`), the
+/// DCS path must load
 /// the cut-free base `ctx.templates[s]` — NOT `succ.frozen_template`, which
 /// already carries the active cut rows. Loading the frozen template would
 /// leave its frozen cut rows resident in the LP even though the lazy loop's
@@ -5746,12 +5623,10 @@ fn dcs_frozen_template_with_one_cut() -> StageTemplate {
 /// Here `succ.frozen_template` carries one frozen cut row
 /// (`dcs_frozen_template_with_one_cut`, `num_rows = 2`) that is a spurious
 /// floor-10 / gradient-5 constraint NOT present in the DCS pool, while
-/// `ctx.templates[s]` is the cut-free base (`num_rows = 1`). With the fix
-/// the DCS cut equals the all-cuts cut (gradient 2) within 1e-9. Against the
-/// old `core = succ.frozen_template`, the spurious frozen cut dominates the
-/// solve and DCS returns gradient 5 — observably wrong — failing this
-/// assertion. (Verified: this test fails on the buggy code, passes on the
-/// fix.)
+/// `ctx.templates[s]` is the cut-free base (`num_rows = 1`). The DCS cut must
+/// equal the all-cuts cut (gradient 2) within 1e-9; with
+/// `core = succ.frozen_template` the spurious frozen cut dominates the solve
+/// and DCS returns gradient 5, failing this assertion.
 #[test]
 // Rationale: one end-to-end DCS-vs-frozen scenario whose setup (templates, fcf,
 // SuccessorSpec, contexts) and sequential assertions form a single coherent
@@ -5805,6 +5680,7 @@ fn backward_dcs_frozen_cuts_present_no_duplicate_rows() {
         cut_state_layouts: &test_support::all_enabled_cut_state_layouts(&state, n_stages),
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &[],
         inflow_scheme: SamplingScheme::InSample,
@@ -5929,9 +5805,9 @@ fn backward_dcs_frozen_cuts_present_no_duplicate_rows() {
     // The all-cuts reference cut (cut-free base + full pool, no DCS).
     let (allcuts, allcuts_coefficients, _) = run_dcs_backward_trial_state(None, iteration);
 
-    // With the fix (core = cut-free ctx.templates[s]), the binding cut is
-    // added exactly once and the DCS cut matches the all-cuts cut. With the
-    // bug (core = frozen_template), the frozen cut is double-added and the
+    // With core = cut-free ctx.templates[s], the binding cut is added exactly
+    // once and the DCS cut matches the all-cuts cut. With
+    // core = frozen_template, the frozen cut is double-added and the
     // solve/extraction is malformed, so this fails.
     assert!(
         (dcs_cut.intercept - allcuts.intercept).abs() < 1e-9,
@@ -6209,6 +6085,7 @@ impl CompactBackwardCase {
             cut_state_layouts: &self.layouts,
             study_dims: &self.study_dims,
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &self.stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,

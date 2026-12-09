@@ -105,12 +105,12 @@ impl AnticipatedPlants {
 
 #[cfg(test)]
 mod tests {
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
-    use novomodelo_core::{AnticipatedConfig, Thermal};
+    use novomodelo_core::{AnticipatedConfig, EntityId, Thermal};
 
     use super::AnticipatedPlants;
     use crate::indexer::{AnticipatedLocal, ThermalSys};
     use crate::test_support::anticipated_plants_at;
+    use crate::test_support::builders::{ThermalSpec, make_thermal};
 
     fn thermal_with_window(
         id: i32,
@@ -118,17 +118,15 @@ mod tests {
         entry_stage_id: Option<i32>,
         exit_stage_id: Option<i32>,
     ) -> Thermal {
-        Thermal {
-            entry_stage_id,
-            exit_stage_id,
-            anticipated_config,
-            ..make_thermal(ThermalSpec {
-                id,
-                cost_per_mwh: 0.0,
-                max_generation_mw: 0.0,
-                ..Default::default()
-            })
-        }
+        make_thermal(
+            EntityId(id),
+            ThermalSpec {
+                entry_stage_id,
+                exit_stage_id,
+                anticipated_config,
+                ..ThermalSpec::default()
+            },
+        )
     }
 
     #[test]

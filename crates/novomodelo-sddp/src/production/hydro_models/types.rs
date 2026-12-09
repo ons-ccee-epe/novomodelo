@@ -17,14 +17,29 @@
 //! `novomodelo-core`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use novomodelo_core::{EntityId, Hydro, StudyPos, System};
 use novomodelo_io::FphaDeviationPointRow;
 use novomodelo_io::FphaHyperplaneRow;
 use novomodelo_io::HydroGeometryRow;
+use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 use serde::{Deserialize, Serialize};
 
 use crate::energy_conversion::HydroEnergyProductivityOverride;
+use crate::fpha_fitting::ProductionFunction;
+
+// ── Fingerprint folding ───────────────────────────────────────────────────────
+
+fn fold_count(hash: u64, count: usize) -> u64 {
+    fnv1a_fold(hash, &(count as u64).to_le_bytes())
+}
+
+fn fold_bits(hash: u64, values: &[f64]) -> u64 {
+    values.iter().fold(hash, |hash, value| {
+        fnv1a_fold(hash, &value.to_bits().to_le_bytes())
+    })
+}
 
 // ── Hyperplane types ──────────────────────────────────────────────────────────
 
@@ -38,7 +53,9 @@ pub struct FphaPlane {
     pub gamma_v: f64,
     /// Turbined-flow coefficient.
     pub gamma_q: f64,
-    /// Spillage coefficient.
+    /// Tailrace lateral-flow coefficient (MW per m³/s): spill times the own-outflow factor
+    /// plus the declared influences of other plants; the spill coefficient when the hydro
+    /// declares no `tailrace_flow`.
     pub gamma_s: f64,
 }
 
@@ -69,6 +86,9 @@ pub struct ProductionModelSet {
     stage_models: Vec<Vec<ResolvedProductionModel>>,
     /// Number of stages (inner dimension).
     n_stages: usize,
+    /// `[h][t]` is the fit's production function at a computed-FPHA stage; empty when
+    /// none are kept.
+    fpha_production_functions: Vec<Vec<Option<Arc<ProductionFunction>>>>,
 }
 
 impl ProductionModelSet {
@@ -96,7 +116,36 @@ impl ProductionModelSet {
         Self {
             stage_models: models,
             n_stages,
+            fpha_production_functions: Vec::new(),
         }
+    }
+
+    /// Keeps each hydro's per-stage production functions, `per_hydro[h][t]`.
+    pub(crate) fn with_fpha_production_functions(
+        mut self,
+        per_hydro: Vec<Vec<Option<Arc<ProductionFunction>>>>,
+    ) -> Self {
+        debug_assert_eq!(
+            per_hydro.len(),
+            self.n_hydros(),
+            "outer dimension must equal n_hydros"
+        );
+        debug_assert!(
+            per_hydro.iter().all(|row| row.len() == self.n_stages),
+            "each hydro's stage vector must have length n_stages"
+        );
+        self.fpha_production_functions = per_hydro;
+        self
+    }
+
+    /// The production function fitted for `(h, t)`; `None` at a stage without one or
+    /// out of range.
+    pub(crate) fn fpha_production_function(
+        &self,
+        h: usize,
+        t: usize,
+    ) -> Option<&Arc<ProductionFunction>> {
+        self.fpha_production_functions.get(h)?.get(t)?.as_ref()
     }
 
     /// Resolved production model at `(hydro, stage)`.
@@ -129,6 +178,27 @@ impl ProductionModelSet {
     #[must_use]
     pub fn n_stages(&self) -> usize {
         self.n_stages
+    }
+
+    fn fold_fingerprint(&self, hash: u64) -> u64 {
+        let hash = fold_count(fold_count(hash, self.n_hydros()), self.n_stages);
+        self.stage_models
+            .iter()
+            .flatten()
+            .fold(hash, |hash, model| match model {
+                ResolvedProductionModel::ConstantProductivity { productivity } => {
+                    fold_bits(fnv1a_fold(hash, &[0]), &[*productivity])
+                }
+                ResolvedProductionModel::Fpha { planes } => planes.iter().fold(
+                    fold_count(fnv1a_fold(hash, &[1]), planes.len()),
+                    |hash, plane| {
+                        fold_bits(
+                            hash,
+                            &[plane.intercept, plane.gamma_v, plane.gamma_q, plane.gamma_s],
+                        )
+                    },
+                ),
+            })
     }
 }
 
@@ -233,6 +303,37 @@ impl EvaporationModelSet {
     pub fn n_hydros(&self) -> usize {
         self.models.len()
     }
+
+    fn fold_fingerprint(&self, hash: u64) -> u64 {
+        self.models.iter().fold(
+            fold_count(hash, self.models.len()),
+            |hash, model| match model {
+                EvaporationModel::None => fnv1a_fold(hash, &[0]),
+                EvaporationModel::Linearized {
+                    coefficients,
+                    reference_volumes_hm3,
+                } => {
+                    let hash = coefficients.iter().fold(
+                        fold_count(fnv1a_fold(hash, &[1]), coefficients.len()),
+                        |hash, coefficient| {
+                            let hash = fold_bits(
+                                hash,
+                                &[
+                                    coefficient.intercept_m3s,
+                                    coefficient.volume_slope_m3s_per_hm3,
+                                ],
+                            );
+                            fnv1a_fold(hash, &[coefficient.coefficient_sign as u8])
+                        },
+                    );
+                    fold_bits(
+                        fold_count(hash, reference_volumes_hm3.len()),
+                        reference_volumes_hm3,
+                    )
+                }
+            },
+        )
+    }
 }
 
 // ── Provenance types ──────────────────────────────────────────────────────────
@@ -319,7 +420,7 @@ pub struct NoTurbineCapacityHydro {
 }
 
 /// A hydro plant with a study stage without turbine capacity, or with a
-/// turbined or generation minimum the LP no longer charges.
+/// turbined or generation minimum the LP does not charge.
 ///
 /// Both stage lists hold ascending study stage ids, are disjoint, and come from
 /// the resolved bounds, independent of commissioning.
@@ -333,11 +434,11 @@ pub struct FrozenTurbiningHydro {
     pub no_capacity_stage_ids: Vec<i32>,
     /// Stages where some but not all of the plant's (cell, block)s have capacity.
     pub partial_capacity_stage_ids: Vec<i32>,
-    /// Minima the LP no longer charges.
+    /// Minima the LP does not charge.
     pub dropped_floors: Vec<DroppedFloor>,
 }
 
-/// A turbined or generation minimum the LP no longer charges at one stage
+/// A turbined or generation minimum the LP does not charge at one stage
 /// block, on the plant or on one of its unit groups.
 ///
 /// `hydro_unit_group_id` and `bus_id` are both `None` (`null`) exactly when
@@ -356,10 +457,10 @@ pub struct DroppedFloor {
     pub hydro_unit_group_id: Option<EntityId>,
     /// The unit group's bus.
     pub bus_id: Option<EntityId>,
-    /// The resolved minimum the LP no longer charges, in the floor's own unit;
+    /// The resolved minimum the LP does not charge, in the floor's own unit;
     /// always > 0.
     pub value: f64,
-    /// Why the LP no longer charges it.
+    /// Why the LP does not charge it.
     pub reason: DroppedFloorReason,
 }
 
@@ -384,7 +485,7 @@ pub enum DroppedFloorLevel {
     UnitGroup,
 }
 
-/// Why the LP no longer charges a [`DroppedFloor`].
+/// Why the LP does not charge a [`DroppedFloor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DroppedFloorReason {
@@ -410,7 +511,7 @@ pub struct HydroModelSummary {
     /// `hydro_id`. They are also counted in `n_constant`.
     pub no_turbine_capacity: Vec<NoTurbineCapacityHydro>,
     /// Hydro plants with a study stage without turbine capacity or a minimum the
-    /// LP no longer charges, as computed by `frozen_turbining_hydros`, sorted
+    /// LP does not charge, as computed by `frozen_turbining_hydros`, sorted
     /// ascending by `hydro_id`.
     pub frozen_turbining: Vec<FrozenTurbiningHydro>,
     /// Number of hydro plants with linearized evaporation.
@@ -501,6 +602,32 @@ pub struct PrepareHydroModelsResult {
 }
 
 impl PrepareHydroModelsResult {
+    /// 64-bit FNV-1a hash of the production models, evaporation models,
+    /// productivity override, reference volumes and VHA geometry the study setup
+    /// consumes, in that order; equal results give equal values.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        let hash = self.production.fold_fingerprint(FNV1A_OFFSET);
+        let hash = self.evaporation.fold_fingerprint(hash);
+        let hash = self.productivity_override.fold_fingerprint(hash);
+        let hash = self.reference_volumes_hm3.iter().fold(
+            fold_count(hash, self.reference_volumes_hm3.len()),
+            |hash, &(id, pos, volume)| {
+                let hash = fold_count(fnv1a_fold(hash, &id.0.to_le_bytes()), pos.0);
+                fold_bits(hash, &[volume])
+            },
+        );
+        let mut hydros: Vec<_> = self.vha_geometry_by_hydro.iter().collect();
+        hydros.sort_unstable_by_key(|&(id, _)| *id);
+        let hash = fold_count(hash, hydros.len());
+        hydros.into_iter().fold(hash, |hash, (id, rows)| {
+            let hash = fold_count(fnv1a_fold(hash, &id.0.to_le_bytes()), rows.len());
+            rows.iter().fold(hash, |hash, row| {
+                fold_bits(hash, &[row.volume_hm3, row.height_m, row.area_km2])
+            })
+        })
+    }
+
     /// Build a default result for a system with no FPHA and no evaporation data.
     ///
     /// Used in tests and where the full `prepare_hydro_models` pipeline is not
@@ -1063,6 +1190,133 @@ mod tests {
             !set.has_evaporation(),
             "has_evaporation() must return false for an empty set"
         );
+    }
+
+    // ── Fingerprint tests ─────────────────────────────────────────────────────
+
+    fn fingerprint_fixture() -> PrepareHydroModelsResult {
+        let plane = |scale: f64| FphaPlane {
+            intercept: 10.0 * scale,
+            gamma_v: 0.1 * scale,
+            gamma_q: -0.5 * scale,
+            gamma_s: -0.2 * scale,
+        };
+        let production = ProductionModelSet::new(
+            vec![
+                vec![ResolvedProductionModel::Fpha {
+                    planes: vec![plane(1.0), plane(2.0)],
+                }],
+                vec![ResolvedProductionModel::ConstantProductivity { productivity: 0.9 }],
+            ],
+            &minimal_hydros(2),
+            1,
+        );
+        let evaporation = EvaporationModelSet::new(vec![
+            EvaporationModel::None,
+            EvaporationModel::Linearized {
+                coefficients: vec![LinearizedEvaporation {
+                    intercept_m3s: 0.5,
+                    volume_slope_m3s_per_hm3: 0.01,
+                    coefficient_sign: EvaporationCoefficientSign::Positive,
+                }],
+                reference_volumes_hm3: vec![200.0],
+            },
+        ]);
+        PrepareHydroModelsResult {
+            production,
+            productivity_override: HydroEnergyProductivityOverride::default(),
+            evaporation,
+            provenance: HydroModelProvenance {
+                production_sources: Vec::new(),
+                evaporation_sources: Vec::new(),
+                evaporation_reference_sources: Vec::new(),
+            },
+            fpha_export_rows: Vec::new(),
+            reference_volumes_hm3: vec![
+                (EntityId(0), StudyPos(0), 150.0),
+                (EntityId(1), StudyPos(0), 75.0),
+            ],
+            vha_geometry_by_hydro: HashMap::from([(
+                EntityId(0),
+                vec![HydroGeometryRow {
+                    hydro_id: EntityId(0),
+                    volume_hm3: 10.0,
+                    height_m: 300.0,
+                    area_km2: 4.2,
+                }],
+            )]),
+            fpha_fit_deviations: Vec::new(),
+            fpha_deviation_point_rows: Vec::new(),
+        }
+    }
+
+    type FieldEdit = fn(&mut PrepareHydroModelsResult);
+
+    fn bump_ulp(value: &mut f64) {
+        *value = f64::from_bits(value.to_bits() + 1);
+    }
+
+    fn fpha_plane_mut(result: &mut PrepareHydroModelsResult) -> &mut FphaPlane {
+        let ResolvedProductionModel::Fpha { planes } = &mut result.production.stage_models[0][0]
+        else {
+            panic!("hydro 0 is Fpha");
+        };
+        &mut planes[1]
+    }
+
+    fn linearized_mut(result: &mut PrepareHydroModelsResult) -> &mut LinearizedEvaporation {
+        let EvaporationModel::Linearized { coefficients, .. } = &mut result.evaporation.models[1]
+        else {
+            panic!("hydro 1 is Linearized");
+        };
+        &mut coefficients[0]
+    }
+
+    #[test]
+    fn fingerprint_changes_with_one_ulp_in_each_lp_input() {
+        let base = fingerprint_fixture().fingerprint();
+        assert_eq!(base, fingerprint_fixture().fingerprint());
+
+        let edits: [(&str, FieldEdit); 9] = [
+            ("productivity", |r| {
+                let ResolvedProductionModel::ConstantProductivity { productivity } =
+                    &mut r.production.stage_models[1][0]
+                else {
+                    panic!("hydro 1 is ConstantProductivity");
+                };
+                bump_ulp(productivity);
+            }),
+            ("plane intercept", |r| {
+                bump_ulp(&mut fpha_plane_mut(r).intercept);
+            }),
+            ("plane gamma_v", |r| {
+                bump_ulp(&mut fpha_plane_mut(r).gamma_v);
+            }),
+            ("plane gamma_q", |r| {
+                bump_ulp(&mut fpha_plane_mut(r).gamma_q);
+            }),
+            ("plane gamma_s", |r| {
+                bump_ulp(&mut fpha_plane_mut(r).gamma_s);
+            }),
+            ("intercept_m3s", |r| {
+                bump_ulp(&mut linearized_mut(r).intercept_m3s);
+            }),
+            ("volume_slope_m3s_per_hm3", |r| {
+                bump_ulp(&mut linearized_mut(r).volume_slope_m3s_per_hm3);
+            }),
+            ("reference volume", |r| {
+                bump_ulp(&mut r.reference_volumes_hm3[0].2);
+            }),
+            ("height_m", |r| {
+                let rows = r.vha_geometry_by_hydro.get_mut(&EntityId(0)).unwrap();
+                bump_ulp(&mut rows[0].height_m);
+            }),
+        ];
+        for (input, edit) in edits {
+            let mut changed = fingerprint_fixture();
+            edit(&mut changed);
+            assert_ne!(base, changed.fingerprint(), "{input} is not covered");
+        }
     }
 
     // ── Serde round-trip tests ─────────────────────────────────────────────────

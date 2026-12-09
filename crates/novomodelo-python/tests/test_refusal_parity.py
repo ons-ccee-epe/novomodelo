@@ -12,6 +12,7 @@ Run with (from the repo root):
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import shutil
 from collections.abc import Callable
@@ -153,6 +154,16 @@ def _stage_volume_constraint_with_a_block_bounds_row(case: pathlib.Path) -> None
     )
 
 
+def _stage_volume_constraint_reading_hydro_availability(case: pathlib.Path) -> None:
+    _set_constraint_expression(case, "hydro_outflow_volume(0) <= hydro_availability(0)")
+
+
+def _stage_volume_constraint_reading_a_bus_load_without_a_block(
+    case: pathlib.Path,
+) -> None:
+    _set_constraint_expression(case, "hydro_outflow_volume(0) <= bus_load_value(0)")
+
+
 def _misspelled_hydro_bounds_column(case: pathlib.Path) -> None:
     schema = pa.schema(
         [
@@ -167,6 +178,33 @@ def _misspelled_hydro_bounds_column(case: pathlib.Path) -> None:
     (case / "constraints").mkdir(exist_ok=True)
     pq.write_table(
         table, case / "constraints" / "hydro_bounds.parquet", compression="none"
+    )
+
+
+def _incomplete_bus_deficit_override_key(case: pathlib.Path) -> None:
+    schema = pa.schema(
+        [
+            pa.field("bus_id", pa.int32(), nullable=False),
+            pa.field("stage_id", pa.int32(), nullable=False),
+            pa.field("block_id", pa.int32()),
+            pa.field("segment_index", pa.int32(), nullable=False),
+            pa.field("depth_mw", pa.float64()),
+        ]
+    )
+    table = pa.table(
+        {
+            "bus_id": [0],
+            "stage_id": [1],
+            "block_id": [None],
+            "segment_index": [0],
+            "depth_mw": [5.0],
+        },
+        schema=schema,
+    )
+    pq.write_table(
+        table,
+        case / "constraints" / "penalty_overrides_bus_deficit.parquet",
+        compression="none",
     )
 
 
@@ -224,40 +262,6 @@ def _historical_forward_scheme(case: pathlib.Path) -> None:
         config["training"]["scenario_source"]["inflow"] = {"scheme": "historical"}
 
     _edit_json(case / "config.json", edit)
-
-
-def _write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(
-    path: pathlib.Path,
-) -> None:
-    stage_ids = list(range(-2, 12))
-    table = pa.table(
-        {
-            "hydro_id": pa.array([0] * len(stage_ids), type=pa.int32()),
-            "stage_id": pa.array(stage_ids, type=pa.int32()),
-            "mean_m3s": pa.array([200.0] * len(stage_ids), type=pa.float64()),
-            "std_m3s": pa.array(
-                [0.0 if stage == 3 else 50.0 for stage in stage_ids],
-                type=pa.float64(),
-            ),
-        }
-    )
-    pq.write_table(table, path, compression="none")
-
-
-def _historical_forward_scheme_with_a_zero_deviation_season(
-    case: pathlib.Path,
-) -> None:
-    def edit(config: Any) -> None:
-        config["training"]["scenario_source"] = {
-            "seed": 1,
-            "inflow": {"scheme": "historical"},
-        }
-        config["estimation"] = {"max_order": 0}
-
-    _edit_json(case / "config.json", edit)
-    _write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(
-        case / "scenarios" / "inflow_seasonal_stats.parquet"
-    )
 
 
 def _time_limit_only_stopping_rules(case: pathlib.Path) -> None:
@@ -497,16 +501,67 @@ def _active_row_cap_with_dynamic_selection(case: pathlib.Path) -> None:
 
 
 def _active_row_cap_with_enumerated_training(case: pathlib.Path) -> None:
-    def one_opening_per_stage(stages: Any) -> None:
-        for stage in stages["stages"]:
-            stage["num_openings"] = 1
-
     def enumerated(config: Any) -> None:
         config["training"]["selection"] = {"method": "enumerated"}
 
-    _edit_json(case / "stages.json", one_opening_per_stage)
+    _one_opening_per_stage(case)
     _edit_json(case / "config.json", enumerated)
     _set_cut_selection(case, {"max_active_per_stage": 8})
+
+
+def _lognormal_3p(case: pathlib.Path) -> None:
+    def edit(config: Any) -> None:
+        config["modeling"]["inflow_residual"] = {"distribution": "lognormal_3p"}
+
+    _edit_json(case / "config.json", edit)
+
+
+def _one_opening_per_stage(case: pathlib.Path) -> None:
+    def edit(stages: Any) -> None:
+        for stage in stages["stages"]:
+            stage["num_openings"] = 1
+
+    _edit_json(case / "stages.json", edit)
+
+
+def _lognormal_3p_with_a_historical_training_scheme(case: pathlib.Path) -> None:
+    _lognormal_3p(case)
+
+    def edit(config: Any) -> None:
+        config["training"].setdefault("scenario_source", {})["inflow"] = {
+            "scheme": "historical"
+        }
+
+    _edit_json(case / "config.json", edit)
+
+
+def _lognormal_3p_with_a_historical_residuals_stage(case: pathlib.Path) -> None:
+    _lognormal_3p(case)
+
+    def edit(stages: Any) -> None:
+        stages["stages"][0]["sampling_method"] = "historical_residuals"
+
+    _edit_json(case / "stages.json", edit)
+
+
+def _lognormal_3p_with_enumerated_training(case: pathlib.Path) -> None:
+    _lognormal_3p(case)
+    _one_opening_per_stage(case)
+
+    def edit(config: Any) -> None:
+        config["training"]["selection"] = {"method": "enumerated"}
+
+    _edit_json(case / "config.json", edit)
+
+
+def _lognormal_3p_with_enumerated_simulation(case: pathlib.Path) -> None:
+    _lognormal_3p(case)
+    _one_opening_per_stage(case)
+
+    def edit(config: Any) -> None:
+        config["simulation"]["selection"] = {"method": "enumerated"}
+
+    _edit_json(case / "config.json", edit)
 
 
 def _dynamic_simulation_over_deactivated_cuts(case: pathlib.Path) -> None:
@@ -551,6 +606,42 @@ def _fpha_geometry_short_of_storage_range(case: pathlib.Path) -> None:
         hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = 250.0
 
     _edit_json(case / "system" / "hydros.json", edit)
+
+
+def _write_legacy_initial_conditions(case: pathlib.Path) -> None:
+    legacy = {
+        "storage": [{"hydro_id": 0, "value_hm3": 83.222}],
+        "filling_storage": [],
+    }
+    (case / "initial_conditions.json").write_text(
+        json.dumps(legacy, indent=2), encoding="utf-8"
+    )
+
+
+def _missing_boundary_file(case: pathlib.Path) -> None:
+    (case / "boundary_conditions.json").unlink()
+
+
+def _boundary_file_beside_legacy_file(case: pathlib.Path) -> None:
+    _write_legacy_initial_conditions(case)
+
+
+def _post_study_calendars_with_legacy_files(case: pathlib.Path) -> None:
+    def edit(stages: Any) -> None:
+        stages["post_study_thermal_stages"] = [
+            {"id": 4, "start_date": "2024-05-01", "end_date": "2024-06-01"}
+        ]
+
+    _missing_boundary_file(case)
+    _write_legacy_initial_conditions(case)
+    _edit_json(case / "stages.json", edit)
+
+
+def _boundary_conditions_unknown_field(case: pathlib.Path) -> None:
+    def edit(boundary: Any) -> None:
+        boundary["storage"] = []
+
+    _edit_json(case / "boundary_conditions.json", edit)
 
 
 ROWS = [
@@ -636,12 +727,39 @@ ROWS = [
         error_class_name="ValidationError",
     ),
     _row(
+        name="stage_volume_constraint_reading_hydro_availability",
+        base_case="deterministic/d60-stage-outflow-volume-cap",
+        mutate=_stage_volume_constraint_reading_hydro_availability,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="`hydro_availability(0)` cannot appear beside a stage-volume term",
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="stage_volume_constraint_reading_a_bus_load_without_a_block",
+        base_case="deterministic/d60-stage-outflow-volume-cap",
+        mutate=_stage_volume_constraint_reading_a_bus_load_without_a_block,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="`bus_load_value(0)` cannot appear beside a stage-volume term",
+        error_class_name="ValidationError",
+    ),
+    _row(
         name="input_parquet_with_a_misspelled_column",
         base_case="1dtoy",
         mutate=_misspelled_hydro_bounds_column,
         outcome="BracketedRefusal",
         kind="SchemaViolation",
         fragment='unknown column "max_turbined_m3"; did you mean "max_turbined_m3s"?',
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="bus_deficit_override_incomplete_key",
+        base_case="deterministic/d63-stage-varying-deficit",
+        mutate=_incomplete_bus_deficit_override_key,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="lists segment_index [0] but bus 0 has 2 deficit segment(s)",
         error_class_name="ValidationError",
     ),
     _row(
@@ -733,14 +851,6 @@ ROWS = [
         mutate=_historical_forward_scheme,
         outcome="PlainRefusal",
         fragment="no valid historical windows found",
-        error_class_name="ValidationError",
-    ),
-    _row(
-        name="historical_forward_scheme_with_a_zero_deviation_season",
-        base_case="deterministic/d26-estimated-par2",
-        mutate=_historical_forward_scheme_with_a_zero_deviation_season,
-        outcome="PlainRefusal",
-        fragment="V2.3: historical library contains non-finite eta",
         error_class_name="ValidationError",
     ),
     _row(
@@ -936,6 +1046,46 @@ ROWS = [
         error_class_name="ValidationError",
     ),
     _row(
+        name="lognormal_3p_with_an_external_training_scheme",
+        base_case="deterministic/d28-decomp-weekly-monthly",
+        mutate=_lognormal_3p,
+        outcome="PlainRefusal",
+        fragment='training.scenario_source.inflow.scheme = "external"',
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="lognormal_3p_with_a_historical_training_scheme",
+        base_case="deterministic/d26-estimated-par2",
+        mutate=_lognormal_3p_with_a_historical_training_scheme,
+        outcome="PlainRefusal",
+        fragment='training.scenario_source.inflow.scheme = "historical"',
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="lognormal_3p_with_a_historical_residuals_stage",
+        base_case="deterministic/d26-estimated-par2",
+        mutate=_lognormal_3p_with_a_historical_residuals_stage,
+        outcome="PlainRefusal",
+        fragment='stages[].sampling_method = "historical_residuals" (stage 0)',
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="lognormal_3p_with_enumerated_training",
+        base_case="1dtoy",
+        mutate=_lognormal_3p_with_enumerated_training,
+        outcome="PlainRefusal",
+        fragment='training.selection.method = "enumerated"',
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="lognormal_3p_with_enumerated_simulation",
+        base_case="1dtoy",
+        mutate=_lognormal_3p_with_enumerated_simulation,
+        outcome="PlainRefusal",
+        fragment='simulation.selection.method = "enumerated"',
+        error_class_name="ValidationError",
+    ),
+    _row(
         name="dynamic_simulation_over_deactivated_cuts",
         base_case="1dtoy",
         mutate=_dynamic_simulation_over_deactivated_cuts,
@@ -997,6 +1147,45 @@ ROWS = [
         fragment="does not cover its storage range",
         error_class_name="ValidationError",
     ),
+    _row(
+        name="boundary_file_missing",
+        base_case="1dtoy",
+        mutate=_missing_boundary_file,
+        outcome="BracketedRefusal",
+        kind="FileNotFound",
+        fragment="not found in case directory",
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="boundary_file_sets_mixed",
+        base_case="1dtoy",
+        mutate=_boundary_file_beside_legacy_file,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment="is present together with the deprecated",
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="post_study_calendars_with_legacy_files",
+        base_case="1dtoy",
+        mutate=_post_study_calendars_with_legacy_files,
+        outcome="BracketedRefusal",
+        kind="BusinessRuleViolation",
+        fragment=(
+            "declares a post_study_* list, but the case reads its boundary data "
+            "from the deprecated"
+        ),
+        error_class_name="ValidationError",
+    ),
+    _row(
+        name="boundary_conditions_unknown_field",
+        base_case="1dtoy",
+        mutate=_boundary_conditions_unknown_field,
+        outcome="BracketedRefusal",
+        kind="ParseError",
+        fragment="unknown field",
+        error_class_name="ValidationError",
+    ),
 ]
 
 
@@ -1017,7 +1206,7 @@ def _parity_violations(
     error_class: type[BaseException] | None,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
 ) -> list[str]:
     anchor = f"[{kind}]" if outcome == "BracketedRefusal" else fragment
     violations: list[str] = []
@@ -1027,7 +1216,7 @@ def _parity_violations(
         if run_error is not None:
             violations.append(f"run raised {run_error!r}, expected no error")
         validate_text = "\n".join(w["message"] for w in validate_result["warnings"])
-        run_text = run_stderr
+        run_text = run_warnings
         run_marker: str | None = "warning:"
     else:
         if validate_result["valid"]:
@@ -1061,7 +1250,7 @@ def _parity_violations(
 )
 def test_validate_and_run_report_identically(
     tmp_path: pathlib.Path,
-    capfd: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
     base_case: str,
     mutate: Callable[[pathlib.Path], None],
     outcome: str,
@@ -1087,7 +1276,11 @@ def test_validate_and_run_report_identically(
         run_error = None
     except Exception as exc:
         run_error = exc
-    run_stderr = capfd.readouterr().err
+    run_warnings = "\n".join(
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "novomodelo" and r.levelno == logging.WARNING
+    )
     error_class = (
         getattr(novomodelo.errors, error_class_name) if error_class_name else None
     )
@@ -1100,7 +1293,7 @@ def test_validate_and_run_report_identically(
             error_class,
             validate_result,
             run_error,
-            run_stderr,
+            run_warnings,
         )
         == []
     )
@@ -1163,7 +1356,7 @@ _HOLDS = [
         _WARNING_LINE,
         _valid(_WARNING_LINE),
         None,
-        f"novomodelo-python: policy validation warning: {_WARNING_LINE}\n",
+        f"policy validation warning: {_WARNING_LINE}",
         id="Warning",
     ),
 ]
@@ -1198,7 +1391,7 @@ _MISMATCHES = [
         _WARNING_LINE,
         _valid(),
         ValueError("boom"),
-        f"novomodelo-python: policy validation warning: {_WARNING_LINE}\n",
+        f"policy validation warning: {_WARNING_LINE}",
         ("run raised", "validate reported no line"),
         id="Warning",
     ),
@@ -1206,7 +1399,7 @@ _MISMATCHES = [
 
 
 @pytest.mark.parametrize(
-    ("outcome", "kind", "fragment", "validate_result", "run_error", "run_stderr"),
+    ("outcome", "kind", "fragment", "validate_result", "run_error", "run_warnings"),
     _HOLDS,
 )
 def test_parity_check_holds_for_each_outcome_shape(
@@ -1215,7 +1408,7 @@ def test_parity_check_holds_for_each_outcome_shape(
     fragment: str,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
 ) -> None:
     """A matching validate/run pair of each shape yields no violation."""
     assert (
@@ -1226,7 +1419,7 @@ def test_parity_check_holds_for_each_outcome_shape(
             ValueError,
             validate_result,
             run_error,
-            run_stderr,
+            run_warnings,
         )
         == []
     )
@@ -1239,7 +1432,7 @@ def test_parity_check_holds_for_each_outcome_shape(
         "fragment",
         "validate_result",
         "run_error",
-        "run_stderr",
+        "run_warnings",
         "expected",
     ),
     _MISMATCHES,
@@ -1250,7 +1443,7 @@ def test_parity_check_flags_each_outcome_shape_mismatch(
     fragment: str,
     validate_result: dict[str, Any],
     run_error: BaseException | None,
-    run_stderr: str,
+    run_warnings: str,
     expected: tuple[str, ...],
 ) -> None:
     """A mismatched validate/run pair of each shape names the broken rule."""
@@ -1261,7 +1454,7 @@ def test_parity_check_flags_each_outcome_shape_mismatch(
         ValueError,
         validate_result,
         run_error,
-        run_stderr,
+        run_warnings,
     )
     for needle in expected:
         assert any(needle in v for v in violations), violations

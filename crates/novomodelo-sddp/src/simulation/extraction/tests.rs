@@ -10,21 +10,26 @@ use std::collections::HashMap;
 use super::{
     EntityCounts, HydroReverseLookup, SimulationHydroResult, SolutionView, StageExtractionSpec,
     accumulate_category_costs, assign_scenarios, extract_anticipated_lanes, extract_contracts,
-    extract_generic_violations, extract_pumping_stations, extract_stage_result,
-    extract_stub_collections,
+    extract_generic_activation, extract_generic_violations, extract_pumping_stations,
+    extract_stage_result, extract_stub_collections, extract_transit_buckets,
 };
 use novomodelo_core::{BlockMode, ContractType, PenaltyBasis, SlackConfig};
 
 use crate::energy_conversion::EnergyConversionSet;
 use crate::horizon_mode::HorizonMode;
 use crate::lead_time::{AnticipatedResolution, PointResolution};
-use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, evaporation_slot_count};
+use crate::lp::builder::{
+    GenericConstraintRowEntry, PerSolveRow, StageGeometry, evaporation_slot_count,
+};
 use crate::lp::indexer::{
     AnticipatedPlants, BlockIdx, BlockRowFamily, FillingTargetLocal, FloorLocal, FphaCellLocal,
     FphaLocal, HydroCellIndex, HydroSys, StateSpace, StudyDimensions,
 };
+use crate::policy::resolved_generic_coefficients::RowBoundScratch;
+use crate::setup::{ExtendedStageDates, StageInterval};
 use crate::simulation::types::{
-    ScenarioCategoryCosts, SimulationCostResult, SimulationInflowLagResult,
+    ScenarioCategoryCosts, SimulationCostResult, SimulationGenericActivationResult,
+    SimulationInflowLagResult,
 };
 use crate::test_support;
 use crate::test_support::anticipated_plants_at;
@@ -392,7 +397,7 @@ fn assign_scenarios_single_rank() {
 
 #[test]
 fn assign_scenarios_uneven_rank1() {
-    // Derived from acceptance criteria: rank 1 is a lean rank with 3 scenarios
+    // Rank 1 is a lean rank with 3 scenarios
     // starting at offset 4 (end of rank 0's fat slice).
     assert_eq!(assign_scenarios(10, 1, 3), 4..7);
 }
@@ -491,7 +496,7 @@ fn geometry_row_capacity(geom: &StageGeometry) -> usize {
 
 #[test]
 fn extract_costs_has_one_entry_matching_stage_id() {
-    // Acceptance criterion: costs contains exactly one entry whose stage_id
+    // costs contains exactly one entry whose stage_id
     // matches the input stage and whose future_cost == primal[state.theta].
     let study_dims = test_support::study_dims();
     let state = test_support::state_layout(2, 1);
@@ -503,9 +508,8 @@ fn extract_costs_has_one_entry_matching_stage_id() {
     };
     let mut primal = make_primal_2_1([100.0, 200.0], [90.0, 180.0], 999.5);
     primal.resize(indexer.withdrawal_slack_pos.end, 0.0);
-    // theta's coefficient must stay 1.0 (the `objective_coeffs.get(theta)`
-    // default an empty slice used to give) for `future_cost` below to still
-    // equal `primal[theta] * cost_scale_factor`.
+    // theta's coefficient must be 1.0 for `future_cost` below to equal
+    // `primal[theta] * cost_scale_factor`.
     let mut objective_coeffs = vec![0.0; primal.len()];
     objective_coeffs[state.theta] = 1.0;
     let dual = vec![0.0; 4];
@@ -571,8 +575,7 @@ fn extract_cost_splits_objective_correctly() {
     let objective = 800.0;
     let mut primal = make_primal_2_1([0.0; 2], [0.0; 2], theta_val);
     primal.resize(indexer.withdrawal_slack_pos.end, 0.0);
-    // theta's coefficient must stay 1.0 (the `objective_coeffs.get(theta)`
-    // default an empty slice used to give) so objective still splits into
+    // theta's coefficient must be 1.0 so objective splits into
     // immediate_cost + future_cost as asserted below.
     let mut objective_coeffs = vec![0.0; primal.len()];
     objective_coeffs[state.theta] = 1.0;
@@ -1260,6 +1263,90 @@ fn extract_equipment_reads_primal_when_with_equipment() {
     assert!((cost.exchange_cost - 75_000_000.0).abs() < 1e-3); // 15 * 5 * 1_000_000
 }
 
+/// A block of zero hours has no energy price, so `extract_buses` reports 0.0
+/// even though the balance dual is nonzero. Dividing it by the hours would give
+/// infinity.
+#[test]
+fn a_block_with_no_hours_prices_its_buses_at_zero() {
+    let counts = test_support::GeometryDims {
+        hydro_count: 0,
+        max_par_order: 0,
+        n_thermals: 0,
+        n_lines: 0,
+        n_buses: 1,
+        n_blks: 1,
+        has_inflow_penalty: false,
+        max_deficit_segments: 1,
+        n_anticipated: 0,
+        lead_stages: 0,
+        anticipated_plants: AnticipatedPlants::default(),
+    };
+    let indexer = test_support::geometry(&counts, vec![], &[], vec![]);
+    let study_dims = test_support::study_dims_for(&counts);
+    let state = test_support::state_layout_full(0, 0, vec![]);
+    let primal = vec![0.0_f64; col_count(&indexer)];
+    let obj = vec![0.0_f64; primal.len()];
+
+    let n_rows = geometry_row_capacity(&indexer);
+    let load_row = indexer.load_balance.start();
+    let mut dual = vec![0.0_f64; n_rows];
+    dual[load_row] = 108_000.0;
+    let mut row_lower = vec![0.0_f64; n_rows];
+    row_lower[load_row] = 75.0;
+
+    let ec = zero_energy_conversion(0, 1);
+    let result = extract_stage_result(
+        &SolutionView {
+            primal: &primal,
+            dual: &dual,
+            objective: 0.0,
+            objective_coeffs: &obj,
+            row_lower: &row_lower,
+        },
+        &StageExtractionSpec {
+            study_dims: &study_dims,
+            geometry: &indexer,
+            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+            state: &state,
+            entity_counts: &EntityCounts {
+                hydro_ids: vec![],
+                hydro_productivities: vec![],
+                thermal_ids: vec![],
+                line_ids: vec![],
+                bus_ids: vec![100],
+                pumping_station_ids: vec![],
+                contract_ids: vec![],
+                non_controllable_ids: vec![],
+            },
+            inflow_m3s_per_hydro: &[],
+            incoming_lags: &zero_lags(&state),
+            block_hours: &[0.0],
+            generic_constraint_entries: &[],
+            ncs_col_upper: &[],
+            pumping_consumption_mw_per_m3s: &[],
+            contract_prices: &[],
+            contract_slots: &[],
+            diversion_upstream: &HashMap::new(),
+            hydro_productivities: &[],
+            col_scale: &[],
+            row_scale: &[],
+            cumulative_discount_factor: 1.0,
+            cost_scale_factor: 1_000_000.0,
+            energy_conversion: &ec,
+            hydro_min_storage_hm3: &[],
+            stage_index: 0,
+            horizon: &HorizonMode::Finite { num_stages: 1 },
+            anticipated_windows: &[],
+            study_stage_ids: &[],
+        },
+        0,
+    );
+
+    assert_eq!(result.buses.len(), 1);
+    assert_eq!(result.buses[0].load_mw, 75.0);
+    assert_eq!(result.buses[0].spot_price, 0.0);
+}
+
 /// Verify that `is_anticipated` is set to `true` for thermals whose global
 /// index appears in `anticipated_plants`, and `false` for all others.
 ///
@@ -1394,7 +1481,7 @@ fn extract_thermals_marks_anticipated_thermals_when_indices_nonempty() {
 /// delivery decided at stage 1 (`m = 2`). Distinct primal values on the two ring
 /// columns prove the extractor reads the two distinct columns; the post-study
 /// target `m = 2` lands in slot `(2 % 2) * 1 + 0 = 0` and dates onto
-/// `delivery_dates[2]`.
+/// `delivery[2]`.
 #[test]
 fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decision() {
     let resolution = AnticipatedResolution {
@@ -1435,7 +1522,20 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     let mut primal = vec![0.0_f64; 8];
     primal[state.commit_out.start] = 31.0; // ring slot the target lands in (carried)
     primal[geometry.anticipated_decision.start] = 30.0; // decision column (deposited)
-    let delivery_dates = [2024_0101_i32, 2024_0201, 2024_0401];
+    let delivery = [
+        StageInterval {
+            start: test_support::ymd(2024, 1, 1),
+            end: test_support::ymd(2024, 2, 1),
+        },
+        StageInterval {
+            start: test_support::ymd(2024, 2, 1),
+            end: test_support::ymd(2024, 3, 1),
+        },
+        StageInterval {
+            start: test_support::ymd(2024, 4, 15),
+            end: test_support::ymd(2024, 5, 15),
+        },
+    ];
 
     let hydro_cell_index = test_support::identity_hydro_cell_index(1);
     let ec = zero_energy_conversion(0, 2);
@@ -1476,12 +1576,13 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
     };
 
     // Decider stage (m = 2 is post-study): exactly one row, reading the two
-    // distinct ring columns and dating onto delivery_dates[2].
-    let rows = extract_anticipated_lanes(&view, &spec, &delivery_dates, 1);
+    // distinct ring columns and dating onto delivery[2].
+    let rows = extract_anticipated_lanes(&view, &spec, &delivery, 1);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].stage_id, 1);
     assert_eq!(rows[0].thermal_id, 7);
-    assert_eq!(rows[0].delivery_date, 2024_0401);
+    assert_eq!(rows[0].delivery_start_date, test_support::ymd(2024, 4, 15));
+    assert_eq!(rows[0].delivery_end_date, test_support::ymd(2024, 5, 15));
     assert_eq!(rows[0].deposited_decision_mw, 30.0);
     assert_eq!(rows[0].carried_committed_mw, 31.0);
 
@@ -1491,7 +1592,7 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
         stage_index: 0,
         ..spec
     };
-    let rows_stage0 = extract_anticipated_lanes(&view, &spec_stage0, &delivery_dates, 0);
+    let rows_stage0 = extract_anticipated_lanes(&view, &spec_stage0, &delivery, 0);
     assert!(
         rows_stage0.is_empty(),
         "an in-study-only decision emits no anticipated-lane row"
@@ -3325,7 +3426,7 @@ fn make_indexer_2h_1fpha_1blk() -> StageGeometry {
     test_support::geometry(&counts_2h_1fpha_1blk(), vec![0], &[2], vec![])
 }
 
-/// Acceptance criterion: FPHA hydro's `generation_mw` equals the LP generation
+/// FPHA hydro's `generation_mw` equals the LP generation
 /// variable (not turbined * productivity = 0).
 #[test]
 fn fpha_generation_read_from_lp_column() {
@@ -3347,7 +3448,7 @@ fn fpha_generation_read_from_lp_column() {
     primal[6] = 30.0; // turbine h1 b0
     primal[7] = 0.0; // spillage h0 b0
     primal[8] = 0.0; // spillage h1 b0
-    primal[11] = 75.0; // FPHA generation h0 b0 — acceptance criterion value
+    primal[11] = 75.0; // FPHA generation h0 b0
 
     let obj = vec![0.0_f64; n_cols];
     let dual = vec![0.0_f64; geometry_row_capacity(&indexer)];
@@ -3422,7 +3523,7 @@ fn fpha_generation_read_from_lp_column() {
     );
 }
 
-/// Acceptance criterion: both FPHA and constant-productivity hydros report
+/// Both FPHA and constant-productivity hydros report
 /// the `equivalent_productivity_mw_per_m3s` produced by the supplied
 /// `EnergyConversionSet`. With a zero-valued set the field is `0.0` for
 /// every hydro regardless of generation model.
@@ -3524,7 +3625,7 @@ fn make_indexer_1h_evap_1blk() -> StageGeometry {
     test_support::geometry(&counts_1h_evap_1blk(), vec![], &[], vec![0])
 }
 
-/// Acceptance criterion: `evaporation_m3s` equals the LP evaporation-outflow variable value.
+/// `evaporation_m3s` equals the LP evaporation-outflow variable value.
 #[test]
 fn evaporation_read_from_lp_column() {
     let indexer = make_indexer_1h_evap_1blk();
@@ -3543,7 +3644,7 @@ fn evaporation_read_from_lp_column() {
     primal[2] = 0.0; // theta
     primal[3] = 10.0; // turbine h0 b0
     primal[4] = 0.0; // spillage h0 b0
-    primal[6] = 3.5; // evaporation outflow — acceptance criterion value
+    primal[6] = 3.5; // evaporation outflow
 
     let obj = vec![0.0_f64; n_cols];
     let dual = vec![0.0_f64; geometry_row_capacity(&indexer)];
@@ -3611,7 +3712,7 @@ fn evaporation_read_from_lp_column() {
     );
 }
 
-/// Acceptance criterion: directional evaporation violations are extracted
+/// Directional evaporation violations are extracted
 /// separately from the LP's `f_evap_plus` (under-evaporation / neg) and
 /// `f_evap_minus` (over-evaporation / pos) columns.
 #[test]
@@ -3695,7 +3796,7 @@ fn evaporation_violation_is_sum_of_slacks() {
     );
 }
 
-/// Acceptance criterion: `turbined_cost` equals the sum of primal * obj\_coeff
+/// `turbined_cost` equals the sum of primal * obj\_coeff
 /// over turbine columns (every hydro, every block), multiplied by
 /// `COST_SCALE_FACTOR`.
 ///
@@ -6677,7 +6778,7 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6712,10 +6813,11 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         5,
     );
 
-    let tb = &result.transit_buckets;
+    let tb = &transit_buckets;
     assert_eq!(tb.len(), 2, "one row per declared bucket");
     assert_eq!(tb[0].stage_id, 5);
     assert_eq!(tb[0].hydro_id, 10);
@@ -6750,7 +6852,7 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
     let ec = zero_energy_conversion(2, 1);
 
     let inflow_m3s_per_hydro = [0.0; 2];
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6785,10 +6887,11 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    assert!(result.transit_buckets.is_empty());
+    assert!(transit_buckets.is_empty());
 }
 
 /// Row order follows the canonical `transit_bucket_column_order` (grouped by plant,
@@ -6823,7 +6926,7 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
     let ec = zero_energy_conversion(2, 1);
     let inflow_m3s_per_hydro = [0.0; 2];
 
-    let result = extract_stage_result(
+    let transit_buckets = extract_transit_buckets(
         &SolutionView {
             primal: &primal,
             dual: &dual,
@@ -6858,20 +6961,20 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
             anticipated_windows: &[],
             study_stage_ids: &[],
         },
+        &ExtendedStageDates::empty(),
         0,
     );
 
-    let seq: Vec<(i32, u32)> = result
-        .transit_buckets
+    let seq: Vec<(i32, u32)> = transit_buckets
         .iter()
         .map(|r| (r.hydro_id, r.lag))
         .collect();
     assert_eq!(seq, vec![(10, 1), (10, 2), (20, 1)]);
     // Each plant's delayed arrival lands only on its lag-1 row.
-    assert_eq!(result.transit_buckets[0].delayed_arrival_hm3, 7.0);
-    assert_eq!(result.transit_buckets[1].delayed_arrival_hm3, 0.0);
-    assert_eq!(result.transit_buckets[2].delayed_arrival_hm3, 9.0);
-    assert_eq!(result.transit_buckets[2].in_transit_volume_hm3, 33.0);
+    assert_eq!(transit_buckets[0].delayed_arrival_hm3, 7.0);
+    assert_eq!(transit_buckets[1].delayed_arrival_hm3, 0.0);
+    assert_eq!(transit_buckets[2].delayed_arrival_hm3, 9.0);
+    assert_eq!(transit_buckets[2].in_transit_volume_hm3, 33.0);
 }
 
 // -------------------------------------------------------------------------
@@ -7984,6 +8087,148 @@ fn stage_level_two_sided_prices_summed_stage_hours() {
     assert_eq!(results[0].slack_cost, 1.0 * 1.0 * 730.0);
 }
 
+/// Rows of constraint 701 at blocks 0 and 1 and a stage-level row of 702 each report the
+/// activation the solve recorded and their finite bounds; the stage-level row has no block.
+#[test]
+fn generic_activation_has_one_record_per_row_a_solve_bounds() {
+    let entry = |constraint_idx, entity_id, block_idx, is_stage_level| GenericConstraintRowEntry {
+        constraint_idx,
+        entity_id,
+        block_idx,
+        is_stage_level,
+        bound_lower: None,
+        bound_upper: None,
+        slack: None,
+        slack_plus_col: None,
+        slack_minus_col: None,
+    };
+    let entries = [
+        entry(0, 701, 0, false),
+        entry(0, 701, 1, false),
+        entry(1, 702, 0, true),
+    ];
+    let row = |row, entry| PerSolveRow {
+        row,
+        entry,
+        base_lower: None,
+        base_upper: None,
+        volume_shift: None,
+    };
+    let rows = [row(10, 0), row(11, 1), row(12, 2)];
+    let scratch = RowBoundScratch::with_row_bounds(
+        vec![f64::NEG_INFINITY, 35.0, f64::NEG_INFINITY],
+        vec![50.0, f64::INFINITY, f64::INFINITY],
+        vec![true, true, false],
+    );
+
+    let records = extract_generic_activation(&rows, &entries, &scratch, 4);
+
+    let record = |block_id, constraint_id, active, bound_lower, bound_upper| {
+        SimulationGenericActivationResult {
+            stage_id: 4,
+            block_id,
+            constraint_id,
+            active,
+            bound_lower,
+            bound_upper,
+        }
+    };
+    assert_eq!(
+        records,
+        [
+            record(Some(0), 701, true, None, Some(50.0)),
+            record(Some(1), 701, true, Some(35.0), None),
+            record(None, 702, false, None, None),
+        ]
+    );
+}
+
+/// An active row open on both sides stays active, so the state is not read from the bounds.
+#[test]
+fn an_active_generic_row_open_on_both_sides_reports_no_bounds() {
+    let entries = [GenericConstraintRowEntry {
+        constraint_idx: 0,
+        entity_id: 701,
+        block_idx: 0,
+        is_stage_level: false,
+        bound_lower: None,
+        bound_upper: None,
+        slack: None,
+        slack_plus_col: None,
+        slack_minus_col: None,
+    }];
+    let rows = [PerSolveRow {
+        row: 10,
+        entry: 0,
+        base_lower: None,
+        base_upper: None,
+        volume_shift: None,
+    }];
+    let scratch =
+        RowBoundScratch::with_row_bounds(vec![f64::NEG_INFINITY], vec![f64::INFINITY], vec![true]);
+
+    let records = extract_generic_activation(&rows, &entries, &scratch, 0);
+
+    let [record] = records.as_slice() else {
+        panic!("one record per row: {records:?}");
+    };
+    assert!(record.active);
+    assert_eq!((record.bound_lower, record.bound_upper), (None, None));
+}
+
+#[test]
+fn a_stage_without_per_solve_rows_reports_no_generic_activation() {
+    let records = extract_generic_activation(&[], &[], &RowBoundScratch::default(), 0);
+
+    assert!(records.is_empty());
+}
+
+/// A soft row and a row without slack each report `(constraint, block, slack_value,
+/// slack_cost)`, in entry order, the latter as `(0, 0)`, and the stage total sums the slack
+/// costs: `2.5 · 10 · 330`.
+#[test]
+fn generic_rows_report_one_record_each_and_sum_their_cost() {
+    let (two_sided, primal) = two_slack_row_entry(false, 1, per_hour(10.0), 2.0, 0.5);
+    let soft = GenericConstraintRowEntry {
+        entity_id: 703,
+        ..two_sided
+    };
+    let hard = GenericConstraintRowEntry {
+        constraint_idx: 1,
+        entity_id: 704,
+        block_idx: 0,
+        slack: None,
+        slack_plus_col: None,
+        slack_minus_col: None,
+        ..soft.clone()
+    };
+    let block_hours = [400.0_f64, 330.0_f64];
+    let dual: Vec<f64> = Vec::new();
+    let view = SolutionView {
+        primal: &primal,
+        dual: &dual,
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    let entries = [soft, hard];
+    let spec = generic_only_spec(&entries, &block_hours);
+
+    let (results, total_cost) = extract_generic_violations(&view, &spec, 5);
+
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].stage_id, 5);
+    assert_eq!(results[0].constraint_id, 703);
+    assert_eq!(results[0].block_id, Some(1));
+    assert_eq!(results[0].slack_value, 1.5);
+    assert_eq!(results[0].slack_cost, 2.5 * 10.0 * 330.0);
+    assert_eq!(results[1].constraint_id, 704);
+    assert_eq!(results[1].block_id, Some(0));
+    assert_eq!(results[1].slack_value, 0.0);
+    assert_eq!(results[1].slack_cost, 0.0);
+    assert_eq!(total_cost, 8250.0);
+}
+
 /// A per-block two-sided entry (`is_stage_level = false`, `block_idx = 1`) over a
 /// 2-block stage reports `block_id = Some(1)` and prices its slack cost on THAT
 /// block's own duration (`330.0`) — not block 0's `400.0` nor the summed `730.0`.
@@ -8074,4 +8319,36 @@ fn two_sided_slack_disabled_reports_zero_and_contributes_nothing() {
     assert_eq!(results[0].slack_value, 0.0);
     assert_eq!(results[0].slack_cost, 0.0);
     assert_eq!(total_cost, 0.0);
+}
+
+/// derived: a row whose bounds each solve writes keeps both template endpoints, open, and so both
+/// slacks; it reports the net `3 - 1` and charges `(3 + 1) · 100 · 730`.
+#[test]
+fn a_generic_row_bounded_per_solve_reports_its_slack_and_cost() {
+    let (two_sided, primal) = two_slack_row_entry(false, 0, per_hour(100.0), 3.0, 1.0);
+    let entry = GenericConstraintRowEntry {
+        bound_lower: Some(f64::NEG_INFINITY),
+        bound_upper: Some(f64::INFINITY),
+        ..two_sided
+    };
+    let block_hours = [730.0_f64];
+    let dual: Vec<f64> = Vec::new();
+    let view = SolutionView {
+        primal: &primal,
+        dual: &dual,
+        objective: 0.0,
+        objective_coeffs: &[],
+        row_lower: &[],
+    };
+    let entries = [entry];
+    let spec = generic_only_spec(&entries, &block_hours);
+
+    let (results, total_cost) = extract_generic_violations(&view, &spec, 0);
+
+    let [record] = results.as_slice() else {
+        panic!("one record per row: {results:?}");
+    };
+    assert_eq!(record.slack_value, 2.0);
+    assert_eq!(record.slack_cost, 4.0 * 100.0 * 730.0);
+    assert_eq!(total_cost.to_bits(), record.slack_cost.to_bits());
 }

@@ -12,21 +12,20 @@
 )]
 
 use novomodelo_core::{
-    EntityId, Hydro, SystemBuilder,
+    Hydro, SystemBuilder,
     scenario::{InflowModel, SamplingScheme},
     temporal::{NoiseMethod, ScenarioSourceConfig, Stage},
 };
-use novomodelo_stochastic::tree::generate::OpeningTreeGenerationInputs;
 use novomodelo_stochastic::{
     ClassDimensions, ClassSchemes, NoisePointSpec, OpeningTreeInputs, build_stochastic_context,
-    generate_opening_tree,
-    tree::qmc_sobol::{SobolPrecomputed, scrambled_sobol_point},
+    tree::qmc_sobol::{SobolPrecomputed, generate_qmc_sobol, scrambled_sobol_point},
 };
 
 mod common;
 use common::{
-    StageSpec, correlated_correlation, default_inflow_model, deficit_bus, identity_correlation,
-    identity_correlation_model, make_stage, norm_cdf, single_block, sized_hydro,
+    InflowModelSpec, StageSpec, correlated_correlation, deficit_bus, drawn_tree,
+    identity_correlation, identity_correlation_model, make_inflow_model, make_stage, norm_cdf,
+    normal_stratum_counts, quantile_clamp, single_block, sized_hydro,
 };
 
 // ---------------------------------------------------------------------------
@@ -63,6 +62,27 @@ fn make_stage_sobol_with_block(index: usize, id: i32, branching_factor: usize) -
     })
 }
 
+/// An `n`-opening tree from the batch path and one from the per-scenario path,
+/// both opening-major.
+fn both_paths(seed: u64, n: usize, dim: usize) -> [Vec<f64>; 2] {
+    let mut batch = vec![0.0_f64; n * dim];
+    generate_qmc_sobol(seed, 0, n, dim, &mut batch);
+    let ctx = SobolPrecomputed::new(seed, 0, 0, dim);
+    let mut point = vec![0.0_f64; n * dim];
+    for (scenario, out) in point.chunks_exact_mut(dim).enumerate() {
+        let spec = NoisePointSpec {
+            sampling_seed: seed,
+            iteration: 0,
+            scenario: scenario as u32,
+            stream_id: 0,
+            total_scenarios: n as u32,
+            dim,
+        };
+        scrambled_sobol_point(&spec, &ctx, out);
+    }
+    [batch, point]
+}
+
 fn build_sobol_context(
     hydros: Vec<Hydro>,
     n_openings: usize,
@@ -83,7 +103,11 @@ fn build_sobol_context(
     let mut inflow_models: Vec<InflowModel> = Vec::new();
     for &hid in &hydro_ids {
         for &sid in &[0_i32, 1, 2] {
-            inflow_models.push(default_inflow_model(hid, sid));
+            inflow_models.push(make_inflow_model(InflowModelSpec {
+                hydro_id: hid,
+                stage_id: sid,
+                ..Default::default()
+            }));
         }
     }
 
@@ -121,22 +145,13 @@ fn sobol_2d_star_discrepancy() {
     let n = 64_usize;
     let stages = vec![make_stage_sobol(0, 0, n)];
     let corr = identity_correlation(&[1, 2]);
-    let entity_order = vec![EntityId(1), EntityId(2)];
 
     let dims = ClassDimensions {
         n_hydros: 2,
         n_load_buses: 0,
         n_ncs: 0,
     };
-    let tree = generate_opening_tree(
-        42,
-        &stages,
-        &corr,
-        &entity_order,
-        dims,
-        &OpeningTreeGenerationInputs::default(),
-    )
-    .expect("generate_opening_tree must succeed");
+    let tree = drawn_tree(42, &stages, &corr, dims);
 
     assert_eq!(tree.n_stages(), 1);
     assert_eq!(tree.n_openings(0), n);
@@ -176,22 +191,13 @@ fn sobol_normal_statistics() {
     let dim = 1_usize;
     let stages = vec![make_stage_sobol(0, 0, n)];
     let corr = identity_correlation(&[1]);
-    let entity_order = vec![EntityId(1)];
 
     let dims = ClassDimensions {
         n_hydros: dim,
         n_load_buses: 0,
         n_ncs: 0,
     };
-    let tree = generate_opening_tree(
-        12345,
-        &stages,
-        &corr,
-        &entity_order,
-        dims,
-        &OpeningTreeGenerationInputs::default(),
-    )
-    .expect("generate_opening_tree must succeed");
+    let tree = drawn_tree(12345, &stages, &corr, dims);
 
     let values: Vec<f64> = (0..n).map(|o| tree.opening(0, o)[0]).collect();
 
@@ -218,22 +224,13 @@ fn sobol_correlation_applied() {
     let rho = 0.8_f64;
     let stages = vec![make_stage_sobol(0, 0, n)];
     let corr = correlated_correlation(&[1, 2], rho);
-    let entity_order = vec![EntityId(1), EntityId(2)];
 
     let dims = ClassDimensions {
         n_hydros: 2,
         n_load_buses: 0,
         n_ncs: 0,
     };
-    let tree = generate_opening_tree(
-        54321,
-        &stages,
-        &corr,
-        &entity_order,
-        dims,
-        &OpeningTreeGenerationInputs::default(),
-    )
-    .expect("generate_opening_tree must succeed");
+    let tree = drawn_tree(54321, &stages, &corr, dims);
 
     let pairs: Vec<(f64, f64)> = (0..n)
         .map(|o| {
@@ -338,6 +335,44 @@ fn sobol_point_wise_consistency() {
                 "scenarios {i} and {j} produced identical noise vectors — \
                  point-wise Sobol is not scenario-distinct"
             );
+        }
+    }
+}
+
+#[test]
+fn sobol_no_opening_sits_at_the_quantile_clamp() {
+    let clamp = quantile_clamp();
+    for seed in 0..20_u64 {
+        for n in [1, 2, 20, 50, 64, 100, 200, 256] {
+            for (path, tree) in both_paths(seed, n, 10).iter().enumerate() {
+                let lowest = tree.iter().copied().fold(f64::INFINITY, f64::min);
+                assert!(
+                    lowest > clamp,
+                    "seed={seed} n={n} path={path}: an opening sits at the clamp {clamp}"
+                );
+            }
+        }
+    }
+}
+
+/// One-dimensional property only: the affine scrambling keeps each coordinate's
+/// `2^k`-prefix stratified, but not the two-dimensional net.
+#[test]
+fn sobol_first_2_pow_k_openings_fill_each_stratum_once() {
+    let dim = 8;
+    for seed in 0..20_u64 {
+        for k in 1..=7 {
+            let m = 1_usize << k;
+            for (path, tree) in both_paths(seed, m, dim).iter().enumerate() {
+                for d in 0..dim {
+                    let coords: Vec<f64> = tree.chunks_exact(dim).map(|o| o[d]).collect();
+                    let counts = normal_stratum_counts(&coords, m);
+                    assert!(
+                        counts.iter().all(|&c| c == 1),
+                        "seed={seed} dim={d} k={k} path={path}: stratum counts {counts:?}"
+                    );
+                }
+            }
         }
     }
 }

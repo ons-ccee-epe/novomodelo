@@ -511,21 +511,27 @@ fn hours_between(later: NaiveDate, earlier: NaiveDate) -> f64 {
 /// Convert a post-study calendar segment (a `PostStudyStage` slice) into
 /// [`Stage`]s a [`StageCalendar`] can resolve against.
 ///
-/// `end_date = start_date + round(duration_hours / 24)` days — the whole-day
-/// rounding the `novomodelo-io` semantic validator applies when it builds the same
+/// Each `end_date` is [`PostStudyStage::end_date`], the conversion the
+/// `novomodelo-io` semantic validator also applies when it builds the same
 /// segment, so this resolver and that validator agree on exactly which
 /// post-study stage a window covers. Only `start_date`/`end_date`/`blocks` are
 /// load-bearing (the fields [`StageCalendar`] reads); the rest are inert
 /// placeholders.
+///
+/// # Panics
+///
+/// Panics if a stage's end date overflows the calendar, which that validator
+/// rejects.
 #[must_use]
-#[allow(clippy::cast_possible_truncation)] // a validated finite positive duration yields a small non-negative day count
+#[allow(clippy::expect_used)]
 pub fn post_study_calendar_stages(stages: &[PostStudyStage]) -> Vec<Stage> {
     stages
         .iter()
         .enumerate()
         .map(|(index, stage)| {
-            let days = (stage.duration_hours / 24.0).round() as i64;
-            let end_date = stage.start_date + TimeDelta::days(days);
+            let end_date = stage
+                .end_date()
+                .expect("a validated post-study stage ends inside the calendar");
             Stage {
                 index,
                 id: i32::try_from(index).unwrap_or(i32::MAX),
@@ -747,11 +753,10 @@ mod tests {
         nth_previous_occurrence, observation_occurrence_year, post_study_calendar_stages,
         season_period_window,
     };
-    use crate::test_support::{MonthlyLabels, monthly_season_map, weekly_season_map};
     use chrono::NaiveDate;
     use novomodelo_core::PostStudyStage;
-    use novomodelo_core::temporal::{
-        Block, BlockMode, NoiseMethod, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
+    use novomodelo_core::test_support::{
+        MonthlyLabels, StageSpec, make_stage, monthly_season_map, single_block, weekly_season_map,
     };
 
     fn twelve_month_season_map() -> SeasonMap {
@@ -778,28 +783,13 @@ mod tests {
 
         let start = NaiveDate::from_ymd_opt(2026, 4, 4).unwrap();
         let end = NaiveDate::from_ymd_opt(2026, 5, 2).unwrap();
-        let stage = Stage {
-            index: 0,
-            id: 0,
+        let stage = make_stage(StageSpec {
             start_date: start,
             end_date: end,
             season_id: Some(3),
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: 28.0 * 24.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        };
+            blocks: single_block("SINGLE", 28.0 * 24.0),
+            ..Default::default()
+        });
 
         let window = season_period_window(&season_map, season_def, &stage);
 
@@ -815,28 +805,13 @@ mod tests {
 
         let start = NaiveDate::from_ymd_opt(2026, 4, 4).unwrap();
         let end = NaiveDate::from_ymd_opt(2026, 5, 2).unwrap();
-        let stage = Stage {
-            index: 0,
-            id: 0,
+        let stage = make_stage(StageSpec {
             start_date: start,
             end_date: end,
             season_id: Some(3),
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: 28.0 * 24.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        };
+            blocks: single_block("SINGLE", 28.0 * 24.0),
+            ..Default::default()
+        });
         let anchor = season_period_window(&season_map, season_def, &stage);
 
         let march = nth_previous_occurrence(&season_map, season_def, &anchor, 1)
@@ -1165,28 +1140,17 @@ mod tests {
 
     fn stage_with_width(index: usize, start: NaiveDate, width_days: i64) -> Stage {
         let end = start + chrono::TimeDelta::days(width_days);
-        Stage {
-            index,
+        make_stage(StageSpec {
             id: i32::try_from(index).unwrap(),
+            index: Some(index),
             start_date: start,
             end_date: end,
-            season_id: None,
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: f64::from(u32::try_from(width_days).unwrap()) * 24.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+            blocks: single_block(
+                "SINGLE",
+                f64::from(u32::try_from(width_days).unwrap()) * 24.0,
+            ),
+            ..Default::default()
+        })
     }
 
     fn six_stage_calendar() -> Vec<Stage> {
@@ -1240,28 +1204,14 @@ mod tests {
     fn nominal_month_stage(index: usize, year: i32, month: u32) -> Stage {
         let start = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
         let end = month_exclusive_end(year, month);
-        Stage {
-            index,
+        make_stage(StageSpec {
             id: i32::try_from(index).unwrap(),
+            index: Some(index),
             start_date: start,
             end_date: end,
-            season_id: None,
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: 730.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+            blocks: single_block("SINGLE", 730.0),
+            ..Default::default()
+        })
     }
 
     /// Jan/Feb/Mar 2024: real spans 744 h / 696 h / 744 h, none equal to 730 h.
@@ -1349,8 +1299,7 @@ mod tests {
         );
 
         // A duration that is not an exact day multiple (700h = 29.1(6) days)
-        // rounds to the nearest whole day, mirroring the `novomodelo-io` validator's
-        // own `post_study_end_date` convention.
+        // rounds to the nearest whole day.
         let odd = vec![PostStudyStage {
             start_date: NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
             duration_hours: 700.0,
@@ -1388,7 +1337,7 @@ mod tests {
 
     #[test]
     #[allow(clippy::float_cmp)] // both paths run the identical arithmetic; the comparison must be bit-exact
-    fn test_season_occurrence_matches_pre_refactor_helper_sequence() {
+    fn test_season_occurrence_matches_its_helper_composition() {
         let season_map = twelve_month_season_map();
         let season_def = &season_map.seasons[3];
         let first_stage = stage_with_width(0, NaiveDate::from_ymd_opt(2026, 4, 4).unwrap(), 28);

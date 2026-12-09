@@ -33,7 +33,7 @@
           "type": "number"
         },
         "depth_mw": {
-          "description": "MW depth of this segment. `null` means the segment is unbounded (last segment).",
+          "description": "MW depth of this segment, at least 0. `null` means the segment is unbounded (last segment).",
           "format": "double",
           "type": [
             "number",
@@ -51,7 +51,7 @@
       "description": "The `hydro` section: the default penalty costs of every hydro plant.",
       "properties": {
         "diversion_cost": {
-          "description": "Diversion flow penalty ($/(m³/s·h)).",
+          "description": "Diversion flow penalty ($/(m³/s·h)). Must be >= 0.",
           "format": "double",
           "type": "number"
         },

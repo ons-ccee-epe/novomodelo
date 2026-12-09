@@ -30,17 +30,15 @@ pub(crate) enum FphaFittingError {
         v_curr: f64,
     },
 
-    /// `height_m` decreases between consecutive rows.
-    ///
-    /// Heights must be non-decreasing: greater volume always gives a higher or
-    /// equal water surface.
+    /// `height_m` falls between consecutive rows by more than
+    /// `envelope_tolerance`.
     NonMonotonicHeight {
         hydro_name: String,
-        /// Row whose height is strictly less than the previous row's.
+        /// Row whose height is below the previous row's by more than the tolerance.
         index: usize,
         /// Height at the previous row (m).
         h_prev: f64,
-        /// Height at the current row (m); must satisfy `h_curr >= h_prev`.
+        /// Height at the current row (m).
         h_curr: f64,
     },
 
@@ -70,14 +68,14 @@ pub(crate) enum FphaFittingError {
 
     /// A discretization count was too small to define a valid grid interval.
     ///
-    /// `n_flow_points`/`n_spillage_points` must be `>= 2` and `max_planes_per_hydro`
-    /// `>= 1`; `n_volume_points` must be `>= 2` on the multi-volume path only — the
-    /// single-volume path synthesizes its own two samples and is exempt.
+    /// `n_flow_points` must be `>= 2`; `n_volume_points` must be `>= 2` on the
+    /// multi-volume path only — the single-volume path synthesizes its own two
+    /// samples and is exempt.
     InsufficientDiscretization {
         hydro_name: String,
-        /// `"volume"`, `"turbine"`, `"spillage"`, or `"max_planes_per_hydro"`.
+        /// `"volume"` or `"turbine"`.
         dimension: String,
-        /// The provided value (< 2 for grid dimensions, < 1 for max planes).
+        /// The provided value (< 2).
         value: usize,
     },
 

@@ -12,8 +12,9 @@ use crate::{
     report::{ValidationReport, generate_report},
     resolution::{
         BoundsEntitySlices, BoundsOverrides, PenaltiesEntitySlices, PenaltiesOverrides,
-        resolve_bounds, resolve_generic_constraint_bounds, resolve_hydro_unit_group_bounds,
-        resolve_load_factors, resolve_ncs_bounds, resolve_ncs_factors, resolve_penalties,
+        resolve_bounds, resolve_bus_deficit, resolve_generic_constraint_bounds,
+        resolve_hydro_unit_group_bounds, resolve_load_factors, resolve_ncs_bounds,
+        resolve_ncs_factors, resolve_penalties,
     },
     scenarios::assembly::{assemble_inflow_models, assemble_load_models},
     scenarios::residual_derivation::{populate_derived_residual_ratios, resolve_stage_seasons},
@@ -104,7 +105,7 @@ pub(crate) fn run_pipeline_with_artifacts(
     let stage_resolver = StageIdResolver::from_study_stage_ids(&study_stage_ids);
     let stage_index = stage_resolver.index_map();
 
-    let penalties = resolve_penalties(
+    let mut penalties = resolve_penalties(
         &PenaltiesEntitySlices {
             hydros: &data.hydros,
             buses: &data.buses,
@@ -121,21 +122,6 @@ pub(crate) fn run_pipeline_with_artifacts(
         },
     );
 
-    let k_max: usize = data
-        .thermals
-        .iter()
-        .filter_map(|t| t.anticipated_config.as_ref())
-        .map(|c| {
-            // A LeadTime plant contributes 0 here: this crate cannot compute the
-            // resolver-derived ring depth (that's downstream, solver-side state), and
-            // the delivery-anchored ring only ever reads a plant's bounds at
-            // delivery_stage < n_stages, so the padded [n_stages, n_stages + k_max)
-            // region resolve_bounds sizes from this value is unread for anticipated
-            // plants regardless of lead mode.
-            usize::try_from(c.lead_stages().unwrap_or(0)).unwrap_or(usize::MAX)
-        })
-        .max()
-        .unwrap_or(0);
     let blocks_per_stage: Vec<usize> = study_stages.iter().map(|s| s.blocks.len()).collect();
     let mut bounds = resolve_bounds(
         &BoundsEntitySlices {
@@ -146,7 +132,6 @@ pub(crate) fn run_pipeline_with_artifacts(
             contracts: &data.energy_contracts,
         },
         n_stages,
-        k_max,
         stage_index,
         &BoundsOverrides {
             hydro: &data.hydro_bounds,
@@ -162,6 +147,13 @@ pub(crate) fn run_pipeline_with_artifacts(
         n_stages,
         stage_index,
         &data.hydro_unit_group_bounds,
+        &blocks_per_stage,
+    ));
+    penalties.set_bus_deficit_depths(resolve_bus_deficit(
+        &data.buses,
+        n_stages,
+        stage_index,
+        &data.penalty_overrides_bus_deficit,
         &blocks_per_stage,
     ));
 
@@ -186,6 +178,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         &data.stages.stages,
     );
 
+    let inflow_ar_coefficients = data.inflow_ar_coefficients.clone();
     let mut inflow_models = assemble_inflow_models(
         data.inflow_seasonal_stats,
         data.inflow_ar_coefficients,
@@ -215,7 +208,9 @@ pub(crate) fn run_pipeline_with_artifacts(
         hydro_energy_productivity: data.hydro_energy_productivity_rows,
         fpha_hyperplanes: data.fpha_hyperplanes,
         scalar_parameters: data.scalar_parameters,
+        generic_scenario: data.generic_scenario,
         tailrace_curves,
+        inflow_ar_coefficients,
     };
 
     let system = SystemBuilder::new()

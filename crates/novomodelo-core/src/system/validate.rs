@@ -69,39 +69,21 @@ pub(crate) fn build_stage_index(stages: &[Stage]) -> HashMap<i32, usize> {
     index
 }
 
-/// Detect duplicate entity IDs in a **sorted** slice by scanning adjacent pairs.
-///
-/// Contract: the caller must sort `entities` by `entity_id()` ascending before
-/// calling (the builder sorts every collection in `build`). On unsorted input
-/// the adjacent-pair scan silently misses non-adjacent duplicates, letting a
-/// colliding id slip past validation.
-pub(crate) fn check_duplicates<T: HasId>(
-    entities: &[T],
+/// Pushes one `DuplicateId` per repeated id (a triplicate yields two), in ascending id
+/// order, whatever the order of `items`.
+pub(crate) fn check_duplicate_ids<T>(
+    items: &[T],
     entity_type: &'static str,
+    id_of: impl Fn(&T) -> EntityId,
     errors: &mut Vec<ValidationError>,
 ) {
-    for window in entities.windows(2) {
-        if window[0].entity_id() == window[1].entity_id() {
+    let mut ids: Vec<EntityId> = items.iter().map(id_of).collect();
+    ids.sort_unstable_by_key(|id| id.0);
+    for pair in ids.windows(2) {
+        if pair[0] == pair[1] {
             errors.push(ValidationError::DuplicateId {
                 entity_type,
-                id: window[0].entity_id(),
-            });
-        }
-    }
-}
-
-/// Parallel i32-keyed duplicate scan for stages, which key on a domain `i32` id
-/// (negative for pre-study) and so cannot reuse the [`HasId`]-generic [`check_duplicates`].
-///
-/// Contract: `stages` must be sorted ascending by `id` before calling. The
-/// adjacent-pair scan misses non-adjacent duplicates on unsorted input, letting
-/// `build_stage_index` silently overwrite a colliding stage with no validation error.
-pub(crate) fn check_duplicate_stages(stages: &[Stage], errors: &mut Vec<ValidationError>) {
-    for window in stages.windows(2) {
-        if window[0].id == window[1].id {
-            errors.push(ValidationError::DuplicateId {
-                entity_type: "Stage",
-                id: EntityId(window[0].id),
+                id: pair[0],
             });
         }
     }
@@ -777,7 +759,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {

@@ -1,19 +1,16 @@
 //! [`StageSolvePrep`]'s pin and opening phases reach the solver with the same
 //! calls the direct transforms produce, in the same order.
 
+use novomodelo_io::config::InflowResidualDistribution;
 use std::collections::BTreeMap;
 
-use chrono::NaiveDate;
-use novomodelo_core::entities::hydro::{Hydro, HydroGenerationModel, HydroPenalties};
-use novomodelo_core::entities::non_controllable::NonControllableSource;
+use novomodelo_core::entities::hydro::HydroPenalties;
 use novomodelo_core::scenario::{
     CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowModel,
     LoadModel, NcsModel, SamplingScheme,
 };
-use novomodelo_core::temporal::{
-    Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig,
-};
-use novomodelo_core::{Bus, DeficitSegment, EntityId, SystemBuilder};
+use novomodelo_core::temporal::{Block, Stage, StageStateConfig};
+use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
 use novomodelo_solver::{
     Basis, RowBatch, SolutionView, SolverError, SolverInterface, SolverStatistics, StageTemplate,
 };
@@ -70,86 +67,46 @@ fn make_stochastic_context(load: Option<LoadModel>) -> StochasticContext {
 /// [`make_stochastic_context`], or with `with_par` false, the same system with no stage and no
 /// inflow model, so `par().n_stages()` is 0.
 fn stochastic_context(load: Option<LoadModel>, with_par: bool) -> StochasticContext {
-    let bus = Bus {
-        id: EntityId(0),
-        name: "B0".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
-        id: EntityId(1),
-        name: "H1".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        downstream_id: None,
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 100.0,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 100.0,
-        specific_productivity_mw_per_m3s_per_m: None,
-        min_generation_mw: 0.0,
-        max_generation_mw: 100.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
-        },
-    };
-    hydro.declare_mirror_unit_group(EntityId(0));
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
 
-    let stage = Stage {
-        index: 0,
-        id: 0,
-        start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-        season_id: Some(0),
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: true,
-            inflow_lags: false,
+    let bus = builders::make_bus(
+        EntityId(0),
+        BusSpec {
+            name: "B0".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor: 1,
-            noise_method: NoiseMethod::Saa,
+    );
+    let hydro = builders::make_hydro(
+        EntityId(1),
+        HydroSpec {
+            name: "H1".to_string(),
+            max_storage_hm3: 100.0,
+            max_turbined_m3s: 100.0,
+            max_generation_mw: 100.0,
+            penalties: HydroPenalties {
+                inflow_nonnegativity_cost: 1000.0,
+                ..HydroPenalties::uniform(0.0)
+            },
+            ..HydroSpec::default()
         },
-    };
+    );
+
+    let stage = builders::make_stage(
+        0,
+        StageSpec {
+            season_id: Some(0),
+            blocks: vec![Block {
+                index: 0,
+                name: "S".to_string(),
+                duration_hours: 744.0,
+            }],
+            ..StageSpec::default()
+        },
+    );
 
     let inflow = InflowModel {
         hydro_id: EntityId(1),
@@ -286,6 +243,7 @@ impl PrepContext {
             cut_state_layouts: &self.cut_state_layouts,
             study_dims,
             inflow_method,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic,
             initial_state: &[],
             inflow_scheme: SamplingScheme::InSample,
@@ -394,60 +352,55 @@ fn prepare_without_cut_rows(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         std::iter::empty(),
-    );
+    )
+    .unwrap();
 }
 
 /// One bus, one NCS entity, availability factor `mean=0.5, std=0.1` — the D15
 /// NCS fixture shape (`lb_evaluate_stage_0_patches_ncs_bounds_per_opening` in
 /// `training/lower_bound.rs`), adapted to drive [`StageSolvePrep::prepare_single`].
-fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
+fn make_ncs_stochastic_context(stage_id: i32) -> (StochasticContext, Stage) {
+    use crate::test_support::builders::{self, BusSpec, NcsSpec, StageSpec};
+
     let ncs_entity_id = EntityId(10);
-    let bus = Bus {
-        id: EntityId(0),
-        name: "B0".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    let ncs_source = NonControllableSource {
-        id: ncs_entity_id,
-        name: "W1".to_string(),
-        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        bus_id: EntityId(0),
-        entry_stage_id: None,
-        exit_stage_id: None,
-        max_generation_mw: 100.0,
-        allow_curtailment: true,
-        curtailment_cost: 0.0,
-    };
-    let stage = Stage {
-        index: 0,
-        id: 0,
-        start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-        season_id: Some(0),
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: false,
-            inflow_lags: false,
+    let bus = builders::make_bus(
+        EntityId(0),
+        BusSpec {
+            name: "B0".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor: 1,
-            noise_method: NoiseMethod::Saa,
+    );
+    let ncs_source = builders::make_ncs(
+        ncs_entity_id,
+        NcsSpec {
+            name: "W1".to_string(),
+            ..NcsSpec::default()
         },
-    };
+    );
+    let mut stage = builders::make_stage(
+        0,
+        StageSpec {
+            season_id: Some(0),
+            blocks: vec![Block {
+                index: 0,
+                name: "S".to_string(),
+                duration_hours: 744.0,
+            }],
+            state_config: StageStateConfig {
+                storage: false,
+                inflow_lags: false,
+            },
+            ..StageSpec::default()
+        },
+    );
+    stage.id = stage_id;
     let ncs_model = NcsModel {
         ncs_id: ncs_entity_id,
-        stage_id: 0,
+        stage_id,
         mean: 0.5,
         std: 0.1,
     };
@@ -503,9 +456,11 @@ fn make_ncs_stochastic_context() -> (StochasticContext, Stage) {
 // owner comparison are one coherent scenario; splitting them into helpers would
 // scatter the setup the assertions depend on and obscure the test.
 #[allow(clippy::too_many_lines)]
-#[test]
-fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
-    let (stoch, ncs_stage) = make_ncs_stochastic_context();
+fn assert_the_prep_ncs_patch_matches_the_direct_sequence(
+    stage_id: i32,
+    window: (Option<i32>, Option<i32>),
+) {
+    let (stoch, ncs_stage) = make_ncs_stochastic_context(stage_id);
     let state = state_layout(0, 0);
     let templates = vec![StageTemplate {
         num_cols: 1,
@@ -525,7 +480,7 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     let ncs_max_gen = vec![100.0_f64];
     let ncs_allow_curtailment = vec![true];
     let ncs_stochastic_dense_col = vec![0_usize];
-    let ncs_stochastic_windows: Vec<(Option<i32>, Option<i32>)> = vec![(None, None)];
+    let ncs_stochastic_windows: Vec<(Option<i32>, Option<i32>)> = vec![window];
     let state_boxes = vec![unbounded_state_box(state.n_state)];
     let couplings = vec![inflow_coupling_with_entries(0, &[])];
     let geometry = vec![StageGeometry {
@@ -533,13 +488,15 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
         n_blks: 1,
         ..equipment_free_geometry(&[1]).remove(0)
     }];
+    let study_stage_ids = [stage_id];
     let fixture = StageContextFixture::new(&templates, &state_boxes, &geometry)
         .without_inflow_entries(1)
         .inflow_coupling(&couplings)
         .ncs_stochastic_dense_col(&ncs_stochastic_dense_col)
         .ncs_stochastic_windows(&ncs_stochastic_windows)
         .ncs_max_gen(&ncs_max_gen)
-        .ncs_allow_curtailment(&ncs_allow_curtailment);
+        .ncs_allow_curtailment(&ncs_allow_curtailment)
+        .study_stage_ids(&study_stage_ids);
     let ctx = fixture.ctx();
     let prep = PrepContext::new(&state, &stoch);
     let study_dims = StudyDimensions::default();
@@ -576,7 +533,7 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     );
     gather_dense_ncs_bounds(
         &ncs_stochastic_windows,
-        0,
+        stage_id,
         1,
         &reference_scratch.ncs_col_lower_buf,
         &reference_scratch.ncs_col_upper_buf,
@@ -618,11 +575,21 @@ fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
     assert!((upper[0] - expected_upper).abs() < 1e-9);
 }
 
+#[test]
+fn the_prep_wires_the_ncs_patch_matching_the_direct_sequence() {
+    assert_the_prep_ncs_patch_matches_the_direct_sequence(0, (None, None));
+}
+
+#[test]
+fn the_prep_reads_the_ncs_window_at_the_declared_stage_id() {
+    assert_the_prep_ncs_patch_matches_the_direct_sequence(5, (Some(5), None));
+}
+
 /// The state pin reaches the solver first, then the row bounds, then the NCS
 /// column bounds, then the cut-row range.
 #[test]
 fn the_prep_pins_the_state_columns_before_any_row_bound() {
-    let (stoch, ncs_stage) = make_ncs_stochastic_context();
+    let (stoch, ncs_stage) = make_ncs_stochastic_context(0);
     let state = state_layout(0, 0);
     let templates = vec![StageTemplate {
         num_cols: 1,
@@ -1100,7 +1067,8 @@ impl CompactCase {
                 &cut_rows,
                 noise,
                 &StageOpeningSolver::Frozen,
-            );
+            )
+            .unwrap();
             rhs_after_each.push(scratch.cut_rhs_buf.clone());
         }
         (solver, patch_buf, scratch, rhs_after_each)
@@ -1811,7 +1779,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
                     opening_solver: &StageOpeningSolver::Frozen,
                 },
                 STAGE_NOISE_SLOTS.iter().copied(),
-            );
+            )
+            .unwrap();
         });
     let (two_step, _) = case.record(method, |solver, patch_buf, scratch, ctx, training_ctx| {
         let rows = LoadedCutRows {
@@ -1842,7 +1811,8 @@ fn prepare_folded_single_makes_the_pin_then_open_calls_bit_for_bit() {
             &rows,
             NoiseTermSource::OnTheFly,
             &StageOpeningSolver::Frozen,
-        );
+        )
+        .unwrap();
     });
 
     assert_eq!(single.calls, ['c', 'r', 'c', 'R']);
@@ -1896,7 +1866,8 @@ fn the_lazy_opening_solver_leaves_the_cut_range_to_the_lazy_solve() {
                     &rows,
                     NoiseTermSource::OnTheFly,
                     opening_solver,
-                );
+                )
+                .unwrap();
             },
         )
     };

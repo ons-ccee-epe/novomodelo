@@ -11,7 +11,7 @@
 
 #![deny(clippy::allow_attributes, clippy::allow_attributes_without_reason)]
 
-use novomodelo_core::test_support::{ThermalSpec, make_thermal};
+use novomodelo_io::constraints::ScenarioLayer;
 use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -23,22 +23,20 @@ use novomodelo_core::temporal::{
     Node as PolicyNode, PolicyGraphType, StageLagTransition, Transition,
 };
 use novomodelo_core::{
-    AnticipatedConfig, Block, BlockMode, BoundsCountsSpec, BoundsDefaults, Bus, BusStagePenalties,
-    ContractBlockBounds, DeficitSegment, EntityId, HorizonGraph, Hydro, HydroBlockBounds,
-    HydroGenerationModel, HydroPenalties, HydroStageBounds, HydroStorage, HydroUnitGroup,
-    InitialConditions, Line, LineBlockBounds, LineStagePenalties, NcsStagePenalties, NoiseMethod,
-    PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedPenalties,
-    ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig, System, SystemBuilder, Thermal,
-    ThermalBlockBounds,
+    AnticipatedConfig, Block, BoundsCountsSpec, BoundsDefaults, Bus, ContractBlockBounds,
+    DeficitSegment, EntityId, HorizonGraph, Hydro, HydroBlockBounds, HydroGenerationModel,
+    HydroPenalties, HydroStageBounds, HydroStorage, HydroUnitGroup, InitialConditions, Line,
+    LineBlockBounds, NoiseMethod, PumpingBlockBounds, ResolvedBounds, ScenarioSourceConfig, Stage,
+    StageStateConfig, System, SystemBuilder, Thermal, ThermalBlockBounds,
 };
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::config::{
     BackwardScheduler, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-    InflowNonNegativityMethod, ModelingConfig, ParallelismConfig, PolicyConfig,
-    RawClassConfigEntry, RawSamplingScheme, RawScenarioSourceConfig, RowSelectionConfig,
-    SelectionMethod, SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-    StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
-    UpperBoundEvaluationConfig,
+    InflowNonNegativityMethod, InflowResidualConfig, InflowResidualDistribution, ModelingConfig,
+    ParallelismConfig, PolicyConfig, RawClassConfigEntry, RawSamplingScheme,
+    RawScenarioSourceConfig, RowSelectionConfig, SelectionMethod,
+    SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode, StoppingRuleConfig,
+    TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
 };
 use novomodelo_io::test_support::{
     checkpoint_manifest_defaults, piece_defaults, producer_block_defaults,
@@ -74,8 +72,8 @@ use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
 use crate::lower_bound::{LbEvalScratch, LbEvalScratchBundle, evaluate_lower_bound};
 use crate::lp::builder::inflow_coupling::InflowCouplingSink;
 use crate::lp::builder::{
-    FactGroups, InflowCoupling, PatchBuffer, StageGeometry, StageLayout, StageTemplates, StateBox,
-    encode_stage_templates_facts, encode_time_value_facts,
+    GenericConstraintRowEntry, InflowCoupling, PatchBuffer, StageGeometry, StageLayout,
+    StageTemplates, StateBox, digest_fact_groups,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockRowFamily, ChainRuleSlots, ClosingCoefficients, CutStateProjection,
@@ -86,6 +84,8 @@ use crate::noise::{apply_inflow_slack_col_bounds, realize_inflow};
 use crate::policy::policy_load::{
     FullFcf, PolicyLoadProof, PolicyStageManifest, validate_policy_load,
 };
+use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
+use crate::policy_export::build_stage_entity_manifest;
 use crate::risk_measure::BackwardOutcome;
 use crate::setup::node_graph::{
     NodeGraph, NodePos, OpeningSource, StageIdx, build_node_graph, enumerated_node_visit_counts,
@@ -117,14 +117,23 @@ use novomodelo_solver::{
 };
 
 pub mod bound_recording;
+pub mod builders;
+pub mod constraint_row_facts;
 pub mod decks;
 pub mod expander;
-pub mod legacy_inputs;
 pub mod solve_sites;
+pub mod table_resolution;
 pub mod template_structure;
+pub mod unmigrated_inputs;
+
+pub use table_resolution::{build_with_resolved_tables, resolved_tables};
 
 pub(crate) mod ctx_fixture;
 use bound_recording::BoundRecordingSolver;
+use builders::{
+    BusSpec, HydroSpec, LineSpec, StageSpec, ThermalSpec, make_bus, make_hydro, make_line,
+    make_stage, make_thermal,
+};
 use ctx_fixture::CtxFixture;
 
 /// Equipment dimensions for the [`geometry`] / [`study_dims_for`] test builders.
@@ -298,12 +307,16 @@ pub fn anticipated_plants_at(positions: &[usize]) -> AnticipatedPlants {
     );
     let n = positions.last().map_or(0, |&p| p + 1);
     let thermals: Vec<Thermal> = (0..n)
-        .map(|idx| Thermal {
-            operational_start_date: ymd(2024, 1, 1),
-            anticipated_config: positions
-                .contains(&idx)
-                .then_some(AnticipatedConfig::LeadStages(1)),
-            ..geometry_thermal(idx)
+        .map(|idx| {
+            make_thermal(
+                EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
+                ThermalSpec {
+                    anticipated_config: positions
+                        .contains(&idx)
+                        .then_some(AnticipatedConfig::LeadStages(1)),
+                    ..ThermalSpec::default()
+                },
+            )
         })
         .collect();
     AnticipatedPlants::build(&thermals)
@@ -409,6 +422,35 @@ pub(crate) fn bucket_seed_state(system: &System, topology: &TransitBucketTopolog
     )
 }
 
+/// Runs `run` under a plain-text `tracing_subscriber::fmt` subscriber and returns
+/// what it logged.
+#[cfg(test)]
+pub(crate) fn captured_log(run: impl FnOnce()) -> String {
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Clone)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    novomodelo_stochastic::test_support::keep_callsite_interest_dynamic();
+    let log = Log(Arc::new(Mutex::new(Vec::new())));
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, run);
+    String::from_utf8(log.0.lock().unwrap().clone()).unwrap()
+}
+
 /// Setup steps a builder-module test needs without a direct
 /// `lp::builder` → `setup` import edge.
 #[cfg(test)]
@@ -417,30 +459,6 @@ pub(crate) use crate::setup::lp_build_inputs::build_filling_v_target;
 pub(crate) use crate::setup::{
     build_study_dimensions, resolve_anticipated_commitments, resolve_lp_build_inputs,
 };
-
-/// All-zero [`HydroPenalties`] for [`geometry_hydro`] — no fixture-side penalty
-/// cost reaches the column/objective arithmetic `StageLayout::new` computes.
-fn geometry_zero_penalties() -> HydroPenalties {
-    HydroPenalties {
-        spillage_cost: 0.0,
-        diversion_cost: 0.0,
-        turbined_cost: 0.0,
-        storage_violation_below_cost: 0.0,
-        filling_target_violation_cost: 0.0,
-        turbined_violation_below_cost: 0.0,
-        outflow_violation_below_cost: 0.0,
-        outflow_violation_above_cost: 0.0,
-        generation_violation_below_cost: 0.0,
-        fpha_violation_cost: 0.0,
-        evaporation_violation_cost: 0.0,
-        water_withdrawal_violation_cost: 0.0,
-        water_withdrawal_violation_pos_cost: 0.0,
-        water_withdrawal_violation_neg_cost: 0.0,
-        evaporation_violation_pos_cost: 0.0,
-        evaporation_violation_neg_cost: 0.0,
-        inflow_nonnegativity_cost: 0.0,
-    }
-}
 
 /// Build a [`HydroUnitGroup`] with the given `id`, `bus_id`, and four bounds —
 /// the shared multi-bus fixture helper (`unit_groups` cannot otherwise be
@@ -474,36 +492,18 @@ pub fn make_unit_group(
 /// exact hydros.
 pub(crate) fn geometry_hydro(idx: usize) -> Hydro {
     let id = EntityId(i32::try_from(idx).unwrap_or(i32::MAX));
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
+    make_hydro(
         id,
-        name: String::new(),
-        operational_start_date: NaiveDate::default(),
-        downstream_id: None,
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 1.0,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 1.0,
-        specific_productivity_mw_per_m3s_per_m: None,
-        min_generation_mw: 0.0,
-        max_generation_mw: 1.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: geometry_zero_penalties(),
-    };
-    hydro.declare_mirror_unit_group(id);
-    hydro
+        HydroSpec {
+            operational_start_date: NaiveDate::default(),
+            bus_id: id,
+            max_storage_hm3: 1.0,
+            max_turbined_m3s: 1.0,
+            max_generation_mw: 1.0,
+            penalties: HydroPenalties::uniform(0.0),
+            ..HydroSpec::default()
+        },
+    )
 }
 
 /// `geometry_hydro` with caller-chosen `unit_groups` and `generation_model`,
@@ -551,49 +551,44 @@ pub fn identity_hydro_cell_index(n_hydros: usize) -> HydroCellIndex {
 /// `ctx.buses.iter().map(|b| b.deficit_segments.len()).max()`, so every bus must
 /// carry the caller's count for that derivation to reproduce it.
 fn geometry_bus(idx: usize, max_deficit_segments: usize) -> Bus {
-    Bus {
-        id: EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
-        name: String::new(),
-        operational_start_date: NaiveDate::default(),
-        deficit_segments: vec![
-            DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 0.0,
-            };
-            max_deficit_segments
-        ],
-        excess_cost: 0.0,
-    }
+    make_bus(
+        EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
+        BusSpec {
+            operational_start_date: NaiveDate::default(),
+            deficit_segments: vec![
+                DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 0.0,
+                };
+                max_deficit_segments
+            ],
+            ..BusSpec::default()
+        },
+    )
 }
 
 /// Fixture thermal at system position `idx`, inert past its `id`: `geometry`
 /// needs only the count `ctx.thermals.len()` reserves, never a bound or cost.
 fn geometry_thermal(idx: usize) -> Thermal {
-    make_thermal(ThermalSpec {
-        id: i32::try_from(idx).unwrap_or(i32::MAX),
-        operational_start_date: NaiveDate::default(),
-        cost_per_mwh: 0.0,
-        max_generation_mw: 0.0,
-        ..Default::default()
-    })
+    make_thermal(
+        EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
+        ThermalSpec {
+            operational_start_date: NaiveDate::default(),
+            ..ThermalSpec::default()
+        },
+    )
 }
 
 /// Fixture line at system position `idx`, inert past its `id`: `geometry`
 /// needs only the count `ctx.lines.len()` reserves, never a capacity.
 fn geometry_line(idx: usize) -> Line {
-    Line {
-        id: EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
-        name: String::new(),
-        operational_start_date: NaiveDate::default(),
-        source_bus_id: EntityId(0),
-        target_bus_id: EntityId(0),
-        entry_stage_id: None,
-        exit_stage_id: None,
-        direct_capacity_mw: 0.0,
-        reverse_capacity_mw: 0.0,
-        losses_percent: 0.0,
-        exchange_cost: 0.0,
-    }
+    make_line(
+        EntityId(i32::try_from(idx).unwrap_or(i32::MAX)),
+        LineSpec {
+            operational_start_date: NaiveDate::default(),
+            ..LineSpec::default()
+        },
+    )
 }
 
 /// Single-stage [`ProductionModelSet`]: `Fpha` with `fpha_planes[local]` planes at
@@ -663,31 +658,29 @@ fn geometry_evaporation_models(
 }
 
 /// Single-stage [`Stage`] fixture: `n_blks` uniform blocks, [`BlockMode::Parallel`].
+///
+/// [`BlockMode::Parallel`]: novomodelo_core::BlockMode::Parallel
 fn geometry_stage(n_blks: usize) -> Stage {
-    Stage {
-        index: 0,
-        id: 0,
-        start_date: NaiveDate::default(),
-        end_date: NaiveDate::default(),
-        season_id: Some(0),
-        blocks: (0..n_blks)
-            .map(|i| Block {
-                index: i,
-                name: String::new(),
-                duration_hours: 744.0,
-            })
-            .collect(),
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: false,
-            inflow_lags: false,
+    make_stage(
+        0,
+        StageSpec {
+            start_date: NaiveDate::default(),
+            end_date: NaiveDate::default(),
+            season_id: Some(0),
+            blocks: (0..n_blks)
+                .map(|i| Block {
+                    index: i,
+                    name: String::new(),
+                    duration_hours: 744.0,
+                })
+                .collect(),
+            state_config: StageStateConfig {
+                storage: false,
+                inflow_lags: false,
+            },
+            ..StageSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor: 1,
-            noise_method: NoiseMethod::Saa,
-        },
-    }
+    )
 }
 
 /// Build the role-(b) [`StageGeometry`] for a single stage from explicit
@@ -723,9 +716,8 @@ pub fn geometry(
     let anticipated_lead_stages = vec![dims.lead_stages; dims.n_anticipated];
 
     // Delivery axis wide enough to cover stage 0 + the widest declared lead,
-    // matching state_layout_with_transit_buckets's own margin (mirrors
-    // AntFixtures::bounds_with_n_stages's widening in entries.rs) — otherwise
-    // a genuinely-reachable delivery stage indexes past CtxFixture::default's
+    // matching state_layout_with_transit_buckets's own margin — otherwise a
+    // genuinely-reachable delivery stage indexes past CtxFixture::default's
     // 1-long bounds/time_value axis.
     let delivery_axis_len = anticipated_lead_stages.iter().copied().max().unwrap_or(0) + 2;
     let bounds = ResolvedBounds::new(
@@ -736,7 +728,6 @@ pub fn geometry(
             n_pumping: 0,
             n_contracts: 0,
             n_stages: delivery_axis_len,
-            k_max: 0,
         },
         &BoundsDefaults {
             hydro: HydroStageBounds {
@@ -804,7 +795,7 @@ pub fn geometry(
     // Geometry allocation never resolves an EntityId through a position map —
     // restore the empty-positions default over the derived (non-empty
     // hydro/bus) one.
-    let empty_positions = EntityPositions::from_slices([], [], [], [], [], []);
+    let empty_positions = EntityPositions::from_slices([], [], [], [], [], [], []);
     ctx.positions = &empty_positions;
 
     let stage = geometry_stage(dims.n_blks);
@@ -944,8 +935,9 @@ pub fn hydro_only_bus_solution(objective: f64, theta_val: f64) -> LpSolution {
     }
 }
 
-/// Test-only [`StageContext`] builder. Slice fields default to `&[]`; a
-/// setter exists only for a field some literal in the crate sets away from
+/// Test-only [`StageContext`] builder. Slice fields default to `&[]`, except
+/// `study_stage_ids`, which defaults to the positional ids `0..templates.len()`;
+/// a setter exists only for a field some literal in the crate sets away from
 /// that default.
 pub struct StageContextFixture<'a> {
     templates: &'a [StageTemplate],
@@ -962,9 +954,12 @@ pub struct StageContextFixture<'a> {
     discount_factors: &'a [f64],
     cumulative_discount_factors: &'a [f64],
     study_stage_ids: &'a [i32],
+    positional_study_stage_ids: Vec<i32>,
     anticipated_windows: &'a [(Option<i32>, Option<i32>)],
     stage_lag_transitions: &'a [StageLagTransition],
     noise_group_ids: &'a [u32],
+    deterministic_loads: Vec<Vec<f64>>,
+    generic_constraint_row_entries: Vec<Vec<GenericConstraintRowEntry>>,
 }
 
 impl<'a> StageContextFixture<'a> {
@@ -999,16 +994,19 @@ impl<'a> StageContextFixture<'a> {
             discount_factors: &[],
             cumulative_discount_factors: &[],
             study_stage_ids: &[],
+            positional_study_stage_ids: (0_i32..).take(templates.len()).collect(),
             anticipated_windows: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
+            deterministic_loads: vec![Vec::new(); templates.len()],
+            generic_constraint_row_entries: vec![Vec::new(); templates.len()],
         }
     }
 
     /// [`Self::new`], reading `templates`, `geometry_per_stage`,
-    /// `inflow_coupling_per_stage`, `load_bus_indices` and `cost_scale_factor` from
-    /// `stage_templates` — the
-    /// same fields [`StudySetup::stage_ctx`] reads from it.
+    /// `inflow_coupling_per_stage`, `load_bus_indices`, `deterministic_loads_per_stage`,
+    /// `generic_constraint_row_entries` and `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
+    /// reads from it.
     ///
     /// # Panics
     /// See [`Self::new`].
@@ -1024,6 +1022,12 @@ impl<'a> StageContextFixture<'a> {
         );
         fixture.inflow_coupling = &stage_templates.inflow_coupling_per_stage;
         fixture.load_bus_indices = &stage_templates.load_bus_indices;
+        fixture
+            .deterministic_loads
+            .clone_from(&stage_templates.deterministic_loads_per_stage);
+        fixture
+            .generic_constraint_row_entries
+            .clone_from(&stage_templates.generic_constraint_row_entries);
         fixture.cost_scale_factor = stage_templates.cost_scale_factor;
         fixture
     }
@@ -1098,6 +1102,7 @@ impl<'a> StageContextFixture<'a> {
     #[must_use]
     pub fn study_stage_ids(mut self, v: &'a [i32]) -> Self {
         self.study_stage_ids = v;
+        self.positional_study_stage_ids.clear();
         self
     }
 
@@ -1139,13 +1144,20 @@ impl<'a> StageContextFixture<'a> {
             ncs_stochastic_dense_col: self.ncs_stochastic_dense_col,
             ncs_stochastic_windows: self.ncs_stochastic_windows,
             anticipated_windows: self.anticipated_windows,
-            study_stage_ids: self.study_stage_ids,
+            study_stage_ids: if self.positional_study_stage_ids.is_empty() {
+                self.study_stage_ids
+            } else {
+                &self.positional_study_stage_ids
+            },
             ncs_max_gen: self.ncs_max_gen,
             ncs_allow_curtailment: self.ncs_allow_curtailment,
             discount_factors: self.discount_factors,
             cumulative_discount_factors: self.cumulative_discount_factors,
             stage_lag_transitions: self.stage_lag_transitions,
             noise_group_ids: self.noise_group_ids,
+            resolved_generic_coefficients: &NO_GENERIC_ROWS,
+            deterministic_loads: &self.deterministic_loads,
+            generic_constraint_row_entries: &self.generic_constraint_row_entries,
         }
     }
 }
@@ -1234,6 +1246,7 @@ impl TrainingContextFixture {
             cut_state_layouts: &self.cut_state_layouts,
             study_dims: &self.study_dims,
             inflow_method: &self.study_dims.inflow_method,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &self.stochastic,
             initial_state: &self.initial_state,
             inflow_scheme: SamplingScheme::InSample,
@@ -1407,7 +1420,7 @@ pub fn study_dims_for(dims: &GeometryDims) -> StudyDimensions {
 )]
 #[must_use]
 pub fn trivial_full_fcf_proof(state_dimension: u32, num_stages: u32) -> PolicyLoadProof<FullFcf> {
-    let graph = novomodelo_io::GraphManifest::default();
+    let graph = GraphManifest::default();
     let manifest = PolicyStageManifest {
         state_dimension,
         num_stages,
@@ -1433,8 +1446,8 @@ pub fn trivial_full_fcf_proof(state_dimension: u32, num_stages: u32) -> PolicyLo
 #[must_use]
 pub fn checkpoint_metadata(
     num_stages: u32,
-    graph_manifest: novomodelo_io::GraphManifest,
-    producer: novomodelo_io::ProducerBlock,
+    graph_manifest: GraphManifest,
+    producer: ProducerBlock,
 ) -> novomodelo_io::CheckpointManifest {
     novomodelo_io::CheckpointManifest {
         created_at: "2026-01-01T00:00:00Z".to_string(),
@@ -1616,17 +1629,18 @@ pub fn producer_block() -> ProducerBlock {
 )]
 #[must_use]
 pub fn chain_graph_manifest(n_stages: u32) -> GraphManifest {
+    let node_id = |t: u32| i32::try_from(t).expect("small stage count");
     let nodes = (0..n_stages)
         .map(|t| ManifestNode {
-            id: i32::try_from(t).expect("small stage count"),
-            stage_id: i32::try_from(t).expect("small stage count"),
+            id: node_id(t),
+            stage_id: node_id(t),
             pool_id: t,
         })
         .collect();
     let edges = (0..n_stages.saturating_sub(1))
         .map(|t| ManifestEdge {
-            source_id: i32::try_from(t).expect("small stage count"),
-            target_id: i32::try_from(t + 1).expect("small stage count"),
+            source_id: node_id(t),
+            target_id: node_id(t + 1),
             probability: 1.0,
         })
         .collect();
@@ -1829,6 +1843,10 @@ pub fn prep_for_probe_with_partial_sum<S: SolverInterface + Send>(
     );
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "a probe prepares a case whose generic-constraint rows evaluate to finite bounds"
+)]
 fn prep_for_probe_from<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
@@ -1853,7 +1871,8 @@ fn prep_for_probe_from<S: SolverInterface + Send>(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         cuts.slots.iter().copied(),
-    );
+    )
+    .expect("prep_for_probe: the generic-constraint rows evaluate to finite bounds");
 }
 
 /// Prepares one stage-LP solve as [`opening_cut_for_probe`] does, for a deliberate counterfactual
@@ -2523,44 +2542,41 @@ pub fn hydro_free_stochastic_context(
     n_stages: usize,
     branching_factor: usize,
 ) -> StochasticContext {
-    let bus = Bus {
-        id: EntityId(0),
-        name: "B0".to_string(),
-        operational_start_date: ymd(2024, 1, 1),
-        deficit_segments: vec![DeficitSegment {
-            depth_mw: None,
-            cost_per_mwh: 1000.0,
-        }],
-        excess_cost: 0.0,
-    };
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_possible_wrap,
-        reason = "idx is a small fixture stage index, far below i32::MAX"
-    )]
-    let make_stage = |idx: usize| Stage {
-        index: idx,
-        id: idx as i32,
-        start_date: ymd(2024, 1, 1),
-        end_date: ymd(2024, 2, 1),
-        season_id: Some(0),
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: false,
-            inflow_lags: false,
+    let bus = make_bus(
+        EntityId(0),
+        BusSpec {
+            name: "B0".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..BusSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor,
-            noise_method: NoiseMethod::Saa,
-        },
-    };
-    let stages: Vec<Stage> = (0..n_stages).map(make_stage).collect();
+    );
+    let stages: Vec<Stage> = (0..n_stages)
+        .map(|idx| {
+            make_stage(
+                idx,
+                StageSpec {
+                    season_id: Some(0),
+                    blocks: vec![Block {
+                        index: 0,
+                        name: "S".to_string(),
+                        duration_hours: 744.0,
+                    }],
+                    state_config: StageStateConfig {
+                        storage: false,
+                        inflow_lags: false,
+                    },
+                    scenario_config: ScenarioSourceConfig {
+                        branching_factor,
+                        noise_method: NoiseMethod::Saa,
+                    },
+                    ..StageSpec::default()
+                },
+            )
+        })
+        .collect();
     let correlation = CorrelationModel {
         method: "spectral".to_string(),
         profiles: BTreeMap::new(),
@@ -2599,6 +2615,45 @@ fn reverse_declaration_order_if(
     }
 }
 
+/// Root (stage 0, pinning `root_scenario_id`) fanning into `k` leaves (stage 1, leaf `i`
+/// pinning column `i - 1`) under non-uniform weights `i / Σj`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+)]
+fn external_fan_policy_graph(k: usize, root_scenario_id: i32, reversed: bool) -> HorizonGraph {
+    let mut nodes = Vec::with_capacity(1 + k);
+    let mut transitions = Vec::with_capacity(k);
+    nodes.push(policy_node(0, 0, Some(root_scenario_id)));
+    let total: f64 = (1..=k).map(|i| i as f64).sum();
+    for i in 1..=k {
+        nodes.push(policy_node(i as i32, 1, Some((i - 1) as i32)));
+        transitions.push(policy_transition(0, i as i32, (i as f64) / total));
+    }
+    reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
+    finite_horizon_graph(nodes, transitions)
+}
+
+fn policy_node(id: i32, stage_id: i32, scenario_id: Option<i32>) -> PolicyNode {
+    PolicyNode {
+        id,
+        stage_id,
+        scenario_id,
+        label: None,
+    }
+}
+
+fn policy_transition(source_id: i32, target_id: i32, probability: f64) -> Transition {
+    Transition {
+        source_id,
+        target_id,
+        probability,
+        annual_discount_rate_override: None,
+    }
+}
+
 fn finite_horizon_graph(nodes: Vec<PolicyNode>, transitions: Vec<Transition>) -> HorizonGraph {
     HorizonGraph {
         graph_type: PolicyGraphType::FiniteHorizon,
@@ -2629,40 +2684,15 @@ fn k_fan_policy_graph(k: usize, reversed: bool) -> HorizonGraph {
     debug_assert!(k >= 2, "k_fan_policy_graph: k must be >= 2 (DECOMP shape)");
     let mut nodes = Vec::with_capacity(1 + 2 * k);
     let mut transitions = Vec::with_capacity(2 * k);
-    nodes.push(PolicyNode {
-        id: 0,
-        stage_id: K_FAN_ROOT_STAGE_ID,
-        scenario_id: None,
-        label: None,
-    });
+    nodes.push(policy_node(0, K_FAN_ROOT_STAGE_ID, None));
     let total_weight: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
         let fan_id = i as i32;
         let leaf_id = fan_id + k as i32;
-        nodes.push(PolicyNode {
-            id: fan_id,
-            stage_id: K_FAN_BRANCH_STAGE_ID,
-            scenario_id: None,
-            label: None,
-        });
-        nodes.push(PolicyNode {
-            id: leaf_id,
-            stage_id: K_FAN_LEAF_STAGE_ID,
-            scenario_id: None,
-            label: None,
-        });
-        transitions.push(Transition {
-            source_id: 0,
-            target_id: fan_id,
-            probability: (i as f64) / total_weight,
-            annual_discount_rate_override: None,
-        });
-        transitions.push(Transition {
-            source_id: fan_id,
-            target_id: leaf_id,
-            probability: 1.0,
-            annual_discount_rate_override: None,
-        });
+        nodes.push(policy_node(fan_id, K_FAN_BRANCH_STAGE_ID, None));
+        nodes.push(policy_node(leaf_id, K_FAN_LEAF_STAGE_ID, None));
+        transitions.push(policy_transition(0, fan_id, (i as f64) / total_weight));
+        transitions.push(policy_transition(fan_id, leaf_id, 1.0));
     }
     reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
     finite_horizon_graph(nodes, transitions)
@@ -2686,25 +2716,24 @@ fn k_fan_stage(
     state_config: StageStateConfig,
     branching_factor: usize,
 ) -> Stage {
-    Stage {
+    let mut stage = make_stage(
         index,
-        id,
-        start_date: ymd(2024, 1, 1),
-        end_date: ymd(2024, 2, 1),
-        season_id: None,
-        blocks: vec![Block {
-            index: 0,
-            name: "S".to_string(),
-            duration_hours: 744.0,
-        }],
-        block_mode: BlockMode::Parallel,
-        state_config,
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor,
-            noise_method: NoiseMethod::Saa,
+        StageSpec {
+            blocks: vec![Block {
+                index: 0,
+                name: "S".to_string(),
+                duration_hours: 744.0,
+            }],
+            state_config,
+            scenario_config: ScenarioSourceConfig {
+                branching_factor,
+                noise_method: NoiseMethod::Saa,
+            },
+            ..StageSpec::default()
         },
-    }
+    );
+    stage.id = id;
+    stage
 }
 
 /// A single-hydro, single-bus [`System`] over the 3-stage K-fan calendar: hydro
@@ -2766,13 +2795,14 @@ fn fan_or_chain_bus(first_deficit_tier: Option<DeficitSegment>) -> Bus {
         depth_mw: None,
         cost_per_mwh: 500.0,
     });
-    Bus {
-        id: FAN_OR_CHAIN_BUS_ID,
-        name: "B".to_string(),
-        operational_start_date: ymd(2024, 1, 1),
-        deficit_segments,
-        excess_cost: 0.0,
-    }
+    make_bus(
+        FAN_OR_CHAIN_BUS_ID,
+        BusSpec {
+            name: "B".to_string(),
+            deficit_segments,
+            ..BusSpec::default()
+        },
+    )
 }
 
 /// [`fan_or_chain_system`] with explicit inflow/load standard deviations, reservoir
@@ -2822,9 +2852,12 @@ fn fan_or_chain_system_ext(
 /// [`fan_or_chain_system_ext`] before `build`, so a caller can replace an
 /// entity, with `openings` as every stage's branching factor.
 #[expect(
-    clippy::too_many_lines,
+    clippy::expect_used,
+    reason = "the fixed study probed here is valid and internally consistent by construction"
+)]
+#[expect(
     clippy::too_many_arguments,
-    reason = "one linear entity/bounds/penalties assembly shared by every fan/chain fixture in this file; splitting the newest knob into a struct would cost a one-off type for its two call sites, while every existing caller already reads as a flat parameter list at its call site"
+    reason = "splitting the newest knob into a struct would cost a one-off type for its two call sites, while every existing caller already reads as a flat parameter list at its call site"
 )]
 fn fan_or_chain_system_builder(
     n_stages: usize,
@@ -2841,53 +2874,23 @@ fn fan_or_chain_system_builder(
     let bus_id = FAN_OR_CHAIN_BUS_ID;
     let hydro_id = EntityId(2);
 
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
-        id: hydro_id,
-        name: "H".to_string(),
-        operational_start_date: ymd(2024, 1, 1),
-        downstream_id: None,
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: storage.max_storage_hm3,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 100.0,
-        specific_productivity_mw_per_m3s_per_m: Some(0.5),
-        min_generation_mw: 0.0,
-        max_generation_mw: 250.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: HydroPenalties {
-            spillage_cost: 0.01,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
+    let hydro = make_hydro(
+        hydro_id,
+        HydroSpec {
+            name: "H".to_string(),
+            bus_id,
+            max_storage_hm3: storage.max_storage_hm3,
+            max_turbined_m3s: 100.0,
+            specific_productivity_mw_per_m3s_per_m: Some(0.5),
+            max_generation_mw: 250.0,
+            penalties: HydroPenalties {
+                spillage_cost: 0.01,
+                inflow_nonnegativity_cost: 1000.0,
+                ..HydroPenalties::uniform(0.0)
+            },
+            ..HydroSpec::default()
         },
-    };
-    hydro.declare_mirror_unit_group(bus_id);
+    );
 
     debug_assert!(
         stage_state_configs.is_none_or(|cfgs| cfgs.len() == n_stages),
@@ -2945,84 +2948,18 @@ fn fan_or_chain_system_builder(
         })
         .collect();
 
-    let bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 1,
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages,
-            k_max: 0,
-        },
-        &BoundsDefaults {
-            hydro: HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: storage.max_storage_hm3,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 0.0,
-            },
-            hydro_block: HydroBlockBounds {
-                max_turbined_m3s: 100.0,
-                max_generation_mw: 250.0,
-                ..Default::default()
-            },
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
-        },
-    );
-
-    let penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 1,
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages,
-        },
-        &PenaltiesDefaults {
-            hydro: HydroPenalties {
-                spillage_cost: 0.01,
-                diversion_cost: 0.0,
-                turbined_cost: 0.0,
-                storage_violation_below_cost: 500.0,
-                filling_target_violation_cost: 0.0,
-                turbined_violation_below_cost: 0.0,
-                outflow_violation_below_cost: 0.0,
-                outflow_violation_above_cost: 0.0,
-                generation_violation_below_cost: 0.0,
-                fpha_violation_cost: 0.0,
-                evaporation_violation_cost: 0.0,
-                water_withdrawal_violation_cost: 0.0,
-                water_withdrawal_violation_pos_cost: 0.0,
-                water_withdrawal_violation_neg_cost: 0.0,
-                evaporation_violation_pos_cost: 0.0,
-                evaporation_violation_neg_cost: 0.0,
-                inflow_nonnegativity_cost: 1000.0,
-            },
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    );
+    let probe = SystemBuilder::new()
+        .buses(vec![fan_or_chain_bus(None)])
+        .hydros(vec![hydro.clone()])
+        .stages(stages.clone())
+        .build()
+        .expect("fan_or_chain probe: valid entities");
+    let (bounds, mut penalties) = resolved_tables(&probe);
+    for stage in 0..n_stages {
+        penalties
+            .hydro_penalties_mut(0, stage)
+            .storage_violation_below_cost = 500.0;
+    }
 
     let initial_conditions = InitialConditions {
         storage: vec![HydroStorage {
@@ -3056,6 +2993,7 @@ pub(crate) fn k_fan_config(forward_passes: u32, max_iterations: u32) -> Config {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: InflowNonNegativityMethod::None,
             },
+            inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
         },
         training: TrainingConfig {
@@ -3069,7 +3007,7 @@ pub(crate) fn k_fan_config(forward_passes: u32, max_iterations: u32) -> Config {
             solver: TrainingSolverConfig::default(),
             parallelism: ParallelismConfig::default(),
             scenario_source: None,
-            selection: Some(TrainingSelection::Sampled { forward_passes }),
+            selection: Some(TrainingSelection::sampled(forward_passes)),
         },
         upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
         policy: PolicyConfig::default(),
@@ -3164,6 +3102,8 @@ pub fn k_fan_setup_enumerated_reversed(k: usize, max_iterations: u32) -> KFanFix
 /// `Some(f)` prescales the LP by `f` — `Some(1.0)` runs it unscaled, the two
 /// settings the canonical-units pinning regression compares. Otherwise identical
 /// to [`k_fan_setup_enumerated`] (fixed seed, iteration limit `max_iterations`).
+///
+/// [`StageRiskConfig::Expectation`]: novomodelo_core::StageRiskConfig::Expectation
 #[must_use]
 pub fn k_fan_setup_gap(
     k: usize,
@@ -3207,8 +3147,15 @@ pub fn single_path_enumerated_setup(max_iterations: u32) -> StudySetup {
     )
     .expect("single_path_enumerated_setup: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("single_path_enumerated_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("single_path_enumerated_setup: StudySetup::new must succeed")
 }
 
 /// Shared build for [`k_fan_setup`]/[`k_fan_setup_enumerated`]: builds the
@@ -3245,8 +3192,15 @@ fn k_fan_fixture(k: usize, reversed: bool, config: Config) -> KFanFixture {
     .expect("k_fan_fixture: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
 
-    let setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("k_fan_fixture: StudySetup::new must succeed");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("k_fan_fixture: StudySetup::new must succeed");
     let enumerated = enumerated_scenario_count(&setup.inputs.node_graph)
         .expect("k_fan_fixture: enumerated_scenario_count must not overflow at this scale");
 
@@ -3344,7 +3298,14 @@ pub fn try_k_fan_simulation_enumerated(k: usize) -> Result<StudySetup, SddpError
     )
     .expect("try_k_fan_simulation_enumerated: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
 }
 
 // ── Branching value oracle: per-node patched-template capture ─────────────────
@@ -3415,9 +3376,10 @@ impl SolverInterface for TemplateCaptureSolver {
     }
 
     fn solve(&mut self, _basis: Option<&Basis>) -> Result<SolutionView<'_>, SolverError> {
-        Err(SolverError::Unsupported(
-            "TemplateCaptureSolver never solves",
-        ))
+        Err(SolverError::InternalError {
+            message: "TemplateCaptureSolver never solves".to_string(),
+            error_code: None,
+        })
     }
 
     fn get_basis(&mut self, _out: &mut Basis) {}
@@ -3592,7 +3554,7 @@ pub fn node_opening_noise(setup: &StudySetup, node_pos: NodePos, opening: usize)
 
 #[expect(
     clippy::expect_used,
-    reason = "TemplateCaptureSolver::template is set before StageSolvePrep::prepare_single and only load_model/set_row_bounds/set_col_bounds touch it, so it is always Some after run"
+    reason = "TemplateCaptureSolver::template is set before StageSolvePrep::prepare_single and only load_model/set_row_bounds/set_col_bounds touch it, so it is always Some after run; a capture case's generic-constraint rows evaluate to finite bounds"
 )]
 fn capture_patched_node_with_raw_noise(
     setup: &StudySetup,
@@ -3632,7 +3594,8 @@ fn capture_patched_node_with_raw_noise(
             opening_solver: &StageOpeningSolver::Frozen,
         },
         std::iter::empty(),
-    );
+    )
+    .expect("capture_patched_node_template: the generic-constraint rows evaluate to finite bounds");
 
     let template = solver
         .template
@@ -3893,7 +3856,7 @@ fn kinked_oracle_study(
     let (external_rows, inflow_std, openings, config, class_schemes) = match traversal {
         // A sampled forward admits no scenario id, so no node is pinned and
         // the trial states differ through the openings each pass draws.
-        TrainingSelection::Sampled { forward_passes } => (
+        TrainingSelection::Sampled { forward_passes, .. } => (
             Vec::new(),
             KINKED_SAMPLED_INFLOW_STD_M3S,
             KINKED_SAMPLED_OPENINGS,
@@ -3997,8 +3960,15 @@ fn oracle_setup(
         hydro_models.production =
             ProductionModelSet::new(vec![per_stage], system.hydros(), productivity.len());
     }
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("oracle_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("oracle_setup: StudySetup::new must succeed")
 }
 
 /// Declared graph for the terminal-Generated fan control: root (id `0`,
@@ -4019,26 +3989,11 @@ fn terminal_generated_fan_policy_graph(k: usize) -> HorizonGraph {
     );
     let mut nodes = Vec::with_capacity(1 + k);
     let mut transitions = Vec::with_capacity(k);
-    nodes.push(PolicyNode {
-        id: 0,
-        stage_id: 0,
-        scenario_id: None,
-        label: None,
-    });
+    nodes.push(policy_node(0, 0, None));
     let total_weight: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
-        nodes.push(PolicyNode {
-            id: i as i32,
-            stage_id: 1,
-            scenario_id: None,
-            label: None,
-        });
-        transitions.push(Transition {
-            source_id: 0,
-            target_id: i as i32,
-            probability: (i as f64) / total_weight,
-            annual_discount_rate_override: None,
-        });
+        nodes.push(policy_node(i as i32, 1, None));
+        transitions.push(policy_transition(0, i as i32, (i as f64) / total_weight));
     }
     finite_horizon_graph(nodes, transitions)
 }
@@ -4124,6 +4079,7 @@ fn build_terminal_generated_fan_setup(
         hydro_models,
         unresolved_boundary_requirements(&config),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("terminal_generated_fan_setup: StudySetup::new must succeed")
 }
@@ -4257,10 +4213,9 @@ pub fn external_distinct_fan_setup_lagged_parent(k: usize, max_iterations: u32) 
     reason = "build_stochastic_context/StudySetup::new never error on this fixture's fixed, internally consistent inputs"
 )]
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+    reason = "k and its derived scenario ids are small fixture counts, far below i32::MAX"
 )]
 fn build_external_distinct_fan_setup(
     k: usize,
@@ -4269,37 +4224,12 @@ fn build_external_distinct_fan_setup(
     leaf_state_config: StageStateConfig,
 ) -> StudySetup {
     assert!(
-        k >= 2 && k <= EXTERNAL_FAN_INFLOWS.len(),
+        (2..=EXTERNAL_FAN_INFLOWS.len()).contains(&k),
         "external fan k in 2..={}",
         EXTERNAL_FAN_INFLOWS.len()
     );
 
-    let policy_graph = {
-        let mut nodes = Vec::with_capacity(1 + k);
-        let mut transitions = Vec::with_capacity(k);
-        nodes.push(PolicyNode {
-            id: 0,
-            stage_id: 0,
-            scenario_id: Some(0),
-            label: None,
-        });
-        let total: f64 = (1..=k).map(|i| i as f64).sum();
-        for i in 1..=k {
-            nodes.push(PolicyNode {
-                id: i as i32,
-                stage_id: 1,
-                scenario_id: Some((i - 1) as i32),
-                label: None,
-            });
-            transitions.push(Transition {
-                source_id: 0,
-                target_id: i as i32,
-                probability: (i as f64) / total,
-                annual_discount_rate_override: None,
-            });
-        }
-        finite_horizon_graph(nodes, transitions)
-    };
+    let policy_graph = external_fan_policy_graph(k, 0, false);
 
     let hydro_id = EntityId(2);
     let bus_id = EntityId(1);
@@ -4371,6 +4301,7 @@ fn build_external_distinct_fan_setup(
             BoundaryStateRequirements::present,
         ),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("build_external_distinct_fan_setup: StudySetup::new must succeed")
 }
@@ -4393,10 +4324,9 @@ fn build_external_distinct_fan_setup(
     reason = "build_stochastic_context/StudySetup::new never error on this fixture's fixed, internally consistent inputs"
 )]
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+    reason = "k and its derived scenario ids are small fixture counts, far below i32::MAX"
 )]
 #[must_use]
 pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
@@ -4406,37 +4336,12 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
     const STAGE0_COLUMNS: usize = 2;
 
     assert!(
-        k >= 2 && k <= EXTERNAL_FAN_INFLOWS.len(),
+        (2..=EXTERNAL_FAN_INFLOWS.len()).contains(&k),
         "external fan k in 2..={}",
         EXTERNAL_FAN_INFLOWS.len()
     );
 
-    let policy_graph = {
-        let mut nodes = Vec::with_capacity(1 + k);
-        let mut transitions = Vec::with_capacity(k);
-        nodes.push(PolicyNode {
-            id: 0,
-            stage_id: 0,
-            scenario_id: Some(ROOT_COLUMN),
-            label: None,
-        });
-        let total: f64 = (1..=k).map(|i| i as f64).sum();
-        for i in 1..=k {
-            nodes.push(PolicyNode {
-                id: i as i32,
-                stage_id: 1,
-                scenario_id: Some((i - 1) as i32),
-                label: None,
-            });
-            transitions.push(Transition {
-                source_id: 0,
-                target_id: i as i32,
-                probability: (i as f64) / total,
-                annual_discount_rate_override: None,
-            });
-        }
-        finite_horizon_graph(nodes, transitions)
-    };
+    let policy_graph = external_fan_policy_graph(k, ROOT_COLUMN, false);
 
     let hydro_id = EntityId(2);
     let bus_id = EntityId(1);
@@ -4500,8 +4405,15 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
     )
     .expect("external_root_fan_setup: build_stochastic_context must succeed");
     let hydro_models = PrepareHydroModelsResult::default_from_system(&system);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("external_root_fan_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("external_root_fan_setup: StudySetup::new must succeed")
 }
 
 /// Injected constant productivity (MW per m³/s) for the water-binding fan's hydro —
@@ -4549,13 +4461,11 @@ fn water_binding_fan_config_enumerated(max_iterations: u32) -> Config {
 /// drives `final_lb` above the extensive-form optimum (an invalid lower bound). The
 /// demand is a deterministic 80 MW in-sample load (`std = 0`, a zero-count class
 /// exempt from the external-node in-sample guard), which the oracle reproduces at
-/// its mean.
+/// its mean. Nodes and transitions are declared in canonical (id-ascending) order.
 ///
 /// # Panics
 ///
 /// Never in practice — every literal is a hand-checked, internally-consistent fixture.
-/// The water-binding fan trained with its nodes/transitions declared in canonical
-/// (id-ascending) order — the value-red / determinism baseline.
 #[must_use]
 pub fn water_binding_external_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
     build_water_binding_external_fan(k, max_iterations, false)
@@ -4575,44 +4485,17 @@ pub fn water_binding_external_fan_setup_reversed(k: usize, max_iterations: u32) 
     reason = "build_stochastic_context/StudySetup::new never error on this fixture's fixed, internally consistent inputs"
 )]
 #[expect(
-    clippy::cast_precision_loss,
     clippy::cast_possible_wrap,
     clippy::cast_possible_truncation,
-    reason = "k and its derived scenario/node ids are small fixture counts, far below i32::MAX and below f64's exact-integer range"
+    reason = "k and its derived scenario ids are small fixture counts, far below i32::MAX"
 )]
 fn build_water_binding_external_fan(k: usize, max_iterations: u32, reversed: bool) -> StudySetup {
     assert!(
-        k >= 2 && k <= WATER_BINDING_INFLOWS.len(),
+        (2..=WATER_BINDING_INFLOWS.len()).contains(&k),
         "water-binding fan k in 2..=3"
     );
 
-    let policy_graph = {
-        let mut nodes = Vec::with_capacity(1 + k);
-        let mut transitions = Vec::with_capacity(k);
-        nodes.push(PolicyNode {
-            id: 0,
-            stage_id: 0,
-            scenario_id: Some(0),
-            label: None,
-        });
-        let total: f64 = (1..=k).map(|i| i as f64).sum();
-        for i in 1..=k {
-            nodes.push(PolicyNode {
-                id: i as i32,
-                stage_id: 1,
-                scenario_id: Some((i - 1) as i32),
-                label: None,
-            });
-            transitions.push(Transition {
-                source_id: 0,
-                target_id: i as i32,
-                probability: (i as f64) / total,
-                annual_discount_rate_override: None,
-            });
-        }
-        reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
-        finite_horizon_graph(nodes, transitions)
-    };
+    let policy_graph = external_fan_policy_graph(k, 0, reversed);
 
     let hydro_id = EntityId(2);
     // Stage 0: the root's single column. Stage 1: k distinct inflow columns.
@@ -4661,8 +4544,15 @@ fn build_water_binding_external_fan(k: usize, max_iterations: u32, reversed: boo
     .expect("water_binding_external_fan_setup: build_stochastic_context must succeed");
     let mut hydro_models = PrepareHydroModelsResult::default_from_system(&system);
     inject_water_binding_production(&mut hydro_models, &system, 2);
-    StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("water_binding_external_fan_setup: StudySetup::new must succeed")
+    StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("water_binding_external_fan_setup: StudySetup::new must succeed")
 }
 
 /// Replaces `default_from_system`'s zero-MW production placeholder with
@@ -4703,44 +4593,19 @@ const BRANCHING_TREE_RIGHT_WEIGHT: f64 = 0.65;
 fn branching_tree_policy_graph(reversed: bool) -> HorizonGraph {
     let mut nodes = Vec::with_capacity(7);
     let mut transitions = Vec::with_capacity(6);
-    nodes.push(PolicyNode {
-        id: 0,
-        stage_id: K_FAN_ROOT_STAGE_ID,
-        scenario_id: None,
-        label: None,
-    });
+    nodes.push(policy_node(0, K_FAN_ROOT_STAGE_ID, None));
     let mut next_leaf_id: i32 = 3;
     for (fan_id, fan_weight) in [
         (1_i32, BRANCHING_TREE_LEFT_WEIGHT),
         (2, BRANCHING_TREE_RIGHT_WEIGHT),
     ] {
-        nodes.push(PolicyNode {
-            id: fan_id,
-            stage_id: K_FAN_BRANCH_STAGE_ID,
-            scenario_id: None,
-            label: None,
-        });
-        transitions.push(Transition {
-            source_id: 0,
-            target_id: fan_id,
-            probability: fan_weight,
-            annual_discount_rate_override: None,
-        });
+        nodes.push(policy_node(fan_id, K_FAN_BRANCH_STAGE_ID, None));
+        transitions.push(policy_transition(0, fan_id, fan_weight));
         for leaf_weight in [BRANCHING_TREE_LEFT_WEIGHT, BRANCHING_TREE_RIGHT_WEIGHT] {
             let leaf_id = next_leaf_id;
             next_leaf_id += 1;
-            nodes.push(PolicyNode {
-                id: leaf_id,
-                stage_id: K_FAN_LEAF_STAGE_ID,
-                scenario_id: None,
-                label: None,
-            });
-            transitions.push(Transition {
-                source_id: fan_id,
-                target_id: leaf_id,
-                probability: leaf_weight,
-                annual_discount_rate_override: None,
-            });
+            nodes.push(policy_node(leaf_id, K_FAN_LEAF_STAGE_ID, None));
+            transitions.push(policy_transition(fan_id, leaf_id, leaf_weight));
         }
     }
     reverse_declaration_order_if(reversed, &mut nodes, &mut transitions);
@@ -4871,6 +4736,7 @@ fn build_non_uniform_branching_setup(
         hydro_models,
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("non_uniform_branching_setup: StudySetup::new must succeed")
 }
@@ -4936,7 +4802,7 @@ pub fn branching_tree_setup_sampled_with_selection(
     oracle_setup(
         branching_tree_policy_graph(false),
         OracleSystem::Kinked,
-        TrainingSelection::Sampled { forward_passes },
+        TrainingSelection::sampled(forward_passes),
         max_iterations,
         Some(selection),
     )
@@ -4957,7 +4823,7 @@ pub fn branching_tree_setup_sampled_with_selection_reversed(
     oracle_setup(
         branching_tree_policy_graph(true),
         OracleSystem::Kinked,
-        TrainingSelection::Sampled { forward_passes },
+        TrainingSelection::sampled(forward_passes),
         max_iterations,
         Some(selection),
     )
@@ -5293,39 +5159,14 @@ fn dual_folding_policy_graph(k: usize) -> HorizonGraph {
     debug_assert!(k >= 2, "dual_folding_policy_graph: k must be >= 2");
     let mut nodes = Vec::with_capacity(2 + k);
     let mut transitions = Vec::with_capacity(1 + k);
-    nodes.push(PolicyNode {
-        id: 0,
-        stage_id: K_FAN_ROOT_STAGE_ID,
-        scenario_id: None,
-        label: None,
-    });
-    nodes.push(PolicyNode {
-        id: 1,
-        stage_id: K_FAN_BRANCH_STAGE_ID,
-        scenario_id: None,
-        label: None,
-    });
-    transitions.push(Transition {
-        source_id: 0,
-        target_id: 1,
-        probability: 1.0,
-        annual_discount_rate_override: None,
-    });
+    nodes.push(policy_node(0, K_FAN_ROOT_STAGE_ID, None));
+    nodes.push(policy_node(1, K_FAN_BRANCH_STAGE_ID, None));
+    transitions.push(policy_transition(0, 1, 1.0));
     let total_weight: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
         let leaf_id = 1 + i as i32;
-        nodes.push(PolicyNode {
-            id: leaf_id,
-            stage_id: K_FAN_LEAF_STAGE_ID,
-            scenario_id: None,
-            label: None,
-        });
-        transitions.push(Transition {
-            source_id: 1,
-            target_id: leaf_id,
-            probability: (i as f64) / total_weight,
-            annual_discount_rate_override: None,
-        });
+        nodes.push(policy_node(leaf_id, K_FAN_LEAF_STAGE_ID, None));
+        transitions.push(policy_transition(1, leaf_id, (i as f64) / total_weight));
     }
     finite_horizon_graph(nodes, transitions)
 }
@@ -5402,6 +5243,7 @@ pub fn dual_folding_setup(fold: LagFold, forward_passes: u32, max_iterations: u3
         hydro_models,
         BoundaryStateRequirements::present(1),
         Vec::new(),
+        ScenarioLayer::default(),
     )
     .expect("dual_folding_setup: StudySetup::new must succeed")
 }
@@ -5450,37 +5292,21 @@ fn trunk_fan_policy_graph(t_trunk: usize, k: usize) -> HorizonGraph {
     let mut nodes = Vec::with_capacity(t_trunk + k);
     let mut transitions = Vec::with_capacity(t_trunk - 1 + k);
     for i in 0..t_trunk {
-        nodes.push(PolicyNode {
-            id: i as i32,
-            stage_id: i as i32,
-            scenario_id: None,
-            label: None,
-        });
+        nodes.push(policy_node(i as i32, i as i32, None));
         if i > 0 {
-            transitions.push(Transition {
-                source_id: (i - 1) as i32,
-                target_id: i as i32,
-                probability: 1.0,
-                annual_discount_rate_override: None,
-            });
+            transitions.push(policy_transition((i - 1) as i32, i as i32, 1.0));
         }
     }
     let last_trunk_id = (t_trunk - 1) as i32;
     let total_weight: f64 = (1..=k).map(|i| i as f64).sum();
     for i in 1..=k {
         let leaf_id = last_trunk_id + i as i32;
-        nodes.push(PolicyNode {
-            id: leaf_id,
-            stage_id: t_trunk as i32,
-            scenario_id: None,
-            label: None,
-        });
-        transitions.push(Transition {
-            source_id: last_trunk_id,
-            target_id: leaf_id,
-            probability: (i as f64) / total_weight,
-            annual_discount_rate_override: None,
-        });
+        nodes.push(policy_node(leaf_id, t_trunk as i32, None));
+        transitions.push(policy_transition(
+            last_trunk_id,
+            leaf_id,
+            (i as f64) / total_weight,
+        ));
     }
     finite_horizon_graph(nodes, transitions)
 }
@@ -5562,8 +5388,15 @@ fn trunk_fan_fixture(t_trunk: usize, k: usize, config: Config) -> TrunkFanFixtur
         system.hydros(),
         n_stages,
     );
-    let setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-        .expect("trunk_fan_fixture: StudySetup::new must succeed");
+    let setup = StudySetup::new(
+        &system,
+        &config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
+    .expect("trunk_fan_fixture: StudySetup::new must succeed");
 
     let n_nonleaf_nodes = (0..setup.inputs.node_graph.nodes.len())
         .map(NodePos)
@@ -5619,18 +5452,41 @@ pub fn trunk_fan_setup(
     trunk_fan_fixture(t_trunk, k, k_fan_config(forward_passes, max_iterations))
 }
 
+/// Every cut pool's `(stage_id, manifest)`, the manifest built as
+/// [`StudySetup::build_terminal_entity_manifest`] builds the terminal one, with
+/// `stage_id` resolved through `node_graph.pool_stage` (the pool ordinal is not a
+/// study-stage index on a branching graph).
+#[must_use]
+pub fn stage_entity_manifests(setup: &StudySetup, system: &System) -> Vec<(i32, Vec<EntitySlot>)> {
+    let inputs = &setup.inputs;
+    inputs
+        .cut_state_layouts
+        .iter()
+        .enumerate()
+        .map(|(pool, layout)| {
+            let stage_id = inputs.study_stage_ids[inputs.node_graph.pool_stage[pool].0];
+            let manifest = build_stage_entity_manifest(
+                system,
+                &inputs.stage_data.state,
+                &inputs.stage_data.study_dims.anticipated_plants,
+                layout,
+                stage_id,
+            );
+            (stage_id, manifest)
+        })
+        .collect()
+}
+
 /// Canonical byte encoding of `setup`'s stage-LP builder facts, keyed by fact
 /// group name, for the plan safety net's per-deck snapshot.
 #[must_use]
 pub fn template_fact_groups(setup: &StudySetup) -> BTreeMap<&'static str, Vec<u8>> {
-    let mut groups = FactGroups::new();
-    encode_stage_templates_facts(
-        &setup.inputs.stage_data.stage_templates,
-        &setup.inputs.stage_data.state,
-        &mut groups,
-    );
-    encode_time_value_facts(&setup.inputs.stage_data.time_value, &mut groups);
-    groups
+    let stage_data = &setup.inputs.stage_data;
+    digest_fact_groups(
+        &stage_data.stage_templates,
+        &stage_data.state,
+        &stage_data.time_value,
+    )
 }
 
 /// Asserts `a` and `b` are the same LP; every `f64` compares by `to_bits()`, so
@@ -5660,7 +5516,6 @@ pub fn assert_templates_byte_identical(a: &StageTemplate, b: &StageTemplate, lab
     assert_eq!(*num_nz, b.num_nz, "{label}: num_nz");
     assert_eq!(*col_starts, b.col_starts, "{label}: col_starts");
     assert_eq!(*row_indices, b.row_indices, "{label}: row_indices");
-    let bits = |xs: &[f64]| xs.iter().map(|v| v.to_bits()).collect::<Vec<u64>>();
     assert_eq!(bits(values), bits(&b.values), "{label}: values");
     assert_eq!(bits(col_lower), bits(&b.col_lower), "{label}: col_lower");
     assert_eq!(bits(col_upper), bits(&b.col_upper), "{label}: col_upper");

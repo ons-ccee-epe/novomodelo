@@ -1,6 +1,7 @@
 //! `deficit_and_withdrawal` section tests.
 
 use super::*;
+use novomodelo_core::DeficitDepthOverride;
 use novomodelo_sddp::indexer::{BlockIdx, Boundary, BusSys, HydroCell, HydroSys};
 
 #[test]
@@ -92,65 +93,15 @@ fn test_multi_segment_deficit_column_count() {
         },
     );
 
-    let bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 0,
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages: 1,
-            k_max: 0,
+    let system = novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus0.clone(), bus1.clone()])
+                .stages(vec![stage.clone()])
+                .load_models(load_models.clone())
         },
-        &BoundsDefaults {
-            hydro: default_hydro_bounds(),
-            hydro_block: default_hydro_block_bounds(),
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
-        },
+        |_, _, _| {},
     );
-    let penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 0,
-            n_buses: 2,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages: 1,
-        },
-        &PenaltiesDefaults {
-            hydro: default_hydro_penalties(),
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    );
-
-    let system = SystemBuilder::new()
-        .buses(vec![bus0, bus1])
-        .stages(vec![stage])
-        .load_models(load_models)
-        .bounds(bounds)
-        .penalties(penalties)
-        .build()
-        .expect("2-bus 2-block system: valid");
 
     let result = build_stage_templates_resolving_layout(
         &system,
@@ -254,7 +205,189 @@ fn test_multi_segment_deficit_bounds_and_objective() {
 }
 
 #[test]
-fn test_single_segment_backward_compat() {
+fn spare_deficit_slots_are_pinned_to_zero() {
+    let bus_two_segments = make_bus(
+        EntityId(1),
+        BusSpec {
+            name: "Bus1".to_string(),
+            deficit_segments: vec![
+                DeficitSegment {
+                    depth_mw: Some(10.0),
+                    cost_per_mwh: 500.0,
+                },
+                DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 5000.0,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let bus_one_segment = make_bus(
+        EntityId(2),
+        BusSpec {
+            name: "Bus2".to_string(),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 1000.0,
+            }],
+            ..Default::default()
+        },
+    );
+
+    let block_hours = 730.0_f64;
+    let system = multi_segment_system(vec![bus_two_segments, bus_one_segment], block_hours);
+    let t = &build_templates_for(&system)[0];
+
+    // S=2, K=1, no thermals/lines: col = 1 + b*S*K + seg*K + blk.
+    let (b0_seg0, b0_seg1) = (1_usize, 2_usize);
+    let (b1_seg0, b1_spare) = (3_usize, 4_usize);
+
+    assert_eq!(t.col_lower[b1_spare], 0.0, "spare slot lower bound");
+    assert_eq!(t.col_upper[b1_spare], 0.0, "spare slot upper bound");
+    assert_eq!(t.objective[b1_spare], 0.0, "spare slot objective");
+
+    assert_eq!(t.col_upper[b0_seg0], 10.0);
+    assert!(t.col_upper[b0_seg1].is_infinite() && t.col_upper[b0_seg1] > 0.0);
+    assert!((t.objective[b0_seg0] - 500.0 * block_hours / COST_SCALE_FACTOR).abs() < 1e-12);
+    assert!((t.objective[b0_seg1] - 5000.0 * block_hours / COST_SCALE_FACTOR).abs() < 1e-12);
+
+    assert!(t.col_upper[b1_seg0].is_infinite() && t.col_upper[b1_seg0] > 0.0);
+    assert!((t.objective[b1_seg0] - 1000.0 * block_hours / COST_SCALE_FACTOR).abs() < 1e-12);
+}
+
+const OVERRIDE_STAGE_BLOCK_HOURS: [&[f64]; 2] = [&[730.0], &[200.0, 472.0]];
+
+fn override_buses() -> Vec<Bus> {
+    let bus = |id, depth_mw, cost_per_mwh, final_cost_per_mwh| {
+        make_bus(
+            EntityId(id),
+            BusSpec {
+                name: format!("Bus{id}"),
+                deficit_segments: vec![
+                    DeficitSegment {
+                        depth_mw: Some(depth_mw),
+                        cost_per_mwh,
+                    },
+                    DeficitSegment {
+                        depth_mw: None,
+                        cost_per_mwh: final_cost_per_mwh,
+                    },
+                ],
+                ..Default::default()
+            },
+        )
+    };
+    vec![bus(1, 10.0, 500.0, 5000.0), bus(2, 20.0, 800.0, 3000.0)]
+}
+
+/// Baseline and overridden systems over [`override_buses`]: a block override at
+/// (stage 1, block 0, bus 0, segment 0) and a stage-wide override at
+/// (stage 0, bus 1, segment 0).
+fn baseline_and_overridden_deficit_systems() -> (novomodelo_core::System, novomodelo_core::System) {
+    let buses = override_buses();
+    let mut depths = ResolvedDeficitDepths::new(&[2, 2], 2, 2);
+    *depths.block_override_mut(0, 1, 0, 0).expect("cell") = DeficitDepthOverride::Capped(3.0);
+    *depths.stage_override_mut(1, 0, 0).expect("cell") = DeficitDepthOverride::Capped(7.0);
+    let system = |deficit_depths| {
+        deficit_test_system(
+            buses.clone(),
+            &OVERRIDE_STAGE_BLOCK_HOURS,
+            vec![],
+            novomodelo_core::ResolvedGenericConstraintBounds::empty(),
+            deficit_depths,
+        )
+    };
+    (system(None), system(Some(depths)))
+}
+
+fn differing_columns(base: &[f64], overridden: &[f64]) -> Vec<usize> {
+    (0..base.len())
+        .filter(|&c| base[c].to_bits() != overridden[c].to_bits())
+        .collect()
+}
+
+#[test]
+fn deficit_block_override_reaches_only_its_stage_and_block() {
+    let (baseline, overridden) = baseline_and_overridden_deficit_systems();
+    let base = build_templates_for(&baseline);
+    let over = build_templates_for(&overridden);
+
+    // S = 2: stage 0 (K = 1) bus 1 segment 0 is column 3; stage 1 (K = 2)
+    // bus 0 segment 0 is column 1 at block 0 and column 2 at block 1.
+    assert_eq!(
+        differing_columns(&base[0].col_upper, &over[0].col_upper),
+        [3]
+    );
+    assert_eq!(
+        differing_columns(&base[1].col_upper, &over[1].col_upper),
+        [1]
+    );
+    for stage in 0..2 {
+        assert_eq!(
+            differing_columns(&base[stage].objective, &over[stage].objective),
+            Vec::<usize>::new(),
+            "stage {stage}: an override carries depth only, so cost stays the base curve's"
+        );
+    }
+
+    assert_eq!(over[0].col_upper[3], 7.0);
+    assert_eq!(over[1].col_upper[1], 3.0);
+    assert_eq!(
+        over[1].col_upper[2], 10.0,
+        "block 1 reads the stage cell: only block 0 is overridden"
+    );
+}
+
+#[test]
+fn deficit_unbounded_override_lifts_the_base_cap_at_the_base_cost() {
+    let buses = override_buses();
+    let mut depths = ResolvedDeficitDepths::new(&[2, 2], 2, 2);
+    *depths.stage_override_mut(0, 1, 0).expect("cell") = DeficitDepthOverride::Unbounded;
+    let build = |deficit_depths| {
+        build_templates_for(&deficit_test_system(
+            buses.clone(),
+            &OVERRIDE_STAGE_BLOCK_HOURS,
+            vec![],
+            novomodelo_core::ResolvedGenericConstraintBounds::empty(),
+            deficit_depths,
+        ))
+    };
+    let base = build(None);
+    let over = build(Some(depths));
+
+    assert_eq!(base[1].col_upper[1], 10.0);
+    assert_eq!(over[1].col_upper[1], f64::INFINITY);
+    assert_eq!(over[1].col_upper[2], f64::INFINITY);
+    assert_eq!(
+        differing_columns(&base[1].col_upper, &over[1].col_upper),
+        [1, 2]
+    );
+    assert_eq!(base[1].objective, over[1].objective);
+}
+
+#[test]
+fn deficit_override_leaves_lp_structure_unchanged() {
+    let (baseline, overridden) = baseline_and_overridden_deficit_systems();
+    let base = build_templates_for(&baseline);
+    let over = build_templates_for(&overridden);
+
+    assert_eq!(base.len(), over.len());
+    for (stage, (b, o)) in base.iter().zip(&over).enumerate() {
+        assert_eq!(b.num_cols, o.num_cols, "stage {stage} num_cols");
+        assert_eq!(b.num_rows, o.num_rows, "stage {stage} num_rows");
+        assert_eq!(b.num_nz, o.num_nz, "stage {stage} num_nz");
+        assert_eq!(b.col_starts, o.col_starts, "stage {stage} col_starts");
+        assert_eq!(b.row_indices, o.row_indices, "stage {stage} row_indices");
+        assert_eq!(b.values, o.values, "stage {stage} values");
+        assert_eq!(b.col_lower, o.col_lower, "stage {stage} col_lower");
+        assert_eq!(b.row_lower, o.row_lower, "stage {stage} row_lower");
+        assert_eq!(b.row_upper, o.row_upper, "stage {stage} row_upper");
+    }
+}
+
+#[test]
+fn test_single_deficit_segment_is_unbounded_at_its_cost() {
     let cost = 1000.0_f64;
     let block_hours = 744.0_f64;
 
@@ -636,163 +769,83 @@ fn two_hydro_withdrawal_slack_entries_per_hydro() {
         std_mw: 0.0,
     }];
 
-    let hydro_bounds_default = HydroStageBounds {
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 200.0,
-        filling_min_rate_m3s: 0.0,
-        water_withdrawal_m3s: 0.0,
-    };
-    let hydro_bounds_default_block = HydroBlockBounds {
-        max_turbined_m3s: 100.0,
-        max_generation_mw: 250.0,
-        ..Default::default()
-    };
-    let mut bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 2,
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages: 1,
-            k_max: 0,
+    let system = novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .hydros(vec![
+                    make_hydro(
+                        EntityId(2),
+                        HydroSpec {
+                            name: "H2".to_string(),
+                            bus_id: EntityId(1),
+                            max_storage_hm3: 200.0,
+                            generation_model: HydroGenerationModel::ConstantProductivity,
+                            max_turbined_m3s: 100.0,
+                            max_generation_mw: 250.0,
+                            penalties: HydroPenalties {
+                                spillage_cost: 0.01,
+                                diversion_cost: 0.0,
+                                turbined_cost: 0.0,
+                                storage_violation_below_cost: 0.0,
+                                filling_target_violation_cost: 0.0,
+                                turbined_violation_below_cost: 0.0,
+                                outflow_violation_below_cost: 0.0,
+                                outflow_violation_above_cost: 0.0,
+                                generation_violation_below_cost: 0.0,
+                                fpha_violation_cost: 0.0,
+                                evaporation_violation_cost: 0.0,
+                                water_withdrawal_violation_cost: 2_000.0,
+                                water_withdrawal_violation_pos_cost: 2_000.0,
+                                water_withdrawal_violation_neg_cost: 2_000.0,
+                                evaporation_violation_pos_cost: 0.0,
+                                evaporation_violation_neg_cost: 0.0,
+                                inflow_nonnegativity_cost: 1000.0,
+                            },
+                            ..Default::default()
+                        },
+                    ),
+                    make_hydro(
+                        EntityId(3),
+                        HydroSpec {
+                            name: "H3".to_string(),
+                            bus_id: EntityId(1),
+                            max_storage_hm3: 200.0,
+                            generation_model: HydroGenerationModel::ConstantProductivity,
+                            max_turbined_m3s: 100.0,
+                            max_generation_mw: 250.0,
+                            penalties: HydroPenalties {
+                                spillage_cost: 0.01,
+                                diversion_cost: 0.0,
+                                turbined_cost: 0.0,
+                                storage_violation_below_cost: 0.0,
+                                filling_target_violation_cost: 0.0,
+                                turbined_violation_below_cost: 0.0,
+                                outflow_violation_below_cost: 0.0,
+                                outflow_violation_above_cost: 0.0,
+                                generation_violation_below_cost: 0.0,
+                                fpha_violation_cost: 0.0,
+                                evaporation_violation_cost: 0.0,
+                                water_withdrawal_violation_cost: 2_000.0,
+                                water_withdrawal_violation_pos_cost: 2_000.0,
+                                water_withdrawal_violation_neg_cost: 2_000.0,
+                                evaporation_violation_pos_cost: 0.0,
+                                evaporation_violation_neg_cost: 0.0,
+                                inflow_nonnegativity_cost: 1000.0,
+                            },
+                            ..Default::default()
+                        },
+                    ),
+                ])
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_models(load_models.clone())
         },
-        &BoundsDefaults {
-            hydro: hydro_bounds_default,
-            hydro_block: hydro_bounds_default_block,
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
-        },
-    );
-    bounds.hydro_bounds_mut(0, 0).water_withdrawal_m3s = 8.0;
-    bounds.hydro_bounds_mut(1, 0).water_withdrawal_m3s = 12.0;
-
-    let hydro_penalties_default = HydroPenalties {
-        spillage_cost: 0.01,
-        diversion_cost: 0.0,
-        turbined_cost: 0.0,
-        storage_violation_below_cost: 0.0,
-        filling_target_violation_cost: 0.0,
-        turbined_violation_below_cost: 0.0,
-        outflow_violation_below_cost: 0.0,
-        outflow_violation_above_cost: 0.0,
-        generation_violation_below_cost: 0.0,
-        fpha_violation_cost: 0.0,
-        evaporation_violation_cost: 0.0,
-        water_withdrawal_violation_cost: 2_000.0,
-        water_withdrawal_violation_pos_cost: 2_000.0,
-        water_withdrawal_violation_neg_cost: 2_000.0,
-        evaporation_violation_pos_cost: 0.0,
-        evaporation_violation_neg_cost: 0.0,
-        inflow_nonnegativity_cost: 1000.0,
-    };
-    let penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 2,
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages: 1,
-        },
-        &PenaltiesDefaults {
-            hydro: hydro_penalties_default,
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
+        |_, bounds, _| {
+            bounds.hydro_bounds_mut(0, 0).water_withdrawal_m3s = 8.0;
+            bounds.hydro_bounds_mut(1, 0).water_withdrawal_m3s = 12.0;
         },
     );
-
-    let system = SystemBuilder::new()
-        .buses(vec![bus])
-        .hydros(vec![
-            make_hydro(
-                EntityId(2),
-                HydroSpec {
-                    name: "H2".to_string(),
-                    bus_id: EntityId(1),
-                    max_storage_hm3: 200.0,
-                    generation_model: HydroGenerationModel::ConstantProductivity,
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    penalties: HydroPenalties {
-                        spillage_cost: 0.01,
-                        diversion_cost: 0.0,
-                        turbined_cost: 0.0,
-                        storage_violation_below_cost: 0.0,
-                        filling_target_violation_cost: 0.0,
-                        turbined_violation_below_cost: 0.0,
-                        outflow_violation_below_cost: 0.0,
-                        outflow_violation_above_cost: 0.0,
-                        generation_violation_below_cost: 0.0,
-                        fpha_violation_cost: 0.0,
-                        evaporation_violation_cost: 0.0,
-                        water_withdrawal_violation_cost: 2_000.0,
-                        water_withdrawal_violation_pos_cost: 2_000.0,
-                        water_withdrawal_violation_neg_cost: 2_000.0,
-                        evaporation_violation_pos_cost: 0.0,
-                        evaporation_violation_neg_cost: 0.0,
-                        inflow_nonnegativity_cost: 1000.0,
-                    },
-                    ..Default::default()
-                },
-            ),
-            make_hydro(
-                EntityId(3),
-                HydroSpec {
-                    name: "H3".to_string(),
-                    bus_id: EntityId(1),
-                    max_storage_hm3: 200.0,
-                    generation_model: HydroGenerationModel::ConstantProductivity,
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    penalties: HydroPenalties {
-                        spillage_cost: 0.01,
-                        diversion_cost: 0.0,
-                        turbined_cost: 0.0,
-                        storage_violation_below_cost: 0.0,
-                        filling_target_violation_cost: 0.0,
-                        turbined_violation_below_cost: 0.0,
-                        outflow_violation_below_cost: 0.0,
-                        outflow_violation_above_cost: 0.0,
-                        generation_violation_below_cost: 0.0,
-                        fpha_violation_cost: 0.0,
-                        evaporation_violation_cost: 0.0,
-                        water_withdrawal_violation_cost: 2_000.0,
-                        water_withdrawal_violation_pos_cost: 2_000.0,
-                        water_withdrawal_violation_neg_cost: 2_000.0,
-                        evaporation_violation_pos_cost: 0.0,
-                        evaporation_violation_neg_cost: 0.0,
-                        inflow_nonnegativity_cost: 1000.0,
-                    },
-                    ..Default::default()
-                },
-            ),
-        ])
-        .stages(stages)
-        .inflow_models(inflow_models)
-        .load_models(load_models)
-        .bounds(bounds)
-        .penalties(penalties)
-        .build()
-        .expect("two_hydro_with_withdrawal: valid");
 
     let result = build_stage_templates_resolving_layout(
         &system,
@@ -911,189 +964,115 @@ fn three_hydro_num_cols_includes_three_withdrawal_slacks() {
         std_mw: 0.0,
     }];
 
-    let bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 3,
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages: 1,
-            k_max: 0,
+    let system = novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .hydros(vec![
+                    make_hydro(
+                        EntityId(1),
+                        HydroSpec {
+                            name: "H1".to_string(),
+                            bus_id: EntityId(1),
+                            max_storage_hm3: 200.0,
+                            generation_model: HydroGenerationModel::ConstantProductivity,
+                            max_turbined_m3s: 100.0,
+                            max_generation_mw: 250.0,
+                            penalties: HydroPenalties {
+                                spillage_cost: 0.01,
+                                diversion_cost: 0.0,
+                                turbined_cost: 0.0,
+                                storage_violation_below_cost: 0.0,
+                                filling_target_violation_cost: 0.0,
+                                turbined_violation_below_cost: 0.0,
+                                outflow_violation_below_cost: 0.0,
+                                outflow_violation_above_cost: 0.0,
+                                generation_violation_below_cost: 0.0,
+                                fpha_violation_cost: 0.0,
+                                evaporation_violation_cost: 0.0,
+                                water_withdrawal_violation_cost: 1_000.0,
+                                water_withdrawal_violation_pos_cost: 1_000.0,
+                                water_withdrawal_violation_neg_cost: 1_000.0,
+                                evaporation_violation_pos_cost: 0.0,
+                                evaporation_violation_neg_cost: 0.0,
+                                inflow_nonnegativity_cost: 1000.0,
+                            },
+                            ..Default::default()
+                        },
+                    ),
+                    make_hydro(
+                        EntityId(2),
+                        HydroSpec {
+                            name: "H2".to_string(),
+                            bus_id: EntityId(1),
+                            max_storage_hm3: 200.0,
+                            generation_model: HydroGenerationModel::ConstantProductivity,
+                            max_turbined_m3s: 100.0,
+                            max_generation_mw: 250.0,
+                            penalties: HydroPenalties {
+                                spillage_cost: 0.01,
+                                diversion_cost: 0.0,
+                                turbined_cost: 0.0,
+                                storage_violation_below_cost: 0.0,
+                                filling_target_violation_cost: 0.0,
+                                turbined_violation_below_cost: 0.0,
+                                outflow_violation_below_cost: 0.0,
+                                outflow_violation_above_cost: 0.0,
+                                generation_violation_below_cost: 0.0,
+                                fpha_violation_cost: 0.0,
+                                evaporation_violation_cost: 0.0,
+                                water_withdrawal_violation_cost: 1_000.0,
+                                water_withdrawal_violation_pos_cost: 1_000.0,
+                                water_withdrawal_violation_neg_cost: 1_000.0,
+                                evaporation_violation_pos_cost: 0.0,
+                                evaporation_violation_neg_cost: 0.0,
+                                inflow_nonnegativity_cost: 1000.0,
+                            },
+                            ..Default::default()
+                        },
+                    ),
+                    make_hydro(
+                        EntityId(3),
+                        HydroSpec {
+                            name: "H3".to_string(),
+                            bus_id: EntityId(1),
+                            max_storage_hm3: 200.0,
+                            generation_model: HydroGenerationModel::ConstantProductivity,
+                            max_turbined_m3s: 100.0,
+                            max_generation_mw: 250.0,
+                            penalties: HydroPenalties {
+                                spillage_cost: 0.01,
+                                diversion_cost: 0.0,
+                                turbined_cost: 0.0,
+                                storage_violation_below_cost: 0.0,
+                                filling_target_violation_cost: 0.0,
+                                turbined_violation_below_cost: 0.0,
+                                outflow_violation_below_cost: 0.0,
+                                outflow_violation_above_cost: 0.0,
+                                generation_violation_below_cost: 0.0,
+                                fpha_violation_cost: 0.0,
+                                evaporation_violation_cost: 0.0,
+                                water_withdrawal_violation_cost: 1_000.0,
+                                water_withdrawal_violation_pos_cost: 1_000.0,
+                                water_withdrawal_violation_neg_cost: 1_000.0,
+                                evaporation_violation_pos_cost: 0.0,
+                                evaporation_violation_neg_cost: 0.0,
+                                inflow_nonnegativity_cost: 1000.0,
+                            },
+                            ..Default::default()
+                        },
+                    ),
+                ])
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_models(load_models.clone())
         },
-        &BoundsDefaults {
-            hydro: HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: 200.0,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 5.0,
-            },
-            hydro_block: HydroBlockBounds {
-                max_turbined_m3s: 100.0,
-                max_generation_mw: 250.0,
-                ..Default::default()
-            },
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
+        |_, bounds, _| {
+            for h in 0..3 {
+                bounds.hydro_bounds_mut(h, 0).water_withdrawal_m3s = 5.0;
+            }
         },
     );
-
-    let penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 3,
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages: 1,
-        },
-        &PenaltiesDefaults {
-            hydro: HydroPenalties {
-                spillage_cost: 0.01,
-                diversion_cost: 0.0,
-                turbined_cost: 0.0,
-                storage_violation_below_cost: 0.0,
-                filling_target_violation_cost: 0.0,
-                turbined_violation_below_cost: 0.0,
-                outflow_violation_below_cost: 0.0,
-                outflow_violation_above_cost: 0.0,
-                generation_violation_below_cost: 0.0,
-                fpha_violation_cost: 0.0,
-                evaporation_violation_cost: 0.0,
-                water_withdrawal_violation_cost: 1_000.0,
-                water_withdrawal_violation_pos_cost: 1_000.0,
-                water_withdrawal_violation_neg_cost: 1_000.0,
-                evaporation_violation_pos_cost: 0.0,
-                evaporation_violation_neg_cost: 0.0,
-                inflow_nonnegativity_cost: 1000.0,
-            },
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    );
-
-    let system = SystemBuilder::new()
-        .buses(vec![bus])
-        .hydros(vec![
-            make_hydro(
-                EntityId(1),
-                HydroSpec {
-                    name: "H1".to_string(),
-                    bus_id: EntityId(1),
-                    max_storage_hm3: 200.0,
-                    generation_model: HydroGenerationModel::ConstantProductivity,
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    penalties: HydroPenalties {
-                        spillage_cost: 0.01,
-                        diversion_cost: 0.0,
-                        turbined_cost: 0.0,
-                        storage_violation_below_cost: 0.0,
-                        filling_target_violation_cost: 0.0,
-                        turbined_violation_below_cost: 0.0,
-                        outflow_violation_below_cost: 0.0,
-                        outflow_violation_above_cost: 0.0,
-                        generation_violation_below_cost: 0.0,
-                        fpha_violation_cost: 0.0,
-                        evaporation_violation_cost: 0.0,
-                        water_withdrawal_violation_cost: 1_000.0,
-                        water_withdrawal_violation_pos_cost: 1_000.0,
-                        water_withdrawal_violation_neg_cost: 1_000.0,
-                        evaporation_violation_pos_cost: 0.0,
-                        evaporation_violation_neg_cost: 0.0,
-                        inflow_nonnegativity_cost: 1000.0,
-                    },
-                    ..Default::default()
-                },
-            ),
-            make_hydro(
-                EntityId(2),
-                HydroSpec {
-                    name: "H2".to_string(),
-                    bus_id: EntityId(1),
-                    max_storage_hm3: 200.0,
-                    generation_model: HydroGenerationModel::ConstantProductivity,
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    penalties: HydroPenalties {
-                        spillage_cost: 0.01,
-                        diversion_cost: 0.0,
-                        turbined_cost: 0.0,
-                        storage_violation_below_cost: 0.0,
-                        filling_target_violation_cost: 0.0,
-                        turbined_violation_below_cost: 0.0,
-                        outflow_violation_below_cost: 0.0,
-                        outflow_violation_above_cost: 0.0,
-                        generation_violation_below_cost: 0.0,
-                        fpha_violation_cost: 0.0,
-                        evaporation_violation_cost: 0.0,
-                        water_withdrawal_violation_cost: 1_000.0,
-                        water_withdrawal_violation_pos_cost: 1_000.0,
-                        water_withdrawal_violation_neg_cost: 1_000.0,
-                        evaporation_violation_pos_cost: 0.0,
-                        evaporation_violation_neg_cost: 0.0,
-                        inflow_nonnegativity_cost: 1000.0,
-                    },
-                    ..Default::default()
-                },
-            ),
-            make_hydro(
-                EntityId(3),
-                HydroSpec {
-                    name: "H3".to_string(),
-                    bus_id: EntityId(1),
-                    max_storage_hm3: 200.0,
-                    generation_model: HydroGenerationModel::ConstantProductivity,
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    penalties: HydroPenalties {
-                        spillage_cost: 0.01,
-                        diversion_cost: 0.0,
-                        turbined_cost: 0.0,
-                        storage_violation_below_cost: 0.0,
-                        filling_target_violation_cost: 0.0,
-                        turbined_violation_below_cost: 0.0,
-                        outflow_violation_below_cost: 0.0,
-                        outflow_violation_above_cost: 0.0,
-                        generation_violation_below_cost: 0.0,
-                        fpha_violation_cost: 0.0,
-                        evaporation_violation_cost: 0.0,
-                        water_withdrawal_violation_cost: 1_000.0,
-                        water_withdrawal_violation_pos_cost: 1_000.0,
-                        water_withdrawal_violation_neg_cost: 1_000.0,
-                        evaporation_violation_pos_cost: 0.0,
-                        evaporation_violation_neg_cost: 0.0,
-                        inflow_nonnegativity_cost: 1000.0,
-                    },
-                    ..Default::default()
-                },
-            ),
-        ])
-        .stages(stages)
-        .inflow_models(inflow_models)
-        .load_models(load_models)
-        .bounds(bounds)
-        .penalties(penalties)
-        .build()
-        .expect("three_hydro_system: valid");
 
     let result = build_stage_templates_resolving_layout(
         &system,
@@ -1272,81 +1251,22 @@ fn prefilling_pair_system(
         })
         .collect::<Vec<_>>();
 
-    let mut bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: HYDRO_IDS.len(),
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages: N_STAGES,
-            k_max: 0,
+    novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .hydros(hydros.clone())
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_models(load_models.clone())
         },
-        &BoundsDefaults {
-            hydro: HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: 200.0,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 0.0,
-            },
-            hydro_block: HydroBlockBounds {
-                max_turbined_m3s: 100.0,
-                max_generation_mw: 250.0,
-                ..Default::default()
-            },
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
+        |_, bounds, _| {
+            for stage in 0..N_STAGES {
+                bounds.hydro_bounds_mut(0, stage).water_withdrawal_m3s = target_withdrawal_m3s;
+                bounds.hydro_bounds_mut(1, stage).water_withdrawal_m3s = prefilling_withdrawal_m3s;
+            }
         },
-    );
-    let mut penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: HYDRO_IDS.len(),
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages: N_STAGES,
-        },
-        &PenaltiesDefaults {
-            hydro: target_penalties,
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    );
-    for stage in 0..N_STAGES {
-        bounds.hydro_bounds_mut(0, stage).water_withdrawal_m3s = target_withdrawal_m3s;
-        bounds.hydro_bounds_mut(1, stage).water_withdrawal_m3s = prefilling_withdrawal_m3s;
-        *penalties.hydro_penalties_mut(1, stage) = prefilling_penalties;
-    }
-
-    SystemBuilder::new()
-        .buses(vec![bus])
-        .hydros(hydros)
-        .stages(stages)
-        .inflow_models(inflow_models)
-        .load_models(load_models)
-        .bounds(bounds)
-        .penalties(penalties)
-        .build()
-        .expect("prefilling_pair_system: valid")
+    )
 }
 
 /// derived: `neg ∈ [0, T]` and `pos ∈ [0, ∞)` for `T > 0`; `neg ∈ [0, 0]` and

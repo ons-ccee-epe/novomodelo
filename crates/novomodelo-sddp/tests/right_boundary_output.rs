@@ -1,6 +1,6 @@
 //! Integration coverage for the per-lane post-horizon commitment output
 //! (`simulation/anticipated_lanes`): the deposited decision and the ring's
-//! carried value, keyed `(thermal_id, delivery_date)`, riding the shared
+//! carried value, keyed `(thermal_id, delivery_start_date)`, riding the shared
 //! per-scenario simulation writer.
 //!
 //! The fixture mirrors `right_boundary_cost_semantics.rs`'s minimal shape:
@@ -24,10 +24,8 @@
 use chrono::NaiveDate;
 use novomodelo_core::entities::thermal::AnticipatedConfig;
 use novomodelo_core::{
-    BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, EntityId, HydroBlockBounds,
-    HydroStageBounds, InitialConditions, LineBlockBounds, PostStudyStage, PostStudyStages,
-    PostStudyThermalBound, PumpingBlockBounds, ResolvedBounds, System, SystemBuilder,
-    ThermalBlockBounds, WaterBucketStages,
+    EntityId, InitialConditions, PostStudyStage, PostStudyStages, PostStudyThermalBound, System,
+    SystemBuilder, WaterBucketStages,
 };
 use novomodelo_io::config::SimulationSelection;
 use novomodelo_io::output::simulation_writer::{ScenarioWritePayload, SimulationParquetWriter};
@@ -58,12 +56,17 @@ const COST_PER_MWH: f64 = 37.5;
 /// its bound from the post-study thermal capability, so pinning that capability
 /// leaves the LP no freedom and the deposited/carried value is deterministic.
 const PINNED_MW: f64 = 30.0;
-/// `YYYYMM01` anchor of the declared post-study destination stage
-/// (`2024-04-01`) — the expected `delivery_date` on every emitted row.
-const EXPECTED_DELIVERY_DATE: i32 = 2024_0401;
-
 fn study_start() -> NaiveDate {
     NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date")
+}
+
+/// The declared post-study destination stage, `[2024-04-01, 2024-05-01)` — the
+/// expected delivery dates on every emitted row.
+fn expected_delivery_dates() -> (NaiveDate, NaiveDate) {
+    (
+        NaiveDate::from_ymd_opt(2024, 4, 1).expect("valid date"),
+        NaiveDate::from_ymd_opt(2024, 5, 1).expect("valid date"),
+    )
 }
 
 /// Two stages matching their real calendar span exactly (required for
@@ -119,92 +122,8 @@ fn post_study_stages(min_k: f64, max_k: f64) -> PostStudyStages {
             min_mw: min_k,
             max_mw: max_k,
         }],
-        water_bucket_stages: WaterBucketStages::FromThermalStages,
+        water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
     }
-}
-
-fn bounds() -> ResolvedBounds {
-    ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 0,
-            n_thermals: 1,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages: 2,
-            k_max: 1,
-        },
-        &BoundsDefaults {
-            hydro: HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: 0.0,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 0.0,
-            },
-            hydro_block: HydroBlockBounds::default(),
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 1.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
-        },
-    )
-}
-
-fn penalties() -> novomodelo_core::resolved::ResolvedPenalties {
-    use novomodelo_core::HydroPenalties;
-    use novomodelo_core::resolved::{
-        BusStagePenalties, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
-        PenaltiesDefaults, ResolvedPenalties,
-    };
-    ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 0,
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages: 2,
-        },
-        &PenaltiesDefaults {
-            hydro: HydroPenalties {
-                spillage_cost: 0.0,
-                diversion_cost: 0.0,
-                turbined_cost: 0.0,
-                storage_violation_below_cost: 0.0,
-                filling_target_violation_cost: 0.0,
-                turbined_violation_below_cost: 0.0,
-                outflow_violation_below_cost: 0.0,
-                outflow_violation_above_cost: 0.0,
-                generation_violation_below_cost: 0.0,
-                fpha_violation_cost: 0.0,
-                evaporation_violation_cost: 0.0,
-                water_withdrawal_violation_cost: 0.0,
-                water_withdrawal_violation_pos_cost: 0.0,
-                water_withdrawal_violation_neg_cost: 0.0,
-                evaporation_violation_pos_cost: 0.0,
-                evaporation_violation_neg_cost: 0.0,
-                inflow_nonnegativity_cost: 0.0,
-            },
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    )
 }
 
 /// `with_commitment` toggles the one declared `post_study_stages` stage — the
@@ -223,25 +142,28 @@ fn build_system(with_commitment: bool, min_k: f64, max_k: f64) -> System {
             ..Default::default()
         },
     );
-    let mut builder = SystemBuilder::new()
-        .buses(vec![bus])
-        .thermals(vec![thermal])
-        .stages(stages())
-        .bounds(bounds())
-        .penalties(penalties())
-        .initial_conditions(InitialConditions::default());
-    if with_commitment {
-        builder = builder.post_study_stages(Some(post_study_stages(min_k, max_k)));
-    }
-    builder.build().expect("fixture System must build")
+    novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            let mut builder = SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .thermals(vec![thermal.clone()])
+                .stages(stages())
+                .initial_conditions(InitialConditions::default());
+            if with_commitment {
+                builder = builder.post_study_stages(Some(post_study_stages(min_k, max_k)));
+            }
+            builder
+        },
+        |_, _, _| {},
+    )
 }
 
 fn config(num_scenarios: u32) -> novomodelo_io::config::Config {
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, ParallelismConfig, PolicyConfig,
-        RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig, TrainingConfig,
-        TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig,
+        TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     Config {
         schema: None,
@@ -249,6 +171,7 @@ fn config(num_scenarios: u32) -> novomodelo_io::config::Config {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: InflowNonNegativityMethod::Penalty,
             },
+            inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: Some(1.0),
         },
         training: TrainingConfig {
@@ -260,7 +183,7 @@ fn config(num_scenarios: u32) -> novomodelo_io::config::Config {
             solver: TrainingSolverConfig::default(),
             parallelism: ParallelismConfig::default(),
             scenario_source: None,
-            selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+            selection: Some(TrainingSelection::sampled(1)),
         },
         upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
         policy: PolicyConfig::default(),
@@ -294,7 +217,7 @@ mod partition_row_keying {
     use super::*;
 
     #[test]
-    fn decider_stage_emits_a_row_keyed_by_thermal_and_delivery_date() {
+    fn decider_stage_emits_a_row_keyed_by_thermal_and_delivery_start() {
         let system = build_system(true, PINNED_MW, PINNED_MW);
         let mut setup = build_setup_in_code(system, &config(1));
 
@@ -318,8 +241,9 @@ mod partition_row_keying {
             "row must key on the owning thermal"
         );
         assert_eq!(
-            row.delivery_date, EXPECTED_DELIVERY_DATE,
-            "delivery_date must be the resolved post-study destination stage's YYYYMM01 anchor"
+            (row.delivery_start_date, row.delivery_end_date),
+            expected_delivery_dates(),
+            "the delivery dates must be the resolved post-study destination stage's"
         );
         assert!(
             (row.deposited_decision_mw - PINNED_MW).abs() < 1e-6,
@@ -397,7 +321,10 @@ mod per_scenario_shape {
             );
             let row = &decider_stage.anticipated_lanes[0];
             assert_eq!(row.thermal_id, THERMAL_ID.0);
-            assert_eq!(row.delivery_date, EXPECTED_DELIVERY_DATE);
+            assert_eq!(
+                (row.delivery_start_date, row.delivery_end_date),
+                expected_delivery_dates()
+            );
             seen_scenarios.push(scenario.scenario_id);
         }
 
@@ -406,7 +333,7 @@ mod per_scenario_shape {
             seen_scenarios,
             (0..S).collect::<Vec<_>>(),
             "S={S} terminal scenarios must produce S per-scenario rows for the SAME \
-             (thermal_id, delivery_date) key -- never collapsed to a single value"
+             (thermal_id, delivery_start_date) key -- never collapsed to a single value"
         );
     }
 }

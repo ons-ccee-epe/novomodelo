@@ -1,5 +1,5 @@
-//! Constants below were captured on the pre-change code; a diff in them means the
-//! forward noise stream moved.
+//! The constants below pin the forward noise stream; a diff in them means the
+//! stream moved.
 
 #![allow(
     clippy::unwrap_used,
@@ -11,8 +11,7 @@
 use novomodelo_core::{EntityId, NoiseMethod, SamplingScheme};
 use novomodelo_stochastic::{
     ClassDimensions, DecomposedCorrelation, SampleRequest, build_forward_sampler,
-    generate_opening_tree,
-    tree::{MomentMatching, OpeningTreeGenerationInputs},
+    tree::generate::unmatched_stage_noise,
 };
 
 mod common;
@@ -38,22 +37,22 @@ const GOLDEN_SEQUENCE: [f64; 48] = [
     -0.668_281_316_820_787_3,
     0.017_417_691_321_618_904,
     0.680_724_290_146_252_7,
-    -8.21,
-    -8.21,
-    -8.21,
-    -0.430_727_299_975_868_17,
-    0.0,
-    0.430_727_299_975_868_06,
-    -8.21,
-    -0.764_709_674_990_941_9,
-    -8.21,
-    -8.21,
-    0.0,
-    -0.430_727_299_975_868_17,
-    -8.21,
-    0.430_727_299_975_868_06,
-    0.0,
-    -1.220_640_349_639_383,
+    0.875_729_110_905_826_1,
+    -0.358_409_777_851_298_85,
+    -0.497_519_600_932_842_1,
+    -1.931_914_906_619_791_2,
+    0.149_476_923_783_602_7,
+    0.505_373_315_474_118_9,
+    -1.559_734_296_277_446_3,
+    -0.072_431_020_059_613_23,
+    -0.655_382_862_369_029_8,
+    0.164_821_132_134_948_73,
+    0.693_846_116_860_768_6,
+    1.274_692_496_289_301_6,
+    -2.505_689_700_769_407_7,
+    -0.731_868_943_998_952_7,
+    0.015_317_704_321_407_968,
+    -0.114_687_264_333_700_77,
     -1.072_385_873_667_138,
     -0.157_124_096_842_055_58,
     0.087_711_240_490_644_9,
@@ -231,47 +230,26 @@ fn wide_correlation_group_opening_tree_golden() {
     )
     .unwrap();
 
-    let stages = vec![
+    let stages = [
         method_stage(0, 0, 3, NoiseMethod::Saa),
         method_stage(1, 1, 3, NoiseMethod::Saa),
     ];
 
-    let tree = generate_opening_tree(
-        42,
-        &stages,
-        &corr,
-        &entity_order,
-        dims,
-        &OpeningTreeGenerationInputs {
-            moment_matching: MomentMatching::None,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let stage_noise = |stage_idx: usize| {
+        unmatched_stage_noise(42, &stages[stage_idx], stage_idx, 3, dims, None, &corr).unwrap()
+    };
+    let s0 = stage_noise(0);
+    let s1 = stage_noise(1);
+    let opening = |noise: &[f64], o: usize| noise[o * 70..(o + 1) * 70].to_vec();
 
-    let s0_o0 = tree.opening(0, 0);
-    for (d, &v) in s0_o0.iter().enumerate() {
+    for (d, &v) in opening(&s0, 0).iter().enumerate() {
         assert_eq!(v, GOLDEN_WIDE_S0_O0[d], "stage=0 opening=0 dim={d}");
     }
 
-    assert_eq!(
-        tree.opening(0, 2)[0],
-        GOLDEN_WIDE_S0_O2_D0,
-        "stage=0 opening=2 dim=0"
-    );
-    assert_eq!(
-        tree.opening(0, 2)[69],
-        GOLDEN_WIDE_S0_O2_D69,
-        "stage=0 opening=2 dim=69"
-    );
-    assert_eq!(
-        tree.opening(1, 1)[0],
-        GOLDEN_WIDE_S1_O1_D0,
-        "stage=1 opening=1 dim=0"
-    );
-    assert_eq!(
-        tree.opening(1, 1)[69],
-        GOLDEN_WIDE_S1_O1_D69,
-        "stage=1 opening=1 dim=69"
-    );
+    let s0_o2 = opening(&s0, 2);
+    assert_eq!(s0_o2[0], GOLDEN_WIDE_S0_O2_D0, "stage=0 opening=2 dim=0");
+    assert_eq!(s0_o2[69], GOLDEN_WIDE_S0_O2_D69, "stage=0 opening=2 dim=69");
+    let s1_o1 = opening(&s1, 1);
+    assert_eq!(s1_o1[0], GOLDEN_WIDE_S1_O1_D0, "stage=1 opening=1 dim=0");
+    assert_eq!(s1_o1[69], GOLDEN_WIDE_S1_O1_D69, "stage=1 opening=1 dim=69");
 }

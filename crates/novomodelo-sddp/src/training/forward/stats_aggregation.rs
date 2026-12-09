@@ -24,12 +24,16 @@ use crate::setup::node_graph::NestedUbTopology;
 use super::run_forward_pass;
 
 /// Which upper-bound estimator [`sync_forward`] assembles from the gathered
-/// forward-pass costs.
+/// forward-pass costs. Every variant carries the gather scratch it reuses across
+/// iterations, so a call after the first with the same shape allocates nothing.
 #[derive(Debug)]
 pub enum ForwardBound<'a> {
     /// Sampled forward: Welford sample mean, standard deviation, and 95% CI
     /// half-width.
-    Statistical,
+    Statistical {
+        /// Path-cost gather scratch.
+        scratch: &'a mut ForwardGatherScratch,
+    },
     /// Enumerated forward under a risk-neutral (effective `Expectation`) measure:
     /// the exact probability-weighted `Σ wᵢ·cᵢ` over `path_weights` (canonical
     /// order); standard deviation and CI half-width are `0` — a deduplicated
@@ -37,6 +41,8 @@ pub enum ForwardBound<'a> {
     Exact {
         /// Per-path probability weights, one per gathered cost, in canonical order.
         path_weights: &'a [f64],
+        /// Path-cost gather scratch.
+        scratch: &'a mut ForwardGatherScratch,
     },
     /// Enumerated forward under a uniform effective `CVaR`: the exact NESTED
     /// risk-adjusted bound ([`nested_ub_recursion`]) over the enumerated tree,
@@ -53,38 +59,45 @@ pub enum ForwardBound<'a> {
         risk_measure: RiskMeasure,
         /// Stages per path (the `path_stage_costs` stride).
         num_stages: usize,
-        /// Persistent gather and recursion scratch, reused across iterations.
+        /// Gather and recursion scratch.
         scratch: &'a mut NestedUbScratch,
     },
 }
 
-/// Gather layout, gathered costs and recursion buffers of
-/// [`ForwardBound::NestedRisk`], grown on first use and reused after.
+/// Rank layout and gathered values of one cross-rank `allgatherv`, grown on first
+/// use and reused after.
 #[derive(Debug, Default)]
-pub struct NestedUbScratch {
+pub struct ForwardGatherScratch {
     layout_for: Option<(usize, usize, usize)>,
-    stage_counts: Vec<usize>,
-    stage_displs: Vec<usize>,
+    counts: Vec<usize>,
+    displs: Vec<usize>,
     gathered: Vec<f64>,
-    recursion: NestedUbRecursionScratch,
 }
 
-impl NestedUbScratch {
-    /// Size the per-path-per-stage gather, recomputing the rank layout only when
-    /// the `(total_forward_passes, num_ranks, num_stages)` shape changes.
-    fn prepare_gather(&mut self, total_forward_passes: usize, num_ranks: usize, num_stages: usize) {
-        let layout = (total_forward_passes, num_ranks, num_stages);
+impl ForwardGatherScratch {
+    /// Size the gather of `stride` values per path, recomputing the rank layout
+    /// only when the `(total_forward_passes, num_ranks, stride)` shape changes.
+    fn prepare(&mut self, total_forward_passes: usize, num_ranks: usize, stride: usize) {
+        let layout = (total_forward_passes, num_ranks, stride);
         if self.layout_for != Some(layout) {
-            self.stage_counts = per_rank_counts(total_forward_passes, num_ranks);
-            for count in &mut self.stage_counts {
-                *count *= num_stages;
+            self.counts = per_rank_counts(total_forward_passes, num_ranks);
+            for count in &mut self.counts {
+                *count *= stride;
             }
-            self.stage_displs = prefix_displs(&self.stage_counts);
+            self.displs = prefix_displs(&self.counts);
             self.layout_for = Some(layout);
         }
         self.gathered.clear();
-        self.gathered.resize(self.stage_counts.iter().sum(), 0.0);
+        self.gathered.resize(self.counts.iter().sum(), 0.0);
     }
+}
+
+/// Gather scratch and recursion buffers of [`ForwardBound::NestedRisk`], grown on
+/// first use and reused after.
+#[derive(Debug, Default)]
+pub struct NestedUbScratch {
+    gather: ForwardGatherScratch,
+    recursion: NestedUbRecursionScratch,
 }
 
 /// Per-node working buffers of [`nested_ub_recursion`].
@@ -129,12 +142,13 @@ pub(crate) fn weighted_cost_reduction(costs: &[f64], weights: &[f64]) -> f64 {
 
 /// Aggregate one rank's forward-pass statistics across all MPI ranks.
 ///
-/// `allgatherv`s `local.scenario_costs` into a canonical-order global buffer,
-/// then assembles the upper bound per `bound`: [`ForwardBound::Statistical`]
-/// computes the Welford sample mean/std/CI, [`ForwardBound::Exact`] the
-/// probability-weighted `Σ wᵢ·cᵢ`. Both reduce in the fixed global order, so the
-/// result is bit-identical regardless of rank count. In single-rank mode
-/// `LocalBackend.allgatherv` is an identity copy, needing no special case.
+/// `allgatherv`s `local.scenario_costs` into the canonical-order global buffer of
+/// the scratch `bound` carries, then assembles the upper bound per `bound`:
+/// [`ForwardBound::Statistical`] computes the Welford sample mean/std/CI,
+/// [`ForwardBound::Exact`] the probability-weighted `Σ wᵢ·cᵢ`. Both reduce in the
+/// fixed global order, so the result is bit-identical regardless of rank count.
+/// In single-rank mode `LocalBackend.allgatherv` is an identity copy, needing no
+/// special case.
 ///
 /// The lower bound is **not** computed here; it is evaluated after the backward
 /// pass adds new cuts to the FCF.
@@ -151,89 +165,26 @@ pub fn sync_forward<C: Communicator>(
 ) -> Result<SyncResult, SddpError> {
     let start = Instant::now();
 
-    let num_ranks = comm.size();
-    let my_rank = comm.rank();
-
-    // NestedRisk gathers per-path-per-stage costs and recurses over the enumerated
-    // tree; it needs neither the path-total gather nor the reduction below.
-    if let ForwardBound::NestedRisk {
-        path_stage_costs,
-        topology,
-        cumulative_discounts,
-        risk_measure,
-        num_stages,
-        scratch,
-    } = bound
-    {
-        scratch.prepare_gather(total_forward_passes, num_ranks, num_stages);
-        debug_assert_eq!(
-            path_stage_costs.len(),
-            scratch.stage_counts[my_rank],
-            "rank {my_rank}: path_stage_costs length {} != expected count {}",
-            path_stage_costs.len(),
-            scratch.stage_counts[my_rank],
-        );
-        comm.allgatherv(
-            path_stage_costs,
-            &mut scratch.gathered,
-            &scratch.stage_counts,
-            &scratch.stage_displs,
-        )?;
-        let ub = nested_ub_recursion(
-            topology,
-            &scratch.gathered,
-            num_stages,
-            cumulative_discounts,
-            risk_measure,
-            &mut scratch.recursion,
-        );
-        #[allow(clippy::cast_possible_truncation)]
-        let sync_time_ms = start.elapsed().as_millis() as u64;
-        return Ok(SyncResult {
-            global_ub_mean: ub,
-            global_ub_std: 0.0_f64,
-            ci_95_half_width: 0.0_f64,
-            sync_time_ms,
-        });
-    }
-
-    // Per-rank path counts derived arithmetically from the total, so no
-    // preliminary communication round is needed.
-    let path_counts = per_rank_counts(total_forward_passes, num_ranks);
-    let displs = prefix_displs(&path_counts);
-    let global_n = path_counts.iter().sum::<usize>();
-    debug_assert_eq!(
-        global_n, total_forward_passes,
-        "counts sum {global_n} != total_forward_passes {total_forward_passes}",
-    );
-    let mut global_costs = vec![0.0_f64; global_n];
-    debug_assert_eq!(
-        local.scenario_costs.len(),
-        path_counts[my_rank],
-        "rank {my_rank}: scenario_costs length {} != expected count {}",
-        local.scenario_costs.len(),
-        path_counts[my_rank],
-    );
-    comm.allgatherv(
-        &local.scenario_costs,
-        &mut global_costs,
-        &path_counts,
-        &displs,
-    )?;
-
     let (mean, std_dev, ci_95) = match bound {
-        ForwardBound::Statistical => {
+        ForwardBound::Statistical { scratch } => {
+            let global_costs = gather_costs(
+                comm,
+                &local.scenario_costs,
+                total_forward_passes,
+                1,
+                scratch,
+            )?;
             // Single canonical-order pass: every rank iterates global_costs in the
             // same order, so the statistics are bit-identical regardless of rank
             // count. Welford's online algorithm, not the two-pass naive formula,
             // avoids catastrophic cancellation when sum_sq ≈ n * mean^2; the full
             // gathered array is in hand, so no MPI Welford merge is needed.
             let mut welford = WelfordAccumulator::new();
-            for &c in &global_costs {
+            for &c in global_costs {
                 welford.update(c);
             }
             let mean = welford.mean();
-            if global_n > 1 {
+            if global_costs.len() > 1 {
                 (
                     mean,
                     welford.sample_std_dev(),
@@ -243,16 +194,49 @@ pub fn sync_forward<C: Communicator>(
                 (mean, 0.0_f64, 0.0_f64)
             }
         }
-        ForwardBound::Exact { path_weights } => {
+        ForwardBound::Exact {
+            path_weights,
+            scratch,
+        } => {
+            let global_costs = gather_costs(
+                comm,
+                &local.scenario_costs,
+                total_forward_passes,
+                1,
+                scratch,
+            )?;
             // Risk-neutral exact bound; std/CI are 0 because a deduplicated
             // enumeration has no sampling distribution — routing it through the
             // Welford accumulator as S samples would be a category error. Under an
             // effective CVaR the session selects `ForwardBound::NestedRisk` instead.
-            let ub_exact = weighted_cost_reduction(&global_costs, path_weights);
+            let ub_exact = weighted_cost_reduction(global_costs, path_weights);
             (ub_exact, 0.0_f64, 0.0_f64)
         }
-        ForwardBound::NestedRisk { .. } => {
-            unreachable!("NestedRisk is handled by the early return above")
+        ForwardBound::NestedRisk {
+            path_stage_costs,
+            topology,
+            cumulative_discounts,
+            risk_measure,
+            num_stages,
+            scratch,
+        } => {
+            let NestedUbScratch { gather, recursion } = scratch;
+            let global_stage_costs = gather_costs(
+                comm,
+                path_stage_costs,
+                total_forward_passes,
+                num_stages,
+                gather,
+            )?;
+            let ub = nested_ub_recursion(
+                topology,
+                global_stage_costs,
+                num_stages,
+                cumulative_discounts,
+                risk_measure,
+                recursion,
+            );
+            (ub, 0.0_f64, 0.0_f64)
         }
     };
 
@@ -265,6 +249,42 @@ pub fn sync_forward<C: Communicator>(
         ci_95_half_width: ci_95,
         sync_time_ms,
     })
+}
+
+/// `allgatherv`s this rank's `local` costs, `stride` per path, into `scratch` in
+/// canonical path order and returns the global buffer.
+///
+/// Per-rank path counts derive arithmetically from the total, so no preliminary
+/// communication round is needed.
+fn gather_costs<'s, C: Communicator>(
+    comm: &C,
+    local: &[f64],
+    total_forward_passes: usize,
+    stride: usize,
+    scratch: &'s mut ForwardGatherScratch,
+) -> Result<&'s [f64], SddpError> {
+    let my_rank = comm.rank();
+    scratch.prepare(total_forward_passes, comm.size(), stride);
+    debug_assert_eq!(
+        scratch.gathered.len(),
+        total_forward_passes * stride,
+        "gathered length {} != total_forward_passes {total_forward_passes} * stride {stride}",
+        scratch.gathered.len(),
+    );
+    debug_assert_eq!(
+        local.len(),
+        scratch.counts[my_rank],
+        "rank {my_rank}: local costs length {} != expected count {}",
+        local.len(),
+        scratch.counts[my_rank],
+    );
+    comm.allgatherv(
+        local,
+        &mut scratch.gathered,
+        &scratch.counts,
+        &scratch.displs,
+    )?;
+    Ok(&scratch.gathered)
 }
 
 /// Nested backward risk recursion over the enumerated scenario tree, on the
@@ -399,9 +419,9 @@ mod tests {
         }
         let r = &scratch.recursion;
         vec![
-            id(&scratch.stage_counts),
-            id(&scratch.stage_displs),
-            id(&scratch.gathered),
+            id(&scratch.gather.counts),
+            id(&scratch.gather.displs),
+            id(&scratch.gather.gathered),
             id(&r.node_cost),
             id(&r.value),
             id(&r.child_vals),
@@ -447,20 +467,20 @@ mod tests {
     fn nested_risk_gather_layout_recomputes_only_on_a_new_shape() {
         let mut scratch = NestedUbScratch::default();
 
-        scratch.prepare_gather(5, 3, 2);
-        assert_eq!(scratch.stage_counts, [4, 4, 2]);
-        assert_eq!(scratch.stage_displs, [0, 4, 8]);
-        assert_eq!(scratch.gathered.len(), 10);
+        scratch.gather.prepare(5, 3, 2);
+        assert_eq!(scratch.gather.counts, [4, 4, 2]);
+        assert_eq!(scratch.gather.displs, [0, 4, 8]);
+        assert_eq!(scratch.gather.gathered.len(), 10);
 
-        scratch.prepare_gather(5, 2, 2);
-        assert_eq!(scratch.stage_counts, [6, 4]);
-        assert_eq!(scratch.stage_displs, [0, 6]);
-        assert_eq!(scratch.gathered.len(), 10);
+        scratch.gather.prepare(5, 2, 2);
+        assert_eq!(scratch.gather.counts, [6, 4]);
+        assert_eq!(scratch.gather.displs, [0, 6]);
+        assert_eq!(scratch.gather.gathered.len(), 10);
 
-        let counts_ptr = scratch.stage_counts.as_ptr();
-        scratch.prepare_gather(5, 2, 2);
+        let counts_ptr = scratch.gather.counts.as_ptr();
+        scratch.gather.prepare(5, 2, 2);
         assert_eq!(
-            scratch.stage_counts.as_ptr(),
+            scratch.gather.counts.as_ptr(),
             counts_ptr,
             "an unchanged shape must keep the layout without recomputing it"
         );

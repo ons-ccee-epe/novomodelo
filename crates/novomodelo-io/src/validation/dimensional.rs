@@ -45,9 +45,14 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
             .collect();
 
         for hydro in &data.hydros {
+            // A filling hydro's own inflow fills its reservoir before its entry.
+            let first_covered = hydro
+                .filling
+                .as_ref()
+                .map_or(hydro.entry_stage_id, |filling| Some(filling.start_stage_id));
             for &stage_id in &study_stage_ids {
-                if let Some(entry) = hydro.entry_stage_id
-                    && stage_id < entry
+                if let Some(first) = first_covered
+                    && stage_id < first
                 {
                     continue;
                 }
@@ -237,26 +242,23 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        EntityId, HorizonGraph,
+        EntityId, FillingConfig, HorizonGraph,
         entities::{Bus, HydroGenerationModel},
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile,
             CorrelationScheduleEntry,
         },
-        temporal::{
-            Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
-            StageStateConfig,
-        },
+        temporal::Stage,
     };
 
     use crate::{
         extensions::{FphaHyperplaneRow, HydroGeometryRow},
         scenarios::{InflowSeasonalStatsRow, LoadSeasonalStatsRow},
+        test_support::make_bus_with_deficit,
         validation::{ErrorKind, ValidationContext},
     };
 
     use super::*;
-    use chrono::NaiveDate;
 
     fn make_hydro(
         id: i32,
@@ -264,91 +266,39 @@ mod tests {
         entry_stage_id: Option<i32>,
         exit_stage_id: Option<i32>,
     ) -> Hydro {
-        Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: format!("Hydro {id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id,
-            exit_stage_id,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 1000.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 500.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: crate::test_support::penalties_all(1.0),
-        }
+        let mut hydro = crate::test_support::make_hydro(id, None);
+        hydro.entry_stage_id = entry_stage_id;
+        hydro.exit_stage_id = exit_stage_id;
+        hydro.generation_model = generation_model;
+        hydro.max_turbined_m3s = 100.0;
+        hydro.max_generation_mw = 500.0;
+        hydro
     }
 
     fn make_bus(id: i32) -> Bus {
-        Bus {
-            id: EntityId(id),
-            name: format!("Bus {id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![],
-            excess_cost: 0.0,
-        }
+        let mut bus = make_bus_with_deficit(id, 0.0);
+        bus.deficit_segments = Vec::new();
+        bus.excess_cost = 0.0;
+        bus
     }
 
     fn make_stage(id: i32) -> Stage {
-        Stage {
-            index: id as usize,
-            id,
-            start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: chrono::NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: None,
-            blocks: vec![Block {
-                index: 0,
-                name: "FLAT".to_string(),
-                duration_hours: 744.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 50,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        let mut stage = crate::test_support::make_stage(id);
+        stage.index = id as usize;
+        stage.blocks[0].name = "FLAT".to_string();
+        stage.blocks[0].duration_hours = 744.0;
+        stage.scenario_config.branching_factor = 50;
+        stage
     }
 
     fn make_pre_study_stage(id: i32) -> Stage {
         // Pre-study stages have negative IDs.
-        Stage {
-            index: 0,
-            id,
-            start_date: chrono::NaiveDate::from_ymd_opt(2023, 12, 1).unwrap(),
-            end_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            season_id: None,
-            blocks: vec![],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: false,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        let mut stage = crate::test_support::make_stage(id);
+        stage.start_date = chrono::NaiveDate::from_ymd_opt(2023, 12, 1).unwrap();
+        stage.end_date = chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        stage.blocks = Vec::new();
+        stage.state_config.storage = false;
+        stage
     }
 
     fn inflow_stats_row(hydro_id: i32, stage_id: i32) -> InflowSeasonalStatsRow {
@@ -410,12 +360,13 @@ mod tests {
     fn stages() -> crate::stages::StagesData {
         crate::stages::StagesData {
             openings_declared: std::collections::HashSet::new(),
+            post_study: crate::stages::PostStudyCalendars::default(),
             stages: vec![make_stage(0), make_stage(1)],
             policy_graph: HorizonGraph::default(),
         }
     }
 
-    // ── AC 1: Valid coverage — no errors ──────────────────────────────────────
+    // ── Valid coverage — no errors ────────────────────────────────────────────
 
     /// Given ParsedData where every hydro has InflowModel entries for every
     /// study stage and all other coverage rules are satisfied,
@@ -446,7 +397,7 @@ mod tests {
         );
     }
 
-    // ── AC 2: Missing inflow stats for one hydro at one stage → 1 error ───────
+    // ── Missing inflow stats for one hydro at one stage → 1 error ─────────────
 
     /// Given ParsedData with 3 hydros and 2 study stages where hydro id=2 is
     /// missing inflow stats for stage id=1, exactly 1 DimensionMismatch error
@@ -493,7 +444,7 @@ mod tests {
         );
     }
 
-    // ── AC 3: Correlation matrix row count mismatch → 1 error ─────────────────
+    // ── Correlation matrix row count mismatch → 1 error ───────────────────────
 
     /// Given a ParsedData where a CorrelationGroup named "Southeast" has
     /// 3 entities but a 2x2 matrix, one DimensionMismatch error is produced
@@ -545,7 +496,7 @@ mod tests {
         );
     }
 
-    // ── AC 4: Correlation matrix non-square → 1 error ─────────────────────────
+    // ── Correlation matrix non-square → 1 error ───────────────────────────────
 
     /// Given a CorrelationGroup with 2 entities but one row has only 1 column,
     /// one DimensionMismatch error is produced.
@@ -589,7 +540,7 @@ mod tests {
         );
     }
 
-    // ── AC 5: Empty optional data — no false positives ────────────────────────
+    // ── Empty optional data — no false positives ──────────────────────────────
 
     /// Given ParsedData with empty inflow_seasonal_stats, empty
     /// load_seasonal_stats, and empty fpha_hyperplanes, no DimensionMismatch
@@ -610,7 +561,7 @@ mod tests {
         );
     }
 
-    // ── AC 6: FPHA hydro missing hyperplane rows → 1 error ───────────────────
+    // ── FPHA hydro missing hyperplane rows → 1 error ─────────────────────────
 
     /// Given a ParsedData where a hydro uses HydroGenerationModel::Fpha but
     /// fpha_hyperplanes has no rows for that hydro, one DimensionMismatch error
@@ -744,7 +695,7 @@ mod tests {
         );
     }
 
-    // ── AC 7: Hydro with entry_stage_id skips earlier stages ─────────────────
+    // ── Hydro with entry_stage_id skips earlier stages ───────────────────────
 
     /// Given a hydro with entry_stage_id=1, inflow stats are only required
     /// for stage 1, not stage 0. Providing only stage 1 produces no errors.
@@ -770,7 +721,51 @@ mod tests {
         );
     }
 
-    // ── AC 8: Hydro with exit_stage_id skips later stages ────────────────────
+    // ── A filling hydro is covered from its start stage ──────────────────────
+
+    /// Entry 5 is past the two-stage case, and only stage 1 has inflow stats.
+    #[test]
+    fn test_filling_hydro_inflow_stats_required_from_start_stage() {
+        let errors_for = |start: Option<i32>| {
+            let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
+            let mut hydro =
+                make_hydro(1, HydroGenerationModel::ConstantProductivity, Some(5), None);
+            hydro.filling = start.map(|start_stage_id| FillingConfig {
+                start_stage_id,
+                filling_min_rate_m3s: 1.0,
+            });
+            data.hydros = vec![hydro];
+            data.inflow_seasonal_stats = vec![inflow_stats_row(1, 1)];
+            let mut ctx = ValidationContext::new();
+            validate_dimensional_consistency(&data, &mut ctx);
+            ctx.errors()
+                .into_iter()
+                .map(|e| e.message.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let from_stage_0 = errors_for(Some(0));
+        assert_eq!(
+            from_stage_0.len(),
+            1,
+            "one missing stage, got: {from_stage_0:?}"
+        );
+        assert!(
+            from_stage_0[0].contains("Hydro 1 missing inflow seasonal stats for stage 0"),
+            "the error names the Filling stage, got: {}",
+            from_stage_0[0]
+        );
+        assert!(
+            errors_for(None).is_empty(),
+            "no filling: nothing before entry is checked"
+        );
+        assert!(
+            errors_for(Some(1)).is_empty(),
+            "stage 0 is before the filling start"
+        );
+    }
+
+    // ── Hydro with exit_stage_id skips later stages ──────────────────────────
 
     /// Given a hydro with exit_stage_id=1 (exclusive), inflow stats are
     /// only required for stage 0. Providing only stage 0 produces no errors.
@@ -796,16 +791,17 @@ mod tests {
         );
     }
 
-    // ── AC 9: Pre-study stages are not checked ────────────────────────────────
+    // ── Pre-study stages are not checked ──────────────────────────────────────
 
     /// Pre-study stages (negative IDs) must not appear in the coverage check.
     #[test]
     fn test_pre_study_stages_not_checked() {
-        use crate::stages::StagesData;
+        use crate::stages::{PostStudyCalendars, StagesData};
         let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
         // Include one pre-study stage (id = -1) alongside the study stages.
         data.stages = StagesData {
             openings_declared: std::collections::HashSet::new(),
+            post_study: PostStudyCalendars::default(),
             stages: vec![make_pre_study_stage(-1), make_stage(0), make_stage(1)],
             policy_graph: HorizonGraph::default(),
         };
@@ -829,7 +825,7 @@ mod tests {
         );
     }
 
-    // ── AC 10: Load stats coverage missing ────────────────────────────────────
+    // ── Load stats coverage missing ───────────────────────────────────────────
 
     /// Given a bus that has no load stats for one stage, exactly 1 error is
     /// produced.
@@ -867,7 +863,7 @@ mod tests {
         );
     }
 
-    // ── AC 12: Correlation schedule references non-existent profile ───────────
+    // ── Correlation schedule references non-existent profile ──────────────────
 
     /// A schedule entry referencing a profile name that does not exist in
     /// `profiles` produces one DimensionMismatch error.
@@ -943,14 +939,14 @@ mod tests {
         );
     }
 
-    // ── AC 14: All 7 rules checked independently ─────────────────────────────
+    // ── All 7 rules checked independently ────────────────────────────────────
 
     /// Errors in one rule do not suppress checking of subsequent rules.
     #[test]
     fn test_all_rules_checked_independently() {
         let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
 
-        // Trigger rule 1 violation: hydro 1 missing stage 1.
+        // Trigger `DIMENSIONAL_INFLOW_STATS_COVERAGE`: hydro 1 missing stage 1.
         data.hydros = vec![make_hydro(
             1,
             HydroGenerationModel::ConstantProductivity,
@@ -959,7 +955,7 @@ mod tests {
         )];
         data.inflow_seasonal_stats = vec![inflow_stats_row(1, 0)]; // missing stage 1
 
-        // Trigger rule 2 violation: bus 1 missing stage 1.
+        // Trigger `DIMENSIONAL_LOAD_STATS_COVERAGE`: bus 1 missing stage 1.
         data.buses = vec![make_bus(1)];
         data.load_seasonal_stats = vec![load_stats_row(1, 0)]; // missing stage 1
 
@@ -969,7 +965,7 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.len() >= 2,
-            "expected at least 2 errors (rules 1 and 2), got {}: {:?}",
+            "expected at least 2 errors (inflow and load coverage), got {}: {:?}",
             errors.len(),
             errors
         );

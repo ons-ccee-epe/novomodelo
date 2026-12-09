@@ -2,10 +2,10 @@
 
 `Study.train` and `novomodelo.run.run` both route a configured `policy.boundary`
 through the same `apply_training_policy_mode` boundary block the CLI's
-`novomodelo run` uses, but report it to `stderr` in the binding's own wording
-rather than the CLI's aligned summary block. This module is the first
-Python-level coverage of that path: a self-boundary load (a case pointed at
-its own freshly trained policy) proves the report reaches a Python caller,
+`novomodelo run` uses, but report it on the `novomodelo` logger in the binding's
+own wording rather than the CLI's aligned summary block. This module is the
+first Python-level coverage of that path: a self-boundary load (a case pointed
+at its own freshly trained policy) proves the report reaches a Python caller,
 and a renamed-hydro load proves the reject surface does too.
 
 Run with (from the repo root):
@@ -15,6 +15,7 @@ Run with (from the repo root):
 from __future__ import annotations
 
 import json
+import logging
 import pathlib
 import re
 import shutil
@@ -52,10 +53,10 @@ def _set_boundary_policy(
 
 
 def test_boundary_load_reports_source_date_and_reconciliation(
-    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A compatible self-boundary load reports the source, priced date, and
-    cut count, then the reconciliation summary, on stderr.
+    cut count, then the reconciliation summary, on the `novomodelo` logger.
     """
     import novomodelo.run
 
@@ -70,31 +71,51 @@ def test_boundary_load_reports_source_date_and_reconciliation(
     shutil.copytree(VALID_CASE, target_case)
     _set_boundary_policy(target_case, source_policy_dir)
 
-    capfd.readouterr()  # discard the source run's own stderr
-    novomodelo.run.run(str(target_case), output_dir=str(tmp_path / "target_output"))
+    target_output = tmp_path / "target_output"
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="novomodelo")
+    novomodelo.run.run(str(target_case), output_dir=str(target_output))
 
-    err = capfd.readouterr().err
-    assert str(source_policy_dir) in err, f"expected the source path in stderr: {err}"
-    assert re.search(r"priced at \d{4}-\d{2}-\d{2}", err), (
-        f"expected a 'priced at <date>' clause in stderr: {err}"
+    logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+    assert str(source_policy_dir) in logged, (
+        f"expected the source path in the novomodelo log: {logged}"
     )
-    assert re.search(r"boundary cuts:\s*\d+\s*loaded from", err), (
-        f"expected the loaded cut count in stderr: {err}"
+    priced_at = re.search(r"priced at (\d{4}-\d{2}-\d{2})", logged)
+    assert priced_at, (
+        f"expected a 'priced at <date>' clause in the novomodelo log: {logged}"
     )
-    assert "boundary reconciliation:" in err, (
-        f"expected the unchanged reconciliation summary line in stderr: {err}"
+    assert re.search(r"boundary cuts:\s*\d+\s*loaded from", logged), (
+        f"expected the loaded cut count in the novomodelo log: {logged}"
     )
-    assert err.index("boundary cuts:") < err.index("boundary reconciliation:"), (
+    assert "boundary reconciliation:" in logged, (
+        "expected the unchanged reconciliation summary line in the novomodelo "
+        f"log: {logged}"
+    )
+    assert logged.index("boundary cuts:") < logged.index("boundary reconciliation:"), (
         "the source/date/count line must precede the reconciliation summary"
+    )
+
+    reconciliation_path = target_output / "training" / "boundary_reconciliation.json"
+    assert reconciliation_path.is_file(), (
+        f"expected {reconciliation_path} to be written"
+    )
+    envelope = json.loads(reconciliation_path.read_text(encoding="utf-8"))
+    assert envelope["boundary_date"] == priced_at.group(1), (
+        f"{reconciliation_path.name}: boundary_date {envelope['boundary_date']!r} "
+        f"must equal the logged priced-at date {priced_at.group(1)!r}"
+    )
+    assert envelope["report"]["reconciled"] is True, (
+        f"{reconciliation_path.name}: expected report.reconciled to be True, "
+        f"got {envelope['report']['reconciled']!r}"
     )
 
 
 def test_boundary_load_strict_accepts_a_faithful_self_boundary(
-    tmp_path: pathlib.Path, capfd: pytest.CaptureFixture[str]
+    tmp_path: pathlib.Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A self-boundary load under `policy.boundary.strict = True` is not a
     superset of itself, so it loads cleanly and still reports the
-    reconciliation summary on stderr.
+    reconciliation summary on the `novomodelo` logger.
     """
     import novomodelo.run
 
@@ -109,14 +130,15 @@ def test_boundary_load_strict_accepts_a_faithful_self_boundary(
     shutil.copytree(VALID_CASE, target_case)
     _set_boundary_policy(target_case, source_policy_dir, strict=True)
 
-    capfd.readouterr()  # discard the source run's own stderr
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="novomodelo")
     novomodelo.run.run(
         str(target_case), output_dir=str(tmp_path / "strict_target_output")
     )
 
-    err = capfd.readouterr().err
-    assert "boundary reconciliation:" in err, (
-        f"expected the reconciliation summary line in stderr: {err}"
+    logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+    assert "boundary reconciliation:" in logged, (
+        f"expected the reconciliation summary line in the novomodelo log: {logged}"
     )
 
 

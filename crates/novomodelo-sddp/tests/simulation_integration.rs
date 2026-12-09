@@ -14,7 +14,9 @@
 // seam from `common::builders` — a no-op today, not dead code.
 #![allow(clippy::needless_update)]
 
-use novomodelo_io::config::{SimulationSelection, StoppingRuleConfig, TrainingSelection};
+use novomodelo_io::config::{
+    InflowResidualDistribution, SimulationSelection, StoppingRuleConfig, TrainingSelection,
+};
 use novomodelo_io::test_support::{producer_block_defaults, stage_cuts_payload_defaults};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -67,13 +69,13 @@ use novomodelo_sddp::{
     policy::orchestration::{CheckpointParams, write_checkpoint},
     risk_measure::RiskMeasure,
     setup::{
-        SimulationEnumeratedRequest, StudySetup,
+        ExtendedStageDates, SimulationCountRequest, StudySetup,
         node_graph::{NodePos, Traversal},
     },
     simulate,
     simulation::{
         EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationScenarioResult,
-        aggregation::GatheredScenarioCosts,
+        SimulationTailrace, aggregation::GatheredScenarioCosts,
     },
     solver_stats::SolverStatsDelta,
     test_support::{
@@ -457,8 +459,8 @@ impl Fixture {
 
 fn make_config() -> Config {
     use novomodelo_io::config::{
-        CheckpointingConfig, ExportsConfig, InflowNonNegativityConfig, ModelingConfig,
-        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+        CheckpointingConfig, ExportsConfig, InflowNonNegativityConfig, InflowResidualConfig,
+        ModelingConfig, PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
         StoppingRuleConfig, TrainingConfig as IoTrainingConfig, TrainingSolverConfig,
         UpperBoundEvaluationConfig,
     };
@@ -466,6 +468,7 @@ fn make_config() -> Config {
         schema: None,
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig::default(),
+            inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
         },
         training: IoTrainingConfig {
@@ -477,7 +480,7 @@ fn make_config() -> Config {
             solver: TrainingSolverConfig::default(),
             parallelism: novomodelo_io::config::ParallelismConfig::default(),
             scenario_source: None,
-            selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+            selection: Some(TrainingSelection::sampled(1)),
         },
         upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
         policy: PolicyConfig {
@@ -623,6 +626,7 @@ fn train_simulate_write_cycle() {
             resume_lower_bound_history: Vec::new(),
             n_fwd_threads: 1,
             stopping_rules: iteration_limit(3),
+            storage_grid: None,
         },
         cut_management: CutManagementConfig {
             cut_selection: None,
@@ -652,6 +656,7 @@ fn train_simulate_write_cycle() {
         cut_state_layouts: &cut_state_layouts,
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &fx.stochastic,
         initial_state: &fx.initial_state,
         inflow_scheme: SamplingScheme::InSample,
@@ -803,11 +808,12 @@ fn train_simulate_write_cycle() {
             contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
             contract_slots: &[],
             diversion_upstream: &HashMap::new(),
+            tailrace: &SimulationTailrace::default(),
             hydro_productivities_per_stage: &vec![vec![1.0]; fx.n_stages],
             energy_conversion: &ec,
             hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_delivery_anchors: &[],
+            extended_stage_dates: &ExtendedStageDates::empty(),
             transit_seed_arcs: &[],
             past_defluences: &[],
             study_stage_dates: &[],
@@ -1007,14 +1013,9 @@ impl SolverInterface for SizedMockSolver {
 /// Build a 1-hydro, 1-bus system with `min_outflow_m3s` > 0 for integration testing.
 #[allow(clippy::cast_possible_wrap)]
 fn make_min_outflow_system() -> novomodelo_core::System {
+    use novomodelo_core::HydroPenalties;
     use novomodelo_core::entities::hydro::HydroGenerationModel;
     use novomodelo_core::scenario::InflowModel;
-    use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, HydroBlockBounds,
-        HydroPenalties, HydroStageBounds, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, ThermalBlockBounds,
-    };
 
     let bus = default_bus();
 
@@ -1118,98 +1119,20 @@ fn make_min_outflow_system() -> novomodelo_core::System {
         })
         .collect();
 
-    let bounds = ResolvedBounds::new(
-        &BoundsCountsSpec {
-            n_hydros: 1,
-            n_thermals: 0,
-            n_lines: 0,
-            n_pumping: 0,
-            n_contracts: 0,
-            n_stages,
-            k_max: 0,
-        },
-        &BoundsDefaults {
-            hydro: HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: 200.0,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 0.0,
-            },
-            hydro_block: HydroBlockBounds {
-                max_turbined_m3s: 100.0,
-                min_outflow_m3s: 50.0,
-                max_generation_mw: 100.0,
-                ..Default::default()
-            },
-            thermal_block: ThermalBlockBounds {
-                min_generation_mw: 0.0,
-                max_generation_mw: 0.0,
-                cost_per_mwh: 0.0,
-            },
-            line_block: LineBlockBounds {
-                direct_mw: 0.0,
-                reverse_mw: 0.0,
-            },
-            pumping_block: PumpingBlockBounds {
-                min_flow_m3s: 0.0,
-                max_flow_m3s: 0.0,
-            },
-            contract_block: ContractBlockBounds {
-                min_mw: 0.0,
-                max_mw: 0.0,
-                price_per_mwh: 0.0,
-            },
-        },
-    );
-    let penalties = ResolvedPenalties::new(
-        &PenaltiesCountsSpec {
-            n_hydros: 1,
-            n_buses: 1,
-            n_lines: 0,
-            n_ncs: 0,
-            n_stages,
-        },
-        &PenaltiesDefaults {
-            hydro: HydroPenalties {
-                spillage_cost: 0.01,
-                diversion_cost: 0.0,
-                turbined_cost: 0.0,
-                storage_violation_below_cost: 0.0,
-                filling_target_violation_cost: 0.0,
-                turbined_violation_below_cost: 0.0,
-                outflow_violation_below_cost: 5000.0,
-                outflow_violation_above_cost: 0.0,
-                generation_violation_below_cost: 0.0,
-                fpha_violation_cost: 0.0,
-                evaporation_violation_cost: 0.0,
-                water_withdrawal_violation_cost: 0.0,
-                water_withdrawal_violation_pos_cost: 0.0,
-                water_withdrawal_violation_neg_cost: 0.0,
-                evaporation_violation_pos_cost: 0.0,
-                evaporation_violation_neg_cost: 0.0,
-                inflow_nonnegativity_cost: 1000.0,
-            },
-            bus: BusStagePenalties { excess_cost: 0.0 },
-            line: LineStagePenalties { exchange_cost: 0.0 },
-            ncs: NcsStagePenalties {
-                curtailment_cost: 0.0,
-            },
-        },
-    );
-
     let correlation = default_correlation_model();
 
-    SystemBuilder::new()
-        .buses(vec![bus])
-        .hydros(vec![hydro])
-        .stages(stages)
-        .inflow_models(inflow_models)
-        .load_models(load_models)
-        .bounds(bounds)
-        .penalties(penalties)
-        .correlation(correlation)
-        .build()
-        .unwrap()
+    novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .hydros(vec![hydro.clone()])
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_models(load_models.clone())
+                .correlation(correlation.clone())
+        },
+        |_, _, _| {},
+    )
 }
 
 /// A sentinel value injected at the `outflow_below_slack` primal column (via a
@@ -1296,6 +1219,7 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
             resume_lower_bound_history: Vec::new(),
             n_fwd_threads: 1,
             stopping_rules: iteration_limit(1),
+            storage_grid: None,
         },
         cut_management: CutManagementConfig {
             cut_selection: None,
@@ -1319,6 +1243,7 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
         cut_state_layouts: &cut_state_layouts,
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &stochastic,
         initial_state: &initial_state,
         inflow_scheme: SamplingScheme::InSample,
@@ -1393,11 +1318,12 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
             contract_prices_per_stage: &vec![Vec::new(); n_stages],
             contract_slots: &[],
             diversion_upstream: &HashMap::new(),
+            tailrace: &SimulationTailrace::default(),
             hydro_productivities_per_stage: &hydro_productivities_per_stage,
             energy_conversion: &ec2,
             hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_delivery_anchors: &[],
+            extended_stage_dates: &ExtendedStageDates::empty(),
             transit_seed_arcs: &[],
             past_defluences: &[],
             study_stage_dates: &[],
@@ -1452,6 +1378,7 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
             resume_lower_bound_history: Vec::new(),
             n_fwd_threads: 1,
             stopping_rules: iteration_limit(3),
+            storage_grid: None,
         },
         cut_management: CutManagementConfig {
             cut_selection: None,
@@ -1485,6 +1412,7 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
         cut_state_layouts: &cut_state_layouts,
         study_dims: &study_dims,
         inflow_method: &InflowNonNegativityMethod::None,
+        inflow_residual: InflowResidualDistribution::Normal,
         stochastic: &fx.stochastic,
         initial_state: &fx.initial_state,
         inflow_scheme: SamplingScheme::InSample,
@@ -1560,11 +1488,12 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
                     contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
                     contract_slots: &[],
                     diversion_upstream: &HashMap::new(),
+                    tailrace: &SimulationTailrace::default(),
                     hydro_productivities_per_stage: &hydro_productivities_per_stage,
                     energy_conversion: &ec,
                     hydro_min_storage_hm3: &[0.0],
                     event_sender: None,
-                    extended_delivery_anchors: &[],
+                    extended_stage_dates: &ExtendedStageDates::empty(),
                     transit_seed_arcs: &[],
                     past_defluences: &[],
                     study_stage_dates: &[],
@@ -1651,7 +1580,7 @@ fn as_enumerated_census(mut setup: StudySetup) -> StudySetup {
         .expect("node_scenario_count must not overflow on these fixtures")
         .try_into()
         .expect("K must fit u32 on these fixtures");
-    setup.simulation_enumerated = SimulationEnumeratedRequest::Enumerated;
+    setup.simulation_count = SimulationCountRequest::Enumerated;
     setup.simulation_config.n_scenarios = derived_k;
     setup
 }
@@ -2415,10 +2344,7 @@ fn warm_4ree_solves_meet_every_row() {
         });
     enable_simulation_warm_start(&mut setup);
     assert!(
-        matches!(
-            setup.simulation_enumerated,
-            SimulationEnumeratedRequest::Sampled
-        ),
+        matches!(setup.simulation_count, SimulationCountRequest::Sampled),
         "examples/4ree must simulate sampled scenarios"
     );
 
@@ -2675,6 +2601,129 @@ mod compact_dcs_simulation {
             serde_json::to_vec(&simulate_sampled(&compact)).expect("results serialize"),
             serde_json::to_vec(&simulate_sampled(&compact)).expect("results serialize"),
             "a second compact simulation on a fresh pool moved a result"
+        );
+    }
+}
+
+mod replay_draw {
+    use std::collections::BTreeSet;
+
+    use novomodelo_io::config::{
+        InflowNonNegativityMethod as CfgInflowMethod, SimulationSelection,
+    };
+    use novomodelo_sddp::setup::SimulationCountRequest;
+    use novomodelo_sddp::simulation::SimulationScenarioResult;
+
+    use crate::common::in_code_studies::historical_par0_study;
+    use crate::common::{build_setup_in_code, run_simulation};
+
+    const N_WINDOWS: usize = 5;
+    const INITIAL_STORAGE_HM3: f64 = 100.0;
+
+    fn records() -> [[f64; 3]; N_WINDOWS] {
+        std::array::from_fn(|w| {
+            let w = w as f64;
+            [10.0 + w, 20.0 + w, 30.0 + w]
+        })
+    }
+
+    fn simulated(
+        request: SimulationCountRequest,
+        n_threads: usize,
+    ) -> Vec<SimulationScenarioResult> {
+        let (system, config) =
+            historical_par0_study(&records(), CfgInflowMethod::Truncation, INITIAL_STORAGE_HM3);
+        let mut setup = build_setup_in_code(system, &config);
+        setup.simulation_count = request;
+        let mut results = run_simulation(&mut setup, n_threads);
+        results.sort_by_key(|r| r.scenario_id);
+        results
+    }
+
+    fn incremental_inflows(scenario: &SimulationScenarioResult) -> Vec<f64> {
+        scenario
+            .stages
+            .iter()
+            .map(|stage| {
+                let [hydro] = stage.hydros.as_slice() else {
+                    panic!(
+                        "stage {} has {} hydro rows",
+                        stage.stage_id,
+                        stage.hydros.len()
+                    );
+                };
+                hydro.incremental_inflow_m3s
+            })
+            .collect()
+    }
+
+    fn bits(results: &[SimulationScenarioResult]) -> Vec<u64> {
+        results
+            .iter()
+            .flat_map(|scenario| {
+                let inflows = incremental_inflows(scenario).into_iter().map(f64::to_bits);
+                let costs = scenario
+                    .stages
+                    .iter()
+                    .flat_map(|stage| stage.costs.iter().map(|c| c.total_cost.to_bits()));
+                inflows.chain(costs)
+            })
+            .collect()
+    }
+
+    fn assert_scenario_s_reads_window_s(results: &[SimulationScenarioResult]) {
+        let windows = records();
+        assert_eq!(results.len(), windows.len(), "one scenario per window");
+        for (s, (scenario, window)) in results.iter().zip(windows).enumerate() {
+            assert_eq!(scenario.scenario_id as usize, s, "scenario ids run 0..N");
+            let inflows = incremental_inflows(scenario);
+            assert_eq!(
+                inflows.len(),
+                window.len(),
+                "scenario {s}: one inflow per stage"
+            );
+            for (t, (z, record)) in inflows.into_iter().zip(window).enumerate() {
+                assert!(
+                    (z - record).abs() <= 1e-9 * record.abs().max(1.0),
+                    "scenario {s} stage {t}: incremental inflow {z} must be the record {record}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn replay_request_simulates_window_s_at_scenario_s() {
+        let results = simulated(SimulationCountRequest::Replay, 1);
+        assert_scenario_s_reads_window_s(&results);
+        assert_eq!(
+            bits(&results),
+            bits(&simulated(SimulationCountRequest::Replay, 3)),
+            "1 and 3 threads must agree bit for bit"
+        );
+    }
+
+    #[test]
+    fn a_replay_selection_simulates_each_window_once() {
+        let (system, mut config) =
+            historical_par0_study(&records(), CfgInflowMethod::Truncation, INITIAL_STORAGE_HM3);
+        config.simulation.selection = Some(SimulationSelection::Replay {});
+        let mut setup = build_setup_in_code(system, &config);
+        let mut results = run_simulation(&mut setup, 1);
+        results.sort_by_key(|r| r.scenario_id);
+        assert_scenario_s_reads_window_s(&results);
+    }
+
+    #[test]
+    fn sampled_request_on_the_same_study_repeats_a_window() {
+        let results = simulated(SimulationCountRequest::Sampled, 1);
+        assert_eq!(results.len(), N_WINDOWS, "one scenario per requested draw");
+        let windows_read: BTreeSet<i64> = results
+            .iter()
+            .map(|scenario| (incremental_inflows(scenario)[0] - 10.0).round() as i64)
+            .collect();
+        assert!(
+            windows_read.len() < N_WINDOWS,
+            "the hashed draw read every window once: {windows_read:?}"
         );
     }
 }

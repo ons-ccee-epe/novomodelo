@@ -11,11 +11,14 @@ pytest's tmp_path fixture. The 1dtoy case is small enough that tests complete
 in a few seconds.
 """
 
+import json
 import pathlib
+import shutil
 
 import pytest
 
 VALID_CASE = "examples/1dtoy"
+D28_EXTERNAL_INFLOW_CASE = "examples/deterministic/d28-decomp-weekly-monthly"
 D56_EXTERNAL_AUTHORITATIVE_CASE = "examples/deterministic/d56-external-authoritative"
 D12_PAR_ANNUAL_CASE = "examples/deterministic/d12-par-annual"
 MISSING_CASE = "/tmp/nonexistent_novomodelo_case_xzy123"
@@ -81,6 +84,78 @@ def test_run_d56_external_authoritative_converges(tmp_path: pathlib.Path) -> Non
     assert success_marker.exists(), "training/_SUCCESS must exist after run()"
 
 
+def test_run_replay_selection_simulates_each_external_scenario_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    """simulation.selection.method = "replay" simulates every member of the
+    external inflow library once, so the count is the library size."""
+    import pyarrow.parquet as pq
+
+    import novomodelo.results
+    import novomodelo.run
+
+    case = tmp_path / "case"
+    shutil.copytree(D28_EXTERNAL_INFLOW_CASE, case)
+    config_path = case / "config.json"
+    config = json.loads(config_path.read_text())
+    config["simulation"]["selection"] = {"method": "replay"}
+    config_path.write_text(json.dumps(config))
+    library = pq.read_table(case / "scenarios" / "external_inflow_scenarios.parquet")
+    library_size = len(set(library["scenario_id"].to_pylist()))
+    output_dir = tmp_path / "out"
+
+    result = novomodelo.run.run(case, output_dir=str(output_dir))
+
+    assert result["simulation"] == {
+        "n_scenarios": library_size,
+        "completed": library_size,
+        "failed": 0,
+    }
+    costs = novomodelo.results.load_simulation(output_dir)["costs"]
+    assert {row["scenario_id"] for row in costs} == set(range(library_size))
+
+
+def test_run_accepts_a_supplied_opening_tree_with_historical_residuals_stages(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A study that supplies its opening tree from a file runs although its
+    historical_residuals stages have no inflow history to build a library from."""
+    import novomodelo.run
+
+    one_iteration = {
+        "training.stopping_rules": [{"type": "iteration_limit", "limit": 1}],
+        "simulation.enabled": False,
+    }
+    case = tmp_path / "case"
+    shutil.copytree(VALID_CASE, case)
+    export = tmp_path / "export"
+    novomodelo.run.run(
+        case,
+        output_dir=str(export),
+        config_overrides={**one_iteration, "exports.stochastic": True},
+    )
+    shutil.copy(
+        export / "stochastic" / "noise_openings.parquet",
+        case / "scenarios" / "noise_openings.parquet",
+    )
+    stages_path = case / "stages.json"
+    stages = json.loads(stages_path.read_text())
+    for stage in stages["stages"]:
+        stage["sampling_method"] = "historical_residuals"
+    stages_path.write_text(json.dumps(stages))
+
+    result = novomodelo.run.run(
+        case,
+        output_dir=str(tmp_path / "out"),
+        config_overrides={
+            **one_iteration,
+            "training.scenario_source.openings": {"source": "file"},
+        },
+    )
+
+    assert result["iterations"] == 1
+
+
 def test_run_simulation_disabled_by_config(tmp_path: pathlib.Path) -> None:
     """run() with config_overrides disabling simulation returns result['simulation'] as None."""
     import novomodelo.run
@@ -93,22 +168,6 @@ def test_run_simulation_disabled_by_config(tmp_path: pathlib.Path) -> None:
 
     assert result["simulation"] is None, (
         "simulation must be None when config.simulation.enabled is False"
-    )
-
-
-def test_run_rejects_skip_simulation_parameter(tmp_path: pathlib.Path) -> None:
-    """run() raises TypeError when the removed skip_simulation parameter is passed."""
-    import novomodelo.run
-
-    with pytest.raises(TypeError, match="unexpected keyword argument") as exc_info:
-        novomodelo.run.run(
-            VALID_CASE,
-            output_dir=str(tmp_path),
-            skip_simulation=True,  # ty: ignore[unknown-argument]  # removed parameter
-        )
-
-    assert "skip_simulation" in str(exc_info.value), (
-        "TypeError message must mention 'skip_simulation'"
     )
 
 
@@ -227,99 +286,35 @@ def test_run_dict_keys_stable(tmp_path: pathlib.Path) -> None:
         f"run() dict key set must be exactly {expected_keys}, got {set(result.keys())}"
     )
 
-    assert result["simulation"] == {"n_scenarios": 100, "completed": 100}, (
-        "simulation block must report all 100 scenarios completed"
-    )
+    assert result["simulation"] == {
+        "n_scenarios": 100,
+        "completed": 100,
+        "failed": 0,
+    }, "simulation block must report all 100 scenarios completed"
 
 
-def test_correlation_target_is_reported_for_an_estimated_correlation(
+def test_correlation_source_is_reported_for_an_estimated_correlation(
     tmp_path: pathlib.Path,
 ) -> None:
-    """An estimated correlation reports its target in both dicts and the file; a
-    correlation that was not estimated reports None and writes the key as null."""
+    """An estimated correlation reports its source in both dicts and the file."""
     import json
 
     import novomodelo.run
 
-    estimated_out = tmp_path / "estimated"
-    result = novomodelo.run.run(
-        D12_PAR_ANNUAL_CASE,
-        output_dir=str(estimated_out),
-        config_overrides={"estimation.correlation_target": "residuals"},
-    )
-    written = json.loads(
-        (estimated_out / "training/model_provenance.json").read_text()
-    )["inflow"]["correlation_target"]
+    out = tmp_path / "estimated"
+    result = novomodelo.run.run(D12_PAR_ANNUAL_CASE, output_dir=str(out))
+    written = json.loads((out / "training/model_provenance.json").read_text())[
+        "inflow"
+    ]["correlation_source"]
     provenance, stochastic = result["provenance"], result["stochastic"]
     assert provenance is not None
     assert stochastic is not None
     assert provenance["correlation_source"] == "estimated"
-    assert provenance["correlation_target"] == "residuals"
     assert stochastic["correlation_source"] == "estimated"
-    assert stochastic["correlation_target"] == "residuals"
-    assert provenance["correlation_target"] == written
-    assert stochastic["correlation_target"] == written
-
-    not_estimated_out = tmp_path / "not_estimated"
-    result = novomodelo.run.run(VALID_CASE, output_dir=str(not_estimated_out))
-    inflow = json.loads(
-        (not_estimated_out / "training/model_provenance.json").read_text()
-    )["inflow"]
-    provenance, stochastic = result["provenance"], result["stochastic"]
-    assert provenance is not None
-    assert stochastic is not None
-    assert provenance["correlation_target"] is None
-    assert stochastic["correlation_target"] is None
-    assert "correlation_target" in inflow
-    assert inflow["correlation_target"] is None
+    assert written == "estimated"
 
 
-def test_moment_matching_is_reported_for_a_generated_tree(
-    tmp_path: pathlib.Path,
-) -> None:
-    """A generated tree reports its moment matching in both dicts and the file,
-    the default included."""
-    import json
-
-    import novomodelo.run
-
-    drawn_out = tmp_path / "drawn"
-    result = novomodelo.run.run(
-        VALID_CASE,
-        output_dir=str(drawn_out),
-        config_overrides={
-            "training.scenario_source.openings": {
-                "source": "generated",
-                "moment_matching": "none",
-            }
-        },
-    )
-    written = json.loads((drawn_out / "training/model_provenance.json").read_text())[
-        "inflow"
-    ]["opening_tree_moment_matching"]
-    provenance, stochastic = result["provenance"], result["stochastic"]
-    assert provenance is not None
-    assert stochastic is not None
-    assert provenance["opening_tree_moment_matching"] == "none"
-    assert stochastic["opening_tree_moment_matching"] == "none"
-    assert provenance["opening_tree_moment_matching"] == written
-    assert stochastic["opening_tree_moment_matching"] == written
-
-    default_out = tmp_path / "default"
-    result = novomodelo.run.run(VALID_CASE, output_dir=str(default_out))
-    inflow = json.loads((default_out / "training/model_provenance.json").read_text())[
-        "inflow"
-    ]
-    provenance, stochastic = result["provenance"], result["stochastic"]
-    assert provenance is not None
-    assert stochastic is not None
-    assert provenance["opening_tree_moment_matching"] == "per_coordinate"
-    assert stochastic["opening_tree_moment_matching"] == "per_coordinate"
-    assert "opening_tree_moment_matching" in inflow
-    assert inflow["opening_tree_moment_matching"] == "per_coordinate"
-
-
-def test_moment_matching_override_without_source_names_the_missing_tag(
+def test_openings_override_without_source_names_the_missing_tag(
     tmp_path: pathlib.Path,
 ) -> None:
     """An openings block without its source tag is refused, naming the tag."""
@@ -329,7 +324,5 @@ def test_moment_matching_override_without_source_names_the_missing_tag(
         novomodelo.run.run(
             VALID_CASE,
             output_dir=str(tmp_path),
-            config_overrides={
-                "training.scenario_source.openings.moment_matching": "per_coordinate"
-            },
+            config_overrides={"training.scenario_source.openings": {}},
         )

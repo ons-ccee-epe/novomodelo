@@ -56,8 +56,8 @@ mod d38_dead_volume_filling_simulation {
     //!
     //! The volume-target filling model gives each Filling stage a per-stage SOFT
     //! floor `v_out[t] + σ_fill[t] ≥ V_target[t]` (`fill_filling_target_rows`:
-    //! row_upper = +∞), with the target anchored backward from the dead volume:
-    //! `V_target[3] = min_storage_hm3 = 60` and `V_target[2] = 60 − ζ·rate = 28.896`
+    //! row_upper = +∞), with the target accumulated forward from the seed 0:
+    //! `V_target[2] = ζ·rate = 31.104` and `V_target[3] = min(2ζ·rate, 60) = 60`
     //! hm³. The end-of-Filling storage at id 3 hands off to the incoming storage at id
     //! 4 with no reset (the pin chain). Because the floor is soft and Filling spillage
     //! is FREE, H2 is not forced to hold its water across Filling: with the downstream
@@ -69,6 +69,7 @@ mod d38_dead_volume_filling_simulation {
     //! BOTH filling stages (ids 2 and 3); inflows RECOVER in Operating (60 m³/s) so H2
     //! climbs above the dead volume and `σ^{v-} → 0` by id 5. `H1` is starved before
     //! Operating (seed 0, inflow 2/2/0/0 m³/s over ids 0–3).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -106,7 +107,7 @@ mod d38_dead_volume_filling_simulation {
     /// `H4`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H4_MIN_STORAGE_HM3: f64 = 0.0;
     const H4_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H4`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H4`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H4_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -159,10 +160,6 @@ mod d38_dead_volume_filling_simulation {
 
     /// Train the d38 dead-volume-filling case, simulate one deterministic scenario,
     /// and assert the obligations the parity hash cannot see.
-    // Rationale: splitting the body into per-criterion helpers would re-run the one
-    // expensive train+simulate pipeline per helper (or thread the whole scenario
-    // through opaque args).
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn dead_volume_filling_binds_and_routes_in_simulation() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -174,8 +171,9 @@ mod d38_dead_volume_filling_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
-        let h2 = system_for_check
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
+        let h2 = system
             .hydros()
             .iter()
             .find(|h| h.id.0 == H2_ID)
@@ -200,10 +198,10 @@ mod d38_dead_volume_filling_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -216,8 +214,15 @@ mod d38_dead_volume_filling_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -499,12 +504,12 @@ mod d38_dead_volume_filling_simulation {
         // σ^{v-} → 0 by the last Operating stage (id 5) on recovery. The
         // volume-target model imposes a per-stage soft floor v_out[t] + σ_fill[t] ≥
         // V_target[t]; with the short inflow the inflow-only accumulation (12.96 hm³
-        // by id 2, 25.92 hm³ by id 3) stays below the backward-anchored targets
-        // (V_target[2] = min_storage − ζ·rate = 28.896, V_target[3] = min_storage =
+        // by id 2, 25.92 hm³ by id 3) stays below the forward targets
+        // (V_target[2] = ζ·rate = 31.104, V_target[3] = min(2ζ·rate, min_storage) =
         // 60.0), so σ_fill is strictly positive at each filling stage. A terminal-only
         // check would miss a per-stage floor regression that binds only at the last
         // Filling stage.
-        let v_target_2 = H2_MIN_STORAGE_HM3 - zeta * H2_FILLING_MIN_RATE_M3S;
+        let v_target_2 = zeta * H2_FILLING_MIN_RATE_M3S;
         for (filling_stage, v_target) in [(2_usize, v_target_2), (3, H2_MIN_STORAGE_HM3)] {
             let sigma_fill =
                 stage_hydro(scenario, H2_ID, filling_stage).filling_target_violation_hm3;
@@ -593,15 +598,14 @@ mod d40_filling_cascade_simulation {
     //! All hydros use `constant_productivity`.
     //!
     //! The volume-target model gives each Filling stage a per-stage soft floor
-    //! `v_out[t] + σ_fill[t] ≥ V_target[t]`, with the target anchored backward from
-    //! the dead volume: `V_target[3] = min_storage = 60`, `V_target[2] = 60 − ζ·rate =
-    //! 28.896` hm³, and `V_target[1] = 28.896 − ζ·rate = −2.208` clipped negative
-    //! (trivially satisfied ⇒ `σ_fill[1] = 0`). With `std_m3s = 0` everywhere the
-    //! trajectory is deterministic. The own incremental inflows are DISTINCT (`H_up`
-    //! 5 m³/s, `H_down` 3 m³/s over Filling) so each hydro's inflow-only accumulation
-    //! falls short of its `V_target` at the binding stages 2 and 3 by a DIFFERENT
-    //! amount — the per-floor independence is observable as two distinct `σ_fill`
-    //! values. During Filling both impound (turbine pinned `[0,0]`), so `H_up`'s
+    //! `v_out[t] + σ_fill[t] ≥ V_target[t]`, with the target accumulated forward from
+    //! the seed 0: `V_target[1] = ζ·rate = 31.104` and `V_target[2] = V_target[3] =
+    //! min(k·ζ·rate, 60) = 60` hm³. With `std_m3s = 0` everywhere the trajectory is
+    //! deterministic. The own incremental inflows are DISTINCT (`H_up` 5 m³/s,
+    //! `H_down` 3 m³/s over Filling) so each hydro's inflow-only accumulation falls
+    //! short of its `V_target` at every Filling stage 1–3 by a DIFFERENT amount —
+    //! the per-floor independence is observable as two distinct `σ_fill` values.
+    //! During Filling both impound (turbine pinned `[0,0]`), so `H_up`'s
     //! release onto `H_down` is ~0 at the Filling stages: the cascade couples
     //! release-only, with the gap between `H_down`'s Δstorage and its incremental-only
     //! balance equal to `H_up`'s routed release (an exact identity, no phantom
@@ -612,6 +616,7 @@ mod d40_filling_cascade_simulation {
     //! to the full dead volume for BOTH and collapsing the independence) instead of
     //! holding it. Inflows recover to 60 m³/s in Operating so both climb above the dead
     //! volume and `σ^{v-} → 0`.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -655,7 +660,7 @@ mod d40_filling_cascade_simulation {
     /// `H_ctrl`'s reservoir bounds (hm³), mirroring `system/hydros.json`.
     const H_CTRL_MIN_STORAGE_HM3: f64 = 0.0;
     const H_CTRL_MAX_STORAGE_HM3: f64 = 200.0;
-    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `initial_conditions.json`.
+    /// `H_ctrl`'s stage-0 seed (hm³), mirroring `boundary_conditions.json` `storage_hm3`.
     const H_CTRL_SEED_HM3: f64 = 100.0;
 
     /// m³/s → hm³ per hour. Mirrors `crate::lp::builder::M3S_TO_HM3` (a private const
@@ -729,10 +734,6 @@ mod d40_filling_cascade_simulation {
     /// Train the d40 filling-cascade case, simulate one deterministic scenario, and
     /// assert the per-floor independence and release-only cascade coupling the parity
     /// hash cannot see.
-    // Rationale: splitting the body into per-criterion helpers would re-run the one
-    // expensive train+simulate pipeline per helper (or thread the whole scenario
-    // through opaque args).
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn filling_cascade_floors_are_independent_and_couple_release_only() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -744,9 +745,10 @@ mod d40_filling_cascade_simulation {
 
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, downstream) in [(H_UP_ID, H_DOWN_ID), (H_DOWN_ID, H_SINK_ID)] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -779,10 +781,10 @@ mod d40_filling_cascade_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -795,8 +797,15 @@ mod d40_filling_cascade_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -877,26 +886,44 @@ mod d40_filling_cascade_simulation {
         );
 
         let zeta = STAGE_HOURS * M3S_TO_HM3;
-        // Shared V_target trajectory (anchored backward from the dead volume). Both
-        // filling hydros share min_storage and rate, so the targets coincide; the
+        // Both filling hydros share min_storage and rate, so the targets coincide; the
         // shortfalls differ only because realized storage differs (distinct inflows).
+        let v_target_1 = zeta * FILLING_MIN_RATE_M3S;
+        let v_target_2 = (2.0 * zeta * FILLING_MIN_RATE_M3S).min(MIN_STORAGE_HM3);
         let v_target_3 = MIN_STORAGE_HM3;
-        let v_target_2 = MIN_STORAGE_HM3 - zeta * FILLING_MIN_RATE_M3S;
 
         // ── Per-floor INDEPENDENCE ────────────────────────────────────────────────
-        // Both H_up and H_down have a strictly-positive σ_fill at the binding Filling
-        // stages 2 and 3, and each σ_fill equals its OWN independently-computed
+        // Both H_up and H_down have a strictly-positive σ_fill at every Filling stage
+        // 1–3, and each σ_fill equals its OWN independently-computed
         // shortfall against its OWN realized storage and the shared V_target. The two
         // hydros' shortfalls DIFFER (distinct own incrementals), proving the floors
         // read each hydro's own trajectory rather than a single shared floor. A
         // terminal-only check would miss a per-stage floor regression that binds only
         // at the last Filling stage; a single-hydro check would miss a shared-floor
         // bug that fuses the two reservoirs' shortfalls.
-        for (filling_stage, v_target) in [(2_usize, v_target_2), (3, v_target_3)] {
+        for (filling_stage, filled_stages, v_target) in [
+            (1_usize, 1.0, v_target_1),
+            (2, 2.0, v_target_2),
+            (3, 3.0, v_target_3),
+        ] {
             let h_up_s = stage_hydro(scenario, H_UP_ID, filling_stage);
             let h_down_s = stage_hydro(scenario, H_DOWN_ID, filling_stage);
             let sigma_up = h_up_s.filling_target_violation_hm3;
             let sigma_down = h_down_s.filling_target_violation_hm3;
+
+            // derived: both plants impound their own inflow and nothing else, the
+            // premise of D40's optimum.
+            for (name, stage_row, incr_m3s) in [
+                ("H_up", &h_up_s, H_UP_FILLING_INCR_M3S),
+                ("H_down", &h_down_s, H_DOWN_FILLING_INCR_M3S),
+            ] {
+                let held = filled_stages * zeta * incr_m3s;
+                assert!(
+                    (stage_row.storage_final_hm3 - held).abs() < 1e-6,
+                    "{name} stage {filling_stage}: storage {}, want the inflow-only {held}",
+                    stage_row.storage_final_hm3
+                );
+            }
 
             assert!(
                 sigma_up > 1e-6,
@@ -1081,6 +1108,7 @@ mod prefilling_spillage_frozen {
     //! 1 are single FLAT blocks of 720 h. H2 is upstream of the active reservoir H3, so
     //! these two stages are exactly the "PreFilling hydro upstream of an active
     //! reservoir" geometry the "spillage frozen [0,0] during PreFilling" contract targets.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1178,10 +1206,12 @@ mod prefilling_spillage_frozen {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1194,8 +1224,15 @@ mod prefilling_spillage_frozen {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -1317,17 +1354,13 @@ mod filling_cut_validity {
         StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, EntityId,
-        HydroBlockBounds, HydroPenalties, HydroStageBounds, HydroStorage, InitialConditions,
-        LineBlockBounds, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
-        PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedPenalties, SystemBuilder,
-        ThermalBlockBounds, TrainingEvent,
+        EntityId, HydroPenalties, HydroStorage, InitialConditions, SystemBuilder, TrainingEvent,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod as CfgInflowMethod, ModelingConfig, PolicyConfig,
-        RowSelectionConfig, SimulationConfig as IoSimulationConfig, StoppingRuleConfig,
-        TrainingConfig, TrainingSolverConfig, UpperBoundEvaluationConfig,
+        InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+        StoppingRuleConfig, TrainingConfig, TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::SolverStatsDelta;
     use novomodelo_sddp::indexer::CutSlot;
@@ -1400,7 +1433,7 @@ mod filling_cut_validity {
             EntityId(1),
             BusSpec {
                 name: "B1".to_string(),
-                operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 2).unwrap(),
+                operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 2).unwrap(),
                 deficit_segments: vec![DeficitSegment {
                     depth_mw: None,
                     cost_per_mwh: 500.0,
@@ -1414,7 +1447,7 @@ mod filling_cut_validity {
             EntityId(5),
             ThermalSpec {
                 name: "T_backup".to_string(),
-                operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 6).unwrap(),
+                operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 6).unwrap(),
                 bus_id: EntityId(1),
                 entry_stage_id: None,
                 exit_stage_id: None,
@@ -1443,7 +1476,7 @@ mod filling_cut_validity {
                     EntityId(id),
                     HydroSpec {
                         name: name.to_string(),
-                        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
+                        operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1)
                             .unwrap()
                             .checked_add_signed(chrono::Duration::days(i64::from(id)))
                             .unwrap(),
@@ -1535,87 +1568,6 @@ mod filling_cut_validity {
             })
             .collect();
 
-        fn default_hydro_bounds() -> HydroStageBounds {
-            HydroStageBounds {
-                min_storage_hm3: 0.0,
-                max_storage_hm3: 200.0,
-                filling_min_rate_m3s: 0.0,
-                water_withdrawal_m3s: 0.0,
-            }
-        }
-
-        fn default_hydro_block_bounds() -> HydroBlockBounds {
-            HydroBlockBounds {
-                max_turbined_m3s: 100.0,
-                max_generation_mw: 250.0,
-                ..Default::default()
-            }
-        }
-
-        let mut bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 4,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: default_hydro_bounds(),
-                hydro_block: default_hydro_block_bounds(),
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 400.0,
-                    cost_per_mwh: 500.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-
-        // The per-stage Filling impound cap is read from the resolved bounds table
-        // (`hydro_bounds(h_idx, stage_idx).filling_min_rate_m3s`), NOT the
-        // `FillingConfig` scalar; set it on the two filling hydros (positional
-        // indices 0 = Hf1, 1 = Hf2) at every stage so the Filling-phase row impounds.
-        for h_idx in [0_usize, 1] {
-            for stage_idx in 0..N_STAGES {
-                bounds
-                    .hydro_bounds_mut(h_idx, stage_idx)
-                    .filling_min_rate_m3s = 50.0;
-            }
-        }
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 4,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: N_STAGES,
-            },
-            &PenaltiesDefaults {
-                hydro: hydro_penalties(),
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
         // Filling hydros carry their stage-0 seed in `filling_storage`, operating /
         // control hydros in `storage`; the filling seed is `0.0` (empty pit, frozen
         // through the PreFilling phase that exists because `start_stage_id > 0`).
@@ -1643,18 +1595,25 @@ mod filling_cut_validity {
             ..InitialConditions::default()
         };
 
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .thermals(vec![thermal_backup])
-            .hydros(hydros)
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .load_models(load_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(initial_conditions)
-            .build()
-            .expect("build_system: valid chained filling cascade")
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .thermals(vec![thermal_backup.clone()])
+                    .hydros(hydros.clone())
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .load_models(load_models.clone())
+                    .initial_conditions(initial_conditions.clone())
+            },
+            |system, bounds, _| {
+                for hydro in 0..system.hydros().len() {
+                    for stage in 0..N_STAGES {
+                        bounds.hydro_bounds_mut(hydro, stage).min_storage_hm3 = 0.0;
+                    }
+                }
+            },
+        )
     }
 
     // ---------------------------------------------------------------------------
@@ -1668,6 +1627,7 @@ mod filling_cut_validity {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
                 },
+                inflow_residual: InflowResidualConfig::default(),
 
                 cost_scale_factor: None,
             },
@@ -1682,7 +1642,7 @@ mod filling_cut_validity {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -1852,11 +1812,10 @@ mod filling_cut_validity {
         let last_filling = entry - 1;
         let hf1_pos = 0_usize;
 
-        let out_col_last_filling = state.storage.start + hf1_pos;
-        let out_col_entry = state.storage.start + hf1_pos;
+        let hf1_storage_col = state.storage.start + hf1_pos;
 
-        let last_filling_values = stored_at(last_filling, out_col_last_filling);
-        let entry_values = stored_at(entry, out_col_entry);
+        let last_filling_values = stored_at(last_filling, hf1_storage_col);
+        let entry_values = stored_at(entry, hf1_storage_col);
         assert!(
             !last_filling_values.is_empty() && !entry_values.is_empty(),
             "the pools must store outgoing states at the last Filling stage \
@@ -1959,6 +1918,7 @@ mod d35_pumping_commissioning_simulation {
     //! The commissioning gate is `entry <= stage.id && stage.id < exit`. Under the
     //! dense layout a dormant station keeps its column but is pinned to `[0, 0]`,
     //! emitting a ZERO row rather than being absent.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -1992,10 +1952,12 @@ mod d35_pumping_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2008,8 +1970,15 @@ mod d35_pumping_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2126,6 +2095,7 @@ mod d36_thermal_line_commissioning_simulation {
     //! line pins both directional caps to 0. The commissioning gate is
     //! `entry <= stage.id && stage.id < exit`. This test exercises those paths
     //! directly through the full train+simulate pipeline.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2160,10 +2130,12 @@ mod d36_thermal_line_commissioning_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2176,8 +2148,15 @@ mod d36_thermal_line_commissioning_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -2344,6 +2323,7 @@ mod d42_nonfilling_hydro_commissioning {
     //! A 300 MW thermal backstop keeps every stage feasible while the hydros are
     //! dormant, so an infeasibility here is a real trapped-water regression, not a
     //! tuning artifact.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -2373,7 +2353,7 @@ mod d42_nonfilling_hydro_commissioning {
     const H_NEW_INCR_M3S: f64 = 40.0;
     /// `H_down`'s own incremental inflow (m³/s). Mirrors id 1.
     const H_DOWN_INCR_M3S: f64 = 20.0;
-    /// Initial-condition storage seeds (hm³). Mirrors `initial_conditions.json`; the
+    /// Initial-condition storage seeds (hm³). Mirrors `boundary_conditions.json` `storage_hm3`; the
     /// dormant hydros pin to their IC value (NOT `[0, 0]`, NOT `min_storage`).
     const H_NEW_SEED_HM3: f64 = 50.0;
     const H_TAIL_SEED_HM3: f64 = 30.0;
@@ -2431,9 +2411,6 @@ mod d42_nonfilling_hydro_commissioning {
     /// dormant-non-filling reformulation: feasibility (no trapped water), the routed
     /// inflow landing on the downstream reservoir, the sink discard, and the
     /// dormant-vs-active output transition at `entry`.
-    // Rationale: the four assertion blocks share one train+simulate run; splitting them
-    // would re-run the pipeline per block or thread the scenario through opaque args.
-    #[allow(clippy::too_many_lines)]
     #[test]
     fn nonfilling_commissioning_routes_inflow_and_is_feasible() {
         let case_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2445,13 +2422,14 @@ mod d42_nonfilling_hydro_commissioning {
 
         // Load + parse succeed: a non-filling hydro carrying a commissioning window is
         // valid (the relaxed filling⟹entry guard), and the three windows round-trip.
-        let system_for_check = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         for (id, entry, downstream) in [
             (H_NEW_ID, Some(ENTRY_STAGE_ID as i32), Some(H_DOWN_ID)),
             (H_DOWN_ID, None, None),
             (H_TAIL_ID, Some(ENTRY_STAGE_ID as i32), None),
         ] {
-            let h = system_for_check
+            let h = system
                 .hydros()
                 .iter()
                 .find(|h| h.id.0 == id)
@@ -2474,10 +2452,10 @@ mod d42_nonfilling_hydro_commissioning {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -2490,8 +2468,15 @@ mod d42_nonfilling_hydro_commissioning {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -3208,6 +3193,21 @@ mod d39_filling_cost_reconciliation {
             stage0_cost.filling_target_cost, 0.0,
             "stage 0: both filling plants are PreFilling, so σ_fill has no column"
         );
+
+        // derived: at cost ≤ 4_888_464 the four reservoirs end stage 3 with at most
+        // 13.10 hm³ in total, so U_up misses its ζ·10 = 25.92 hm³ target by at least
+        // 12.82 hm³ and D39's oracle prices that shortfall at 500 $/hm³.
+        let u_up_stage3 = scenario
+            .stages
+            .iter()
+            .find(|s| s.stage_id == 3)
+            .and_then(|s| s.hydros.iter().find(|r| r.hydro_id == U_UP_ID))
+            .expect("U_up must have a row at stage id 3");
+        assert!(
+            u_up_stage3.filling_target_violation_hm3 >= 12.8,
+            "U_up stage 3: σ_fill {} hm³, want at least 25.92 − 13.10",
+            u_up_stage3.filling_target_violation_hm3
+        );
     }
 }
 
@@ -3488,5 +3488,320 @@ mod stage_volume_commissioning {
                 "{deck} fixture warnings"
             );
         }
+    }
+}
+
+mod filling_past_case_end {
+    use std::path::Path;
+
+    use novomodelo_core::entities::{bus::DeficitSegment, hydro::FillingConfig};
+    use novomodelo_core::scenario::{InflowModel, LoadModel};
+    use novomodelo_core::temporal::{Block, Stage};
+    use novomodelo_core::{
+        EntityId, HydroPenalties, HydroStorage, InitialConditions, SystemBuilder,
+    };
+    use novomodelo_io::config::{
+        Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
+        InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig, SimulationSelection,
+        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        UpperBoundEvaluationConfig,
+    };
+    use novomodelo_sddp::StudySetup;
+    use novomodelo_sddp::lp::builder::RowFamily;
+    use tempfile::TempDir;
+
+    use super::common::builders::{
+        BusSpec, HydroSpec, StageSpec, ThermalSpec, make_bus, make_hydro, make_stage, make_thermal,
+    };
+    use super::common::{
+        build_setup_in_code, copy_toy_case, edit_json, fresh_setup_with, run_simulation,
+    };
+
+    /// ζ of a 720 h stage, hm³ per m³/s.
+    const ZETA_720H: f64 = 720.0 * 3_600.0 / 1_000_000.0;
+
+    /// d38's H2: Filling from stage 2, seed 0, dead volume 60 hm³, six 720 h stages.
+    const D38_H2_ID: i32 = 1;
+    const D38_H2_START_STAGE_ID: usize = 2;
+    const D38_N_STAGES: usize = 6;
+    /// A rate that fills 4·ζ = 10.368 hm³ by stage 5, short of the 60 hm³ dead volume.
+    const D38_H2_SHORT_RATE_M3S: f64 = 1.0;
+
+    fn d38_with_short_h2(entry_stage_id: i32) -> TempDir {
+        let case = TempDir::new().expect("tempdir");
+        copy_toy_case(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/deterministic/d38-dead-volume-filling"),
+            case.path(),
+        );
+        edit_json(&case.path().join("system/hydros.json"), |json| {
+            let h2 = json["hydros"]
+                .as_array_mut()
+                .expect("hydros.json holds a hydros array")
+                .iter_mut()
+                .find(|hydro| hydro["id"] == D38_H2_ID)
+                .expect("d38 declares H2");
+            h2["entry_stage_id"] = entry_stage_id.into();
+            h2["filling"]["filling_min_rate_m3s"] = D38_H2_SHORT_RATE_M3S.into();
+        });
+        case
+    }
+
+    fn filling_target_rows(setup: &StudySetup, stage: usize) -> Vec<usize> {
+        setup.inputs.stage_data.stage_templates.row_families()[stage]
+            .iter()
+            .filter(|(family, _)| *family == RowFamily::FillingTarget)
+            .flat_map(|(_, rows)| rows.clone())
+            .collect()
+    }
+
+    /// derived: with H2 entering at 6, after d38's last stage 5, each Filling stage `t`
+    /// of 2–5 carries one filling-target row with RHS `(t − 1)·ζ·rate` from the seed 0;
+    /// entering at 4, the same schedule is refused (2·ζ·rate < 60 hm³).
+    #[test]
+    fn filling_past_case_end_builds_every_filling_stage_row() {
+        let inside = d38_with_short_h2(4);
+        let refusal = novomodelo_io::validate_case(inside.path())
+            .expect_err("a short schedule entering inside the case is refused")
+            .to_string();
+        assert!(
+            refusal.contains("filling schedule is insufficient to reach the dead volume"),
+            "the refusal names the short schedule, got: {refusal}"
+        );
+
+        let past = d38_with_short_h2(6);
+        let (_, report) =
+            novomodelo_io::validate_case(past.path()).expect("an entry past the case validates");
+        assert_eq!(report.error_count, 0, "errors: {:?}", report.errors);
+
+        let setup = fresh_setup_with(past.path(), |_| {});
+        let templates = &setup.inputs.stage_data.stage_templates.templates;
+        for stage in 0..D38_N_STAGES {
+            let rows = filling_target_rows(&setup, stage);
+            if stage < D38_H2_START_STAGE_ID {
+                assert!(
+                    rows.is_empty(),
+                    "stage {stage} is PreFilling, got rows {rows:?}"
+                );
+                continue;
+            }
+            let [row] = rows[..] else {
+                panic!("stage {stage}: one filling-target row, got {rows:?}");
+            };
+            let template = &templates[stage];
+            let filled_stages = (stage + 1 - D38_H2_START_STAGE_ID) as f64;
+            let want = filled_stages * ZETA_720H * D38_H2_SHORT_RATE_M3S;
+            let got = template.row_lower[row] / template.row_scale[row];
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "stage {stage}: filling-target RHS {got}, want {want}"
+            );
+            assert_eq!(template.row_upper[row], f64::INFINITY, "stage {stage}");
+        }
+    }
+
+    const HYDRO_ID: i32 = 0;
+    const N_STAGES: usize = 3;
+    const ENTRY_STAGE_ID: i32 = 3;
+    const MIN_STORAGE_HM3: f64 = 100.0;
+    const RATE_M3S: f64 = 5.0;
+    const OWN_INFLOW_M3S: f64 = 4.0;
+
+    /// One filling hydro with no downstream, Filling at every stage of a three-stage
+    /// case, beside a bus its thermal serves.
+    fn build_system() -> novomodelo_core::System {
+        use chrono::NaiveDate;
+
+        let bus = make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 2).unwrap(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 1000.0,
+                }],
+                ..Default::default()
+            },
+        );
+        let thermal = make_thermal(
+            EntityId(2),
+            ThermalSpec {
+                name: "T1".to_string(),
+                operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 3).unwrap(),
+                bus_id: EntityId(1),
+                cost_per_mwh: 100.0,
+                max_generation_mw: 400.0,
+                ..Default::default()
+            },
+        );
+        let hydro = make_hydro(
+            EntityId(HYDRO_ID),
+            HydroSpec {
+                name: "Hfill".to_string(),
+                bus_id: EntityId(1),
+                entry_stage_id: Some(ENTRY_STAGE_ID),
+                min_storage_hm3: MIN_STORAGE_HM3,
+                max_storage_hm3: 200.0,
+                max_turbined_m3s: 100.0,
+                max_generation_mw: 100.0,
+                filling: Some(FillingConfig {
+                    start_stage_id: 0,
+                    filling_min_rate_m3s: RATE_M3S,
+                }),
+                penalties: HydroPenalties {
+                    spillage_cost: 0.01,
+                    storage_violation_below_cost: 20_000.0,
+                    filling_target_violation_cost: 500.0,
+                    inflow_nonnegativity_cost: 1000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..Default::default()
+            },
+        );
+
+        let stages: Vec<Stage> = (0..N_STAGES)
+            .map(|i| {
+                make_stage(
+                    i,
+                    StageSpec {
+                        start_date: NaiveDate::from_ymd_opt(2020, (i + 1) as u32, 1).unwrap(),
+                        end_date: NaiveDate::from_ymd_opt(2020, (i + 2) as u32, 1).unwrap(),
+                        blocks: vec![Block {
+                            index: 0,
+                            name: "S".to_string(),
+                            duration_hours: 720.0,
+                        }],
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let inflow_models: Vec<InflowModel> = (0..N_STAGES)
+            .map(|i| InflowModel {
+                hydro_id: EntityId(HYDRO_ID),
+                stage_id: i as i32,
+                mean_m3s: OWN_INFLOW_M3S,
+                std_m3s: 0.0,
+                ar_coefficients: vec![],
+                residual_std_ratio: 1.0,
+                annual: None,
+            })
+            .collect();
+        let load_models: Vec<LoadModel> = (0..N_STAGES)
+            .map(|i| LoadModel {
+                bus_id: EntityId(1),
+                stage_id: i as i32,
+                mean_mw: 50.0,
+                std_mw: 0.0,
+            })
+            .collect();
+        let initial_conditions = InitialConditions {
+            filling_storage: vec![HydroStorage {
+                hydro_id: EntityId(HYDRO_ID),
+                value_hm3: 0.0,
+            }],
+            ..InitialConditions::default()
+        };
+
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .thermals(vec![thermal.clone()])
+                    .hydros(vec![hydro.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .load_models(load_models.clone())
+                    .initial_conditions(initial_conditions.clone())
+            },
+            |_, _, _| {},
+        )
+    }
+
+    fn build_config() -> Config {
+        Config {
+            schema: None,
+            modeling: ModelingConfig {
+                inflow_non_negativity: InflowNonNegativityConfig {
+                    method: CfgInflowMethod::Penalty,
+                },
+                inflow_residual: InflowResidualConfig::default(),
+                cost_scale_factor: None,
+            },
+            training: TrainingConfig {
+                enabled: true,
+                tree_seed: Some(42),
+                stopping_rules: Some(vec![StoppingRuleConfig::IterationLimit { limit: 5 }]),
+                stopping_mode: novomodelo_io::config::StoppingMode::Any,
+                cut_selection: RowSelectionConfig::default(),
+                solver: TrainingSolverConfig::default(),
+                parallelism: novomodelo_io::config::ParallelismConfig::default(),
+                scenario_source: None,
+                selection: Some(TrainingSelection::sampled(1)),
+            },
+            upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
+            policy: PolicyConfig::default(),
+            simulation: SimulationConfig {
+                enabled: true,
+                io_channel_capacity: 8,
+                selection: Some(SimulationSelection::Sampled { num_scenarios: 1 }),
+                ..SimulationConfig::default()
+            },
+            exports: ExportsConfig::default(),
+            estimation: EstimationConfig::default(),
+        }
+    }
+
+    /// derived: the plant's own 4 m³/s stores `ζ·4` = 10.368 hm³ a stage against
+    /// targets `(t + 1)·ζ·5`. Its turbines are frozen while Filling and a spill only
+    /// costs, so it holds every hm³ and σ_fill takes the gap `(t + 1)·ζ` = 2.592,
+    /// 5.184 and 7.776 hm³. No row asks for the dead volume: the case ends at
+    /// 31.104 hm³, short of 100 hm³, with no operating-floor slack.
+    #[test]
+    fn filling_past_case_end_trains_to_a_partial_end_state() {
+        let mut setup = build_setup_in_code(build_system(), &build_config());
+        let scenarios = run_simulation(&mut setup, 1);
+        let [scenario] = &scenarios[..] else {
+            panic!("one simulated scenario, got {}", scenarios.len());
+        };
+        assert_eq!(scenario.stages.len(), N_STAGES);
+
+        for (stage, result) in scenario.stages.iter().enumerate() {
+            let row = result
+                .hydros
+                .iter()
+                .find(|r| r.hydro_id == HYDRO_ID)
+                .expect("the filling hydro has a row at every stage");
+            let filled_stages = (stage + 1) as f64;
+            let held = filled_stages * ZETA_720H * OWN_INFLOW_M3S;
+            let gap = filled_stages * ZETA_720H * (RATE_M3S - OWN_INFLOW_M3S);
+            assert!(
+                (row.storage_final_hm3 - held).abs() < 1e-6,
+                "stage {stage}: storage {} must hold the own inflow {held}",
+                row.storage_final_hm3
+            );
+            assert!(
+                (row.filling_target_violation_hm3 - gap).abs() < 1e-6,
+                "stage {stage}: σ_fill {}, want {gap}",
+                row.filling_target_violation_hm3
+            );
+            assert!(
+                row.storage_violation_below_hm3.abs() < 1e-6,
+                "stage {stage}: σ^{{v-}} {}",
+                row.storage_violation_below_hm3
+            );
+        }
+        let end_hm3 = scenario.stages[N_STAGES - 1]
+            .hydros
+            .iter()
+            .find(|r| r.hydro_id == HYDRO_ID)
+            .expect("the filling hydro has a row at the last stage")
+            .storage_final_hm3;
+        assert!(
+            end_hm3 < MIN_STORAGE_HM3,
+            "the case ends at {end_hm3} hm³, short of the dead volume {MIN_STORAGE_HM3}"
+        );
     }
 }

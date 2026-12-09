@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use super::config::{ClpAlgorithm, ClpProfile};
-use super::retry::LADDER_RUNGS;
+use super::retry::{EscalationOutcome, LADDER_RUNGS};
 use super::solver::{ClpSolver, clp_version};
 use crate::{
     BasisStatus, SolverInterface, clp_ffi,
@@ -357,8 +357,9 @@ impl SolverInterface for ClpSolver {
     /// CLP's bare dual simplex can spuriously report `PRIMAL_INFEASIBLE` on
     /// numerically delicate feasible LPs. On `PRIMAL_INFEASIBLE` or `STOPPED`
     /// the failure path runs `escalate_solve`. A solve recovered by the ladder
-    /// returns `Ok` and counts as a retried success (`success_count` +
-    /// `retry_count`, never `first_try_successes`). `DUAL_INFEASIBLE`, `ERRORS`,
+    /// returns `Ok` and counts as a retried success (`success_count`,
+    /// `retry_count` and one `retry_level_histogram` level, never
+    /// `first_try_successes`). `DUAL_INFEASIBLE`, `ERRORS`,
     /// and unexpected statuses stay terminal. The floor (deterministic) settings
     /// are re-applied after the ladder runs regardless of outcome.
     ///
@@ -461,10 +462,7 @@ impl SolverInterface for ClpSolver {
             self.apply_profile(&profile);
 
             if let Some(escalation) = outcome {
-                self.stats.success_count += 1;
-                self.stats.retry_count += escalation.attempts;
-                self.stats.total_iterations += escalation.iterations;
-                self.stats.total_solve_time_seconds += escalation.solve_time;
+                self.record_recovered_escalation(&escalation);
 
                 return Ok(SolutionView {
                     objective: escalation.objective,
@@ -564,12 +562,30 @@ impl SolverInterface for ClpSolver {
     fn solver_name_version(&self) -> String {
         format!("CLP {}", clp_version())
     }
-
-    // `record_reconstruction_stats` is intentionally NOT overridden — CLP has no
-    // slot-reconciliation basis reconstruction, so the trait default no-op holds.
 }
 
 impl ClpSolver {
+    pub(super) fn record_recovered_escalation(&mut self, escalation: &EscalationOutcome) {
+        self.stats.success_count += 1;
+        self.stats.retry_count += escalation.attempts;
+        self.stats.total_iterations += escalation.iterations;
+        self.stats.total_solve_time_seconds += escalation.solve_time;
+
+        let rung_count = escalation
+            .attempts
+            .checked_sub(1)
+            .and_then(|rung| usize::try_from(rung).ok())
+            .and_then(|rung| self.stats.retry_level_histogram.get_mut(rung));
+        debug_assert!(
+            rung_count.is_some(),
+            "escalation attempts {} outside 1..={LADDER_RUNGS}",
+            escalation.attempts
+        );
+        if let Some(count) = rung_count {
+            *count += 1;
+        }
+    }
+
     fn push_row_bounds_to_clp(&mut self) {
         self.push_row_lower_to_clp();
         self.push_row_upper_to_clp();

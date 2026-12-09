@@ -5,8 +5,10 @@
 //! the b6a hydro-inflow parity, the determinism conformance suite,
 //! `simulation_scenario_seed` (the simulation seed's effect on out-of-sample
 //! draws, its fallback to the training seed, and their declaration-order and
-//! thread-count invariance), and `moment_matched_opening_tree` (properties of a
-//! moment-matched opening tree built from a committed deck) into one
+//! thread-count invariance), `scenario_constraint_invariance` (the same invariances for the
+//! outputs of generic constraints that read the scenario and for stage LPs), and
+//! `moment_matched_opening_tree`
+//! (properties of a moment-matched opening tree built from a committed deck) into one
 //! binary so the statically-linked solver links once rather than once per file.
 //! The two parity-hash sources carry mutually exclusive solver-backend gates, so
 //! each is a per-`mod` `#[cfg(feature = …)]`: `parity_hash_highs` compiles under
@@ -29,6 +31,16 @@
 
 mod common;
 
+use std::path::Path;
+use std::sync::mpsc;
+
+use novomodelo_io::Config;
+use novomodelo_io::config::SimulationSelection;
+use novomodelo_sddp::{SimulationScenarioResult, StudySetup};
+use novomodelo_solver::ActiveSolver;
+
+use common::{StubComm, fresh_setup_with};
+
 /// Fixed base seed for the declaration-order-shuffle axis. Permutation `i`'s
 /// seed is `SHUFFLE_BASE_SEED.wrapping_add(i as u64)`; the single permutation
 /// folded into each `parity_hash_<case>` test uses `i = 0`. See
@@ -39,6 +51,59 @@ const SHUFFLE_BASE_SEED: u64 = 0x5EED_C0BE_5EED_C0BE;
 /// Permutation count for the `shuffle_matrix_<case>` tests, dispatched only via
 /// `.github/workflows/invariance-shuffle.yml` (`--run-ignored ignored-only`).
 const FULL_SHUFFLE_PERMUTATIONS: usize = 8;
+
+/// Trains `case` and simulates `num_scenarios` sampled scenarios, with `n_threads` training
+/// workers and simulation workspaces on a rayon pool of the same size; `mutate` adjusts the
+/// config first. Returns the setup and the scenario results in channel arrival order.
+fn train_and_simulate_with_threads(
+    case: &Path,
+    n_threads: usize,
+    num_scenarios: u32,
+    mutate: impl FnOnce(&mut Config),
+) -> (StudySetup, Vec<SimulationScenarioResult>) {
+    let mut setup = fresh_setup_with(case, |config| {
+        config.simulation.enabled = true;
+        config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios });
+        mutate(config);
+    });
+    let threads = rayon::ThreadPoolBuilder::new()
+        .num_threads(n_threads)
+        .build()
+        .expect("rayon pool must build");
+    let results = threads.install(|| {
+        let comm = StubComm;
+        let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
+        let outcome = setup
+            .train(&mut solver, &comm, n_threads, ActiveSolver::new, None, None)
+            .expect("train must return Ok");
+        assert!(
+            outcome.error.is_none(),
+            "training returned an error: {:?}",
+            outcome.error
+        );
+
+        let mut workspace_pool = setup
+            .create_workspace_pool(&comm, n_threads, ActiveSolver::new)
+            .expect("create_workspace_pool must succeed");
+        let (result_tx, result_rx) =
+            mpsc::sync_channel(setup.simulation_config().io_channel_capacity.max(1));
+        let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
+        setup
+            .simulate(
+                &mut workspace_pool.workspaces,
+                &comm,
+                &result_tx,
+                None,
+                None,
+                &outcome.result.basis_cache,
+            )
+            .expect("simulate must return Ok");
+        // A live sender keeps the drain's `into_iter` blocked, deadlocking the join.
+        drop(result_tx);
+        drain.join().expect("drain thread must not panic")
+    });
+    (setup, results)
+}
 
 #[cfg(feature = "highs")]
 mod parity_hash_highs {
@@ -374,9 +439,10 @@ mod self_reproducibility_regression {
     //! floating-point reductions, RNG re-seeding drift, scheduler ordering — that
     //! would surface as a hash that drifts between consecutive runs of the same
     //! `(seed, config, input)`.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::mpsc;
 
     use novomodelo_core::{TrainingEvent, scenario::ScenarioSource};
@@ -391,7 +457,7 @@ mod self_reproducibility_regression {
 
     use super::common::parity_hash::compute_parity_hash;
 
-    fn d02_case_dir() -> std::path::PathBuf {
+    fn d02_case_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/deterministic/d02-single-hydro")
     }
 
@@ -406,10 +472,19 @@ mod self_reproducibility_regression {
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -429,8 +504,9 @@ mod self_reproducibility_regression {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let params = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let params =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let mut setup = StudySetup::from_broadcast_params(
             &system,
@@ -560,7 +636,7 @@ mod b6a_hydro_inflow_parity {
     use std::sync::mpsc;
 
     use novomodelo_core::scenario::ScenarioSource;
-    use novomodelo_core::{EntityId, VariableRef};
+    use novomodelo_core::{EntityId, System, VariableRef};
     use novomodelo_sddp::{
         SimulationWeighting, aggregate_simulation, hydro_models::prepare_hydro_models,
         setup::prepare_stochastic,
@@ -583,7 +659,7 @@ mod b6a_hydro_inflow_parity {
     /// responsibility of `lp::builder::generic_constraints`'s unit tests (see this file's
     /// module docs); this assertion only guards that the fixture references the
     /// cascade target so the end-to-end solve genuinely exercises B6a.
-    fn assert_cascade_inflow_constraint(system: &novomodelo_core::System) {
+    fn assert_cascade_inflow_constraint(system: &System) {
         let constraints = system.generic_constraints();
         assert_eq!(
             constraints.len(),
@@ -649,12 +725,21 @@ mod b6a_hydro_inflow_parity {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
         assert_cascade_inflow_constraint(&system);
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -779,6 +864,7 @@ mod determinism {
             StageStateConfig,
         },
     };
+    use novomodelo_io::config::InflowResidualDistribution;
     use novomodelo_sddp::{
         LoadedPolicy, Phase, SolverProfiles, StoppingMode, StoppingRule, StoppingRuleSet,
         TrainingConfig,
@@ -786,16 +872,16 @@ mod determinism {
         context::TrainingContext,
         cut::FutureCostFunction,
         energy_conversion::{EnergyConversion, EnergyConversionSet},
-        forward::{ForwardBound, ForwardResult, sync_forward},
+        forward::{ForwardBound, ForwardGatherScratch, ForwardResult, sync_forward},
         horizon_mode::HorizonMode,
         indexer::{CutStateProjection, StateSpace, StudyDimensions},
         inflow_method::InflowNonNegativityMethod,
         lead_time::AnticipatedResolution,
         lp::builder::{PatchBuffer, StageGeometry},
         risk_measure::RiskMeasure,
-        setup::node_graph::Traversal,
+        setup::{ExtendedStageDates, node_graph::Traversal},
         simulate,
-        simulation::{EntityCounts, SimulationConfig, SimulationOutputSpec},
+        simulation::{EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace},
         test_support::{GeometryDims, StageContextFixture, geometry, permissive_state_boxes},
         train,
         workspace::{SolverWorkspace, WorkspaceSizing},
@@ -806,10 +892,6 @@ mod determinism {
     use novomodelo_stochastic::{
         ClassSchemes, OpeningTreeInputs, StochasticContext, build_stochastic_context,
     };
-
-    // ===========================================================================
-    // Shared communicator stub
-    // ===========================================================================
 
     /// Mirrors the gated `test_support::state_layout_for` via the public
     /// [`StateSpace::new`] constructor: this external test crate cannot see the
@@ -1260,6 +1342,7 @@ mod determinism {
                 resume_lower_bound_history: Vec::new(),
                 n_fwd_threads: 1,
                 stopping_rules: iteration_limit(n_iterations),
+                storage_grid: None,
             },
             cut_management: CutManagementConfig {
                 cut_selection: None,
@@ -1301,6 +1384,7 @@ mod determinism {
                         cut_state_layouts: &all_enabled_cut_state_layouts(&fx.state, fx.n_stages),
                         study_dims: &study_dims(),
                         inflow_method: &InflowNonNegativityMethod::None,
+                        inflow_residual: InflowResidualDistribution::Normal,
                         stochastic: &fx.stochastic,
                         initial_state: &fx.initial_state,
                         inflow_scheme: SamplingScheme::InSample,
@@ -1375,6 +1459,7 @@ mod determinism {
             cut_state_layouts: &all_enabled_cut_state_layouts(&fx.state, fx.n_stages),
             study_dims: &study_dims(),
             inflow_method: &InflowNonNegativityMethod::None,
+            inflow_residual: InflowResidualDistribution::Normal,
             stochastic: &fx.stochastic,
             initial_state: &fx.initial_state,
             inflow_scheme: SamplingScheme::InSample,
@@ -1438,11 +1523,12 @@ mod determinism {
                         contract_prices_per_stage: &vec![Vec::new(); fx.n_stages],
                         contract_slots: &[],
                         diversion_upstream: &HashMap::new(),
+                        tailrace: &SimulationTailrace::default(),
                         hydro_productivities_per_stage: &vec![vec![1.0, 1.0, 1.0]; fx.n_stages],
                         energy_conversion: &ec,
                         hydro_min_storage_hm3: &[0.0; 3],
                         event_sender: None,
-                        extended_delivery_anchors: &[],
+                        extended_stage_dates: &ExtendedStageDates::empty(),
                         transit_seed_arcs: &[],
                         past_defluences: &[],
                         study_stage_dates: &[],
@@ -1708,7 +1794,9 @@ mod determinism {
                 &local,
                 &StubComm,
                 TOTAL_FWD_PASSES,
-                ForwardBound::Statistical,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
             )
             .unwrap()
         };
@@ -1725,7 +1813,15 @@ mod determinism {
                 scheduling_overhead_ms: 0,
                 stage_stats: Vec::new(),
             };
-            sync_forward(&local, &comm, TOTAL_FWD_PASSES, ForwardBound::Statistical).unwrap()
+            sync_forward(
+                &local,
+                &comm,
+                TOTAL_FWD_PASSES,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
+            )
+            .unwrap()
         };
 
         let result_4rank = {
@@ -1740,7 +1836,15 @@ mod determinism {
                 scheduling_overhead_ms: 0,
                 stage_stats: Vec::new(),
             };
-            sync_forward(&local, &comm, TOTAL_FWD_PASSES, ForwardBound::Statistical).unwrap()
+            sync_forward(
+                &local,
+                &comm,
+                TOTAL_FWD_PASSES,
+                ForwardBound::Statistical {
+                    scratch: &mut ForwardGatherScratch::default(),
+                },
+            )
+            .unwrap()
         };
 
         assert_eq!(
@@ -1900,6 +2004,7 @@ mod water_travel_time_no_arc_byte_identity {
     //!   `StateSpace` and its full train+simulate parity hash, reusing
     //!   [`common::parity_hash::run_golden_case`](super::common::parity_hash::run_golden_case)
     //!   against the EXISTING committed baseline — no new baseline is written.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::TrainingSelection;
     use std::path::{Path, PathBuf};
@@ -1907,11 +2012,8 @@ mod water_travel_time_no_arc_byte_identity {
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{BlockMode, Stage};
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroGenerationModel, HydroPenalties, HydroStageBounds,
-        HydroStorage, InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, SystemBuilder, ThermalBlockBounds,
+        DeficitSegment, EntityId, HydroGenerationModel, HydroPenalties, HydroStorage,
+        InitialConditions, System, SystemBuilder,
     };
     use novomodelo_sddp::{
         StudySetup,
@@ -1957,7 +2059,7 @@ mod water_travel_time_no_arc_byte_identity {
     /// no arc declared) with a backup thermal, `N_STAGES` stages each carrying a
     /// single default-length block (`StageSpec::default()`'s block: the `K = 1`
     /// case under test).
-    fn build_system(block_mode: BlockMode) -> novomodelo_core::System {
+    fn build_system(block_mode: BlockMode) -> System {
         use chrono::NaiveDate;
 
         let bus = make_bus(
@@ -2027,70 +2129,6 @@ mod water_travel_time_no_arc_byte_identity {
             })
             .collect();
 
-        let default_hydro_bounds = || HydroStageBounds {
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 500.0,
-            filling_min_rate_m3s: 0.0,
-            water_withdrawal_m3s: 0.0,
-        };
-        let default_hydro_bounds_block = || HydroBlockBounds {
-            max_turbined_m3s: 100.0,
-            max_generation_mw: 250.0,
-            ..Default::default()
-        };
-
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: default_hydro_bounds(),
-                hydro_block: default_hydro_bounds_block(),
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 400.0,
-                    cost_per_mwh: 100.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 1,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: N_STAGES,
-            },
-            &PenaltiesDefaults {
-                hydro: zero_hydro_penalties(),
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
         let initial_conditions = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(HYDRO_ID),
@@ -2099,38 +2137,39 @@ mod water_travel_time_no_arc_byte_identity {
             ..InitialConditions::default()
         };
 
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .thermals(vec![make_thermal(
-                EntityId(3),
-                ThermalSpec {
-                    name: "T_backup".to_string(),
-                    operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-                    bus_id: EntityId(2),
-                    cost_per_mwh: 100.0,
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 400.0,
-                    anticipated_config: None,
-                    ..Default::default()
-                },
-            )])
-            .hydros(vec![hydro])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .load_models(load_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(initial_conditions)
-            .build()
-            .expect("build_system: valid no-arc single-block study")
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .thermals(vec![make_thermal(
+                        EntityId(3),
+                        ThermalSpec {
+                            name: "T_backup".to_string(),
+                            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                            bus_id: EntityId(2),
+                            cost_per_mwh: 100.0,
+                            min_generation_mw: 0.0,
+                            max_generation_mw: 400.0,
+                            anticipated_config: None,
+                            ..Default::default()
+                        },
+                    )])
+                    .hydros(vec![hydro.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .load_models(load_models.clone())
+                    .initial_conditions(initial_conditions.clone())
+            },
+            |_, _, _| {},
+        )
     }
 
     fn build_config() -> novomodelo_io::Config {
         use novomodelo_io::config::{
             Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-            InflowNonNegativityMethod as CfgInflowMethod, ModelingConfig, PolicyConfig,
-            RowSelectionConfig, SimulationConfig as IoSimulationConfig, StoppingRuleConfig,
-            TrainingConfig, TrainingSolverConfig, UpperBoundEvaluationConfig,
+            InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
+            PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+            StoppingRuleConfig, TrainingConfig, TrainingSolverConfig, UpperBoundEvaluationConfig,
         };
 
         Config {
@@ -2139,6 +2178,7 @@ mod water_travel_time_no_arc_byte_identity {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
                 },
+                inflow_residual: InflowResidualConfig::default(),
 
                 cost_scale_factor: None,
             },
@@ -2151,7 +2191,7 @@ mod water_travel_time_no_arc_byte_identity {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -2239,12 +2279,13 @@ mod water_travel_time_no_arc_byte_identity {
         let config_path = dir.join("config.json");
 
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
         let prep_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let pr = prepare_stochastic(system, &dir, &config, 42, &prep_source, None)
+        let pr = prepare_stochastic(system, &dir, &artifacts, &config, 42, &prep_source, None)
             .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
@@ -2260,7 +2301,7 @@ mod water_travel_time_no_arc_byte_identity {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let params = StudyParams::from_config(&config, Vec::new())
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
             .expect("StudyParams::from_config must succeed");
 
         StudySetup::from_broadcast_params(
@@ -2315,11 +2356,9 @@ mod water_travel_time_no_arc_byte_identity {
 }
 
 mod water_travel_time_gate_byte_neutrality {
-    //! Byte-neutrality of two independent gates on the same DECLARED-ARC deck
-    //! (D44, distinct from [`super::water_travel_time_no_arc_byte_identity`]'s
-    //! no-arc D06).
-    //!
-    //! The first is the water-travel-time terminal keep-live gate when
+    //! Byte-neutrality of the water-travel-time terminal keep-live gate on a
+    //! DECLARED-ARC deck (D44, distinct from
+    //! [`super::water_travel_time_no_arc_byte_identity`]'s no-arc D06) when
     //! `config.policy.boundary` is absent: a gated-off study must reproduce
     //! `final_lb` bit-for-bit across two independent, freshly-constructed
     //! runs, and the gated-off state layout must keep every terminal deep-lag
@@ -2330,26 +2369,17 @@ mod water_travel_time_gate_byte_neutrality {
     //! companion evidence that no baseline moved; this module adds the
     //! run-to-run reproducibility and mask-invariance checks a golden hash
     //! alone does not pin.
-    //!
-    //! The second is the arrival-calendar gate: the topology sizing derived
-    //! from a declared post-study calendar only diverges from the synthetic
-    //! pad when the declared calendar changes the transit depth. This deck
-    //! declares its water calendar, and its legacy-input overlay does not, so
-    //! the gate is pinned by building both and comparing the state topology
-    //! and the bucket masks.
 
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use novomodelo_io::config::BoundaryPolicy;
-    use novomodelo_sddp::test_support::legacy_inputs::{materialize, overlay_dir};
     use novomodelo_solver::ActiveSolver;
-    use tempfile::TempDir;
 
-    use super::common::{StubComm, copy_toy_case, fresh_setup_with};
+    use super::common::{StubComm, fresh_setup_with};
 
     const CASE_KEY: &str = "examples/deterministic/d44-travel-time-substage";
 
-    fn case_dir() -> std::path::PathBuf {
+    fn case_dir() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(CASE_KEY)
@@ -2437,31 +2467,125 @@ mod water_travel_time_gate_byte_neutrality {
              [0,0] with no boundary present"
         );
     }
+}
 
-    #[test]
-    fn declared_arc_golden_deck_topology_matches_its_legacy_overlay() {
-        let legacy_case = TempDir::new().expect("tempdir");
-        copy_toy_case(&case_dir(), legacy_case.path());
-        materialize(&overlay_dir(CASE_KEY), legacy_case.path())
-            .expect("the legacy overlay must materialize");
+mod arc_deck_legacy_twin_topology {
+    //! The arrival-calendar gate on every deck that declares a travel-time
+    //! arc and has a loadable legacy twin: the transit-bucket topology built from the deck's declared water
+    //! calendar equals the one the legacy reader pads for its legacy twin
+    //! (`Generation::PostStudyStagesKey`), in state dimension, bucket column
+    //! order, stage count and per-stage bucket bounds.
 
-        let migrated = fresh_setup_with(&case_dir(), |_cfg| {});
-        let legacy = fresh_setup_with(legacy_case.path(), |_cfg| {});
+    use std::collections::BTreeSet;
+    use std::path::{Path, PathBuf};
 
-        let (state_migrated, state_legacy) = (migrated.stage_state(), legacy.stage_state());
+    use novomodelo_sddp::StudySetup;
+    use novomodelo_sddp::test_support::unmigrated_inputs::{
+        Generation, deck_keys, materialize_twin,
+    };
+    use tempfile::TempDir;
+
+    use super::common::{copy_toy_case, fresh_setup_with};
+
+    const OVERLAY_DIR: &str = "tests/unswept_fixtures/unmigrated_inputs/post_study_stages_key";
+
+    // The reader refuses the `stages` key this deck's twin overlay writes.
+    const REFUSED_KEY_TWIN: &str =
+        "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary";
+
+    pub(super) fn deck_path(deck_key: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(deck_key)
+    }
+
+    fn declares_arc(deck_key: &str) -> bool {
+        let path = deck_path(deck_key).join("system/hydros.json");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{deck_key}: read hydros: {e}"));
+        let document: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{deck_key}: parse hydros: {e}"));
+        document["hydros"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{deck_key}: hydros.json has no `hydros` array"))
+            .iter()
+            .any(|hydro| {
+                hydro["travel_time_hours"].as_f64().is_some_and(|h| h > 0.0)
+                    && !hydro["downstream_id"].is_null()
+            })
+    }
+
+    fn is_compared(deck_key: &str) -> bool {
+        deck_key != REFUSED_KEY_TWIN && declares_arc(deck_key)
+    }
+
+    fn assert_excluded_twin_still_carries_the_refused_key() {
+        let overlay = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(OVERLAY_DIR)
+            .join(REFUSED_KEY_TWIN.replace('/', "__"))
+            .join("post_study_stages.json");
+        let bytes = std::fs::read(&overlay)
+            .unwrap_or_else(|e| panic!("{REFUSED_KEY_TWIN}: read twin overlay: {e}"));
+        let document: serde_json::Value = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{REFUSED_KEY_TWIN}: parse twin overlay: {e}"));
         assert!(
-            state_migrated.n_buckets > 0,
-            "fixture has no power unless it declares at least one travel-time bucket"
+            document.get("stages").is_some(),
+            "{REFUSED_KEY_TWIN}: its twin overlay no longer carries the `stages` key, so the \
+             exclusion must be dropped"
         );
-        assert_eq!(state_migrated.n_state, state_legacy.n_state);
+    }
+
+    // Read the overlay directory itself, not through `deck_keys`, so the loop
+    // under test and its oracle share no listing code.
+    fn arc_decks_with_an_overlay() -> BTreeSet<String> {
+        std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(OVERLAY_DIR))
+            .expect("read the overlay directory")
+            .map(|entry| {
+                entry
+                    .expect("overlay directory entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .replace("__", "/")
+            })
+            .filter(|deck_key| is_compared(deck_key))
+            .collect()
+    }
+
+    // `fresh_setup_with` panics without naming the deck it was given.
+    fn build_setup(deck_key: &str, side: &str, dir: &Path) -> StudySetup {
+        std::panic::catch_unwind(|| fresh_setup_with(dir, |_cfg| {}))
+            .unwrap_or_else(|_| panic!("{deck_key}: building the {side} setup panicked"))
+    }
+
+    fn assert_twin_topology_matches(deck_key: &str) {
+        let twin_dir = TempDir::new().unwrap_or_else(|e| panic!("{deck_key}: tempdir: {e}"));
+        copy_toy_case(&deck_path(deck_key), twin_dir.path());
+        materialize_twin(Generation::PostStudyStagesKey, deck_key, twin_dir.path())
+            .unwrap_or_else(|e| panic!("{deck_key}: the legacy overlay must materialize: {e}"));
+
+        let committed = build_setup(deck_key, "committed", &deck_path(deck_key));
+        let twin = build_setup(deck_key, "legacy twin", twin_dir.path());
+
+        let (state_committed, state_twin) = (committed.stage_state(), twin.stage_state());
+        assert!(
+            state_committed.n_buckets > 0,
+            "{deck_key}: fixture has no power unless it declares at least one travel-time bucket"
+        );
         assert_eq!(
-            state_migrated.transit_bucket_column_order,
-            state_legacy.transit_bucket_column_order
+            state_committed.n_state, state_twin.n_state,
+            "{deck_key}: n_state must equal the legacy twin's"
+        );
+        assert_eq!(
+            state_committed.transit_bucket_column_order, state_twin.transit_bucket_column_order,
+            "{deck_key}: transit_bucket_column_order must equal the legacy twin's"
         );
 
-        assert_eq!(migrated.num_stages(), legacy.num_stages());
-        let buckets = state_migrated.transit_buckets_out.clone();
-        let bounds = |setup: &novomodelo_sddp::StudySetup, stage: usize| {
+        assert_eq!(
+            committed.num_stages(),
+            twin.num_stages(),
+            "{deck_key}: num_stages must equal the legacy twin's"
+        );
+        let buckets = state_committed.transit_buckets_out.clone();
+        let bounds = |setup: &StudySetup, stage: usize| {
             let template = &setup.stage_ctx().templates[stage];
             buckets
                 .clone()
@@ -2473,102 +2597,155 @@ mod water_travel_time_gate_byte_neutrality {
                 })
                 .collect::<Vec<_>>()
         };
-        for stage in 0..migrated.num_stages() {
+        for stage in 0..committed.num_stages() {
             assert_eq!(
-                bounds(&migrated, stage),
-                bounds(&legacy, stage),
-                "stage {stage}: the bucket masks must equal the legacy overlay's"
+                bounds(&committed, stage),
+                bounds(&twin, stage),
+                "{deck_key}, stage {stage}: the bucket masks must equal the legacy twin's"
             );
         }
+    }
+
+    #[test]
+    fn every_arc_deck_topology_matches_its_legacy_twin() {
+        assert_excluded_twin_still_carries_the_refused_key();
+
+        let mut covered = BTreeSet::new();
+        for deck_key in deck_keys(Generation::PostStudyStagesKey) {
+            if is_compared(&deck_key) {
+                assert_twin_topology_matches(&deck_key);
+                covered.insert(deck_key);
+            }
+        }
+
+        let expected = arc_decks_with_an_overlay();
+        assert!(!expected.is_empty(), "no arc deck has a legacy overlay");
+        assert_eq!(
+            covered, expected,
+            "every arc deck with a loadable legacy twin must be compared with its twin"
+        );
+    }
+}
+
+mod boundary_reader_twin_agreement {
+    //! Every migrated deck builds the `System` of its legacy twin
+    //! (`Generation::InitialConditions`): the boundary-conditions reader on the
+    //! committed files and the legacy reader on the twin agree. `PartialEq`
+    //! equates `0.0` and `-0.0`, which `serde_json` writes apart, so the
+    //! serialized bytes are compared as well.
+
+    use std::path::Path;
+
+    use novomodelo_core::System;
+    use novomodelo_io::load_case;
+    use novomodelo_sddp::test_support::unmigrated_inputs::{
+        Generation, deck_keys, materialize_twin,
+    };
+    use tempfile::TempDir;
+
+    use super::arc_deck_legacy_twin_topology::deck_path;
+    use super::common::copy_toy_case;
+
+    const OVERLAY_DIR: &str = "tests/unswept_fixtures/unmigrated_inputs/initial_conditions";
+
+    fn load_with_bytes(deck_key: &str, side: &str, dir: &Path) -> (System, Vec<u8>) {
+        let system = load_case(dir)
+            .unwrap_or_else(|e| panic!("{deck_key}: loading the {side} deck failed: {e}"));
+        let bytes = serde_json::to_vec(&system)
+            .unwrap_or_else(|e| panic!("{deck_key}: serializing the {side} System failed: {e}"));
+        (system, bytes)
+    }
+
+    // Read the overlay directory itself, not through `deck_keys`, so the loop
+    // under test and its oracle share no listing code.
+    fn overlay_dir_count() -> usize {
+        std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(OVERLAY_DIR))
+            .expect("read the overlay directory")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .expect("overlay directory entry")
+                    .path()
+                    .is_dir()
+            })
+            .count()
+    }
+
+    #[test]
+    fn every_migrated_deck_builds_the_system_of_its_legacy_twin() {
+        let mut covered = 0;
+        for deck_key in deck_keys(Generation::InitialConditions) {
+            let (migrated, migrated_bytes) =
+                load_with_bytes(&deck_key, "migrated", &deck_path(&deck_key));
+
+            let twin_dir = TempDir::new().unwrap_or_else(|e| panic!("{deck_key}: tempdir: {e}"));
+            copy_toy_case(&deck_path(&deck_key), twin_dir.path());
+            materialize_twin(Generation::InitialConditions, &deck_key, twin_dir.path())
+                .unwrap_or_else(|e| panic!("{deck_key}: the legacy overlay must materialize: {e}"));
+            let (twin, twin_bytes) = load_with_bytes(&deck_key, "legacy twin", twin_dir.path());
+
+            assert!(
+                migrated_bytes == twin_bytes,
+                "{deck_key}: the migrated System serializes differently from its legacy twin's"
+            );
+            assert!(
+                migrated == twin,
+                "{deck_key}: the migrated System differs from its legacy twin's"
+            );
+            covered += 1;
+        }
+
+        assert!(covered > 0, "no deck has an initial_conditions overlay");
+        assert_eq!(
+            covered,
+            overlay_dir_count(),
+            "every initial_conditions overlay must be compared with its deck"
+        );
     }
 }
 
 mod simulation_scenario_seed {
-    use std::path::Path;
-    use std::sync::mpsc;
+    use std::path::{Path, PathBuf};
 
     use novomodelo_io::Config;
     use novomodelo_io::config::{
-        RawClassConfigEntry, RawSamplingScheme, RawScenarioSourceConfig, SimulationSelection,
-        StoppingRuleConfig,
+        RawClassConfigEntry, RawSamplingScheme, RawScenarioSourceConfig, StoppingRuleConfig,
     };
-    use novomodelo_solver::ActiveSolver;
 
     use super::common::parity_hash::compute_parity_hash;
     use super::common::permute::permute_case;
-    use super::common::{StubComm, fresh_setup_with};
 
     const SIMULATED_SCENARIOS: u32 = 4;
 
-    fn simulated_hash(case: &Path, n_threads: usize, mutate: impl FnOnce(&mut Config)) -> String {
-        let mut setup = fresh_setup_with(case, |config| {
-            config.simulation.enabled = true;
-            config.simulation.selection = Some(SimulationSelection::Sampled {
-                num_scenarios: SIMULATED_SCENARIOS,
-            });
-            mutate(config);
-        });
-        let threads = rayon::ThreadPoolBuilder::new()
-            .num_threads(n_threads)
-            .build()
-            .expect("rayon pool must build");
-        let results = threads.install(|| {
-            let comm = StubComm;
-            let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
-            let outcome = setup
-                .train(&mut solver, &comm, n_threads, ActiveSolver::new, None, None)
-                .expect("train must return Ok");
-            assert!(
-                outcome.error.is_none(),
-                "training returned an error: {:?}",
-                outcome.error
-            );
+    fn deterministic_case(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic")
+            .join(name)
+    }
 
-            let mut workspace_pool = setup
-                .create_workspace_pool(&comm, n_threads, ActiveSolver::new)
-                .expect("create_workspace_pool must succeed");
-            let (result_tx, result_rx) =
-                mpsc::sync_channel(setup.simulation_config().io_channel_capacity.max(1));
-            let drain = std::thread::spawn(move || result_rx.into_iter().collect::<Vec<_>>());
-            setup
-                .simulate(
-                    &mut workspace_pool.workspaces,
-                    &comm,
-                    &result_tx,
-                    None,
-                    None,
-                    &outcome.result.basis_cache,
-                )
-                .expect("simulate must return Ok");
-            // A live sender keeps the drain's `into_iter` blocked, deadlocking the join.
-            drop(result_tx);
-            drain.join().expect("drain thread must not panic")
-        });
+    fn out_of_sample_simulation_seed(seed: i64) -> impl Fn(&mut Config) + Copy {
+        move |config: &mut Config| {
+            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
+                seed: Some(seed),
+                inflow: Some(RawClassConfigEntry {
+                    scheme: RawSamplingScheme::OutOfSample,
+                }),
+                ..Default::default()
+            });
+        }
+    }
+
+    fn simulated_hash(case: &Path, n_threads: usize, mutate: impl FnOnce(&mut Config)) -> String {
+        let (setup, results) =
+            super::train_and_simulate_with_threads(case, n_threads, SIMULATED_SCENARIOS, mutate);
         compute_parity_hash(&setup, results)
     }
 
     #[test]
     fn simulation_out_of_sample_draws_follow_the_simulation_seed() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
-        let seed_42 = simulated_hash(&d29, 1, |config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(42),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        });
-        let seed_999 = simulated_hash(&d29, 1, |config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(999),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        });
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
+        let seed_42 = simulated_hash(&d29, 1, out_of_sample_simulation_seed(42));
+        let seed_999 = simulated_hash(&d29, 1, out_of_sample_simulation_seed(999));
         assert_ne!(
             seed_42, seed_999,
             "simulation seeds 42 and 999 must draw different out-of-sample noise"
@@ -2577,8 +2754,7 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_without_its_own_scenario_source_keeps_the_training_seed() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
         let shipped = simulated_hash(&d29, 1, |_| {});
         let cloned = simulated_hash(&d29, 1, |config| {
             config.simulation.scenario_source = config.training.scenario_source.clone();
@@ -2591,8 +2767,7 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_out_of_sample_runs_after_historical_training_without_a_seed() {
-        let d26 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d26-estimated-par2");
+        let d26 = deterministic_case("d26-estimated-par2");
         simulated_hash(&d26, 1, |config| {
             config.training.scenario_source = Some(RawScenarioSourceConfig {
                 inflow: Some(RawClassConfigEntry {
@@ -2602,39 +2777,21 @@ mod simulation_scenario_seed {
             });
             config.training.stopping_rules =
                 Some(vec![StoppingRuleConfig::IterationLimit { limit: 3 }]);
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(42),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
+            out_of_sample_simulation_seed(42)(config);
         });
     }
 
     #[test]
     fn simulation_seed_draws_are_invariant_to_declaration_order() {
-        let d19 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d19-multi-hydro-par");
-        let simulation_seed = |seed: i64| {
-            move |config: &mut Config| {
-                config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                    seed: Some(seed),
-                    inflow: Some(RawClassConfigEntry {
-                        scheme: RawSamplingScheme::OutOfSample,
-                    }),
-                    ..Default::default()
-                });
-            }
-        };
-        let base = simulated_hash(&d19, 1, simulation_seed(7));
+        let d19 = deterministic_case("d19-multi-hydro-par");
+        let base = simulated_hash(&d19, 1, out_of_sample_simulation_seed(7));
         assert_ne!(
             base,
-            simulated_hash(&d19, 1, simulation_seed(8)),
+            simulated_hash(&d19, 1, out_of_sample_simulation_seed(8)),
             "the deck's draws must depend on the simulation seed, or the order check below is vacuous"
         );
         let permuted_dir = permute_case(&d19, super::SHUFFLE_BASE_SEED);
-        let permuted = simulated_hash(permuted_dir.path(), 1, simulation_seed(7));
+        let permuted = simulated_hash(permuted_dir.path(), 1, out_of_sample_simulation_seed(7));
         assert_eq!(
             base, permuted,
             "simulation-seeded draws must not depend on entity declaration order"
@@ -2643,17 +2800,8 @@ mod simulation_scenario_seed {
 
     #[test]
     fn simulation_seed_draws_are_invariant_to_thread_count() {
-        let d29 = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/deterministic/d29-weekly-par-noise-sharing");
-        let simulation_seed_999 = |config: &mut Config| {
-            config.simulation.scenario_source = Some(RawScenarioSourceConfig {
-                seed: Some(999),
-                inflow: Some(RawClassConfigEntry {
-                    scheme: RawSamplingScheme::OutOfSample,
-                }),
-                ..Default::default()
-            });
-        };
+        let d29 = deterministic_case("d29-weekly-par-noise-sharing");
+        let simulation_seed_999 = out_of_sample_simulation_seed(999);
         let one_thread = simulated_hash(&d29, 1, simulation_seed_999);
         let one_thread_per_scenario =
             simulated_hash(&d29, SIMULATED_SCENARIOS as usize, simulation_seed_999);
@@ -2664,17 +2812,539 @@ mod simulation_scenario_seed {
     }
 }
 
+mod scenario_constraint_invariance {
+    //! The outputs of generic constraints that read the scenario (`generic_violations`,
+    //! `generic_activation`, the `generic_violation_cost` column and the bus spot price) are
+    //! bit-identical across thread counts and entity declaration order. The parity hash digests
+    //! none of them, so these tests compare the projected vectors themselves, and for a case with
+    //! a bounds table, parameters read by `@name` and `if()` selectors, whose ids follow the file
+    //! order, also the stage LPs, fact for fact.
+
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use arrow::util::pretty::pretty_format_batches;
+    use novomodelo_sddp::SimulationScenarioResult;
+    use novomodelo_sddp::test_support::template_fact_groups;
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::common::constraint_oracle_cases::{default_slack, write_generic};
+    use super::common::copy_case_with_stage_field;
+    use super::common::parquet_fixtures::{
+        GenericBoundsRow, write_generic_constraint_bounds, write_seasonal_stats,
+    };
+    use super::common::permute::permute_case;
+
+    const SCENARIOS: u32 = 8;
+    const CONSTRAINTS_FILE: &str = "constraints/generic_constraints.json";
+
+    fn constraints_file(dir: &TempDir) -> serde_json::Value {
+        let text = std::fs::read_to_string(dir.path().join(CONSTRAINTS_FILE))
+            .expect("constraints file must exist");
+        serde_json::from_str(&text).expect("constraints file must parse")
+    }
+
+    /// `d02-single-hydro` with 4 openings per stage and a load drawn at 20% of its mean, and
+    /// that mean, the same at every stage of d02, so one threshold on the load of bus 0 splits the
+    /// scenarios.
+    fn drawn_load_case() -> (TempDir, f64) {
+        let d02 = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic/d02-single-hydro");
+        let case = copy_case_with_stage_field(&d02, "num_openings", &json!(4));
+
+        let load_stats = case.path().join("scenarios/load_seasonal_stats.parquet");
+        let rows: Vec<_> = novomodelo_io::parse_load_seasonal_stats(&load_stats)
+            .expect("d02 load stats must parse")
+            .into_iter()
+            .map(|row| (row.bus_id.0, row.stage_id, row.mean_mw, 0.2 * row.mean_mw))
+            .collect();
+        write_seasonal_stats(&load_stats, "bus_id", "mean_mw", "std_mw", &rows);
+        let mean = rows[0].2;
+        (case, mean)
+    }
+
+    /// [`base_case`] with two constraints on hydro 0 in every block: 701 (generation at least
+    /// 1000) is short in every scenario, and 703 (generation at most 1000000) is active where the
+    /// load of bus 0 is at most its mean, which holds in some scenarios and not in others.
+    fn gated_case() -> TempDir {
+        let (case, mean, cells) = base_case();
+        let slack = default_slack(case.path());
+        let file = json!({
+            "constraints": [
+                { "id": 701, "name": "constraint_701",
+                  "expression": "hydro_generation(0) >= 1000", "slack": slack },
+                { "id": 703, "name": "constraint_703",
+                  "expression": "hydro_generation(0) <= 1000000",
+                  "active_when": format!("bus_load_value(0) <= {mean}"), "slack": slack },
+            ],
+        });
+        let bounds: Vec<GenericBoundsRow> = cells
+            .iter()
+            .flat_map(|&(stage_id, block_id)| {
+                [701, 703].map(|id| (id, stage_id, Some(block_id), None, None))
+            })
+            .collect();
+        write_generic(&case, &file, &bounds);
+        case
+    }
+
+    /// `(constraint_id, block_id, active, bound_lower, bound_upper)`, the bounds as bit patterns.
+    type ActivationBits = (i32, Option<u32>, bool, Option<u64>, Option<u64>);
+
+    /// The generic constraint outputs of one `(scenario_id, stage_id)`, floats as bit patterns.
+    #[derive(Debug, PartialEq)]
+    struct ConstraintRows {
+        /// `(constraint_id, block_id, slack_value, slack_cost)`.
+        violations: Vec<(i32, Option<u32>, u64, u64)>,
+        activation: Vec<ActivationBits>,
+        /// `(block_id, generic_violation_cost)`.
+        violation_costs: Vec<(Option<u32>, u64)>,
+        /// `(bus_id, block_id, spot_price)`.
+        spot_prices: Vec<(i32, Option<u32>, u64)>,
+    }
+
+    fn constraint_rows(
+        results: &[SimulationScenarioResult],
+    ) -> BTreeMap<(u32, u32), ConstraintRows> {
+        results
+            .iter()
+            .flat_map(|scenario| {
+                scenario.stages.iter().map(|stage| {
+                    let rows = ConstraintRows {
+                        violations: stage
+                            .generic_violations
+                            .iter()
+                            .map(|v| {
+                                (
+                                    v.constraint_id,
+                                    v.block_id,
+                                    v.slack_value.to_bits(),
+                                    v.slack_cost.to_bits(),
+                                )
+                            })
+                            .collect(),
+                        activation: stage
+                            .generic_activation
+                            .iter()
+                            .map(|a| {
+                                (
+                                    a.constraint_id,
+                                    a.block_id,
+                                    a.active,
+                                    a.bound_lower.map(f64::to_bits),
+                                    a.bound_upper.map(f64::to_bits),
+                                )
+                            })
+                            .collect(),
+                        violation_costs: stage
+                            .costs
+                            .iter()
+                            .map(|c| (c.block_id, c.generic_violation_cost.to_bits()))
+                            .collect(),
+                        spot_prices: stage
+                            .buses
+                            .iter()
+                            .map(|b| (b.bus_id, b.block_id, b.spot_price.to_bits()))
+                            .collect(),
+                    };
+                    ((scenario.scenario_id, stage.stage_id), rows)
+                })
+            })
+            .collect()
+    }
+
+    fn assert_gate_has_both_states(results: &[SimulationScenarioResult], constraint_id: i32) {
+        let mut gate_states: BTreeMap<(u32, Option<u32>), BTreeSet<bool>> = BTreeMap::new();
+        for record in results
+            .iter()
+            .flat_map(|scenario| &scenario.stages)
+            .flat_map(|stage| &stage.generic_activation)
+        {
+            if record.constraint_id == constraint_id {
+                gate_states
+                    .entry((record.stage_id, record.block_id))
+                    .or_default()
+                    .insert(record.active);
+            }
+        }
+        assert!(
+            gate_states.values().any(|states| states.len() == 2),
+            "fixture has no power: constraint {constraint_id} is active in every scenario or in \
+             none at each (stage, block): {gate_states:?}"
+        );
+    }
+
+    fn assert_fixture_has_power(results: &[SimulationScenarioResult]) {
+        assert_gate_has_both_states(results, 703);
+        assert!(
+            results
+                .iter()
+                .flat_map(|scenario| &scenario.stages)
+                .flat_map(|stage| &stage.generic_violations)
+                .any(|v| v.constraint_id == 701 && v.slack_value != 0.0),
+            "fixture has no power: constraint 701 has no slack in any scenario"
+        );
+    }
+
+    /// For [`rich_bounds_case`] on top of [`assert_fixture_has_power`]: 707 is active in some
+    /// scenarios and not in others, and the `if()` of 704 picks each of its branches in some
+    /// scenario. The upper bound of 704 is `0.5 * load` plus what the `if()` picked and `OFFSET`,
+    /// so the picked value is read off the bound with the load term removed.
+    fn assert_selector_fixture_has_power(results: &[SimulationScenarioResult]) {
+        assert_gate_has_both_states(results, 707);
+        let mut picked: BTreeMap<(u32, Option<u32>), BTreeSet<u64>> = BTreeMap::new();
+        for stage in results.iter().flat_map(|scenario| &scenario.stages) {
+            for record in stage
+                .generic_activation
+                .iter()
+                .filter(|record| record.constraint_id == 704)
+            {
+                let upper = record.bound_upper.expect("704 is bounded above");
+                let load = stage
+                    .buses
+                    .iter()
+                    .find(|bus| bus.bus_id == 0 && bus.block_id == record.block_id)
+                    .expect("bus 0 has a record in every block")
+                    .load_mw;
+                picked
+                    .entry((record.stage_id, record.block_id))
+                    .or_default()
+                    .insert((upper - 0.5 * load).round().to_bits());
+            }
+        }
+        assert!(
+            picked.values().any(|values| values.len() == 2),
+            "fixture has no power: the if() of constraint 704 picks one branch in every scenario \
+             at each (stage, block): {picked:?}"
+        );
+    }
+
+    #[test]
+    fn scenario_constraint_outputs_are_bit_identical_across_thread_counts() {
+        let case = gated_case();
+        let (_, one_thread) =
+            super::train_and_simulate_with_threads(case.path(), 1, SCENARIOS, |_| {});
+        assert_fixture_has_power(&one_thread);
+        // 4 workspaces share the scenarios in pairs; one per scenario leaves no workspace a
+        // history, so a leak between consecutive scenarios of a workspace shows in either.
+        for n_threads in [4, SCENARIOS as usize] {
+            let (_, many_threads) =
+                super::train_and_simulate_with_threads(case.path(), n_threads, SCENARIOS, |_| {});
+            assert_eq!(
+                constraint_rows(&one_thread),
+                constraint_rows(&many_threads),
+                "generic constraint outputs must not depend on the thread count (1 vs {n_threads})"
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_constraint_outputs_are_invariant_to_declaration_order() {
+        let case = gated_case();
+        let permuted = permute_case(case.path(), super::SHUFFLE_BASE_SEED);
+        assert_ne!(
+            constraints_file(&case),
+            constraints_file(&permuted),
+            "the shuffle must reorder the constraints file, or the order check is vacuous"
+        );
+
+        let (_, base) = super::train_and_simulate_with_threads(case.path(), 1, SCENARIOS, |_| {});
+        assert_fixture_has_power(&base);
+        let (_, reordered) =
+            super::train_and_simulate_with_threads(permuted.path(), 1, SCENARIOS, |_| {});
+        assert_eq!(
+            constraint_rows(&base),
+            constraint_rows(&reordered),
+            "generic constraint outputs must not depend on declaration order"
+        );
+    }
+
+    const BOUNDS_FILE: &str = "constraints/generic_constraint_bounds.parquet";
+    const VIOLATION_COST: f64 = 2500.0;
+
+    /// The value of `CAP` at a stage and block.
+    fn cap(stage_id: i32, block_id: i32) -> f64 {
+        30.1 + 2.2 * f64::from(stage_id) + 0.3 * f64::from(block_id)
+    }
+
+    /// The upper limit of constraint 702 at a stage.
+    fn cap_margin(stage_id: i32) -> f64 {
+        4.9 + f64::from(stage_id)
+    }
+
+    /// [`drawn_load_case`] with a `constraints` directory, its load mean, and the
+    /// `(stage_id, block_id)` of every block of `stages.json`.
+    fn base_case() -> (TempDir, f64, Vec<(i32, i32)>) {
+        let (case, mean) = drawn_load_case();
+        let text =
+            std::fs::read_to_string(case.path().join("stages.json")).expect("stages.json exists");
+        let stages: serde_json::Value = serde_json::from_str(&text).expect("stages.json parses");
+        let id = |entry: &serde_json::Value| {
+            i32::try_from(entry["id"].as_i64().expect("an integer id")).expect("an i32 id")
+        };
+        let cells = stages["stages"]
+            .as_array()
+            .expect("a stages array")
+            .iter()
+            .flat_map(|stage| {
+                let stage_id = id(stage);
+                stage["blocks"]
+                    .as_array()
+                    .expect("a blocks array")
+                    .iter()
+                    .map(move |block| (stage_id, id(block)))
+            })
+            .collect();
+        std::fs::create_dir_all(case.path().join("constraints")).expect("create constraints dir");
+        (case, mean, cells)
+    }
+
+    fn write_json(case: &TempDir, relative: &str, value: &serde_json::Value) {
+        std::fs::write(case.path().join(relative), value.to_string()).expect("write a case file");
+    }
+
+    /// [`base_case`] with constraints 701 to 706 on hydro 0, and its load mean: `CAP` a
+    /// `per_stage_block` parameter at every `(stage, block)`, read as `@CAP`, the limits of 702
+    /// per stage in the bounds table, and 706 in block 0 only.
+    fn bounds_case() -> (TempDir, f64) {
+        let (case, mean, cells) = base_case();
+        let slack = default_slack(case.path());
+        let file = json!({
+            "constraints": [
+                { "id": 701, "name": "constraint_701",
+                  "expression": "hydro_generation(0) >= 1000",
+                  "slack": { "enabled": true, "penalty": VIOLATION_COST,
+                             "penalty_basis": "per_hour" } },
+                { "id": 702, "name": "constraint_702",
+                  "expression": "hydro_generation(0) - @CAP", "slack": slack },
+                { "id": 703, "name": "constraint_703",
+                  "expression": "hydro_generation(0) <= 1000000",
+                  "active_when": format!("bus_load_value(0) <= {mean}"), "slack": slack },
+                { "id": 704, "name": "constraint_704",
+                  "expression": "hydro_generation(0) - 0.5*bus_load_value(0) <= 100000",
+                  "slack": slack },
+                { "id": 705, "name": "constraint_705",
+                  "expression":
+                      "hydro_availability(0) - hydro_generation(0) >= 0.01*bus_load_value(0)",
+                  "slack": slack },
+                { "id": 706, "name": "constraint_706",
+                  "expression": "hydro_generation(0) <= 100000", "slack": slack },
+            ],
+        });
+        let mut bounds: Vec<GenericBoundsRow> = Vec::new();
+        for &(stage_id, block_id) in &cells {
+            for id in [701, 703, 704, 705] {
+                bounds.push((id, stage_id, Some(block_id), None, None));
+            }
+            bounds.push((
+                702,
+                stage_id,
+                Some(block_id),
+                None,
+                Some(cap_margin(stage_id)),
+            ));
+            if block_id == 0 {
+                bounds.push((706, stage_id, Some(block_id), None, None));
+            }
+        }
+        write_generic(&case, &file, &bounds);
+        let parameters = json!({
+            "scalar_parameters": [{
+                "id": 0, "name": "CAP", "kind": "per_stage_block",
+                "block_values": cells
+                    .iter()
+                    .map(|&(stage, block)| json!([stage, block, cap(stage, block)]))
+                    .collect::<Vec<_>>(),
+            }],
+        });
+        write_json(&case, "constraints/generic_parameters.json", &parameters);
+        (case, mean)
+    }
+
+    /// [`bounds_case`] with at least two entries in every list a permutation reorders and two
+    /// `if()` selectors on the load of bus 0, one in 704 and one in 707, whose values differ: 703
+    /// reads the named expression `G`, 704 the parameter `OFFSET`, 706 reads `H` under a limit of
+    /// its own per stage, 707 is active where 703 is not, and 702 has a higher limit in block 0.
+    /// 701 holds in the first stage only, and each later stage `s` has a copy of it of its own,
+    /// `7010 + s`, bounded in that stage only and costing `VIOLATION_COST + 500 s`, so the slack
+    /// cost varies by stage and constraints skip stages.
+    fn rich_bounds_case() -> TempDir {
+        let (case, mean) = bounds_case();
+        let bounds_path = case.path().join(BOUNDS_FILE);
+        let rows = novomodelo_io::parse_generic_constraint_bounds(&bounds_path)
+            .expect("the bounds must parse");
+        let first_stage = rows
+            .iter()
+            .map(|row| row.stage_id)
+            .min()
+            .expect("the bounds have rows");
+        let later_stages: BTreeSet<i32> = rows
+            .iter()
+            .map(|row| row.stage_id)
+            .filter(|&stage_id| stage_id != first_stage)
+            .collect();
+        let copy_of_701 = |stage_id: i32| 7010 + stage_id;
+        let bounds: Vec<GenericBoundsRow> = rows
+            .iter()
+            .map(|row| {
+                let id = match row.constraint_id {
+                    701 if row.stage_id != first_stage => copy_of_701(row.stage_id),
+                    id => id,
+                };
+                let upper = match (row.constraint_id, row.block_id) {
+                    (702, Some(0)) => row.bound_upper.map(|upper| upper + 1.0),
+                    (706, _) => Some(f64::from(200_000 + 1_000 * row.stage_id)),
+                    _ => row.bound_upper,
+                };
+                (id, row.stage_id, row.block_id, row.bound_lower, upper)
+            })
+            .chain(
+                rows.iter()
+                    .filter(|row| row.constraint_id == 701)
+                    .map(|row| (707, row.stage_id, row.block_id, None, None)),
+            )
+            .collect();
+        write_generic_constraint_bounds(&bounds_path, &bounds);
+
+        let mut file = constraints_file(&case);
+        let constraints = file["constraints"]
+            .as_array_mut()
+            .expect("a constraints array");
+        for constraint in constraints.iter_mut() {
+            match constraint["id"].as_i64() {
+                Some(703) => constraint["expression"] = json!("@G <= 1000000"),
+                Some(704) => {
+                    constraint["expression"] = json!(format!(
+                        "hydro_generation(0) - 0.5*bus_load_value(0) \
+                         <= if(bus_load_value(0) > {mean}, 100000, 90000) + @OFFSET"
+                    ));
+                }
+                Some(706) => constraint["expression"] = json!("@H"),
+                _ => {}
+            }
+        }
+        let slack = default_slack(case.path());
+        constraints.push(json!({
+            "id": 707, "name": "constraint_707",
+            "expression":
+                format!("hydro_generation(0) <= if(bus_load_value(0) > {mean}, 2000000, 1900000)"),
+            "active_when": format!("bus_load_value(0) > {mean}"), "slack": slack,
+        }));
+        for stage_id in later_stages {
+            constraints.push(json!({
+                "id": copy_of_701(stage_id), "name": format!("constraint_{}", copy_of_701(stage_id)),
+                "expression": "hydro_generation(0) >= 1000",
+                "slack": { "enabled": true, "penalty": VIOLATION_COST + 500.0 * f64::from(stage_id),
+                           "penalty_basis": "per_hour" },
+            }));
+        }
+        file["expressions"] = json!([
+            { "name": "G", "expression": "hydro_generation(0)" },
+            { "name": "H", "expression": "2*hydro_generation(0)" },
+        ]);
+        write_json(&case, CONSTRAINTS_FILE, &file);
+
+        let parameters_path = case.path().join("constraints/generic_parameters.json");
+        let text = std::fs::read_to_string(&parameters_path).expect("parameters file must exist");
+        let mut parameters: serde_json::Value =
+            serde_json::from_str(&text).expect("parameters file must parse");
+        parameters["scalar_parameters"]
+            .as_array_mut()
+            .expect("a scalar_parameters array")
+            .push(json!({ "id": 1, "name": "OFFSET", "kind": "constant", "value": 5.0 }));
+        write_json(&case, "constraints/generic_parameters.json", &parameters);
+        case
+    }
+
+    #[test]
+    fn the_constraints_file_is_invariant_to_declaration_order() {
+        let case = rich_bounds_case();
+        // The bounds parser sorts the rows it reads, so the file order is read raw.
+        let bounds_in_file_order = |dir: &TempDir| -> String {
+            let file =
+                std::fs::File::open(dir.path().join(BOUNDS_FILE)).expect("bounds file must exist");
+            let batches = ParquetRecordBatchReaderBuilder::try_new(file)
+                .expect("bounds file must open")
+                .build()
+                .expect("bounds reader must build")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("bounds rows must read");
+            pretty_format_batches(&batches)
+                .expect("bounds rows must render")
+                .to_string()
+        };
+        let selectors = |dir: &TempDir| {
+            novomodelo_io::load_case_with_artifacts(dir.path())
+                .expect("the case must load")
+                .artifacts
+                .generic_scenario
+                .selectors
+        };
+
+        let (base_setup, base) =
+            super::train_and_simulate_with_threads(case.path(), 1, SCENARIOS, |_| {});
+        assert_fixture_has_power(&base);
+        assert_selector_fixture_has_power(&base);
+        let base_groups = template_fact_groups(&base_setup);
+        let base_selectors = selectors(&case);
+        assert_eq!(base_selectors.len(), 2, "the case must read two selectors");
+        let mut renumbered = false;
+        for seed in [1, 2, 3] {
+            let permuted = permute_case(case.path(), seed);
+            if seed == 1 {
+                assert_ne!(
+                    constraints_file(&case),
+                    constraints_file(&permuted),
+                    "the shuffle must reorder the constraints file, or the order check is vacuous"
+                );
+                assert_ne!(
+                    bounds_in_file_order(&case),
+                    bounds_in_file_order(&permuted),
+                    "the shuffle must reorder the bounds rows, or the order check is vacuous"
+                );
+            }
+            renumbered |= selectors(&permuted) != base_selectors;
+
+            let (setup, reordered) =
+                super::train_and_simulate_with_threads(permuted.path(), 1, SCENARIOS, |_| {});
+            assert_eq!(
+                constraint_rows(&base),
+                constraint_rows(&reordered),
+                "seed {seed}: generic constraint outputs must not depend on declaration order"
+            );
+            let groups = template_fact_groups(&setup);
+            assert!(
+                base_groups.keys().eq(groups.keys()),
+                "seed {seed}: the fact groups differ: base {:?}, permuted {:?}",
+                base_groups.keys().collect::<Vec<_>>(),
+                groups.keys().collect::<Vec<_>>(),
+            );
+            for (group, bytes) in &base_groups {
+                assert!(
+                    groups[group] == *bytes,
+                    "seed {seed}: fact group {group} depends on declaration order"
+                );
+            }
+        }
+        assert!(
+            renumbered,
+            "no permutation renumbers the selectors, so the check that their ids reach neither \
+             the LP nor the outputs is vacuous"
+        );
+    }
+}
+
 mod moment_matched_opening_tree {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    use novomodelo_io::config::CorrelationTarget;
     use novomodelo_io::output::write_noise_openings;
     use novomodelo_io::scenarios::CorrelationOrigin;
     use novomodelo_sddp::{PrepareStochasticResult, prepare_stochastic};
     use novomodelo_stochastic::context::OpeningTree;
     use novomodelo_stochastic::provenance::ComponentProvenance;
-    use novomodelo_stochastic::tree::MomentMatching;
     use novomodelo_stochastic::{DecomposedCorrelation, EntityClass};
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -2702,7 +3372,8 @@ mod moment_matched_opening_tree {
     fn prepare_case(case_dir: &Path) -> PrepareStochasticResult {
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
@@ -2710,6 +3381,7 @@ mod moment_matched_opening_tree {
         prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             &config,
             42,
             &training_source,
@@ -2735,10 +3407,7 @@ mod moment_matched_opening_tree {
         });
     }
 
-    fn three_opening_d12(
-        correlation_target: &str,
-        moment_matching: &str,
-    ) -> (TempDir, PrepareStochasticResult) {
+    fn three_opening_d12() -> (TempDir, PrepareStochasticResult) {
         let case = example_copy("deterministic/d12-par-annual");
         edit_json(&case.path().join("stages.json"), |stages| {
             for stage in stages["stages"]
@@ -2748,16 +3417,8 @@ mod moment_matched_opening_tree {
                 stage["num_openings"] = json!(3);
             }
         });
-        edit_json(&case.path().join("config.json"), |config| {
-            config["estimation"]["correlation_target"] = json!(correlation_target);
-            config["training"]["scenario_source"]["openings"] = generated(moment_matching);
-        });
         let prepared = prepare_case(case.path());
         (case, prepared)
-    }
-
-    fn generated(moment_matching: &str) -> Value {
-        json!({"source": "generated", "moment_matching": moment_matching})
     }
 
     fn tree_bits(tree: &OpeningTree) -> Vec<u64> {
@@ -2785,7 +3446,6 @@ mod moment_matched_opening_tree {
     #[test]
     fn a_matched_tree_read_back_from_file_reproduces_the_generated_tree() {
         let case = example_copy("1dtoy");
-        set_openings(case.path(), &generated("per_coordinate"));
         let matched = prepare_case(case.path());
         let study_stage_ids: Vec<i32> = matched
             .system
@@ -2819,12 +3479,14 @@ mod moment_matched_opening_tree {
             "a matched tree read from file must be used as written, never matched again"
         );
 
-        set_openings(case.path(), &generated("none"));
-        let drawn = prepare_case(case.path());
-        assert_ne!(
-            tree_bits(matched_tree),
-            tree_bits(drawn.stochastic.opening_tree()),
-            "per_coordinate must change the 1dtoy tree, or the read-back comparison has no power"
+        let stage_0_mean = (0..matched_tree.n_openings(0))
+            .map(|k| matched_tree.opening(0, k)[0])
+            .sum::<f64>()
+            / matched_tree.n_openings(0) as f64;
+        assert!(
+            stage_0_mean.abs() <= 1e-13,
+            "the generated 1dtoy tree must be moment matched, or the read-back comparison has no power; \
+             stage 0 mean {stage_0_mean}"
         );
     }
 
@@ -2836,7 +3498,6 @@ mod moment_matched_opening_tree {
             ASYMMETRIC_INFLOW_CORRELATION,
         )
         .expect("correlation.json must be writable");
-        set_openings(base.path(), &generated("per_coordinate"));
 
         let base_order = hydro_ids(base.path());
         let permuted = (0..=16_u64)
@@ -2871,25 +3532,13 @@ mod moment_matched_opening_tree {
             tree_bits(matched.stochastic.opening_tree()),
             "the matched tree must not depend on entity declaration order"
         );
-
-        set_openings(base.path(), &generated("none"));
-        let drawn = prepare_case(base.path());
-        assert_ne!(
-            tree_bits(matched.stochastic.opening_tree()),
-            tree_bits(drawn.stochastic.opening_tree()),
-            "per_coordinate must change the 4ree tree, or the order comparison has no power"
-        );
     }
 
     #[test]
-    fn inflows_target_and_per_coordinate_matching_compose_through_prepare_stochastic() {
-        let (_inflows_matched_case, inflows_matched) =
-            three_opening_d12("inflows", "per_coordinate");
-        let (_residuals_matched_case, residuals_matched) =
-            three_opening_d12("residuals", "per_coordinate");
-        let (_inflows_drawn_case, inflows_drawn) = three_opening_d12("inflows", "none");
+    fn estimated_correlation_and_moment_matching_compose_through_prepare_stochastic() {
+        let (_case, prepared) = three_opening_d12();
 
-        let context = &inflows_matched.stochastic;
+        let context = &prepared.stochastic;
         let tree = context.opening_tree();
         let openings_per_stage = tree.openings_per_stage_slice();
         assert!(
@@ -2898,19 +3547,10 @@ mod moment_matched_opening_tree {
         );
         assert_eq!(context.n_hydros(), 2, "d12 must carry two hydros");
 
-        assert_eq!(
-            inflows_matched.correlation_origin,
-            CorrelationOrigin::Estimated {
-                target: CorrelationTarget::Inflows
-            }
-        );
-        assert_eq!(
-            context.provenance().opening_tree_moment_matching,
-            Some(MomentMatching::PerCoordinate)
-        );
+        assert_eq!(prepared.correlation_origin, CorrelationOrigin::Estimated);
 
         let mut variances = vec![0.0; context.n_hydros()];
-        let study_stage_ids = inflows_matched
+        let study_stage_ids = prepared
             .system
             .stages()
             .iter()
@@ -2949,24 +3589,6 @@ mod moment_matched_opening_tree {
                 );
             }
         }
-
-        let profiles = |leg: &PrepareStochasticResult| -> Vec<String> {
-            leg.system.correlation().profiles.keys().cloned().collect()
-        };
-        assert_ne!(
-            tree_bits(tree),
-            tree_bits(residuals_matched.stochastic.opening_tree()),
-            "the correlation target must change the matched tree; inflows profiles {:?}, residuals profiles {:?}",
-            profiles(&inflows_matched),
-            profiles(&residuals_matched)
-        );
-        assert_ne!(
-            tree_bits(tree),
-            tree_bits(inflows_drawn.stochastic.opening_tree()),
-            "per_coordinate must change the inflows tree; matched profiles {:?}, drawn profiles {:?}",
-            profiles(&inflows_matched),
-            profiles(&inflows_drawn)
-        );
     }
 }
 
@@ -3068,23 +3690,21 @@ mod thermal_unit_neutrality {
         make_thermal_unit_state,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroGenerationModel, HydroStageBounds, HydroStorage,
-        InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PowerTrajectory, PumpingBlockBounds,
-        ResolvedBounds, ResolvedPenalties, SystemBuilder, ThermalBlockBounds, ThermalUnit,
-        ThermalUnitInitialState, ThermalUnitPastGeneration, ThermalUnitSwitch,
+        DeficitSegment, EntityId, HydroGenerationModel, HydroStorage, InitialConditions,
+        PowerTrajectory, SystemBuilder, ThermalUnit, ThermalUnitInitialState,
+        ThermalUnitPastGeneration, ThermalUnitSwitch,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod as CfgInflowMethod, ModelingConfig, ParallelismConfig,
-        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
-        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
-        TrainingSolverConfig, UpperBoundEvaluationConfig,
+        InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
+        ParallelismConfig, PolicyConfig, RowSelectionConfig,
+        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
+        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::StudySetup;
     use novomodelo_sddp::test_support::{
-        assert_all_templates_byte_identical, template_fact_groups,
+        assert_all_templates_byte_identical, build_with_resolved_tables, template_fact_groups,
     };
 
     use super::common::builders::{
@@ -3246,65 +3866,6 @@ mod thermal_unit_neutrality {
                 std_mw: 0.0,
             })
             .collect();
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 500.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 250.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: plant_max_mw,
-                    cost_per_mwh: 100.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 1,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: N_STAGES,
-            },
-            &PenaltiesDefaults {
-                hydro: HydroSpec::default().penalties,
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
         let initial_conditions = InitialConditions {
             storage: vec![HydroStorage {
                 hydro_id: EntityId(HYDRO_ID),
@@ -3314,18 +3875,19 @@ mod thermal_unit_neutrality {
             thermal_unit_past_generation,
             ..InitialConditions::default()
         };
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .thermals(vec![thermal])
-            .hydros(vec![hydro])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .load_models(load_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(initial_conditions)
-            .build()
-            .expect("units and unit states pass every build rule")
+        build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .thermals(vec![thermal.clone()])
+                    .hydros(vec![hydro.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .load_models(load_models.clone())
+                    .initial_conditions(initial_conditions.clone())
+            },
+            |_, _, _| {},
+        )
     }
 
     fn build_config() -> Config {
@@ -3335,6 +3897,7 @@ mod thermal_unit_neutrality {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
             },
             training: TrainingConfig {
@@ -3346,7 +3909,7 @@ mod thermal_unit_neutrality {
                 solver: TrainingSolverConfig::default(),
                 parallelism: ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),

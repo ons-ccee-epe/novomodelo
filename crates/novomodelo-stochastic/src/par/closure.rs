@@ -22,6 +22,7 @@
 use std::cmp::Ordering;
 
 use super::fitting::solve_linear_system;
+use super::precompute::lag_state_depth;
 
 /// Solves the periodic-ACF closure for the implied autocorrelations `ρ_m(l)`,
 /// `l = 1..=k`, of the standardized coefficients `psi_by_season`.
@@ -273,10 +274,10 @@ fn annual_engaged(annual: &[Option<AnnualParams>]) -> bool {
 /// PAR(p)-A model, reproducing `fill_stage_arrays`'s annual spread in
 /// standardized terms.
 ///
-/// The stride `k` widens to 12 whenever any season carries `annual:
-/// Some(_)` at all — matching `precompute.rs`'s `any_annual` gate on the
-/// shared array stride — even a season whose own `σ^A == 0` shares the wider
-/// stride (its own annual term still contributes `0.0`). Returns
+/// The stride `k` is [`lag_state_depth`], widened whenever any season carries
+/// `annual: Some(_)` at all — the gate `PrecomputedPar::build` applies — even a
+/// season whose own `σ^A == 0` shares the wider stride (its own annual term
+/// still contributes `0.0`). Returns
 /// `(effective_psi, k)` with `effective_psi[m].len() == k` for every season;
 /// `k == 0` when no season has a classical order or an annual component.
 ///
@@ -293,12 +294,7 @@ fn effective_psi_by_season(
     n_seasons: usize,
 ) -> (Vec<Vec<f64>>, usize) {
     let classical_max_order = orders.iter().copied().max().unwrap_or(0);
-    let any_annual = annual.iter().any(Option::is_some);
-    let k = if any_annual {
-        classical_max_order.max(12)
-    } else {
-        classical_max_order
-    };
+    let k = lag_state_depth(classical_max_order, annual.iter().any(Option::is_some));
 
     if k == 0 {
         return (vec![Vec::new(); n_seasons], 0);
@@ -586,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn t1_uniform_orders_exact() {
+    fn uniform_orders_reproduce_sample_acf_exactly() {
         let orders = [3, 3, 3, 3];
         let rho_hat = rho_hat();
 
@@ -612,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn t3_round_trip() {
+    fn yule_walker_round_trip_recovers_psi() {
         let orders = [3, 1, 2, 1];
         let rho_hat = rho_hat();
 
@@ -640,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn t4_analytic_unit_variance() {
+    fn derived_ratios_give_unit_stationary_variance() {
         let orders = [3, 1, 2, 1];
         let rho_hat = rho_hat();
 
@@ -691,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn t2_mixed_orders_gate_passes() {
+    fn mixed_orders_pass_stationarity_gate() {
         let orders = [3, 1, 2, 1];
         let rho_hat = rho_hat();
 
@@ -750,41 +746,27 @@ mod tests {
     // PAR(p)-A extension tests
     // -----------------------------------------------------------------------
 
-    use chrono::NaiveDate;
     use novomodelo_core::{
         EntityId,
         scenario::{AnnualComponent, InflowModel},
-        temporal::{
-            Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
-            StageStateConfig,
-        },
+        temporal::{NoiseMethod, ScenarioSourceConfig, Stage},
+        test_support::{StageSpec, make_stage, single_block},
     };
 
     use crate::par::precompute::PrecomputedPar;
 
     fn par_a_stage(index: usize, id: i32, season_id: usize) -> Stage {
-        Stage {
-            index,
+        make_stage(StageSpec {
             id,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
+            index: Some(index),
             season_id: Some(season_id),
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: 744.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
+            blocks: single_block("SINGLE", 744.0),
             scenario_config: ScenarioSourceConfig {
                 branching_factor: 10,
                 noise_method: NoiseMethod::Saa,
             },
-        }
+            ..Default::default()
+        })
     }
 
     /// 12-month PAR(p)-A fixture over one stage per season:

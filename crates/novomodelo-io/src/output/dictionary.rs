@@ -281,6 +281,8 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("buses", "spot_price", "$/MWh"),
     ("contracts", "price_per_mwh", "$/MWh"),
     ("hydros", "water_value_per_hm3", "$/hm3"),
+    ("hydros", "tailrace_level_m", "m"),
+    ("hydros", "net_head_m", "m"),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
     ("convergence", "upper_bound_std", "$"),
@@ -295,10 +297,13 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("fpha_deviation_points", "deviation", "MW"),
     ("bounds", "bound_value", VARIES),
     ("generic_violations", "slack_value", VARIES),
-    ("generic_constraint_echo", "coefficient", VARIES),
-    ("generic_constraint_echo", "bound_lower", VARIES),
-    ("generic_constraint_echo", "bound_upper", VARIES),
-    ("generic_constraint_echo", "slack_penalty", VARIES),
+    ("generic_activation", "bound_lower", VARIES),
+    ("generic_activation", "bound_upper", VARIES),
+    ("generic_constraint_rows", "bound_lower", VARIES),
+    ("generic_constraint_rows", "bound_upper", VARIES),
+    ("generic_constraint_rows", "slack_penalty", VARIES),
+    ("generic_constraint_terms", "coefficient", VARIES),
+    ("generic_constraint_data_reads", "value", "MW"),
 ];
 
 fn suffix_unit(name: &str) -> &'static str {
@@ -583,6 +588,21 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "water_withdrawal_violation_neg_m3s",
         "Under-withdrawal constraint violation",
     ),
+    (
+        "hydros",
+        "tailrace_flow_m3s",
+        "Tailrace flow: the hydro's own release scaled by its outflow factor plus the lateral flow of the plants and incremental inflows that influence it; null unless the hydro uses computed FPHA at the stage.",
+    ),
+    (
+        "hydros",
+        "tailrace_level_m",
+        "Tailrace level at the tailrace flow; null unless the hydro uses computed FPHA at the stage.",
+    ),
+    (
+        "hydros",
+        "net_head_m",
+        "Net head: forebay level at the block-average storage minus the tailrace level and hydraulic losses, floored at 0; null unless the hydro uses computed FPHA at the stage.",
+    ),
     ("hydro_bus_generation", "stage_id", "Stage index"),
     (
         "hydro_bus_generation",
@@ -655,7 +675,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "buses",
         "spot_price",
-        "Bus spot price (dual of balance constraint)",
+        "Bus spot price: the energy-balance dual, excluding load-dependent generic-constraint terms",
     ),
     ("pumping_stations", "stage_id", "Stage index"),
     (
@@ -770,6 +790,16 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Water delivered this stage (non-zero only at lag 1)",
     ),
     (
+        "in_transit",
+        "arrival_start_date",
+        "Start date of the stage where in_transit_volume_hm3 arrives; may fall after the study end; null past the post-study water calendar",
+    ),
+    (
+        "in_transit",
+        "arrival_end_date",
+        "End date of that stage (exclusive; null past the post-study water calendar)",
+    ),
+    (
         "transit_seed",
         "hydro_id",
         "Upstream entity identifier whose release the window covers",
@@ -810,6 +840,35 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "slack_cost",
         "Constraint slack penalty cost",
     ),
+    ("generic_activation", "stage_id", "Stage index"),
+    (
+        "generic_activation",
+        "block_id",
+        "Block index within stage; NULL on a row that holds for every block of the stage",
+    ),
+    (
+        "generic_activation",
+        "constraint_id",
+        "Generic constraint identifier",
+    ),
+    (
+        "generic_activation",
+        "active",
+        "Whether the constraint is active in this stage and block; false where its \
+         active_when condition does not hold, and then both bounds are NULL",
+    ),
+    (
+        "generic_activation",
+        "bound_lower",
+        "Lower bound of the constraint row, NULL on an inactive row or where the row has \
+         no lower side; its unit is that of the constraint identified by constraint_id",
+    ),
+    (
+        "generic_activation",
+        "bound_upper",
+        "Upper bound of the constraint row, NULL on an inactive row or where the row has \
+         no upper side; its unit is that of the constraint identified by constraint_id",
+    ),
     (
         "scenario_summary",
         "probability",
@@ -846,7 +905,8 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "convergence",
         "gap_percent",
-        "Relative optimality gap in percent (nullable)",
+        "Relative optimality gap in percent, 100 * (UB - LB) / max(1, |LB|); \
+         negative when LB > UB, null when LB <= 0",
     ),
     ("convergence", "cuts_added", "Cuts added in this iteration"),
     (
@@ -1167,7 +1227,7 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     (
         "retry_histogram",
         "retry_level",
-        "Retry escalation level (0-based)",
+        "Retry level in the solver backend's own numbering (0-based)",
     ),
     (
         "retry_histogram",
@@ -1206,11 +1266,6 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "anticipated_lanes",
-        "delivery_date",
-        "YYYYMM01 anchor of the lane's resolved post-study delivery stage",
-    ),
-    (
-        "anticipated_lanes",
         "deposited_decision_mw",
         "Commitment decision deposited into the lane",
     ),
@@ -1219,84 +1274,177 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "carried_committed_mw",
         "Committed value carried by the lane",
     ),
-    ("generic_constraint_echo", "stage_id", "Study stage id"),
     (
-        "generic_constraint_echo",
+        "anticipated_lanes",
+        "delivery_start_date",
+        "Start date of the delivery stage",
+    ),
+    (
+        "anticipated_lanes",
+        "delivery_end_date",
+        "End date of the delivery stage (exclusive)",
+    ),
+    ("generic_constraint_rows", "stage_id", "Study stage id"),
+    (
+        "generic_constraint_rows",
         "block_id",
         "Block id; NULL on a collapsed stage-level row",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "constraint_id",
         "Generic constraint id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "constraint_name",
         "Generic constraint name",
     ),
     (
-        "generic_constraint_echo",
-        "term_index",
-        "Position of the term in the constraint's merged left-hand side, ordered by \
-         variable independently of authoring order. Repeated references to one variable \
-         merge into one term; two variable names that address the same LP column, such as \
-         hydro_storage and hydro_storage_final, stay separate terms. NULL on a term-less \
-         constraint's placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "variable_kind",
-        "Kind of the term's variable, such as thermal_generation; NULL on a placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "variable",
-        "Rendered label of the term's variable; NULL on a placeholder row",
-    ),
-    (
-        "generic_constraint_echo",
-        "coefficient",
-        "Resolved term coefficient, NULL on a placeholder row. A coefficient that reads a \
-         parameter keeps its row when it resolves to 0.0; a constant coefficient that folds \
-         to exactly zero drops its term at load. It is the coefficient before any factor the \
-         LP applies to the variable's columns; its unit converts the unit of the variable \
-         named by variable_kind into the unit of the constraint identified by constraint_id",
-    ),
-    (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "bound_lower",
-        "Lower interval endpoint, NULL when unbounded below; its unit is that of the \
-         constraint identified by constraint_id",
+        "Lower interval endpoint, NULL when the row has no lower side or it is evaluated per \
+         solve (see lower_per_solve); its unit is that of the constraint identified by \
+         constraint_id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "bound_upper",
-        "Upper interval endpoint, NULL when unbounded above; its unit is that of the \
-         constraint identified by constraint_id",
+        "Upper interval endpoint, NULL when the row has no upper side or it is evaluated per \
+         solve (see upper_per_solve); its unit is that of the constraint identified by \
+         constraint_id",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "derived_shape",
-        "Shape label derived from which interval endpoints are finite",
+        "Shape label derived from which sides the row carries, fixed or evaluated per solve",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_enabled",
         "Whether the constraint carries a slack term",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_penalty",
         "Penalty per unit of slack, NULL when slack is disabled; its unit is $ per unit \
          of the constraint identified by constraint_id, per hour when slack_penalty_basis \
          is per_hour",
     ),
     (
-        "generic_constraint_echo",
+        "generic_constraint_rows",
         "slack_penalty_basis",
         "How slack_penalty is charged: per_hour (times the hours the row spans) or \
          per_unit; NULL when slack is disabled",
+    ),
+    (
+        "generic_constraint_rows",
+        "lower_per_solve",
+        "Whether the lower bound is evaluated per solve, so bound_lower holds no static value; \
+         false where the row has no lower bound",
+    ),
+    (
+        "generic_constraint_rows",
+        "upper_per_solve",
+        "Whether the upper bound is evaluated per solve, so bound_upper holds no static value; \
+         false where the row has no upper bound",
+    ),
+    (
+        "generic_constraint_rows",
+        "has_active_when",
+        "Whether the constraint has an active_when condition, so it is inactive in a stage and \
+         block where the condition does not hold",
+    ),
+    ("generic_constraint_terms", "stage_id", "Study stage id"),
+    (
+        "generic_constraint_terms",
+        "block_id",
+        "Block id of the term's row; NULL on a collapsed stage-level row",
+    ),
+    (
+        "generic_constraint_terms",
+        "constraint_id",
+        "Generic constraint id",
+    ),
+    (
+        "generic_constraint_terms",
+        "term_index",
+        "Position of the term in the constraint's merged left-hand side, ordered by \
+         variable independently of authoring order. Repeated references to one variable \
+         merge into one term; two variable names that address the same LP column, such as \
+         hydro_storage and hydro_storage_final, stay separate terms",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_kind",
+        "Kind of the term's variable, such as thermal_generation",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable",
+        "Rendered label of the term's variable",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_entity_id",
+        "Id of the entity the term's variable belongs to, of the kind variable_kind names",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_block_id",
+        "Block id the term's variable selects; NULL when it selects none, whose meaning \
+         variable_kind sets",
+    ),
+    (
+        "generic_constraint_terms",
+        "variable_bus_id",
+        "Bus id the term's variable selects on a plant split across buses; NULL when it \
+         selects none or its kind takes no bus",
+    ),
+    (
+        "generic_constraint_terms",
+        "coefficient",
+        "Resolved term coefficient. A coefficient that reads a parameter keeps its row when \
+         it resolves to 0.0; a constant coefficient that folds to exactly zero drops its term \
+         at load. It is the coefficient before any factor the LP applies to the variable's \
+         columns; its unit converts the unit of the variable named by variable_kind into the \
+         unit of the constraint identified by constraint_id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "stage_id",
+        "Study stage id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "block_id",
+        "Block id of the reading row; NULL on a collapsed stage-level row",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "constraint_id",
+        "Generic constraint id",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_kind",
+        "Kind of the value read: hydro_availability, the effective capacity of a hydro plant",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_entity_id",
+        "Id of the entity read: the hydro plant of a hydro_availability read",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "data_block_id",
+        "Block id the read selects; NULL when it selects none",
+    ),
+    (
+        "generic_constraint_data_reads",
+        "value",
+        "Value read at the row's stage and block, fixed at setup; MW for \
+         hydro_availability",
     ),
     (
         "bounds",
@@ -1344,7 +1492,11 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("fpha_hyperplanes", "gamma_0", "Intercept coefficient"),
     ("fpha_hyperplanes", "gamma_v", "Stored-volume coefficient"),
     ("fpha_hyperplanes", "gamma_q", "Turbined-flow coefficient"),
-    ("fpha_hyperplanes", "gamma_s", "Spillage coefficient"),
+    (
+        "fpha_hyperplanes",
+        "gamma_s",
+        "Tailrace lateral-flow coefficient (spill when no tailrace_flow is declared)",
+    ),
     (
         "fpha_hyperplanes",
         "kappa",
@@ -2085,13 +2237,12 @@ fn write_bounds_parquet(path: &Path, system: &System) -> Result<(), OutputError>
 )]
 mod tests {
     use super::*;
-    use crate::test_support::output::read_first_batch;
+    use crate::test_support::{
+        make_bus_with_deficit, make_unit_group, output::read_first_batch, penalties_all,
+    };
     use arrow::array::Array;
-    use chrono::NaiveDate;
     use novomodelo_core::{
-        Block, BlockMode, Bus, ContractType, DeficitSegment, EnergyContract, EntityId, Hydro,
-        HydroGenerationModel, HydroPenalties, HydroUnitGroup, Line, NoiseMethod, PumpingStation,
-        ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig, SystemBuilder, Thermal,
+        Bus, EnergyContract, EntityId, Hydro, Line, PumpingStation, Stage, SystemBuilder, Thermal,
         resolved::{
             BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds,
             HydroBlockBounds, HydroStageBounds, HydroUnitGroupBoundsCountsSpec, LineBlockBounds,
@@ -2102,106 +2253,39 @@ mod tests {
 
     // ── Fixtures ─────────────────────────────────────────────────────────────
 
-    fn hydro_penalties_zero() -> HydroPenalties {
-        HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
-        }
-    }
-
     fn make_hydro(id: i32, name: &str, bus_id: i32) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: name.to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: hydro_penalties_zero(),
-        };
+        let mut hydro = crate::test_support::make_hydro(id, None);
+        hydro.name = name.to_string();
+        hydro.max_storage_hm3 = 100.0;
+        hydro.max_turbined_m3s = 50.0;
+        hydro.max_generation_mw = 45.0;
+        hydro.penalties = penalties_all(0.0);
         hydro.declare_mirror_unit_group(EntityId(bus_id));
         hydro
     }
 
     fn make_thermal(id: i32, name: &str, bus_id: i32) -> Thermal {
-        novomodelo_core::test_support::make_thermal(novomodelo_core::test_support::ThermalSpec {
-            id,
-            name: name.to_string(),
-            bus_id,
-            ..Default::default()
-        })
+        let mut thermal = crate::test_support::make_thermal(id, 0.0, 100.0);
+        thermal.name = name.to_string();
+        thermal.bus_id = EntityId(bus_id);
+        thermal.cost_per_mwh = 50.0;
+        thermal
     }
 
     fn make_bus(id: i32) -> Bus {
-        Bus {
-            id: EntityId(id),
-            name: format!("Bus{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            excess_cost: 0.0,
-        }
+        let mut bus = make_bus_with_deficit(id, 1000.0);
+        bus.name = format!("Bus{id}");
+        bus.excess_cost = 0.0;
+        bus
     }
 
     fn make_stage(id: i32) -> Stage {
-        Stage {
-            index: id.max(0) as usize,
-            id,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours: 720.0,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 10,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        let mut stage = crate::test_support::make_stage(id);
+        stage.index = id.max(0) as usize;
+        stage.season_id = Some(0);
+        stage.blocks[0].name = "SINGLE".to_string();
+        stage.scenario_config.branching_factor = 10;
+        stage
     }
 
     fn hydro_stage_bounds(min_storage_hm3: f64, max_storage_hm3: f64) -> HydroStageBounds {
@@ -2256,7 +2340,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2312,7 +2395,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2335,30 +2417,15 @@ mod tests {
 
     /// Build a stage with `n` equal-duration blocks, indices `0..n`.
     fn make_stage_with_blocks(id: i32, n: usize) -> Stage {
-        Stage {
-            index: id.max(0) as usize,
-            id,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: (0..n)
-                .map(|i| Block {
-                    index: i,
-                    name: format!("BLK{i}"),
-                    duration_hours: 1.0,
-                })
-                .collect(),
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 10,
-                noise_method: NoiseMethod::Saa,
-            },
+        let mut stage = crate::test_support::make_stage_with_blocks(id, n);
+        stage.index = id.max(0) as usize;
+        stage.season_id = Some(0);
+        for (i, block) in stage.blocks.iter_mut().enumerate() {
+            block.name = format!("BLK{i}");
+            block.duration_hours = 1.0;
         }
+        stage.scenario_config.branching_factor = 10;
+        stage
     }
 
     /// Build a 2-hydro, 2-thermal, 2-stage system (stage 0 has 3 blocks, stage
@@ -2399,7 +2466,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2448,19 +2514,11 @@ mod tests {
     }
 
     fn make_line(id: i32, bus_id: i32) -> Line {
-        Line {
-            id: EntityId(id),
-            name: format!("Line{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            source_bus_id: EntityId(bus_id),
-            target_bus_id: EntityId(bus_id),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            direct_capacity_mw: 500.0,
-            reverse_capacity_mw: 500.0,
-            losses_percent: 0.0,
-            exchange_cost: 0.0,
-        }
+        let mut line = crate::test_support::make_line(id, bus_id, bus_id);
+        line.name = format!("Line{id}");
+        line.direct_capacity_mw = 500.0;
+        line.reverse_capacity_mw = 500.0;
+        line
     }
 
     fn make_pumping_station(
@@ -2469,34 +2527,20 @@ mod tests {
         source_hydro_id: i32,
         destination_hydro_id: i32,
     ) -> PumpingStation {
-        PumpingStation {
-            id: EntityId(id),
-            name: format!("Pumping{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(bus_id),
-            source_hydro_id: EntityId(source_hydro_id),
-            destination_hydro_id: EntityId(destination_hydro_id),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            consumption_mw_per_m3s: 0.5,
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 100.0,
-        }
+        let mut station = crate::test_support::make_pumping_station(
+            id,
+            bus_id,
+            source_hydro_id,
+            destination_hydro_id,
+        );
+        station.name = format!("Pumping{id}");
+        station
     }
 
     fn make_contract(id: i32, bus_id: i32) -> EnergyContract {
-        EnergyContract {
-            id: EntityId(id),
-            name: format!("Contract{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(bus_id),
-            contract_type: ContractType::Import,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            price_per_mwh: 50.0,
-            min_mw: 0.0,
-            max_mw: 200.0,
-        }
+        let mut contract = crate::test_support::make_contract(id, bus_id);
+        contract.name = format!("Contract{id}");
+        contract
     }
 
     /// Build a system with 2 hydros (referenced only as the pumping station's
@@ -2548,7 +2592,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 2,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_bounds_default,
@@ -2762,25 +2805,13 @@ mod tests {
     /// dropped the plant-numeric prefix would collide.
     fn make_system_2h_same_group_id_and_name() -> System {
         let mut h1 = make_hydro(1, "PlantA", 1);
-        h1.unit_groups = vec![HydroUnitGroup {
-            id: EntityId(0),
-            name: "GroupX".to_string(),
-            bus_id: EntityId(1),
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-        }];
+        let mut group_a = make_unit_group(0, 1, 0.0, 45.0, 0.0, 50.0);
+        group_a.name = "GroupX".to_string();
+        h1.unit_groups = vec![group_a];
         let mut h2 = make_hydro(2, "PlantB", 1);
-        h2.unit_groups = vec![HydroUnitGroup {
-            id: EntityId(0),
-            name: "GroupX".to_string(),
-            bus_id: EntityId(1),
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-        }];
+        let mut group_b = make_unit_group(0, 1, 0.0, 45.0, 0.0, 50.0);
+        group_b.name = "GroupX".to_string();
+        h2.unit_groups = vec![group_b];
 
         let bus = make_bus(1);
         let stage = make_stage(0);
@@ -2792,7 +2823,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -2860,26 +2890,11 @@ mod tests {
     #[test]
     fn entities_csv_group_row_carries_the_groups_own_bus() {
         let mut h1 = make_hydro(1, "Plant1", 1);
-        h1.unit_groups = vec![
-            HydroUnitGroup {
-                id: EntityId(5),
-                name: "GroupHigh".to_string(),
-                bus_id: EntityId(3),
-                min_generation_mw: 0.0,
-                max_generation_mw: 20.0,
-                min_turbined_m3s: 0.0,
-                max_turbined_m3s: 25.0,
-            },
-            HydroUnitGroup {
-                id: EntityId(2),
-                name: "GroupLow".to_string(),
-                bus_id: EntityId(2),
-                min_generation_mw: 0.0,
-                max_generation_mw: 25.0,
-                min_turbined_m3s: 0.0,
-                max_turbined_m3s: 25.0,
-            },
-        ];
+        let mut group_high = make_unit_group(5, 3, 0.0, 20.0, 0.0, 25.0);
+        group_high.name = "GroupHigh".to_string();
+        let mut group_low = make_unit_group(2, 2, 0.0, 25.0, 0.0, 25.0);
+        group_low.name = "GroupLow".to_string();
+        h1.unit_groups = vec![group_high, group_low];
 
         let bus1 = make_bus(1);
         let bus2 = make_bus(2);
@@ -2893,7 +2908,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -3020,8 +3034,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 255,
-            "variables.csv must have exactly 255 data rows (one per column across all schemas)"
+            row_count, 280,
+            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
         );
     }
 
@@ -3075,6 +3089,7 @@ mod tests {
                 "in_transit",
                 "transit_seed",
                 "generic_violations",
+                "generic_activation",
                 "paths",
                 "scenario_summary",
                 "convergence",
@@ -3082,6 +3097,8 @@ mod tests {
                 "cut_selection",
                 "solver_iterations",
                 "retry_histogram",
+                "fixed_delivery",
+                "anticipated_lanes",
             ],
             "every variables.csv file label must name an output a run writes, never a case \
              input under system/, scenarios/ or constraints/"
@@ -3141,6 +3158,53 @@ mod tests {
             headers.contains(&"nullable".to_string()),
             "header must contain 'nullable'"
         );
+    }
+
+    fn variables_csv_columns_of(label: &str) -> Vec<(String, String)> {
+        let tmp = tempfile::tempdir().unwrap();
+        write_variables_csv(tmp.path()).expect("write_variables_csv must succeed");
+
+        let content = std::fs::read_to_string(tmp.path().join("variables.csv")).unwrap();
+        let mut rdr = csv::Reader::from_reader(content.as_bytes());
+
+        rdr.records()
+            .map(Result::unwrap)
+            .filter(|row| row.get(0).unwrap() == label)
+            .map(|row| {
+                (
+                    row.get(1).unwrap().to_string(),
+                    row.get(2).unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn variables_csv_lists_the_fixed_delivery_columns() {
+        let expected = [
+            ("thermal_id", "i32"),
+            ("start_date", "date32"),
+            ("end_date", "date32"),
+            ("value_mw", "f64"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("fixed_delivery"), expected);
+    }
+
+    #[test]
+    fn variables_csv_lists_the_anticipated_lanes_columns() {
+        let expected = [
+            ("scenario_id", "i32"),
+            ("stage_id", "i32"),
+            ("node_id", "i32"),
+            ("thermal_id", "i32"),
+            ("deposited_decision_mw", "f64"),
+            ("carried_committed_mw", "f64"),
+            ("delivery_start_date", "date32"),
+            ("delivery_end_date", "date32"),
+        ]
+        .map(|(column, ty)| (column.to_string(), ty.to_string()));
+        assert_eq!(variables_csv_columns_of("anticipated_lanes"), expected);
     }
 
     #[test]
@@ -3645,26 +3709,11 @@ mod tests {
         let bus2 = make_bus(2);
         let bus3 = make_bus(3);
         let mut h1 = make_hydro(7, "Plant7", 2);
-        h1.unit_groups = vec![
-            HydroUnitGroup {
-                id: EntityId(5),
-                name: "GroupHigh".to_string(),
-                bus_id: EntityId(3),
-                min_generation_mw: 1.0,
-                max_generation_mw: 20.0,
-                min_turbined_m3s: 2.0,
-                max_turbined_m3s: 25.0,
-            },
-            HydroUnitGroup {
-                id: EntityId(2),
-                name: "GroupLow".to_string(),
-                bus_id: EntityId(2),
-                min_generation_mw: 3.0,
-                max_generation_mw: 15.0,
-                min_turbined_m3s: 4.0,
-                max_turbined_m3s: 18.0,
-            },
-        ];
+        let mut group_high = make_unit_group(5, 3, 1.0, 20.0, 2.0, 25.0);
+        group_high.name = "GroupHigh".to_string();
+        let mut group_low = make_unit_group(2, 2, 3.0, 15.0, 4.0, 18.0);
+        group_low.name = "GroupLow".to_string();
+        h1.unit_groups = vec![group_high, group_low];
         let stage0 = make_stage(0);
 
         let mut bounds = ResolvedBounds::new(
@@ -3675,7 +3724,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hydro_stage_bounds(0.0, 100.0),
@@ -3947,7 +3995,7 @@ mod tests {
     // ── dictionary unit/description tests ────────────────────────────────────
 
     #[test]
-    fn new_energy_columns_have_units() {
+    fn energy_columns_have_units() {
         assert_eq!(
             unit_for("hydros", "equivalent_productivity_mw_per_m3s"),
             "MW/(m3/s)"
@@ -3987,6 +4035,8 @@ mod tests {
         ("buses", "spot_price", "$/MWh"),
         ("contracts", "price_per_mwh", "$/MWh"),
         ("hydros", "water_value_per_hm3", "$/hm3"),
+        ("hydros", "tailrace_level_m", "m"),
+        ("hydros", "net_head_m", "m"),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),
         ("convergence", "upper_bound_std", "$"),
@@ -4001,10 +4051,13 @@ mod tests {
         ("fpha_deviation_points", "deviation", "MW"),
         ("bounds", "bound_value", "varies"),
         ("generic_violations", "slack_value", "varies"),
-        ("generic_constraint_echo", "coefficient", "varies"),
-        ("generic_constraint_echo", "bound_lower", "varies"),
-        ("generic_constraint_echo", "bound_upper", "varies"),
-        ("generic_constraint_echo", "slack_penalty", "varies"),
+        ("generic_activation", "bound_lower", "varies"),
+        ("generic_activation", "bound_upper", "varies"),
+        ("generic_constraint_rows", "bound_lower", "varies"),
+        ("generic_constraint_rows", "bound_upper", "varies"),
+        ("generic_constraint_rows", "slack_penalty", "varies"),
+        ("generic_constraint_terms", "coefficient", "varies"),
+        ("generic_constraint_data_reads", "value", "MW"),
         ("hydros", "equivalent_productivity_mw_per_m3s", "MW/(m3/s)"),
         ("hydros", "accumulated_productivity_mw_per_m3s", "MW/(m3/s)"),
         (
@@ -4129,7 +4182,15 @@ mod tests {
         ),
         (
             "in_transit",
-            &["scenario_id", "stage_id", "node_id", "hydro_id", "lag"],
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "hydro_id",
+                "lag",
+                "arrival_start_date",
+                "arrival_end_date",
+            ],
         ),
         (
             "transit_seed",
@@ -4143,6 +4204,17 @@ mod tests {
                 "node_id",
                 "block_id",
                 "constraint_id",
+            ],
+        ),
+        (
+            "generic_activation",
+            &[
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "block_id",
+                "constraint_id",
+                "active",
             ],
         ),
         ("paths", &["scenario_id", "stage_id", "node_id"]),
@@ -4212,22 +4284,48 @@ mod tests {
                 "stage_id",
                 "node_id",
                 "thermal_id",
-                "delivery_date",
+                "delivery_start_date",
+                "delivery_end_date",
             ],
         ),
         (
-            "generic_constraint_echo",
+            "generic_constraint_rows",
             &[
                 "stage_id",
                 "block_id",
                 "constraint_id",
                 "constraint_name",
-                "term_index",
-                "variable_kind",
-                "variable",
                 "derived_shape",
                 "slack_enabled",
                 "slack_penalty_basis",
+                "lower_per_solve",
+                "upper_per_solve",
+                "has_active_when",
+            ],
+        ),
+        (
+            "generic_constraint_terms",
+            &[
+                "stage_id",
+                "block_id",
+                "constraint_id",
+                "term_index",
+                "variable_kind",
+                "variable",
+                "variable_entity_id",
+                "variable_block_id",
+                "variable_bus_id",
+            ],
+        ),
+        (
+            "generic_constraint_data_reads",
+            &[
+                "stage_id",
+                "block_id",
+                "constraint_id",
+                "data_kind",
+                "data_entity_id",
+                "data_block_id",
             ],
         ),
         (
@@ -4379,6 +4477,7 @@ mod tests {
             "(m3/s)/hm3",
             "%",
             "ms",
+            "m",
             "varies",
         ];
         let problems: Vec<String> = registry_columns()
@@ -4492,15 +4591,17 @@ mod tests {
         const VARIES_COLUMNS: &[(&str, &str, &[&str])] = &[
             ("bounds", "bound_value", &["bound_type_code"]),
             ("generic_violations", "slack_value", &["constraint_id"]),
+            ("generic_activation", "bound_lower", &["constraint_id"]),
+            ("generic_activation", "bound_upper", &["constraint_id"]),
             (
-                "generic_constraint_echo",
+                "generic_constraint_terms",
                 "coefficient",
                 &["variable_kind", "constraint_id"],
             ),
-            ("generic_constraint_echo", "bound_lower", &["constraint_id"]),
-            ("generic_constraint_echo", "bound_upper", &["constraint_id"]),
+            ("generic_constraint_rows", "bound_lower", &["constraint_id"]),
+            ("generic_constraint_rows", "bound_upper", &["constraint_id"]),
             (
-                "generic_constraint_echo",
+                "generic_constraint_rows",
                 "slack_penalty",
                 &["constraint_id"],
             ),
@@ -4567,7 +4668,17 @@ mod tests {
     }
 
     #[test]
-    fn new_energy_columns_have_descriptions() {
+    fn tailrace_columns_state_their_null_condition() {
+        for column in ["tailrace_flow_m3s", "tailrace_level_m", "net_head_m"] {
+            assert!(
+                description_for("hydros", column).contains("computed FPHA"),
+                "{column} must state when it is null"
+            );
+        }
+    }
+
+    #[test]
+    fn energy_columns_have_descriptions() {
         assert!(
             !description_for("hydros", "equivalent_productivity_mw_per_m3s").is_empty(),
             "equivalent_productivity_mw_per_m3s must have a description"
@@ -4613,22 +4724,33 @@ mod tests {
     }
 
     #[test]
-    fn generic_constraint_echo_term_index_description_states_the_row_contract() {
-        let term_index = description_for("generic_constraint_echo", "term_index");
+    fn generic_constraint_term_and_bound_descriptions_state_the_row_contract() {
+        let term_index = description_for("generic_constraint_terms", "term_index");
         assert!(
             term_index.contains("merged")
                 && term_index.contains("independently of authoring order")
                 && term_index.contains("stay separate terms"),
-            "generic_constraint_echo.term_index must state the merged, variable-ordered \
+            "generic_constraint_terms.term_index must state the merged, variable-ordered \
              left-hand side, got: {term_index:?}"
         );
-        let coefficient = description_for("generic_constraint_echo", "coefficient");
+        let coefficient = description_for("generic_constraint_terms", "coefficient");
         assert!(
             coefficient.contains("keeps its row when it resolves to 0.0")
                 && coefficient.contains("before any factor the LP applies"),
-            "generic_constraint_echo.coefficient must state the zero-row and pre-factor \
+            "generic_constraint_terms.coefficient must state the zero-row and pre-factor \
              contract, got: {coefficient:?}"
         );
+        for (bound, flag) in [
+            ("bound_lower", "lower_per_solve"),
+            ("bound_upper", "upper_per_solve"),
+        ] {
+            let description = description_for("generic_constraint_rows", bound);
+            assert!(
+                description.contains("NULL when") && description.contains(flag),
+                "generic_constraint_rows.{bound} must state that it is NULL on a side \
+                 evaluated per solve, got: {description:?}"
+            );
+        }
     }
 
     #[test]

@@ -454,8 +454,12 @@ _STALE_CONDITIONAL_TRAINING_OUTPUTS = (
     "hydro_models/fpha_hyperplanes.parquet",
     "hydro_models/evaporation_models.parquet",
     "hydro_models/fpha_deviation_points.parquet",
+    "generic_constraints/rows.parquet",
+    "generic_constraints/terms.parquet",
+    "generic_constraints/data_reads.parquet",
     "generic_constraints/resolved_echo.parquet",
     "anticipated/fixed_deliveries.parquet",
+    "training/boundary_reconciliation.json",
 )
 
 

@@ -22,8 +22,10 @@
 //! ## Patch sequence
 //!
 //! Every solve writes the row buffer (`fill_load_patches`, then
-//! `fill_inflow_shift_patches`) in `StageSolvePrep::patch_opening` and the column
-//! buffer (`fill_col_state_patches`) in `StageSolvePrep::pin_and_bracket`.
+//! `fill_inflow_shift_patches`, then `fill_row_list_patches` for the generic
+//! rows a solve bounds) in
+//! `StageSolvePrep::patch_opening` and the column buffer (`fill_col_state_patches`) in
+//! `StageSolvePrep::pin_and_bracket`.
 //!
 //! ## Commissioning window
 //!
@@ -68,10 +70,13 @@ pub use state_box::StateBox;
 pub use template::StageTemplates;
 
 // --- Crate-internal re-exports ---
-pub(crate) use build_inputs::LpBuildInputs;
+pub(crate) use build_inputs::{LpBuildInputs, ResolvedTailraceLateral};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use entries::assemble_csc;
-pub(crate) use hydro_state::{frozen_turbining_hydros, warn_on_inert_plant_floor_overrides};
+pub(crate) use hydro_state::{
+    frozen_turbining_hydros, has_filling_target, warn_on_inert_plant_floor_overrides,
+};
+pub(crate) use layout::PerSolveRow;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use layout::ResolvedTables;
 #[cfg(any(test, feature = "test-support"))]
@@ -83,9 +88,10 @@ pub(crate) use scaling::{
 };
 pub(crate) use state_box::build_state_box;
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) use template::canonical::{
-    FactGroups, encode_stage_templates_facts, encode_time_value_facts,
-};
+pub(crate) use template::canonical::digest_fact_groups;
+pub(crate) use template::canonical::template_digest;
+#[cfg(test)]
+pub(crate) use template::canonical::{FactGroups, encode_time_value_facts};
 pub(crate) use template::{build_stage_templates, models_from_normal};
 
 // ---------------------------------------------------------------------------
@@ -123,9 +129,9 @@ pub(crate) const EVAP_F_MINUS_OFFSET: usize = 2;
 // Shared types
 // ---------------------------------------------------------------------------
 
-/// Per-row metadata for one active generic constraint row at a single stage, used
-/// by the LP builder (CSC entries, bounds, objective) and the simulation extraction
-/// pipeline (LP index → constraint identity + block).
+/// Per-row metadata for one active row of the generic-constraint row family at a
+/// single stage, used by the LP builder (CSC entries, bounds, objective) and the
+/// simulation extraction pipeline (LP index → constraint identity + block).
 ///
 /// One entry per active `(constraint, block)` pair, except: a `block_id = None`
 /// bound whose expression is **block-independent** collapses to a *single*
@@ -136,7 +142,7 @@ pub(crate) const EVAP_F_MINUS_OFFSET: usize = 2;
 pub struct GenericConstraintRowEntry {
     /// Index into `System::generic_constraints()` for the parent constraint.
     pub constraint_idx: usize,
-    /// Entity ID of the parent constraint (copied from `GenericConstraint::id`).
+    /// `GenericConstraint::id`.
     pub entity_id: i32,
     /// Block index within the stage (0-indexed); the sentinel `0` for a collapsed
     /// stage-level row (`is_stage_level = true`), which resolves the same column for

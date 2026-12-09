@@ -1,143 +1,237 @@
 #!/usr/bin/env bash
 #
-# check-infra-genericity.sh — Infrastructure crate genericity gate.
-#
-# Scans the five infrastructure crates for algorithm-specific vocabulary that
-# must not appear in their production source code:
+# check-infra-genericity.sh — algorithm-specific vocabulary in the production
+# code of the infrastructure crates:
 #
 #   novomodelo-core, novomodelo-io, novomodelo-solver, novomodelo-stochastic, novomodelo-comm
 #
-# Patterns flagged (word-boundary anchored to avoid false positives on
-# identifiers like "execution", "cuts_active", "cutting_edge"):
+# A hit, matched without regard to case:
+#   * an identifier or word with an `sddp`, `benders` or `cut` segment, a
+#     segment being delimited by `_`, punctuation or the ends of the word
+#     (`cut_stats`, `CUT_FIELD_INTERCEPT`, `SDDP`, `cut-off`; not `cuts_active`,
+#     `execution`, `shortcut`);
+#   * an identifier holding `CutSync`, `CutSelection` or `MetadataCuts`;
+#   * the phrases `cutting-plane`, `cutting.plane` and `outer approximation`.
 #
-#   \bSddp\b | \bsddp\b | \bSDDP\b — SDDP algorithm references
-#   \bBenders\b             — Benders decomposition references
-#   \bCut\b | \bcut\b      — standalone "cut" / "Cut" (word boundary)
-#   cut pool                — phrase: cut pool
-#   cutting-plane           — phrase: cutting-plane
-#   cutting\.plane          — phrase: cutting.plane
-#   outer approximation     — phrase: outer approximation
-#   CutSync\w*             — CutSync type names
-#   CutSelection\w*        — CutSelection type names
-#   MetadataCuts\b         — MetadataCuts type name
+# Production code: every .rs file under the crates' src/ whose name does not
+# contain "test", up to its first column-0 `#[cfg(test)]` line. Known
+# limitation: the boundary assumes the test module is a tail block, so an
+# indented `#[cfg(test)]` item does not end the scan and a
+# `#[cfg(all(test, ...))]` tail is scanned.
 #
-# Exclusions:
+# Allowlist: scripts/ci/infra-genericity-allowlist.txt, one
+#   `path::token  # class` row per name a user-facing contract or a public API
+#   fixes. A hit is exempt when its path and token equal the row's. A row that
+#   exempts no hit fails the gate.
 #
-#   1. Files whose name contains "test" (e.g., integration test files, test
-#      helper files named *_test.rs or test_*.rs).
-#   2. Inline #[cfg(test)] blocks within production files: once a line matching
-#      `#[cfg(test)]` is seen, all subsequent lines until end-of-file are
-#      considered test scope and skipped. This handles the common Rust pattern
-#      where the test module sits at the bottom of a production file.
-#
-# Known limitation: the #[cfg(test)] exclusion assumes the test module is a
-# tail block. Rust files with mid-file test modules separated by production
-# code after them would incorrectly skip that trailing production code. In
-# practice, all novomodelo infra files follow the tail-block convention.
-#
-# Explicitly excluded files:
-#
-#   None. The output/policy/ files formerly sat here pending a
-#   value-function-artifact format-version bump; that bump landed (the
-#   FlatBuffers table speaks affine-piece vocabulary and the standalone-"cut"
-#   identifiers are gone), so the exemption is retired and the directory module
-#   is scanned like every other infra source file.
+# `--verify` writes a fixture tree with a hit of every kind, lines that must not
+# be reported (a non-segment match, a test file, the cfg(test) tail, another
+# crate, an allowlisted token) and a stale row, and fails unless
+# exactly the expected hits and the stale row are reported. The fixture lives
+# under $TMPDIR and is always removed.
 #
 # Exit codes:
-#   0 — No violations found.
-#   1 — One or more violations found (details printed to stdout).
-#
-# Implementation note on \b word boundaries:
-#   This script uses `grep -E` for all pattern matching. POSIX/GNU awk silently
-#   treats `\b` as a backspace character when the pattern is supplied via
-#   `-v pat=`, so awk-based matching was unreliable. grep -E correctly supports
-#   \b word-boundary anchors. awk is retained only for structural work
-#   (truncating files at the #[cfg(test)] boundary and emitting FILE:LINE:
-#   prefixes); all regex matching goes through grep -E.
+#   0 — Pass (or --verify succeeded).
+#   1 — Fail: an unexempted hit or a stale row (or --verify misreported).
+#   2 — Bad invocation.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+readonly REPO_ROOT
 
-SCAN_DIRS=(
-    "${REPO_ROOT}/crates/novomodelo-core/src"
-    "${REPO_ROOT}/crates/novomodelo-io/src"
-    "${REPO_ROOT}/crates/novomodelo-solver/src"
-    "${REPO_ROOT}/crates/novomodelo-stochastic/src"
-    "${REPO_ROOT}/crates/novomodelo-comm/src"
+readonly ALLOWLIST_REL="scripts/ci/infra-genericity-allowlist.txt"
+readonly SCAN_DIRS=(
+    crates/novomodelo-core/src
+    crates/novomodelo-io/src
+    crates/novomodelo-solver/src
+    crates/novomodelo-stochastic/src
+    crates/novomodelo-comm/src
 )
 
-# Files to explicitly exclude from the scan (relative to REPO_ROOT).
+CLEANUP=()
+cleanup() {
+    [[ ${#CLEANUP[@]} -eq 0 ]] || rm -rf -- "${CLEANUP[@]}"
+}
+trap cleanup EXIT
+
+# Prints "<lineno> <token>" per hit in the production lines of a file.
+HIT_AWK="$(cat <<'AWK'
+/^#\[cfg\(test\)\]/ { exit }
+{ n = NR; s = $0; p = s; lp = tolower(p)
+  while (match(lp, /cutting[-.]plane|outer approximation/)) {
+    print n, substr(p, RSTART, RLENGTH)
+    p = substr(p, RSTART + RLENGTH); lp = substr(lp, RSTART + RLENGTH)
+  }
+  while (match(s, /[[:alnum:]_]+/)) {
+    w = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH); lw = tolower(w)
+    if (lw ~ /(^|_)(sddp|benders|cut)(_|$)/ || lw ~ /cutsync|cutselection|metadatacuts/) print n, w
+  }
+}
+AWK
+)"
+readonly HIT_AWK
+
+# scan_root <root>
 #
-# Empty: the value-function-artifact format break retired the former
-# output/policy/ exemption. Add an entry here only with owner sign-off.
-EXCLUDED_FILES=()
+# Populates HITS (`path:line: token`, path relative to <root>) and STALE
+# (allowlist rows that exempt no hit). Returns 0 when both are empty.
+scan_root() {
+    local root="$1"
+    HITS=()
+    STALE=()
 
-# Build the grep ERE pattern.
-# \b is a word boundary — supported by grep -E but NOT by awk's ERE when
-# supplied via -v (awk treats \b as backspace in that context).
-PATTERN='\bSddp\b|\bsddp\b|\bSDDP\b|\bBenders\b|\bCut\b|\bcut\b|cut pool|cutting-plane|cutting[.]plane|outer approximation|CutSync[[:alnum:]_]*|CutSelection[[:alnum:]_]*|\bMetadataCuts\b'
+    local -A rows=() used=()
+    local row key
+    if [[ -f "$root/$ALLOWLIST_REL" ]]; then
+        while IFS= read -r row; do
+            row="${row%%#*}"
+            row="${row#"${row%%[![:space:]]*}"}"
+            row="${row%"${row##*[![:space:]]}"}"
+            [[ -z "$row" ]] && continue
+            rows["$row"]=1
+        done <"$root/$ALLOWLIST_REL"
+    fi
 
-violations=0
-violation_lines=()
-
-for dir in "${SCAN_DIRS[@]}"; do
-    # Find all .rs files, excluding files whose path contains "test".
-    while IFS= read -r -d '' file; do
-        # Skip explicitly excluded files.
-        rel="${file#"${REPO_ROOT}/"}"
-        skip=0
-        for excl in "${EXCLUDED_FILES[@]}"; do
-            if [[ "$rel" == "$excl" ]]; then
-                skip=1
-                break
+    local rel lineno token
+    while IFS= read -r -d '' rel; do
+        [[ "${rel##*/}" == *test* ]] && continue
+        while read -r lineno token; do
+            key="${rel}::${token}"
+            if [[ -n "${rows["$key"]:-}" ]]; then
+                used["$key"]=1
+                continue
             fi
-        done
-        [[ $skip -eq 1 ]] && continue
+            HITS+=("${rel}:${lineno}: ${token}")
+        done < <(awk "$HIT_AWK" "$root/$rel")
+    done < <(cd "$root" && find "${SCAN_DIRS[@]}" -type f -name '*.rs' -print0 | sort -z)
 
-        # Skip files whose basename contains "test".
-        basename="${file##*/}"
-        if [[ "$basename" == *test* ]]; then
-            continue
-        fi
-
-        # Two-stage pipeline:
-        #
-        # Stage 1 (awk): Structural pre-filter — stop emitting lines once a
-        #   bare `#[cfg(test)]` line is encountered (tail test-module exclusion).
-        #   For each production line, emit "FILE:LINENO:CONTENT" so that grep
-        #   output retains location information.
-        #
-        # Stage 2 (grep -E): Pattern matching — apply the ERE pattern with
-        #   correct \b word-boundary support. grep -E reads from stdin and
-        #   prints only lines that match.
-        #
-        # NOTE: awk does NOT perform any regex matching here. It only handles
-        # the structural concern (line truncation + prefix). This avoids the
-        # awk \b backspace bug entirely.
-        matches=$(awk -v f="$file" '
-            /^#\[cfg\(test\)\]/ { exit }
-            { printf "%s:%d:%s\n", f, NR, $0 }
-        ' "$file" | grep -E "$PATTERN") || true
-
-        if [[ -n "$matches" ]]; then
-            violation_lines+=("$matches")
-            violations=$(( violations + 1 ))
-        fi
-    done < <(find "$dir" -name "*.rs" -print0)
-done
-
-if [[ ${#violation_lines[@]} -gt 0 ]]; then
-    echo "FAIL: infra-genericity gate found algorithm-specific vocabulary in production code."
-    echo ""
-    for block in "${violation_lines[@]}"; do
-        echo "$block"
+    for key in "${!rows[@]}"; do
+        [[ -n "${used["$key"]:-}" ]] || STALE+=("$key")
     done
-    echo ""
-    echo "Rename or move the flagged identifiers to novomodelo-sddp (or another"
-    echo "algorithm-specific crate) before committing."
-    exit 1
-fi
 
-echo "OK: no algorithm-specific vocabulary found in infrastructure crates."
-exit 0
+    [[ ${#HITS[@]} -eq 0 && ${#STALE[@]} -eq 0 ]]
+}
+
+render_failures() {
+    local line
+    if [[ ${#HITS[@]} -gt 0 ]]; then
+        echo "FAIL: algorithm-specific vocabulary in infrastructure production code:"
+        echo ""
+        for line in "${HITS[@]}"; do
+            echo "  $line"
+        done
+        echo ""
+        echo "Rename the identifier or move it to novomodelo-sddp (or another"
+        echo "algorithm-specific crate). A name a user-facing contract or a public"
+        echo "API fixes gets a 'path::token  # class' row in ${ALLOWLIST_REL}."
+    fi
+    if [[ ${#STALE[@]} -gt 0 ]]; then
+        [[ ${#HITS[@]} -gt 0 ]] && echo ""
+        echo "FAIL: ${ALLOWLIST_REL} rows that exempt no hit:"
+        echo ""
+        while IFS= read -r line; do
+            echo "  $line"
+        done < <(printf '%s\n' "${STALE[@]}" | sort)
+        echo ""
+        echo "Delete them."
+    fi
+}
+
+# write_fixture <dir>
+write_fixture() {
+    local d="$1"
+    mkdir -p "$d/crates/novomodelo-core/src" "$d/crates/novomodelo-io/src/output" \
+        "$d/crates/novomodelo-solver/src" "$d/crates/novomodelo-stochastic/src" \
+        "$d/crates/novomodelo-comm/src" "$d/crates/novomodelo-sddp/src" \
+        "$d/$(dirname "$ALLOWLIST_REL")"
+
+    cat >"$d/crates/novomodelo-core/src/lib.rs" <<'RUST'
+//! Solves each SDDP stage.
+pub struct Stats { pub cut_stats: u32, pub cuts_active: u32 }
+pub const CUT_FIELD_INTERCEPT: &str = "intercept";
+fn execution(shortcut: u32) -> u32 { shortcut }
+/// A Benders bound from a cutting-plane model, by outer approximation.
+pub struct CutSyncBuffer;
+
+#[cfg(test)]
+mod tests {
+    fn sddp_case() {}
+}
+RUST
+    cat >"$d/crates/novomodelo-io/src/output/mod.rs" <<'RUST'
+pub fn write(cut_selection: &str) {}
+    #[cfg(test)]
+    fn probe() {}
+pub fn read(cut_stats: usize) {}
+RUST
+    cat >"$d/crates/novomodelo-solver/src/basis_tests.rs" <<'RUST'
+fn cut_row() {}
+RUST
+    cat >"$d/crates/novomodelo-sddp/src/lib.rs" <<'RUST'
+pub struct CutPool { cut_count: usize }
+RUST
+    cat >"$d/$ALLOWLIST_REL" <<'TXT'
+# fixture allowlist
+crates/novomodelo-core/src/lib.rs::cut_stats  # contract
+crates/novomodelo-io/src/output/mod.rs::cut_offsets  # internal
+TXT
+}
+
+run_verify() {
+    local fixture
+    fixture="$(mktemp -d -t infra_genericity_gate.XXXXXX)"
+    CLEANUP+=("$fixture")
+
+    write_fixture "$fixture"
+    if scan_root "$fixture"; then
+        echo "FAIL: --verify scan reported nothing against the fixture."
+        return 1
+    fi
+
+    local core="crates/novomodelo-core/src/lib.rs"
+    local expected_hits actual_hits expected_stale actual_stale
+    expected_hits="$(printf '%s\n' \
+        "$core:1: SDDP" \
+        "$core:3: CUT_FIELD_INTERCEPT" \
+        "$core:5: Benders" \
+        "$core:5: cutting-plane" \
+        "$core:5: outer approximation" \
+        "$core:6: CutSyncBuffer" \
+        "crates/novomodelo-io/src/output/mod.rs:1: cut_selection" \
+        "crates/novomodelo-io/src/output/mod.rs:4: cut_stats" | sort)"
+    actual_hits="$(printf '%s\n' "${HITS[@]}" | sort)"
+    expected_stale="crates/novomodelo-io/src/output/mod.rs::cut_offsets"
+    actual_stale="$(printf '%s\n' "${STALE[@]}" | sort)"
+
+    if [[ "$actual_hits" != "$expected_hits" || "$actual_stale" != "$expected_stale" ]]; then
+        echo "FAIL: --verify:"
+        diff <(printf 'hit %s\n' "$expected_hits"; printf 'stale %s\n' "$expected_stale") \
+            <(printf 'hit %s\n' "$actual_hits"; printf 'stale %s\n' "$actual_stale") || true
+        return 1
+    fi
+
+    echo "OK: --verify passed (${#HITS[@]} hits and ${#STALE[@]} stale row reported, no negative)."
+    return 0
+}
+
+case "${1:-}" in
+    --verify)
+        run_verify
+        ;;
+    '')
+        if scan_root "$REPO_ROOT"; then
+            echo "OK: no algorithm-specific vocabulary found in infrastructure crates."
+            exit 0
+        fi
+        render_failures
+        exit 1
+        ;;
+    *)
+        echo "Usage: $0 [--verify]" >&2
+        echo "" >&2
+        echo "  (no args)  Scan the infrastructure crates' production code." >&2
+        echo "  --verify   Run the self-test against a synthetic fixture." >&2
+        exit 2
+        ;;
+esac

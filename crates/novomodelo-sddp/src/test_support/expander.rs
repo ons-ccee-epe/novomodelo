@@ -152,11 +152,16 @@ pub struct ExpandedStudy {
     pub scaled: Vec<StageTemplate>,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "the oracle LP is the compact LP plus a lag block, so an index past i32::MAX is a fixture bug, not a runtime error to propagate"
+)]
 fn expand_template(
     layout: &ExpandedLayout,
     par: &PrecomputedPar,
     coupling: &InflowCoupling,
     stage: usize,
+    stage_id: i32,
     compact: &StageTemplate,
 ) -> StageTemplate {
     let n = layout.state.hydro_count;
@@ -208,7 +213,8 @@ fn expand_template(
         }
     }
 
-    let (col_starts, row_indices, values) = assemble_csc(&entries);
+    let (col_starts, row_indices, values) = assemble_csc(&entries, stage_id)
+        .expect("the expanded stage LP fits the solver's i32 indices");
     StageTemplate {
         num_cols,
         num_rows,
@@ -240,7 +246,10 @@ pub fn expand_stage_templates(system: &System, compact: &StudySetup) -> Expanded
         .pre_scaling_templates()
         .iter()
         .enumerate()
-        .map(|(stage, template)| expand_template(&layout, par, &coupling[stage], stage, template))
+        .map(|(stage, template)| {
+            let stage_id = compact.inputs.study_stage_ids[stage];
+            expand_template(&layout, par, &coupling[stage], stage, stage_id, template)
+        })
         .collect();
     let cost_scale_factor = local.cost_scale_factor;
     postprocess_templates(

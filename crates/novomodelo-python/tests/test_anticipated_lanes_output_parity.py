@@ -16,17 +16,13 @@ anticipated_lanes/**/data.parquet`, and asserts the rows are element-wise
 equal. It also asserts the symmetric negative — a study with no post-study
 continuation writes no `anticipated_lanes/` directory at all.
 
-Runtime dependency
--------------------
-The row-parity guard needs an on-disk case that declares
-`post_study_stages.json` AND whose anticipated thermal's lead reaches a
-post-study delivery target, so the partition is genuinely populated (a study
-with no such reach writes no `anticipated_lanes/` directory — see the
-symmetric-negative test below). No such case exists in the repository yet;
-`POST_STUDY_CASE` names the expected location as a forward dependency, so the
-guard starts asserting the real CLI/Python read-back the moment that case
-lands, with no change to this file. Until then the row-parity test skips
-loudly rather than asserting against a synthetic-but-unrepresentative fixture.
+Post-study case
+---------------
+The row-parity guard runs `POST_STUDY_CASE`, the committed case whose
+`stages.json` declares `post_study_thermal_stages` AND whose anticipated
+thermal's lead reaches a post-study delivery target, so the partition is
+genuinely populated (a study with no such reach writes no `anticipated_lanes/`
+directory — see the symmetric-negative test below).
 
 Run with (from the repo root):
     pytest crates/novomodelo-python/tests/test_anticipated_lanes_output_parity.py -v
@@ -34,13 +30,14 @@ Run with (from the repo root):
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import pathlib
 import shutil
 
+import pyarrow as pa
 import pyarrow.parquet as pq
-import pytest
 
 from _novomodelo_cli import run_cli
 
@@ -48,9 +45,6 @@ from _novomodelo_cli import run_cli
 # working directory (never a CWD-relative path).
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 
-# Named forward dependency: a case declaring `post_study_stages.json` whose
-# anticipated thermal's lead reaches a post-study delivery target. Not yet
-# shipped — see the module docstring's "Runtime dependency" section.
 POST_STUDY_CASE = (
     _REPO_ROOT / "examples" / "deterministic" / "d55-post-study-anticipated-lanes"
 )
@@ -59,16 +53,17 @@ POST_STUDY_CASE = (
 # the partition must NOT appear for it (the symmetric negative).
 NO_POST_STUDY_CASE = _REPO_ROOT / "examples" / "1dtoy"
 
-# The four value columns the acceptance criterion names. `stage_id`/`node_id`
+# The four value columns compared row by row. `stage_id`/`node_id`
 # are read too, but only as the row sort key, mirroring
 # `test_anticipated_output_parity.py`'s `stage_id`/`block_id`/`thermal_id` key.
 _LANE_VALUE_COLUMNS = (
     "thermal_id",
-    "delivery_date",
     "deposited_decision_mw",
     "carried_committed_mw",
+    "delivery_start_date",
+    "delivery_end_date",
 )
-_SORT_FIELDS = ("stage_id", "node_id", "thermal_id", "delivery_date")
+_SORT_FIELDS = ("stage_id", "node_id", "thermal_id", "delivery_start_date")
 
 
 def _lanes_parquets(output_dir: pathlib.Path) -> list[pathlib.Path]:
@@ -86,31 +81,11 @@ def _make_case_with_simulation(src: pathlib.Path, dest: pathlib.Path) -> None:
     parity cases) need this so the simulation write path is exercised. Mirrors
     ``test_anticipated_output_parity.py``.
     """
-    for item in src.iterdir():
-        dst_item = dest / item.name
-        if item.is_dir():
-            shutil.copytree(item, dst_item)
-        else:
-            shutil.copy2(item, dst_item)
+    shutil.copytree(src, dest, dirs_exist_ok=True)
 
     config = json.loads((src / "config.json").read_text())
     config.setdefault("simulation", {})["enabled"] = True
     (dest / "config.json").write_text(json.dumps(config))
-
-
-def _require_post_study_case() -> None:
-    """Skip loudly when the named post-study case dependency is absent.
-
-    Not worked around with a synthetic-but-unrepresentative fixture: see the
-    module docstring's "Runtime dependency" section.
-    """
-    if not POST_STUDY_CASE.is_dir():
-        pytest.skip(
-            f"no on-disk post-study case at {POST_STUDY_CASE}; this guard's "
-            "case (one declaring post_study_stages.json, with an anticipated "
-            "lead reaching a post-study delivery) is a named forward "
-            "dependency, not yet shipped in examples/deterministic/"
-        )
 
 
 def _read_lane_rows(parquet: pathlib.Path) -> list[dict[str, object]]:
@@ -152,14 +127,16 @@ def test_cli_python_anticipated_lanes_row_parity(
 
     Runs the post-study case through both the compiled `novomodelo` CLI (`novomodelo run
     --output`) and `novomodelo.run.run`, reads both anticipated_lanes parquets,
-    sorts each by `_SORT_FIELDS`, and asserts `thermal_id`, `delivery_date`,
-    `deposited_decision_mw`, and `carried_committed_mw` are element-wise equal.
+    sorts each by `_SORT_FIELDS`, and asserts `thermal_id`, `deposited_decision_mw`,
+    `carried_committed_mw`, and the delivery dates are element-wise equal.
     If the CLI and Python paths diverge between the LP solve and the Parquet
     write, this fails.
     """
     import novomodelo.run
 
-    _require_post_study_case()
+    assert POST_STUDY_CASE.is_dir(), (
+        f"the committed post-study case must exist at {POST_STUDY_CASE}"
+    )
 
     case_dir = tmp_path / "post_study_case"
     case_dir.mkdir()
@@ -189,6 +166,15 @@ def test_cli_python_anticipated_lanes_row_parity(
         assert column in py_schema, (
             f"Python anticipated_lanes schema must carry {column}; got {sorted(py_schema)}"
         )
+    for parquet in (cli_parquets[0], py_parquets[0]):
+        schema = pq.read_schema(parquet)
+        assert "delivery_date" not in schema.names, (
+            "the delivery month key was replaced by delivery_start_date"
+        )
+        for column in ("delivery_start_date", "delivery_end_date"):
+            assert schema.field(column).type == pa.date32(), (
+                f"{column} must be a Parquet date; got {schema.field(column).type}"
+            )
 
     cli_rows = _read_lane_rows(cli_parquets[0])
     py_rows = _read_lane_rows(py_parquets[0])
@@ -201,6 +187,11 @@ def test_cli_python_anticipated_lanes_row_parity(
     assert len(cli_rows) > 0, (
         "the post-study case must produce at least one anticipated_lanes row"
     )
+
+    # The case's single post-study delivery stage is July 2024.
+    assert {
+        (row["delivery_start_date"], row["delivery_end_date"]) for row in cli_rows
+    } == {(datetime.date(2024, 7, 1), datetime.date(2024, 8, 1))}
 
     mismatches = [
         f"  row {idx} col {column}: CLI={cli[column]!r} PY={py[column]!r}"
@@ -222,8 +213,7 @@ def test_no_post_study_continuation_produces_no_anticipated_lanes_partition(
     The symmetric negative, checked on both surfaces: this guards against a
     future regression that emits the partition (empty or otherwise)
     unconditionally rather than only when a genuine post-study decision
-    exists. Unlike the row-parity test, this needs no post-study fixture, so
-    it runs unconditionally.
+    exists.
     """
     import novomodelo.run
 

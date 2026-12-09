@@ -330,6 +330,7 @@ mod tests {
         DownstreamLagAccum, EntityMajor, LagMajor, LagWeightState, PrimaryLagAccum,
         advance_lag_chain, advance_lag_weights,
     };
+    use crate::seeds::DerivedInflowSeeds;
     use novomodelo_core::temporal::StageLagTransition;
     use proptest::prelude::*;
 
@@ -957,10 +958,9 @@ mod tests {
         assert_ne!(lag_state[1], shared_scalar_result);
     }
 
-    /// Independent reimplementation of the pre-widening scalar-weight
-    /// accumulate-then-finalize arithmetic (one shared weight divides every
-    /// entity), used to pin the per-entity kernel's output bit-for-bit under
-    /// uniform per-stage coverage.
+    /// Independent reimplementation of scalar-weight accumulate-then-finalize
+    /// arithmetic (one shared weight divides every entity), used to pin the
+    /// per-entity kernel's output bit-for-bit under uniform per-stage coverage.
     fn oracle_scalar_weight_finalize(
         accumulator: &mut [f64],
         weight: &mut f64,
@@ -1061,10 +1061,11 @@ mod tests {
             max_order,
         };
 
-        let derived = crate::seeds::DerivedInflowSeeds {
+        let derived = DerivedInflowSeeds {
             lag_values: vec![0.0; entity_count],
             accum: vec![100.0, 0.0],
             weight: vec![0.4, 0.0],
+            ..DerivedInflowSeeds::zero(entity_count, max_order)
         };
 
         let incoming_lags = vec![0.0; entity_count];

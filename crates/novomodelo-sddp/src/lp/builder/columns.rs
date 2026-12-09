@@ -13,7 +13,7 @@ use super::delivery_ring::{ColumnBufs, DeliveryRing};
 use super::hydro_state::{
     GroupBoundLookup, MinFloor, cell_max_generation, cell_max_turbined,
     evaporation_slot_reachable_storage, evaporation_target, evaporation_target_range, hydro_phase,
-    is_suspended, storage_ceiling,
+    is_suspended, outflow_bounds_apply, storage_ceiling,
 };
 use super::layout::{
     StageLayout, TemplateBuildCtx, contract_direction_counts, contract_family_slot,
@@ -369,7 +369,7 @@ pub(super) fn fill_thermal_columns(
 /// `[min, max]` and `cost_per_mwh`. Post study,
 /// `ctx.time_value.post_study().anticipated_bound` supplies `(cost, min_mw,
 /// max_mw)` from the post-study table ALONE — no intersection with a second
-/// declaration, since `post_study_stages.json` is the sole post-horizon bound
+/// declaration, since the post-study bound table is the sole post-horizon bound
 /// surface. Both branches read delivery hours from the EXTENDED
 /// `ctx.time_value.delivery_total_hours` vector, price via
 /// `ctx.time_value.relative_delivery_discount(stage_idx, delivery_stage)`, and
@@ -530,8 +530,8 @@ fn fill_line_columns(
 /// Deficit and excess columns per bus per block.
 ///
 /// The deficit region uses a uniform per-bus stride of `max_deficit_segments`
-/// (column address owned by `deficit_col`). Buses with fewer segments leave the
-/// trailing slots at the `[0, 0]` vec default, presolve-eliminated.
+/// (column address owned by `deficit_col`). A bus's spare slots are pinned to
+/// `[0, 0]` because the `BusDeficit` generic-constraint term spans every slot.
 fn fill_deficit_and_excess_columns(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -543,10 +543,21 @@ fn fill_deficit_and_excess_columns(
         let bp = ctx.resolved.penalties.bus_penalties(b_idx, stage_idx);
         for (seg_idx, segment) in bus.deficit_segments.iter().enumerate() {
             for blk in 0..layout.clock.n_blks() {
+                let depth_mw = ctx
+                    .resolved
+                    .penalties
+                    .bus_deficit_depth_at_block(b_idx, stage_idx, blk, seg_idx)
+                    .depth_or(segment.depth_mw);
                 let col_def = layout.deficit_col(BusSys::new(b_idx), seg_idx, BlockIdx::new(blk));
                 let block_hours = stage.blocks[blk].duration_hours;
-                bufs.col_upper[col_def] = segment.depth_mw.unwrap_or(f64::INFINITY);
+                bufs.col_upper[col_def] = depth_mw.unwrap_or(f64::INFINITY);
                 bufs.objective[col_def] = segment.cost_per_mwh * block_hours;
+            }
+        }
+        for seg_idx in bus.deficit_segments.len()..layout.equipment.max_deficit_segments {
+            for blk in 0..layout.clock.n_blks() {
+                let col_def = layout.deficit_col(BusSys::new(b_idx), seg_idx, BlockIdx::new(blk));
+                bufs.col_upper[col_def] = 0.0;
             }
         }
         for blk in 0..layout.clock.n_blks() {
@@ -807,6 +818,8 @@ fn fill_withdrawal_slack_columns(
 /// The power-side families (min-turbine, min-generation) are CELL-keyed, plus
 /// a residual per plant-floor hydro — see [`fill_cell_floor_slacks`] and
 /// [`fill_plant_floor_slacks`]; only the two flow families stay hydro-keyed here.
+/// Where [`outflow_bounds_apply`] is false both families are pinned `[0, 0]` at
+/// every block, whatever the bound, and keep their price.
 #[derive(Clone, Copy)]
 enum BlockSlackFamily {
     /// Active iff resolved `min_outflow_m3s > 0.0`.
@@ -855,15 +868,17 @@ fn fill_block_family(
             BlockSlackFamily::OutflowBelow => hp.outflow_violation_below_cost,
             BlockSlackFamily::OutflowAbove => hp.outflow_violation_above_cost,
         };
+        let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage.id);
         for blk in 0..layout.clock.n_blks() {
             let hb = ctx
                 .resolved
                 .bounds
                 .hydro_bounds_at_block(h_idx, stage_idx, blk);
-            let active = match family {
-                BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
-                BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
-            };
+            let active = bounds_apply
+                && match family {
+                    BlockSlackFamily::OutflowBelow => hb.min_outflow_m3s > 0.0,
+                    BlockSlackFamily::OutflowAbove => hb.max_outflow_m3s.is_some(),
+                };
             let col = match family {
                 BlockSlackFamily::OutflowBelow => layout
                     .geometry
@@ -1136,13 +1151,10 @@ fn fill_filled_min_storage_floor_columns(
 mod interior_storage_bound_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
-    use novomodelo_core::entities::hydro::HydroGenerationModel;
     use novomodelo_core::{
-        Block, BlockMode, BoundsCountsSpec, BoundsDefaults, BusStagePenalties, CascadeTopology,
-        ContractBlockBounds, EntityId, Hydro, HydroBlockBounds, HydroPenalties, HydroStageBounds,
-        LineBlockBounds, LineStagePenalties, NcsStagePenalties, NoiseMethod, PenaltiesCountsSpec,
-        PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedPenalties,
-        ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig, ThermalBlockBounds,
+        Block, BlockMode, BusStagePenalties, CascadeTopology, EntityId, Hydro, HydroPenalties,
+        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
+        ResolvedBounds, ResolvedPenalties, Stage, StageStateConfig, SystemBuilder,
     };
 
     use super::{ColumnBufs, StageLayout, TemplateBuildCtx, fill_storage_columns};
@@ -1150,6 +1162,7 @@ mod interior_storage_bound_tests {
         EvaporationModel, EvaporationModelSet, ProductionModelSet, ResolvedProductionModel,
     };
     use crate::indexer::{Boundary, HydroCellIndex, HydroSys};
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
 
     const N_STAGES: usize = 1;
     const STAGE_IDX: usize = 0;
@@ -1163,83 +1176,46 @@ mod interior_storage_bound_tests {
     /// interior == endpoint is the unambiguous expectation. No FPHA/evaporation, so
     /// the layout reserves only the structural storage families.
     fn operating_hydro() -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(1),
-            name: "H1".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: MIN_STORAGE_HM3,
-            max_storage_hm3: MAX_STORAGE_HM3,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 250.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: super::super::test_support::zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(1),
+            HydroSpec {
+                name: "H1".to_string(),
+                bus_id: EntityId(1),
+                min_storage_hm3: MIN_STORAGE_HM3,
+                max_storage_hm3: MAX_STORAGE_HM3,
+                max_turbined_m3s: 100.0,
+                max_generation_mw: 250.0,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     /// `ResolvedBounds` for one hydro carrying the distinct `[MIN, MAX]` storage
     /// range so the assertions bite (a wrong cell read would not equal MIN/MAX).
     fn bounds_one_hydro() -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
+        let probe = SystemBuilder::new()
+            .hydros(vec![builders::make_hydro(
+                EntityId(1),
+                HydroSpec {
                     min_storage_hm3: MIN_STORAGE_HM3,
                     max_storage_hm3: MAX_STORAGE_HM3,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
                     max_turbined_m3s: 100.0,
                     max_generation_mw: 250.0,
-                    ..Default::default()
+                    ..HydroSpec::default()
                 },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
+            )])
+            .stages(
+                (0..N_STAGES)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// All-zero penalties for one hydro across `N_STAGES` stages so no fixture-side
@@ -1285,30 +1261,25 @@ mod interior_storage_bound_tests {
 
     /// A `Stage` with `N_BLKS` equal-duration blocks under `block_mode`.
     fn stage_with_blocks(block_mode: BlockMode) -> Stage {
-        Stage {
-            index: STAGE_IDX,
-            id: STAGE_IDX as i32,
-            start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: chrono::NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: (0..N_BLKS)
-                .map(|index| Block {
-                    index,
-                    name: format!("BLK{index}"),
-                    duration_hours: 248.0,
-                })
-                .collect(),
-            block_mode,
-            state_config: StageStateConfig {
-                storage: false,
-                inflow_lags: false,
+        builders::make_stage(
+            STAGE_IDX,
+            StageSpec {
+                season_id: Some(0),
+                blocks: (0..N_BLKS)
+                    .map(|index| Block {
+                        index,
+                        name: format!("BLK{index}"),
+                        duration_hours: 248.0,
+                    })
+                    .collect(),
+                block_mode,
+                state_config: StageStateConfig {
+                    storage: false,
+                    inflow_lags: false,
+                },
+                ..StageSpec::default()
             },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        )
     }
 
     /// Owns the borrow targets for a one-hydro `TemplateBuildCtx`.
@@ -1437,6 +1408,7 @@ mod interior_storage_bound_tests {
         let layout = StageLayout::new(&ctx, &chrono_stage, STAGE_IDX);
         let template =
             super::super::template::build_single_stage_template(&ctx, &chrono_stage, STAGE_IDX)
+                .expect("the stage LP fits the solver i32 indices")
                 .template;
         let col_scale = super::super::compute_col_scale(
             template.num_cols,
@@ -1475,6 +1447,7 @@ mod interior_storage_bound_tests {
                 &parallel_stage,
                 STAGE_IDX,
             )
+            .expect("the stage LP fits the solver i32 indices")
             .template
         };
         let tpl_a = build_parallel();
@@ -1560,25 +1533,25 @@ mod interior_storage_bound_tests {
 mod diversion_bound_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
-    use novomodelo_core::entities::hydro::{DiversionChannel, HydroGenerationModel};
+    use novomodelo_core::entities::hydro::DiversionChannel;
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, CascadeTopology, ContractBlockBounds,
-        EntityId, Hydro, HydroBlockBounds, HydroPenalties, HydroStageBounds, LineBlockBounds,
-        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
-        PumpingBlockBounds, ResolvedBounds, ResolvedPenalties, ThermalBlockBounds,
+        BusStagePenalties, CascadeTopology, EntityId, Hydro, HydroPenalties, LineStagePenalties,
+        NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults, ResolvedBounds,
+        ResolvedPenalties, SystemBuilder,
     };
 
     use crate::hydro_models::{
         EvaporationModel, EvaporationModelSet, ProductionModelSet, ResolvedProductionModel,
     };
     use crate::indexer::HydroCellIndex;
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
 
-    use super::super::test_support::{two_block_stage, zero_hydro_penalties};
+    use super::super::test_support::two_block_stage;
     use super::{ColumnBufs, StageLayout, TemplateBuildCtx, fill_diversion_columns};
 
     // Declaration-time diversion capacity on the entity. The test makes the
     // resolved per-stage override distinct from this so the two reads disagree:
-    // reading the entity directly (the pre-fix bug) would yield this value.
+    // a read of the entity instead of the resolved bound would yield this value.
     const DECLARATION_MAX_FLOW_M3S: f64 = 200.0;
     const N_STAGES: usize = 1;
     const STAGE_IDX: usize = 0;
@@ -1587,87 +1560,49 @@ mod diversion_bound_tests {
     /// `DECLARATION_MAX_FLOW_M3S` capacity and a `ConstantProductivity` generation
     /// model (so the layout reserves no FPHA/evaporation columns).
     fn diverting_hydro() -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(1),
-            name: "H1".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 200.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 250.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: Some(DiversionChannel {
-                downstream_id: EntityId(2),
-                max_flow_m3s: Some(DECLARATION_MAX_FLOW_M3S),
-            }),
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(1),
+            HydroSpec {
+                name: "H1".to_string(),
+                bus_id: EntityId(1),
+                max_storage_hm3: 200.0,
+                max_turbined_m3s: 100.0,
+                max_generation_mw: 250.0,
+                diversion: Some(DiversionChannel {
+                    downstream_id: EntityId(2),
+                    max_flow_m3s: Some(DECLARATION_MAX_FLOW_M3S),
+                }),
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     /// Build a `ResolvedBounds` table for one hydro across `N_STAGES` stages. The
-    /// fixture seeds `max_diversion_m3s` to `None`; both test bodies overwrite that
+    /// fixture seeds `max_diversion_m3s` to `Some(0.0)`; every test body overwrites that
     /// cell before asserting, so the fixture default never affects the result.
     fn bounds_one_hydro() -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
+        let probe = SystemBuilder::new()
+            .hydros(vec![builders::make_hydro(
+                EntityId(1),
+                HydroSpec {
                     max_storage_hm3: 200.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
                     max_turbined_m3s: 100.0,
                     max_generation_mw: 250.0,
-                    ..Default::default()
+                    ..HydroSpec::default()
                 },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
+            )])
+            .stages(
+                (0..N_STAGES)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn penalties_one_hydro() -> ResolvedPenalties {
@@ -1792,8 +1727,8 @@ mod diversion_bound_tests {
     }
 
     /// A per-stage resolved override distinct from the declaration value flows
-    /// into every diversion block's `col_upper`. Fails against the pre-fix code,
-    /// which read `hydro.diversion.max_flow_m3s` (= `DECLARATION_MAX_FLOW_M3S`).
+    /// into every diversion block's `col_upper`. Fails against a read of
+    /// `hydro.diversion.max_flow_m3s` (= `DECLARATION_MAX_FLOW_M3S`).
     #[test]
     fn resolved_diversion_override_flows_into_col_upper() {
         let override_value = 37.5;
@@ -1880,8 +1815,8 @@ mod diversion_bound_tests {
         }
     }
 
-    /// No resolved floor (`min_diversion_m3s = None`) preserves today's `col_lower`
-    /// of `0.0` — bit-identical byte-neutrality for every study that never sets it.
+    /// No resolved floor (`min_diversion_m3s = None`) keeps `col_lower` at `0.0`
+    /// for every study that never sets it.
     #[test]
     fn absent_floor_preserves_zero_col_lower() {
         let mut fixtures = DivFixtures::new();
@@ -1904,11 +1839,9 @@ mod filling_phase_gating_tests {
 
     use novomodelo_core::entities::hydro::{FillingConfig, HydroGenerationModel};
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-        CascadeTopology, ContractBlockBounds, EntityId, Hydro, HydroBlockBounds, HydroPenalties,
-        HydroStageBounds, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBlockBounds,
-        ResolvedBounds, ResolvedPenalties, Stage, ThermalBlockBounds,
+        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, Hydro, HydroPenalties,
+        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
+        ResolvedBlockBounds, ResolvedBounds, ResolvedPenalties, Stage, SystemBuilder,
     };
 
     use crate::hydro_models::{
@@ -1916,8 +1849,9 @@ mod filling_phase_gating_tests {
         ResolvedProductionModel,
     };
     use crate::indexer::{BlockIdx, FphaCellLocal, HydroCell, HydroCellIndex};
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
 
-    use super::super::test_support::{three_block_stage, two_block_stage, zero_hydro_penalties};
+    use super::super::test_support::{three_block_stage, two_block_stage};
     use super::{
         ColumnBufs, StageLayout, TemplateBuildCtx, fill_diversion_columns,
         fill_fpha_generation_columns, fill_spillage_columns, fill_turbine_columns,
@@ -1946,86 +1880,49 @@ mod filling_phase_gating_tests {
     /// reserves no FPHA generation column; `Fpha` reserves one per block so the
     /// generation-column gate can be exercised.
     fn hydro(filling: Option<FillingConfig>, entry: Option<i32>, fpha: bool) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(1),
-            name: "H1".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: entry,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 200.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: if fpha {
-                HydroGenerationModel::Fpha
-            } else {
-                HydroGenerationModel::ConstantProductivity
+        builders::make_hydro(
+            EntityId(1),
+            HydroSpec {
+                name: "H1".to_string(),
+                bus_id: EntityId(1),
+                entry_stage_id: entry,
+                max_storage_hm3: 200.0,
+                generation_model: if fpha {
+                    HydroGenerationModel::Fpha
+                } else {
+                    HydroGenerationModel::ConstantProductivity
+                },
+                max_turbined_m3s: MAX_TURBINED_M3S,
+                max_generation_mw: MAX_GENERATION_MW,
+                filling,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
             },
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: MAX_TURBINED_M3S,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: MAX_GENERATION_MW,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        )
     }
 
     fn bounds_one_hydro() -> ResolvedBounds {
-        let mut bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
+        let probe = SystemBuilder::new()
+            .hydros(vec![builders::make_hydro(
+                EntityId(1),
+                HydroSpec {
                     max_storage_hm3: 200.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
                     max_turbined_m3s: MAX_TURBINED_M3S,
                     max_generation_mw: MAX_GENERATION_MW,
-                    max_diversion_m3s: Some(MAX_DIVERSION_M3S),
-                    ..Default::default()
+                    ..HydroSpec::default()
                 },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
+            )])
+            .stages(
+                (0..N_STAGES)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
         bounds.hydro_block_base_mut(0, STAGE_IDX).max_diversion_m3s = Some(MAX_DIVERSION_M3S);
         bounds
     }
@@ -2054,8 +1951,7 @@ mod filling_phase_gating_tests {
         )
     }
 
-    /// All-zero `HydroPenalties` — the per-stage resolved analogue of
-    /// `zero_hydro_penalties` (which produces a declaration-time `HydroPenalties`).
+    /// All-zero per-stage resolved `HydroPenalties`.
     fn zero_hydro_stage_penalties() -> HydroPenalties {
         HydroPenalties {
             spillage_cost: 0.0,
@@ -2180,9 +2076,9 @@ mod filling_phase_gating_tests {
         run_spillage_fill_at(fixtures, &stage)
     }
 
-    /// [`run_spillage_fill`], but over a three-block stage — needed for the
-    /// per-block override AC, whose `block_id = 2` target has no counterpart on a
-    /// two-block stage.
+    /// [`run_spillage_fill`], but over a three-block stage — needed by
+    /// `per_block_spillage_cap_binds_only_its_own_block`, whose `block_id = 2` target has
+    /// no counterpart on a two-block stage.
     fn run_spillage_fill_three_block(
         fixtures: &mut Fixtures,
         stage_id: i32,
@@ -2986,14 +2882,14 @@ mod filling_phase_gating_tests {
 
 #[cfg(test)]
 mod anticipated_objective_tests {
+    use crate::test_support::builders::{self, ThermalSpec};
     use crate::test_support::ctx_fixture::CtxFixture;
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
 
     use novomodelo_core::entities::thermal::AnticipatedConfig;
     use novomodelo_core::{
         BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, EntityId, HorizonGraph,
         HydroBlockBounds, HydroStageBounds, LineBlockBounds, PostStudyStage, PostStudyStages,
-        PostStudyThermalBound, PumpingBlockBounds, ResolvedBounds, Thermal, ThermalBlockBounds,
+        PostStudyThermalBound, PumpingBlockBounds, ResolvedBounds, ThermalBlockBounds,
         WaterBucketStages,
     };
 
@@ -3027,27 +2923,28 @@ mod anticipated_objective_tests {
     impl AntObjFixtures {
         fn new() -> Self {
             let thermals = vec![
-                Thermal {
-                    // lead_stages == K_MAX; the entity field is u32 while K_MAX
-                    // is the usize layout dimension, so write the value directly.
-                    anticipated_config: Some(AnticipatedConfig::LeadStages(1)),
-                    ..make_thermal(ThermalSpec {
-                        id: 1,
+                builders::make_thermal(
+                    EntityId(1),
+                    ThermalSpec {
                         name: "T_ant".to_string(),
-                        bus_id: 1,
-                        cost_per_mwh: DELIVERY_COST_PER_MWH,
+                        bus_id: EntityId(1),
                         max_generation_mw: MAX_GEN_MW,
-                        ..Default::default()
-                    })
-                },
-                make_thermal(ThermalSpec {
-                    id: 2,
-                    name: "T_std".to_string(),
-                    bus_id: 1,
-                    cost_per_mwh: STD_COST_PER_MWH,
-                    max_generation_mw: MAX_GEN_MW,
-                    ..Default::default()
-                }),
+                        cost_per_mwh: DELIVERY_COST_PER_MWH,
+                        // Must equal K_MAX (usize); the entity field is u32.
+                        anticipated_config: Some(AnticipatedConfig::LeadStages(1)),
+                        ..ThermalSpec::default()
+                    },
+                ),
+                builders::make_thermal(
+                    EntityId(2),
+                    ThermalSpec {
+                        name: "T_std".to_string(),
+                        bus_id: EntityId(1),
+                        max_generation_mw: MAX_GEN_MW,
+                        cost_per_mwh: STD_COST_PER_MWH,
+                        ..ThermalSpec::default()
+                    },
+                ),
             ];
             let anticipated_plants = AnticipatedPlants::build(&thermals);
             let mut bounds = bounds_two_thermals();
@@ -3090,7 +2987,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: K_MAX,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3198,16 +3094,16 @@ mod anticipated_objective_tests {
             config: AnticipatedConfig,
             per_stage: &[(f64, f64, f64)],
         ) -> Self {
-            let thermals = vec![Thermal {
-                anticipated_config: Some(config),
-                ..make_thermal(ThermalSpec {
-                    id: 1,
+            let thermals = vec![builders::make_thermal(
+                EntityId(1),
+                ThermalSpec {
                     name: "T_ant".to_string(),
-                    bus_id: 1,
-                    cost_per_mwh: 0.0,
-                    ..Default::default()
-                })
-            }];
+                    bus_id: EntityId(1),
+                    max_generation_mw: 100.0,
+                    anticipated_config: Some(config),
+                    ..ThermalSpec::default()
+                },
+            )];
             let anticipated_plants = AnticipatedPlants::build(&thermals);
             let mut bounds = ResolvedBounds::new(
                 &BoundsCountsSpec {
@@ -3217,7 +3113,6 @@ mod anticipated_objective_tests {
                     n_pumping: 0,
                     n_contracts: 0,
                     n_stages,
-                    k_max,
                 },
                 &BoundsDefaults {
                     hydro: HydroStageBounds {
@@ -3362,9 +3257,9 @@ mod anticipated_objective_tests {
     const PSA_N_STAGES: usize = 3;
     const PSA_LEAD: u32 = 2;
     const PSA_STUDY_HOURS: f64 = 730.0;
-    /// `(min, max, cost)` at each in-study stage. Only stage 2 (AC1's
-    /// delivery target) carries non-default values; stage 1 (AC2-4's
-    /// decision stage) is never read by those post-study cases.
+    /// `(min, max, cost)` at each in-study stage. Only stage 2 (the study-only
+    /// case's delivery target) carries non-default values; stage 1 (the
+    /// extended-axis cases' decision stage) is never read by those cases.
     const PSA_IN_STUDY: [(f64, f64, f64); PSA_N_STAGES] =
         [(0.0, 0.0, 0.0), (0.0, 0.0, 0.0), (5.0, 55.0, 555.0)];
 
@@ -3379,10 +3274,9 @@ mod anticipated_objective_tests {
         base: CtxFixture,
     }
 
-    /// The fixture's `ResolvedBounds` table, sized `n_stages + k_max` per
-    /// [`BoundsCountsSpec::k_max`]'s contract; only `PSA_IN_STUDY`'s in-study
+    /// The fixture's `ResolvedBounds` table; only `PSA_IN_STUDY`'s in-study
     /// cells are populated.
-    fn psa_bounds(k_max: usize) -> ResolvedBounds {
+    fn psa_bounds() -> ResolvedBounds {
         let mut bounds = ResolvedBounds::new(
             &BoundsCountsSpec {
                 n_hydros: 0,
@@ -3391,7 +3285,6 @@ mod anticipated_objective_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: PSA_N_STAGES,
-                k_max,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -3464,7 +3357,7 @@ mod anticipated_objective_tests {
                     },
                 )
                 .collect(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let post_study_stages = post_study_calendar_stages(&post_study.thermal_stages);
         resolve_post_study_artifacts(
@@ -3482,16 +3375,16 @@ mod anticipated_objective_tests {
         /// `(post_study_stage_index, cost_per_mwh, min_mw, max_mw)` cells in
         /// the post-study thermal-bounds table.
         fn new(n_post: usize, post_study_cells: &[(usize, f64, f64, f64)]) -> Self {
-            let thermals = vec![Thermal {
-                id: PSA_THERMAL_ID,
-                anticipated_config: Some(AnticipatedConfig::LeadStages(PSA_LEAD)),
-                ..make_thermal(ThermalSpec {
+            let thermals = vec![builders::make_thermal(
+                PSA_THERMAL_ID,
+                ThermalSpec {
                     name: "T_post_study_anchor".to_string(),
-                    bus_id: 1,
-                    cost_per_mwh: 0.0,
-                    ..Default::default()
-                })
-            }];
+                    bus_id: EntityId(1),
+                    max_generation_mw: 100.0,
+                    anticipated_config: Some(AnticipatedConfig::LeadStages(PSA_LEAD)),
+                    ..ThermalSpec::default()
+                },
+            )];
             let anticipated_plants = AnticipatedPlants::build(&thermals);
 
             let post_study_stage_hours = vec![720.0; n_post];
@@ -3502,8 +3395,7 @@ mod anticipated_objective_tests {
                     post_study_stage_hours: &post_study_stage_hours,
                 },
             );
-            let k_max = resolution.anchored_depth();
-            let bounds = psa_bounds(k_max);
+            let bounds = psa_bounds();
 
             let study_hours = [PSA_STUDY_HOURS; PSA_N_STAGES];
             let mut study_discount = Vec::with_capacity(PSA_N_STAGES);
@@ -3565,10 +3457,10 @@ mod anticipated_objective_tests {
         }
     }
 
-    /// AC1: study-only axis (`n_post = 0`, so `n_delivery == n_stages`).
+    /// Study-only axis (`n_post = 0`, so `n_delivery == n_stages`).
     /// Decision at `stage_idx = 0` delivers at `delivery_stage = 2` — the
-    /// last in-study stage — so the generalized branch still takes the
-    /// in-study arm, byte-identical to the pre-ticket read.
+    /// last in-study stage — so the generalized branch takes the in-study arm
+    /// and reads the thermal block base.
     #[test]
     fn post_study_anchor_study_only_axis_reads_thermal_block_base() {
         let mut fixtures = PostStudyAnchorFixtures::new(0, &[]);
@@ -3599,7 +3491,7 @@ mod anticipated_objective_tests {
         );
     }
 
-    /// AC2: extended axis (3 study + 2 post-study stages). Decision at
+    /// Extended axis (3 study + 2 post-study stages). Decision at
     /// `stage_idx = 1` delivers at `delivery_stage = 3` (post-study stage
     /// `0`), where the deck declares `(cost 42.0, min 10.0, max 50.0)`.
     #[test]
@@ -3631,7 +3523,7 @@ mod anticipated_objective_tests {
         );
     }
 
-    /// AC3: same extended axis, no post-study cell declared for `(thermal,
+    /// Same extended axis, no post-study cell declared for `(thermal,
     /// post-study stage 0)`. The decision column degrades to the dormant
     /// `[0, 0]` treatment, with no panic.
     #[test]
@@ -3659,7 +3551,7 @@ mod anticipated_objective_tests {
         );
     }
 
-    /// AC4: a fixed-replay post-study cell (`min_mw == max_mw`) pins the
+    /// A fixed-replay post-study cell (`min_mw == max_mw`) pins the
     /// decision column to that value from the post-study table alone — no
     /// second interval intersected.
     #[test]
@@ -3686,9 +3578,9 @@ mod anticipated_objective_tests {
 
 #[cfg(test)]
 mod block_family_slack_tests {
+    use crate::test_support::builders;
     use crate::test_support::ctx_fixture::CtxFixture;
 
-    use novomodelo_core::entities::hydro::HydroGenerationModel;
     use novomodelo_core::{
         BoundsCountsSpec, BoundsDefaults, BusStagePenalties, CascadeTopology, ContractBlockBounds,
         EntityId, Hydro, HydroBlockBounds, HydroPenalties, HydroStageBounds, LineBlockBounds,
@@ -3704,7 +3596,7 @@ mod block_family_slack_tests {
     use crate::time_value::TimeValue;
 
     use super::super::layout::StageGeometry;
-    use super::super::test_support::{two_block_stage, zero_hydro_penalties};
+    use super::super::test_support::two_block_stage;
     use super::{ColumnBufs, StageLayout, TemplateBuildCtx, fill_operational_slack_columns};
 
     const N_STAGES: usize = 1;
@@ -3802,36 +3694,21 @@ mod block_family_slack_tests {
 
     /// Independent constant-productivity hydro (no FPHA/evaporation columns).
     fn fixture_hydro(id: i32) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(id),
+            builders::HydroSpec {
+                name: format!("H{id}"),
+                bus_id: EntityId(1),
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 50.0,
+                max_generation_mw: 45.0,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..builders::HydroSpec::default()
+            },
+        )
     }
 
     fn zero_hydro_stage_bounds() -> HydroStageBounds {
@@ -3885,7 +3762,6 @@ mod block_family_slack_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: zero_hydro_stage_bounds(),
@@ -3954,7 +3830,7 @@ mod block_family_slack_tests {
             // `fixture_hydro` mirrors the entity's OWN (zero) min_turbined_m3s/
             // min_generation_mw into its single group at construction time, before
             // this spec's intended activation state is known; the cell-keyed
-            // min-floor families now read the GROUP's own resolved minimum
+            // min-floor families read the GROUP's own resolved minimum
             // (`cell_min_turbined`/`cell_min_generation`), so the mirror must be
             // overwritten here to carry each spec's value — otherwise every cell
             // reads back 0.0 regardless of `spec.min_turbined_m3s`/`min_generation_mw`.
@@ -4016,9 +3892,9 @@ mod block_family_slack_tests {
     }
 
     /// One cell-keyed family's expected contract — the min-floor mirror of
-    /// [`FamilyCheck`]: the `StageGeometry` accessor now takes a [`HydroCell`],
+    /// [`FamilyCheck`]: the `StageGeometry` accessor takes a [`HydroCell`],
     /// never a [`HydroSys`], since a plant's min-turbine/min-generation floor is
-    /// now a per-cell sum, not a plant-level aggregate.
+    /// a per-cell sum, not a plant-level aggregate.
     struct CellFamilyCheck {
         name: &'static str,
         predicate: fn(&HydroSpec) -> bool,
@@ -4035,7 +3911,7 @@ mod block_family_slack_tests {
     /// fixture hydro carries exactly one (mirrored) group, so `HydroCell::new(h_idx)`
     /// is that hydro's own cell under the single-bus identity partition.
     #[test]
-    fn block_family_driver_matches_legacy_slack_fills() {
+    fn block_family_driver_matches_the_per_family_slack_contract() {
         let specs = hydro_specs();
         let mut fixtures = SlackFixtures::new(&specs);
         let stage = two_block_stage(STAGE_IDX, [BLOCK_HOURS[0], BLOCK_HOURS[1]]);
@@ -4144,13 +4020,10 @@ mod block_family_slack_tests {
 mod evaporation_slack_objective_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
-    use novomodelo_core::entities::hydro::HydroGenerationModel;
     use novomodelo_core::{
-        Block, BlockMode, BoundsCountsSpec, BoundsDefaults, BusStagePenalties, CascadeTopology,
-        ContractBlockBounds, EntityId, Hydro, HydroBlockBounds, HydroPenalties, HydroStageBounds,
-        LineBlockBounds, LineStagePenalties, NcsStagePenalties, NoiseMethod, PenaltiesCountsSpec,
-        PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds, ResolvedPenalties,
-        ScenarioSourceConfig, Stage, StageRiskConfig, StageStateConfig, ThermalBlockBounds,
+        Block, BlockMode, BusStagePenalties, CascadeTopology, EntityId, Hydro, HydroPenalties,
+        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
+        ResolvedBounds, ResolvedPenalties, Stage, StageStateConfig, SystemBuilder,
     };
 
     use crate::hydro_models::{
@@ -4158,8 +4031,8 @@ mod evaporation_slack_objective_tests {
         ProductionModelSet, ResolvedProductionModel,
     };
     use crate::indexer::{BlockIdx, EvapLocal, HydroCellIndex};
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
 
-    use super::super::test_support::zero_hydro_penalties;
     use super::{ColumnBufs, StageLayout, TemplateBuildCtx, fill_evaporation_columns};
 
     const N_STAGES: usize = 1;
@@ -4170,81 +4043,42 @@ mod evaporation_slack_objective_tests {
     /// One Operating hydro carrying a `Linearized` evaporation model, so
     /// `identify_evap_hydros` reserves the `EVAP_COLS_PER_HYDRO` triple per block.
     fn evaporating_hydro() -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(1),
-            name: "H1".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(1),
+            HydroSpec {
+                name: "H1".to_string(),
+                bus_id: EntityId(1),
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 50.0,
+                max_generation_mw: 45.0,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     fn bounds_one_hydro() -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
+        let probe = SystemBuilder::new()
+            .hydros(vec![builders::make_hydro(
+                EntityId(1),
+                HydroSpec {
                     max_storage_hm3: 100.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
                     max_turbined_m3s: 50.0,
                     max_generation_mw: 45.0,
-                    ..Default::default()
+                    ..HydroSpec::default()
                 },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
+            )])
+            .stages(
+                (0..N_STAGES)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        crate::test_support::resolved_tables(&probe).0
     }
 
     /// One hydro's penalties with distinct nonzero evaporation-violation costs so a
@@ -4295,32 +4129,27 @@ mod evaporation_slack_objective_tests {
     /// durations differ per block so a per-block divisor confusion in the code under
     /// test cannot be masked by equal blocks.
     fn stage_with_blocks(block_mode: BlockMode, block_durations: &[f64]) -> Stage {
-        Stage {
-            index: STAGE_IDX,
-            id: STAGE_IDX as i32,
-            start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: chrono::NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: block_durations
-                .iter()
-                .enumerate()
-                .map(|(index, &duration_hours)| Block {
-                    index,
-                    name: format!("BLK{index}"),
-                    duration_hours,
-                })
-                .collect(),
-            block_mode,
-            state_config: StageStateConfig {
-                storage: false,
-                inflow_lags: false,
+        builders::make_stage(
+            STAGE_IDX,
+            StageSpec {
+                season_id: Some(0),
+                blocks: block_durations
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &duration_hours)| Block {
+                        index,
+                        name: format!("BLK{index}"),
+                        duration_hours,
+                    })
+                    .collect(),
+                block_mode,
+                state_config: StageStateConfig {
+                    storage: false,
+                    inflow_lags: false,
+                },
+                ..StageSpec::default()
             },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        )
     }
 
     /// Owns the borrow targets for a one-evaporating-hydro `TemplateBuildCtx`.
@@ -4407,7 +4236,7 @@ mod evaporation_slack_objective_tests {
 
     /// In chronological K ≥ 2 each block's evaporation-violation slack objective is
     /// the directional cost times THAT block's `duration_hours` — not the stage-total
-    /// hours on every block (the pre-fix inflation) — and the per-block sum telescopes
+    /// hours on every block — and the per-block sum telescopes
     /// to `cost * total_stage_hours` (the single-slack parallel total).
     #[test]
     fn chronological_evap_slack_objective_is_block_weighted() {
@@ -4478,6 +4307,7 @@ mod evaporation_slack_objective_tests {
 
 #[cfg(test)]
 mod contract_column_tests {
+    use crate::test_support::builders::{self, ContractSpec, StageSpec};
     use crate::test_support::ctx_fixture::CtxFixture;
 
     use novomodelo_core::entities::energy_contract::{ContractType, EnergyContract};
@@ -4498,18 +4328,16 @@ mod contract_column_tests {
         contract_type: ContractType,
         entry_stage_id: Option<i32>,
     ) -> EnergyContract {
-        EnergyContract {
-            id: EntityId(id),
-            name: format!("C{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(1),
-            contract_type,
-            entry_stage_id,
-            exit_stage_id: None,
-            price_per_mwh: 0.0,
-            min_mw: 0.0,
-            max_mw: 0.0,
-        }
+        builders::make_contract(
+            EntityId(id),
+            ContractSpec {
+                name: format!("C{id}"),
+                bus_id: EntityId(1),
+                contract_type,
+                entry_stage_id,
+                ..ContractSpec::default()
+            },
+        )
     }
 
     fn bounds_with_contracts(n_contracts: usize) -> ResolvedBounds {
@@ -4521,7 +4349,6 @@ mod contract_column_tests {
                 n_pumping: 0,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -4592,33 +4419,23 @@ mod contract_column_tests {
 
     /// Single-block stage at `STAGE_IDX` with `id = 0` and `BLOCK_HOURS` duration.
     fn one_block_stage() -> novomodelo_core::Stage {
-        use chrono::NaiveDate;
-        use novomodelo_core::{
-            Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
-            StageStateConfig,
-        };
-        Stage {
-            index: STAGE_IDX,
-            id: 0,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: vec![Block {
-                index: 0,
-                name: "BLK0".to_string(),
-                duration_hours: BLOCK_HOURS,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: false,
-                inflow_lags: false,
+        use novomodelo_core::{Block, StageStateConfig};
+        builders::make_stage(
+            STAGE_IDX,
+            StageSpec {
+                season_id: Some(0),
+                blocks: vec![Block {
+                    index: 0,
+                    name: "BLK0".to_string(),
+                    duration_hours: BLOCK_HOURS,
+                }],
+                state_config: StageStateConfig {
+                    storage: false,
+                    inflow_lags: false,
+                },
+                ..StageSpec::default()
             },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        )
     }
 
     /// Run `fill_contract_columns` and return `(col_lower, col_upper, objective)`
@@ -4694,11 +4511,11 @@ mod contract_column_tests {
 
 #[cfg(test)]
 mod thermal_block_bound_tests {
+    use crate::test_support::builders::{self, ThermalSpec};
     use crate::test_support::ctx_fixture::CtxFixture;
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
 
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds,
+        BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, EntityId,
         HydroBlockBounds, HydroStageBounds, LineBlockBounds, PumpingBlockBounds,
         ResolvedBlockBounds, ResolvedBounds, Thermal, ThermalBlockBounds,
     };
@@ -4714,17 +4531,16 @@ mod thermal_block_bound_tests {
     const STAGE_IDX: usize = 0;
 
     fn thermal(id: i32, entry_stage_id: Option<i32>, cost_per_mwh: f64) -> Thermal {
-        Thermal {
-            entry_stage_id,
-            ..make_thermal(ThermalSpec {
-                id,
+        builders::make_thermal(
+            EntityId(id),
+            ThermalSpec {
                 name: format!("T{id}"),
-                bus_id: 1,
+                bus_id: EntityId(1),
+                entry_stage_id,
                 cost_per_mwh,
-                max_generation_mw: 0.0,
-                ..Default::default()
-            })
-        }
+                ..ThermalSpec::default()
+            },
+        )
     }
 
     fn bounds_with_thermals(n_thermals: usize) -> ResolvedBounds {
@@ -4736,7 +4552,6 @@ mod thermal_block_bound_tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5152,6 +4967,7 @@ mod thermal_block_bound_tests {
 
 #[cfg(test)]
 mod line_contract_pumping_block_bound_tests {
+    use crate::test_support::builders::{self, ContractSpec, LineSpec, PumpingSpec};
     use crate::test_support::ctx_fixture::CtxFixture;
 
     use novomodelo_core::entities::energy_contract::{ContractType, EnergyContract};
@@ -5176,35 +4992,30 @@ mod line_contract_pumping_block_bound_tests {
     const STAGE_IDX: usize = 0;
 
     fn line(id: i32, entry_stage_id: Option<i32>) -> Line {
-        Line {
-            id: EntityId(id),
-            name: format!("L{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            source_bus_id: EntityId(1),
-            target_bus_id: EntityId(2),
-            entry_stage_id,
-            exit_stage_id: None,
-            direct_capacity_mw: 0.0,
-            reverse_capacity_mw: 0.0,
-            losses_percent: 0.0,
-            exchange_cost: 0.0,
-        }
+        builders::make_line(
+            EntityId(id),
+            LineSpec {
+                name: format!("L{id}"),
+                source_bus_id: EntityId(1),
+                target_bus_id: EntityId(2),
+                entry_stage_id,
+                ..LineSpec::default()
+            },
+        )
     }
 
     fn pumping_station(id: i32, entry_stage_id: Option<i32>) -> PumpingStation {
-        PumpingStation {
-            id: EntityId(id),
-            name: format!("P{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(1),
-            source_hydro_id: EntityId(1),
-            destination_hydro_id: EntityId(2),
-            entry_stage_id,
-            exit_stage_id: None,
-            consumption_mw_per_m3s: 0.0,
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 0.0,
-        }
+        builders::make_pumping_station(
+            EntityId(id),
+            PumpingSpec {
+                name: format!("P{id}"),
+                bus_id: EntityId(1),
+                source_hydro_id: EntityId(1),
+                destination_hydro_id: EntityId(2),
+                entry_stage_id,
+                ..PumpingSpec::default()
+            },
+        )
     }
 
     fn contract(
@@ -5212,18 +5023,16 @@ mod line_contract_pumping_block_bound_tests {
         contract_type: ContractType,
         entry_stage_id: Option<i32>,
     ) -> EnergyContract {
-        EnergyContract {
-            id: EntityId(id),
-            name: format!("C{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(1),
-            contract_type,
-            entry_stage_id,
-            exit_stage_id: None,
-            price_per_mwh: 0.0,
-            min_mw: 0.0,
-            max_mw: 0.0,
-        }
+        builders::make_contract(
+            EntityId(id),
+            ContractSpec {
+                name: format!("C{id}"),
+                bus_id: EntityId(1),
+                contract_type,
+                entry_stage_id,
+                ..ContractSpec::default()
+            },
+        )
     }
 
     fn bounds_with(n_lines: usize, n_pumping: usize, n_contracts: usize) -> ResolvedBounds {
@@ -5235,7 +5044,6 @@ mod line_contract_pumping_block_bound_tests {
                 n_pumping,
                 n_contracts,
                 n_stages: N_STAGES,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -5777,14 +5585,12 @@ mod line_contract_pumping_block_bound_tests {
 mod hydro_block_bound_tests {
     use crate::test_support::ctx_fixture::CtxFixture;
 
-    use novomodelo_core::entities::hydro::HydroGenerationModel;
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-        CascadeTopology, ContractBlockBounds, EntityId, Hydro, HydroBlockBounds,
-        HydroBlockOverride, HydroPenalties, HydroStageBounds, HydroUnitGroupBoundsCountsSpec,
-        HydroUnitGroupOverride, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBlockBounds,
-        ResolvedBounds, ResolvedHydroUnitGroupBounds, ResolvedPenalties, ThermalBlockBounds,
+        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, FillingConfig, Hydro,
+        HydroBlockBounds, HydroBlockOverride, HydroPenalties, HydroUnitGroupBoundsCountsSpec,
+        HydroUnitGroupOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
+        PenaltiesDefaults, ResolvedBlockBounds, ResolvedBounds, ResolvedHydroUnitGroupBounds,
+        ResolvedPenalties, SystemBuilder,
     };
 
     use crate::hydro_models::{
@@ -5792,13 +5598,12 @@ mod hydro_block_bound_tests {
         ResolvedProductionModel,
     };
     use crate::indexer::{BlockIdx, FphaCellLocal, HydroCellIndex};
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
 
     use crate::time_value::TimeValue;
 
     use super::super::rows::fill_operational_violation_rows;
-    use super::super::test_support::{
-        BLOCK_HOURS, N_BLKS, three_block_stage, zero_hydro_penalties,
-    };
+    use super::super::test_support::{BLOCK_HOURS, N_BLKS, three_block_stage};
     use super::{
         ColumnBufs, StageLayout, TemplateBuildCtx, fill_diversion_columns,
         fill_fpha_generation_columns, fill_operational_slack_columns, fill_turbine_columns,
@@ -5808,43 +5613,23 @@ mod hydro_block_bound_tests {
     const STAGE_IDX: usize = 0;
 
     fn fixture_hydro(id: i32, entry_stage_id: Option<i32>) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            // Deliberately non-binding, not a realistic install capacity: this
-            // plant's own bound becomes its mirrored group's box
-            // (declare_mirror_unit_group), which every cell column bound now
-            // sums against and would otherwise cap below the resolved bounds
-            // this module's tests exercise — a bounds row raising a plant
-            // above its declared capacity is rejected in a real deck, so this
-            // stays generous rather than tracking each test's resolved value.
-            max_turbined_m3s: 1_000_000.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 1_000_000.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(id),
+            HydroSpec {
+                name: format!("H{id}"),
+                bus_id: EntityId(1),
+                entry_stage_id,
+                max_storage_hm3: 100.0,
+                // Non-binding on purpose: the mirrored group's box caps every cell column.
+                max_turbined_m3s: 1_000_000.0,
+                max_generation_mw: 1_000_000.0,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     fn hydro_block_bounds(
@@ -5898,44 +5683,34 @@ mod hydro_block_bound_tests {
     }
 
     fn bounds_with_hydros(n_hydros: usize) -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 100.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: hydro_block_bounds(0.0, 0.0, 0.0, None, 0.0, 0.0, None),
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
+        let probe = SystemBuilder::new()
+            .hydros(
+                (0..n_hydros)
+                    .map(|i| {
+                        builders::make_hydro(
+                            EntityId(i32::try_from(i).unwrap()),
+                            HydroSpec {
+                                max_storage_hm3: 100.0,
+                                ..HydroSpec::default()
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+            .stages(
+                (0..N_STAGES)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        let (mut bounds, _) = crate::test_support::resolved_tables(&probe);
+        for h in 0..n_hydros {
+            for s in 0..N_STAGES {
+                bounds.hydro_block_base_mut(h, s).max_diversion_m3s = None;
+            }
+        }
+        bounds
     }
 
     fn penalties_with_hydros(n_hydros: usize) -> ResolvedPenalties {
@@ -6015,7 +5790,7 @@ mod hydro_block_bound_tests {
         /// Also syncs `hydro.unit_groups[0]`'s `min_turbined_m3s`/`min_generation_mw`
         /// to `hb`'s: `fixture_hydro`'s `declare_mirror_unit_group` mirrors the
         /// entity's (hard-coded zero) declared minimum at construction time, before
-        /// this per-stage bound is known, and the min-floor rows now read the
+        /// this per-stage bound is known, and the min-floor rows read the
         /// GROUP's own resolved minimum, never `HydroBlockBounds`. Every fixture
         /// hydro carries exactly one group at position 0, and this module's
         /// `N_STAGES == 1`, so overwriting it here tracks the single call's value
@@ -6623,10 +6398,161 @@ mod hydro_block_bound_tests {
         }
     }
 
+    const OUTFLOW_MIN_M3S: f64 = 20.0;
+    const OUTFLOW_MAX_M3S: f64 = 100.0;
+    const OUTFLOW_BELOW_COST: f64 = 5000.0;
+    const OUTFLOW_ABOVE_COST: f64 = 7000.0;
+
+    struct OutflowFamilies {
+        min_row_lower: Vec<f64>,
+        min_row_upper: Vec<f64>,
+        max_row_lower: Vec<f64>,
+        max_row_upper: Vec<f64>,
+        below_upper: Vec<f64>,
+        above_upper: Vec<f64>,
+        below_objective_bits: Vec<u64>,
+        above_objective_bits: Vec<u64>,
+    }
+
+    fn fill_outflow_families(hydro: Hydro) -> OutflowFamilies {
+        let mut fixtures = HydroBlockFixtures::new(vec![hydro], &[1.0]);
+        fixtures.set_hydro_bounds(
+            0,
+            STAGE_IDX,
+            hydro_block_bounds(
+                0.0,
+                50.0,
+                OUTFLOW_MIN_M3S,
+                Some(OUTFLOW_MAX_M3S),
+                0.0,
+                45.0,
+                None,
+            ),
+        );
+        fixtures.set_hydro_penalties(
+            0,
+            STAGE_IDX,
+            hydro_stage_penalties(0.0, 0.0, OUTFLOW_BELOW_COST, OUTFLOW_ABOVE_COST, 0.0, 0.0),
+        );
+        let result = run_fill(&mut fixtures, STAGE_IDX);
+        let off = &result.offsets;
+        let bits = |start| {
+            per_block(&result.objective, off, start)
+                .into_iter()
+                .map(f64::to_bits)
+                .collect()
+        };
+        OutflowFamilies {
+            min_row_lower: per_block(&result.row_lower, off, off.min_outflow_row),
+            min_row_upper: per_block(&result.row_upper, off, off.min_outflow_row),
+            max_row_lower: per_block(&result.row_lower, off, off.max_outflow_row),
+            max_row_upper: per_block(&result.row_upper, off, off.max_outflow_row),
+            below_upper: per_block(&result.col_upper, off, off.outflow_below),
+            above_upper: per_block(&result.col_upper, off, off.outflow_above),
+            below_objective_bits: bits(off.outflow_below),
+            above_objective_bits: bits(off.outflow_above),
+        }
+    }
+
+    fn filling_hydro(start_stage_id: i32, entry_stage_id: i32) -> Hydro {
+        let mut hydro = fixture_hydro(1, Some(entry_stage_id));
+        hydro.filling = Some(FillingConfig {
+            start_stage_id,
+            filling_min_rate_m3s: 10.0,
+        });
+        hydro
+    }
+
+    /// Each case is `PreFilling` at stage id 0, where turbining and spillage are pinned.
+    #[test]
+    fn test_prefilling_frees_both_outflow_rows_and_pins_their_slacks() {
+        let operating = fill_outflow_families(fixture_hydro(1, None));
+        let mut after_exit = fixture_hydro(1, None);
+        after_exit.exit_stage_id = Some(0);
+        let cases = [
+            ("before entry, no filling", fixture_hydro(1, Some(1))),
+            ("after exit", after_exit),
+            ("before the filling start", filling_hydro(1, 2)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![0.0; N_BLKS], "{case}");
+            assert_eq!(
+                families.below_objective_bits, operating.below_objective_bits,
+                "{case}: below-slack price"
+            );
+            assert_eq!(
+                families.above_objective_bits, operating.above_objective_bits,
+                "{case}: above-slack price"
+            );
+        }
+        assert!(
+            operating
+                .below_objective_bits
+                .iter()
+                .chain(&operating.above_objective_bits)
+                .all(|&bits| f64::from_bits(bits) > 0.0),
+            "the priced fixture gives every outflow slack a positive price"
+        );
+    }
+
+    #[test]
+    fn test_filling_and_operating_keep_the_outflow_rows() {
+        let cases = [
+            ("filling", filling_hydro(0, 1)),
+            ("operating", fixture_hydro(1, None)),
+        ];
+        for (case, hydro) in cases {
+            let families = fill_outflow_families(hydro);
+            assert_eq!(
+                families.min_row_lower,
+                vec![OUTFLOW_MIN_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.min_row_upper,
+                vec![f64::INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_lower,
+                vec![f64::NEG_INFINITY; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(
+                families.max_row_upper,
+                vec![OUTFLOW_MAX_M3S; N_BLKS],
+                "{case}"
+            );
+            assert_eq!(families.below_upper, vec![f64::INFINITY; N_BLKS], "{case}");
+            assert_eq!(families.above_upper, vec![f64::INFINITY; N_BLKS], "{case}");
+        }
+    }
+
     /// A hydro with a declared group `min_turbined_m3s = 0.0` and a group
     /// `block_id = 1` override to `75.0` (`hydro_unit_group_bounds.parquet`'s
-    /// per-cell floor overlay — BU-F1's previously-unconsumed override column,
-    /// now the min-turbine row's sole RHS source) binds ONLY block 1's
+    /// per-cell floor overlay, the min-turbine row's sole RHS source) binds ONLY block 1's
     /// min-turbine row lower bound. The stage-wide `HydroBlockBounds.min_turbined_m3s`
     /// set below stays `0.0` throughout and is NOT what the row reads.
     #[test]
@@ -6778,13 +6704,11 @@ mod cell_column_bound_tests {
 
     use novomodelo_core::entities::hydro::{FillingConfig, HydroGenerationModel};
     use novomodelo_core::{
-        BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-        CascadeTopology, ContractBlockBounds, EntityId, Hydro, HydroBlockBounds,
-        HydroBlockOverride, HydroPenalties, HydroStageBounds, HydroUnitGroup,
-        HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride, LineBlockBounds,
-        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
-        PumpingBlockBounds, ResolvedBlockBounds, ResolvedBounds, ResolvedHydroUnitGroupBounds,
-        ResolvedPenalties, ThermalBlockBounds,
+        BlockBoundsCountsSpec, BusStagePenalties, CascadeTopology, EntityId, Hydro,
+        HydroBlockBounds, HydroBlockOverride, HydroPenalties, HydroUnitGroup,
+        HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride, LineStagePenalties,
+        NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults, ResolvedBlockBounds,
+        ResolvedBounds, ResolvedHydroUnitGroupBounds, ResolvedPenalties, SystemBuilder,
     };
 
     use crate::hydro_models::{
@@ -6793,13 +6717,14 @@ mod cell_column_bound_tests {
     };
     use crate::indexer::{BlockIdx, FphaCellLocal, HydroCell, HydroCellIndex, HydroSys};
 
+    use crate::test_support::builders::{self, HydroSpec, StageSpec};
     use crate::test_support::make_unit_group;
     use crate::time_value::TimeValue;
 
     use super::super::fpha_cursor::for_each_fpha_plane;
     use super::super::hydro_state::{cell_min_generation, cell_min_turbined};
     use super::super::rows::fill_stage_rows;
-    use super::super::test_support::{BLOCK_HOURS, three_block_stage, zero_hydro_penalties};
+    use super::super::test_support::{BLOCK_HOURS, three_block_stage};
     use super::{
         ColumnBufs, GroupBoundLookup, StageLayout, TemplateBuildCtx, fill_fpha_generation_columns,
         fill_fpha_slack_columns, fill_turbine_columns,
@@ -6818,36 +6743,21 @@ mod cell_column_bound_tests {
     /// global index >= 1 — mutually distinct from `h_idx` and `block_idx`, the
     /// index-coincidence check.
     fn padding_hydro() -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(1),
-            name: "H1".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 200.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 1_000_000.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(40));
-        hydro
+        builders::make_hydro(
+            EntityId(1),
+            HydroSpec {
+                name: "H1".to_string(),
+                bus_id: EntityId(40),
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 200.0,
+                max_generation_mw: 1_000_000.0,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     /// The two-bus FPHA plant `test_cell_columns_take_their_own_group_box` and
@@ -6860,36 +6770,24 @@ mod cell_column_bound_tests {
             make_unit_group(EntityId(21), EntityId(200), 0.0, 7000.0, 0.0, 5250.0),
             make_unit_group(EntityId(22), EntityId(300), 0.0, 5000.0, 0.0, 3750.0),
         ];
-        let mut hydro = Hydro {
-            unit_groups: groups,
-            id: EntityId(2),
-            name: "H2".to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: entry,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::Fpha,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 9000.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 12000.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(99));
-        hydro
+        builders::make_hydro(
+            EntityId(2),
+            HydroSpec {
+                name: "H2".to_string(),
+                entry_stage_id: entry,
+                max_storage_hm3: 100.0,
+                generation_model: HydroGenerationModel::Fpha,
+                max_turbined_m3s: 9000.0,
+                max_generation_mw: 12000.0,
+                unit_groups: groups,
+                filling,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     /// A `ConstantProductivity` hydro at `id`/`bus_id` with explicit `groups`
@@ -6904,36 +6802,22 @@ mod cell_column_bound_tests {
         max_turbined_m3s: f64,
         max_generation_mw: f64,
     ) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: groups,
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_hydro_penalties(),
-        };
-        hydro.declare_mirror_unit_group(bus_id);
-        hydro
+        builders::make_hydro(
+            EntityId(id),
+            HydroSpec {
+                name: format!("H{id}"),
+                bus_id,
+                max_storage_hm3: 100.0,
+                max_turbined_m3s,
+                max_generation_mw,
+                unit_groups: groups,
+                penalties: HydroPenalties {
+                    fpha_violation_cost: 10000.0,
+                    ..HydroPenalties::uniform(0.0)
+                },
+                ..HydroSpec::default()
+            },
+        )
     }
 
     /// A `HydroBlockBounds` row with only turbined/generation maxima set; every
@@ -6970,44 +6854,28 @@ mod cell_column_bound_tests {
     }
 
     fn empty_bounds(n_hydros: usize, n_stages: usize) -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 100.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: hydro_block_bounds(0.0, 0.0),
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
+        let probe = SystemBuilder::new()
+            .hydros(
+                (0..n_hydros)
+                    .map(|i| {
+                        builders::make_hydro(
+                            EntityId(i32::try_from(i).unwrap()),
+                            HydroSpec {
+                                max_storage_hm3: 100.0,
+                                ..HydroSpec::default()
+                            },
+                        )
+                    })
+                    .collect(),
+            )
+            .stages(
+                (0..n_stages)
+                    .map(|s| builders::make_stage(s, StageSpec::default()))
+                    .collect(),
+            )
+            .build()
+            .expect("probe system builds");
+        crate::test_support::resolved_tables(&probe).0
     }
 
     fn zero_penalties(n_hydros: usize, n_stages: usize) -> ResolvedPenalties {
@@ -7311,9 +7179,9 @@ mod cell_column_bound_tests {
     /// pair, the two orders coincide, so this divergent-binding pair is the
     /// only fixture that can tell them apart.
     ///
-    /// Plant C's resolved bound is set to EXACTLY its declared value (rule-41
-    /// equality, no override) — the raw group sum (100+10=110, 50+100=150)
-    /// matches it bit-exactly, yet the folded group side (60) still binds
+    /// Plant C's resolved bound is set to EXACTLY its declared value (equality under
+    /// `UNIT_GROUP_MAXIMA_EXCEED_PLANT`, no override) — the raw group sum (100+10=110,
+    /// 50+100=150) matches it bit-exactly, yet the folded group side (60) still binds
     /// under it. This is the sharper counterexample: a same-bus multi-group
     /// plant has one cell, but "one cell" is not "one group" — the group term
     /// of the outer `min` is load-bearing even here, where declared and
@@ -7344,8 +7212,8 @@ mod cell_column_bound_tests {
         let mut fixtures = Fixtures::new(hydros, models, N_STAGES);
         fixtures.set_hydro_bounds(0, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
         fixtures.set_hydro_bounds(1, STAGE_IDX, hydro_block_bounds(750.0, 1_000_000.0));
-        // Exactly Plant C's declared (110.0, 150.0): rule 41 and the no-raising
-        // rule both hold at equality, so this is fully valid, un-overridden input.
+        // Exactly Plant C's declared (110.0, 150.0): `UNIT_GROUP_MAXIMA_EXCEED_PLANT` and
+        // the no-raising rule both hold at equality, so this is fully valid, un-overridden input.
         fixtures.set_hydro_bounds(2, STAGE_IDX, hydro_block_bounds(110.0, 150.0));
 
         let ctx = fixtures.make_ctx();
@@ -8027,7 +7895,7 @@ mod cell_column_bound_tests {
     /// sum-then-fold's `min(110,150) = 110` — switching the input source did not
     /// reorder the fold.
     #[test]
-    fn test_resolved_group_box_still_folds_before_summing() {
+    fn test_resolved_group_box_folds_before_summing() {
         let same_bus = EntityId(600);
         let group_a = make_unit_group(EntityId(31), same_bus, 0.0, 50.0, 0.0, 40.0);
         let group_b = make_unit_group(EntityId(32), same_bus, 0.0, 100.0, 0.0, 10.0);
@@ -8319,6 +8187,7 @@ mod ncs_objective_tests {
         ResolvedNcsFactors, ResolvedPenalties,
     };
 
+    use crate::test_support::builders::{self, NcsSpec};
     use crate::time_value::TimeValue;
 
     use super::super::test_support::{BLOCK_HOURS, N_BLKS, three_block_stage};
@@ -8332,17 +8201,15 @@ mod ncs_objective_tests {
     const NCS1_ENTITY_COST: f64 = 9.0;
 
     fn make_ncs(id: i32, curtailment_cost: f64) -> NonControllableSource {
-        NonControllableSource {
-            id: EntityId(id),
-            name: format!("W{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(1),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            max_generation_mw: 100.0,
-            allow_curtailment: true,
-            curtailment_cost,
-        }
+        builders::make_ncs(
+            EntityId(id),
+            NcsSpec {
+                name: format!("W{id}"),
+                bus_id: EntityId(1),
+                curtailment_cost,
+                ..NcsSpec::default()
+            },
+        )
     }
 
     fn penalties_with() -> ResolvedPenalties {

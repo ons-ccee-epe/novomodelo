@@ -2,20 +2,21 @@
 
 use novomodelo_io::output::simulation_writer::{
     AnticipatedLaneWriteRecord, BusWriteRecord, ContractWriteRecord, CostWriteRecord,
-    ExchangeWriteRecord, GenericViolationWriteRecord, HydroBusWriteRecord, HydroWriteRecord,
-    InflowLagWriteRecord, NonControllableWriteRecord, PumpingWriteRecord, ScenarioWritePayload,
-    StageWritePayload, ThermalWriteRecord, TransitBucketWriteRecord, TransitSeedWriteRecord,
+    ExchangeWriteRecord, GenericActivationWriteRecord, GenericViolationWriteRecord,
+    HydroBusWriteRecord, HydroWriteRecord, InflowLagWriteRecord, NonControllableWriteRecord,
+    PumpingWriteRecord, ScenarioWritePayload, StageWritePayload, ThermalWriteRecord,
+    TransitBucketWriteRecord, TransitSeedWriteRecord,
 };
 
 #[cfg(test)]
 use crate::setup::NodeId;
 use crate::simulation::types::{
     SimulationAnticipatedLaneResult, SimulationBusResult, SimulationContractResult,
-    SimulationCostResult, SimulationExchangeResult, SimulationGenericViolationResult,
-    SimulationHydroBusResult, SimulationHydroResult, SimulationInflowLagResult,
-    SimulationNonControllableResult, SimulationPumpingResult, SimulationScenarioResult,
-    SimulationStageResult, SimulationThermalResult, SimulationTransitBucketResult,
-    SimulationTransitSeedResult,
+    SimulationCostResult, SimulationExchangeResult, SimulationGenericActivationResult,
+    SimulationGenericViolationResult, SimulationHydroBusResult, SimulationHydroResult,
+    SimulationInflowLagResult, SimulationNonControllableResult, SimulationPumpingResult,
+    SimulationScenarioResult, SimulationStageResult, SimulationThermalResult,
+    SimulationTransitBucketResult, SimulationTransitSeedResult,
 };
 
 impl IntoWriteRecord for SimulationCostResult {
@@ -102,6 +103,9 @@ impl IntoWriteRecord for SimulationHydroResult {
                 .integrated_accumulated_productivity_mw_per_m3s,
             stored_energy_initial_mw: s.stored_energy_initial_mw,
             stored_energy_final_mw: s.stored_energy_final_mw,
+            tailrace_flow_m3s: s.tailrace_flow_m3s,
+            tailrace_level_m: s.tailrace_level_m,
+            net_head_m: s.net_head_m,
         }
     }
 }
@@ -252,6 +256,8 @@ impl IntoWriteRecord for SimulationTransitBucketResult {
             lag: s.lag,
             in_transit_volume_hm3: s.in_transit_volume_hm3,
             delayed_arrival_hm3: s.delayed_arrival_hm3,
+            arrival_start_date: s.arrival_start_date,
+            arrival_end_date: s.arrival_end_date,
         }
     }
 }
@@ -264,9 +270,10 @@ impl IntoWriteRecord for SimulationAnticipatedLaneResult {
             stage_id: s.stage_id,
             node_id,
             thermal_id: s.thermal_id,
-            delivery_date: s.delivery_date,
             deposited_decision_mw: s.deposited_decision_mw,
             carried_committed_mw: s.carried_committed_mw,
+            delivery_start_date: s.delivery_start_date,
+            delivery_end_date: s.delivery_end_date,
         }
     }
 }
@@ -282,6 +289,22 @@ impl IntoWriteRecord for SimulationGenericViolationResult {
             constraint_id: s.constraint_id,
             slack_value: s.slack_value,
             slack_cost: s.slack_cost,
+        }
+    }
+}
+
+impl IntoWriteRecord for SimulationGenericActivationResult {
+    type Record = GenericActivationWriteRecord;
+    fn into_write_record(self, node_id: i32) -> GenericActivationWriteRecord {
+        let s = self;
+        GenericActivationWriteRecord {
+            stage_id: s.stage_id,
+            node_id,
+            block_id: s.block_id,
+            constraint_id: s.constraint_id,
+            active: s.active,
+            bound_lower: s.bound_lower,
+            bound_upper: s.bound_upper,
         }
     }
 }
@@ -334,6 +357,7 @@ impl From<SimulationStageResult> for StageWritePayload {
             inflow_lags: with_node(src.inflow_lags, node_id),
             transit_buckets: with_node(src.transit_buckets, node_id),
             generic_violations: with_node(src.generic_violations, node_id),
+            generic_activation: with_node(src.generic_activation, node_id),
             anticipated_lanes: with_node(src.anticipated_lanes, node_id),
         }
     }
@@ -355,7 +379,6 @@ mod tests {
 
     use super::*;
     use crate::simulation::ScenarioCategoryCosts;
-    use novomodelo_io::output::simulation_writer::ScenarioWritePayload;
 
     fn make_cost(stage_id: u32, block_id: u32) -> SimulationCostResult {
         SimulationCostResult {
@@ -430,6 +453,9 @@ mod tests {
             integrated_accumulated_productivity_mw_per_m3s: 0.0,
             stored_energy_initial_mw: 0.0,
             stored_energy_final_mw: 0.0,
+            tailrace_flow_m3s: Some(219.0),
+            tailrace_level_m: Some(10.219),
+            net_head_m: None,
         }
     }
 
@@ -535,6 +561,8 @@ mod tests {
             lag,
             in_transit_volume_hm3: 12.0,
             delayed_arrival_hm3: if lag == 1 { 4.0 } else { 0.0 },
+            arrival_start_date: None,
+            arrival_end_date: None,
         }
     }
 
@@ -567,6 +595,7 @@ mod tests {
                 make_transit_bucket(stage_id, 2),
             ],
             generic_violations: vec![make_generic_violation(stage_id, 0)],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         }
     }
@@ -610,6 +639,9 @@ mod tests {
         assert_eq!(stage0.costs[0].discount_factor, 0.95);
         assert_eq!(stage0.hydros[0].turbined_m3s, 100.0);
         assert_eq!(stage0.hydros[0].storage_initial_hm3, 500.0);
+        assert_eq!(stage0.hydros[0].tailrace_flow_m3s, Some(219.0));
+        assert_eq!(stage0.hydros[0].tailrace_level_m, Some(10.219));
+        assert_eq!(stage0.hydros[0].net_head_m, None);
         assert_eq!(stage0.hydro_bus_generation[0].bus_id, 9);
         assert_eq!(stage0.hydro_bus_generation[0].turbined_m3s, 40.0);
         assert_eq!(stage0.thermals[0].generation_mw, 150.0);
@@ -681,5 +713,39 @@ mod tests {
         assert_eq!(payload.transit_buckets[0].lag, 1);
         assert_eq!(payload.transit_buckets[0].in_transit_volume_hm3, 12.0);
         assert_eq!(payload.generic_violations[0].constraint_id, 1);
+    }
+
+    #[test]
+    fn convert_stage_result_stamps_the_node_on_generic_activation_records() {
+        let mut stage = make_stage(4);
+        stage.node_id = NodeId(7);
+        stage.generic_activation = vec![SimulationGenericActivationResult {
+            stage_id: 4,
+            block_id: Some(2),
+            constraint_id: 702,
+            active: true,
+            bound_lower: Some(-3.0),
+            bound_upper: Some(12.0),
+        }];
+
+        let payload = StageWritePayload::from(stage);
+
+        let [activation] = payload.generic_activation.as_slice() else {
+            panic!("one generic activation expected");
+        };
+        assert_eq!(
+            (
+                activation.stage_id,
+                activation.node_id,
+                activation.block_id,
+                activation.constraint_id
+            ),
+            (4, 7, Some(2), 702)
+        );
+        assert!(activation.active);
+        assert_eq!(
+            (activation.bound_lower, activation.bound_upper),
+            (Some(-3.0), Some(12.0))
+        );
     }
 }

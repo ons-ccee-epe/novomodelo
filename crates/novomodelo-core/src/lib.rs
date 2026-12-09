@@ -72,8 +72,8 @@ pub use entities::{
     AnticipatedConfig, Bus, ContractType, DeficitSegment, DiversionChannel, EfficiencyModel,
     EnergyContract, FillingConfig, HydraulicLossesModel, Hydro, HydroGenerationModel,
     HydroPenalties, HydroUnitGroup, Line, NonControllableSource, PowerTrajectory, PumpingStation,
-    TailraceModel, TailracePoint, Thermal, ThermalUnit, ThermalUnitTrajectoryKind,
-    has_turbine_capacity,
+    TailraceFlow, TailraceFlowInfluence, TailraceModel, TailracePoint, Thermal, ThermalUnit,
+    ThermalUnitTrajectoryKind, has_turbine_capacity,
 };
 pub use entity_id::EntityId;
 pub use error::{
@@ -91,17 +91,17 @@ pub use model::penalty::{
 };
 pub use model::post_study::{
     PostStudyStage, PostStudyStages, PostStudyThermalBound, UncoveredArc, WaterBucketStages,
-    deepest_uncovered_travel_time_arc,
+    deepest_uncovered_travel_time_arc, post_study_thermal_stage_id,
 };
 pub use model::resolved::{
     BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-    ContractBlockBounds, ContractBlockOverride, HydroBlockBounds, HydroBlockOverride,
-    HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride, LineBlockBounds,
-    LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
+    ContractBlockBounds, ContractBlockOverride, DeficitDepthOverride, HydroBlockBounds,
+    HydroBlockOverride, HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride,
+    LineBlockBounds, LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
     PenaltiesDefaults, PumpingBlockBounds, PumpingBlockOverride, ResolvedBlockBounds,
-    ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedHydroUnitGroupBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties,
-    ThermalBlockBounds, ThermalBlockOverride,
+    ResolvedBounds, ResolvedDeficitDepths, ResolvedGenericConstraintBounds,
+    ResolvedHydroUnitGroupBounds, ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors,
+    ResolvedPenalties, ThermalBlockBounds, ThermalBlockOverride,
 };
 pub use model::scalar_expr::{ScalarExpr, is_exact_zero};
 pub use model::scenario::{

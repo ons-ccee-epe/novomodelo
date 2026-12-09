@@ -47,14 +47,21 @@ pub(super) fn has_soft_storage_floor(hydro: &Hydro, stage_id: i32) -> bool {
     hydro.filling.is_some() && matches!(hydro_phase(hydro, stage_id), Phase::Operating)
 }
 
+/// Whether `hydro` carries a filling-target row at `stage_id`. The row membership
+/// and setup's `build_filling_v_target` both select by it, so every filling-target
+/// row has a target.
+pub(crate) fn has_filling_target(hydro: &Hydro, stage_id: i32) -> bool {
+    matches!(hydro_phase(hydro, stage_id), Phase::Filling)
+}
+
 #[must_use]
 pub(super) fn evaporation_target(coefficient: &LinearizedEvaporation, storage_hm3: f64) -> f64 {
     coefficient.intercept_m3s + coefficient.volume_slope_m3s_per_hm3 * storage_hm3
 }
 
 /// `(min, max)` of [`evaporation_target`] over `[low_hm3, high_hm3]`. The slope's
-/// sign orders the two endpoints, and the area can fall within the validation
-/// tolerance of rules 8-10, so the extreme sits at either one.
+/// sign orders the two endpoints, and the area can fall within the tolerance the
+/// `GEOMETRY_*` monotonicity rules admit, so the extreme sits at either one.
 #[must_use]
 pub(super) fn evaporation_target_range(
     coefficient: &LinearizedEvaporation,
@@ -155,6 +162,12 @@ pub(super) fn is_suspended(hydro: &Hydro, stage_id: i32) -> bool {
         hydro_phase(hydro, stage_id),
         Phase::PreFilling | Phase::Filling
     )
+}
+
+/// Whether `hydro`'s outflow rows bind at `stage_id`; `Filling` keeps them, since
+/// the plant still spills there.
+pub(super) fn outflow_bounds_apply(hydro: &Hydro, stage_id: i32) -> bool {
+    !matches!(hydro_phase(hydro, stage_id), Phase::PreFilling)
 }
 
 /// Resolve the cascade target an absent `PreFilling` hydro `h_idx` routes its water
@@ -323,7 +336,7 @@ impl GroupBoundLookup<'_> {
 /// term and a cell can turbine past its own groups' capacity: the cap row bounds
 /// only the cells' total. The plant term is a no-op only for a plant
 /// with no declared groups (never a same-bus plant with several) — inert on
-/// today's fixtures, not provably inert, since both admission rules allow an
+/// the shipped fixtures, not provably inert, since both admission rules allow an
 /// envelope tolerance no shipped fixture exercises.
 ///
 /// Each member group's own cap fed into the fold is its RESOLVED per-block
@@ -541,8 +554,9 @@ impl MinFloor {
 /// One plant's `MinFloor` at one block, split into what its cell rows and its
 /// residual row enforce. The plant's resolved minimum binds only where it
 /// exceeds the full declared sum of its groups' floors, those without capacity
-/// included, by more than [`envelope_tolerance`] — the tolerance rule 44 admits
-/// a declared minimum with, so a declared minimum never changes the LP — and
+/// included, by more than [`envelope_tolerance`] — the tolerance
+/// `UNIT_GROUP_MINIMA_BELOW_PLANT` admits a declared minimum with, so a
+/// declared minimum never changes the LP — and
 /// then enforces the minimum less the floors of the groups without capacity: a
 /// group without capacity contributes no cell floor. A single-cell plant folds
 /// the binding minimum into its one cell row; a multi-cell plant gets a
@@ -672,9 +686,9 @@ impl MaxCap {
 
 /// RHS of plant `h`'s `kind` cap row: the plant's resolved maximum where it is
 /// below its cells' summed caps by more than [`envelope_tolerance`] — the
-/// tolerance rule 41 admits declared maxima with, so a declared maximum never
-/// changes the LP. `None` for a single-cell plant, whose column bound already
-/// clamps to the plant maximum.
+/// tolerance `UNIT_GROUP_MAXIMA_EXCEED_PLANT` admits declared maxima with, so a
+/// declared maximum never changes the LP. `None` for a single-cell plant, whose
+/// column bound already clamps to the plant maximum.
 pub(super) fn plant_cap_rhs(
     kind: MaxCap,
     hydro: &Hydro,
@@ -752,7 +766,7 @@ pub(crate) fn warn_on_inert_plant_floor_overrides(
 }
 
 /// The hydros with a study stage without turbine capacity, or a minimum the stage
-/// LP no longer charges, ascending by id. Capacity and floors are read through
+/// LP does not charge, ascending by id. Capacity and floors are read through
 /// [`cell_has_capacity`], [`GroupBoundLookup::has_capacity`], [`PlantFloor`] and
 /// [`is_suspended`], never re-derived from a limit, so the rows agree with the LP.
 pub(crate) fn frozen_turbining_hydros(
@@ -868,12 +882,12 @@ fn frozen_turbining_of(
 #[cfg(test)]
 mod tests {
     use novomodelo_core::{
-        CascadeTopology, EntityId, FillingConfig, Hydro, HydroGenerationModel, HydroPenalties,
-        HydroStageBounds,
+        CascadeTopology, EntityId, FillingConfig, Hydro, HydroPenalties, HydroStageBounds,
     };
 
     use crate::hydro_models::{EvaporationCoefficientSign, LinearizedEvaporation};
     use crate::indexer::{Boundary, EntityPositions};
+    use crate::test_support::builders::{HydroSpec, make_hydro};
 
     use super::{
         ReachableStorage, effective_withdrawals, evaporation_slot_reachable_storage,
@@ -886,46 +900,32 @@ mod tests {
     /// A cascade hydro with a caller-chosen `downstream_id` and `entry_stage_id`,
     /// no `FillingConfig` (a `PreFilling`/`Operating` chain needs none).
     fn chain_hydro(id: i32, downstream: Option<i32>, entry_stage_id: Option<i32>) -> Hydro {
-        Hydro {
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: downstream.map(EntityId),
-            travel_time_hours: None,
-            entry_stage_id,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 50.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 45.0,
-            unit_groups: Vec::new(),
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: HydroPenalties::uniform(0.0),
-        }
+        let mut hydro = make_hydro(
+            EntityId(id),
+            HydroSpec {
+                name: format!("H{id}"),
+                downstream_id: downstream.map(EntityId),
+                entry_stage_id,
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 50.0,
+                max_generation_mw: 45.0,
+                penalties: HydroPenalties::uniform(0.0),
+                ..HydroSpec::default()
+            },
+        );
+        hydro.unit_groups = Vec::new();
+        hydro
     }
 
     fn filling_hydro(start_stage_id: i32, entry_stage_id: Option<i32>) -> Hydro {
-        Hydro {
-            min_storage_hm3: 100.0,
-            max_storage_hm3: 200.0,
-            filling: Some(FillingConfig {
-                start_stage_id,
-                filling_min_rate_m3s: 0.0,
-            }),
-            ..chain_hydro(1, None, entry_stage_id)
-        }
+        let mut hydro = chain_hydro(1, None, entry_stage_id);
+        hydro.min_storage_hm3 = 100.0;
+        hydro.max_storage_hm3 = 200.0;
+        hydro.filling = Some(FillingConfig {
+            start_stage_id,
+            filling_min_rate_m3s: 0.0,
+        });
+        hydro
     }
 
     fn stage_bounds(min_storage_hm3: f64, max_storage_hm3: f64) -> HydroStageBounds {
@@ -946,7 +946,7 @@ mod tests {
     }
 
     fn positions_of(hydros: &[Hydro]) -> EntityPositions {
-        EntityPositions::from_slices(hydros.iter().map(|h| h.id), [], [], [], [], [])
+        EntityPositions::from_slices(hydros.iter().map(|h| h.id), [], [], [], [], [], [])
     }
 
     #[test]
@@ -1108,11 +1108,9 @@ mod tests {
 
     #[test]
     fn reachable_storage_reads_the_seed_clamp_never_the_stage_box() {
-        let hydro = Hydro {
-            min_storage_hm3: 5.0,
-            max_storage_hm3: 200.0,
-            ..chain_hydro(1, None, None)
-        };
+        let mut hydro = chain_hydro(1, None, None);
+        hydro.min_storage_hm3 = 5.0;
+        hydro.max_storage_hm3 = 200.0;
         let bounds = stage_bounds(40.0, 200.0);
 
         let slot = evaporation_slot_reachable_storage(
@@ -1178,11 +1176,9 @@ mod tests {
 
     #[test]
     fn reachable_storage_reads_the_seed_clamp_after_a_prefilling_predecessor() {
-        let hydro = Hydro {
-            min_storage_hm3: 5.0,
-            max_storage_hm3: 200.0,
-            ..chain_hydro(1, None, Some(2))
-        };
+        let mut hydro = chain_hydro(1, None, Some(2));
+        hydro.min_storage_hm3 = 5.0;
+        hydro.max_storage_hm3 = 200.0;
         let previous = stage_bounds(40.0, 300.0);
         let bounds = stage_bounds(30.0, 180.0);
 

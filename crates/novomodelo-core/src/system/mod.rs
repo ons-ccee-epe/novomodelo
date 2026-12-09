@@ -135,7 +135,7 @@ pub struct System {
     external_ncs_scenarios: Vec<ExternalNcsRow>,
 
     /// Post-study boundary calendar and per-`(thermal, post-study stage)`
-    /// cost/bounds; `None` when `post_study_stages.json` is absent (inert).
+    /// cost/bounds; `None` when the case declares no post-study input (inert).
     /// Boundary-only input: never a dispatched stage in `system.stages()`.
     post_study_stages: Option<PostStudyStages>,
 }
@@ -537,7 +537,7 @@ impl System {
     }
 
     /// Returns the post-study boundary calendar and cost/bounds, or `None` when
-    /// `post_study_stages.json` was absent at case-load time.
+    /// the case declares no post-study input.
     #[must_use]
     pub fn post_study_stages(&self) -> Option<&PostStudyStages> {
         self.post_study_stages.as_ref()
@@ -1796,7 +1796,7 @@ mod tests {
     // ---- Extended System tests ----------------------------------------------
 
     #[test]
-    fn test_system_backward_compat() {
+    fn test_empty_system_builder_builds_an_empty_system() {
         let system = SystemBuilder::new().build().expect("empty system is valid");
         assert_eq!(system.n_buses(), 0);
         assert_eq!(system.n_hydros(), 0);
@@ -2669,7 +2669,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 2,
-                k_max: 1,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {

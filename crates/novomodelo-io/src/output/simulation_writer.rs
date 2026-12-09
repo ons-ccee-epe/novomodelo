@@ -19,6 +19,7 @@
 //!   in_transit/scenario_id=0000/data.parquet
 //!   transit_seed/scenario_id=0000/data.parquet
 //!   violations/generic/scenario_id=0000/data.parquet
+//!   generic_activation/scenario_id=0000/data.parquet
 //!   anticipated_lanes/scenario_id=0000/data.parquet
 //! ```
 //!
@@ -26,8 +27,11 @@
 //! system declares a travel-time arc; a non-travel-time study writes neither
 //! directory nor file. The `anticipated_lanes/` partition is present only when
 //! the system declares post-study stages; without them, no such directory or
-//! file is written. [`SIMULATION_FAMILIES`] is the single table of every
-//! family and the condition that declares it.
+//! file is written. The `generic_activation/` partition appears only for a
+//! scenario that carries activation records, and its directory is created by
+//! the first partition written.
+//! [`SIMULATION_FAMILIES`] is the single table of every family and the
+//! condition that declares it.
 //!
 //! Every record's `node_id` below is the declared node visited at that stage —
 //! the degenerate per-stage id on a chain — and must never be gated on whether
@@ -60,9 +64,9 @@ use crate::output::error::OutputError;
 use crate::output::results_writer::SIMULATION_METADATA_FILE;
 use crate::output::schemas::{
     anticipated_lanes_schema, buses_schema, contracts_schema, costs_schema, exchanges_schema,
-    generic_violations_schema, hydro_bus_generation_schema, hydros_schema, in_transit_schema,
-    inflow_lags_schema, non_controllables_schema, paths_schema, pumping_stations_schema,
-    scenario_summary_schema, thermals_schema, transit_seed_schema,
+    generic_activation_schema, generic_violations_schema, hydro_bus_generation_schema,
+    hydros_schema, in_transit_schema, inflow_lags_schema, non_controllables_schema, paths_schema,
+    pumping_stations_schema, scenario_summary_schema, thermals_schema, transit_seed_schema,
 };
 use crate::output::solver_stats_writer::{
     SIMULATION_SOLVER_DIR, SOLVER_ITERATIONS_FILE, SOLVER_RETRY_HISTOGRAM_FILE,
@@ -137,7 +141,8 @@ pub struct CostWriteRecord {
     pub pumping_cost: f64,
 }
 
-/// Hydro plant result for one (stage, block, hydro) tuple.
+/// Hydro plant result for one (stage, block, hydro) tuple. The tailrace and
+/// net-head fields are `None` unless the hydro uses computed FPHA at the stage.
 #[derive(Debug)]
 pub struct HydroWriteRecord {
     /// Stage index (0-based).
@@ -222,6 +227,12 @@ pub struct HydroWriteRecord {
     pub stored_energy_initial_mw: f64,
     /// Stored energy at block end, averaged over the stage's total hours, in MW.
     pub stored_energy_final_mw: f64,
+    /// Tailrace flow in m³/s.
+    pub tailrace_flow_m3s: Option<f64>,
+    /// Tailrace level in m.
+    pub tailrace_level_m: Option<f64>,
+    /// Net head in m.
+    pub net_head_m: Option<f64>,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -287,7 +298,8 @@ pub struct BusWriteRecord {
     pub deficit_mw: f64,
     /// Load excess in MW.
     pub excess_mw: f64,
-    /// Marginal cost of energy (spot price) in cost/MWh.
+    /// Spot price in cost/MWh: the energy-balance dual, excluding load-dependent
+    /// generic-constraint terms.
     pub spot_price: f64,
 }
 
@@ -389,6 +401,13 @@ pub struct TransitBucketWriteRecord {
     /// Delivered volume in hm³ that matured this stage; non-zero only at
     /// `lag == 1`.
     pub delayed_arrival_hm3: f64,
+    /// First day of the stage the outgoing volume (`in_transit_volume_hm3`)
+    /// arrives at; `None` past the water calendar. It does not date
+    /// `delayed_arrival_hm3`.
+    pub arrival_start_date: Option<NaiveDate>,
+    /// Day after that stage's last (end exclusive); `None` exactly when
+    /// `arrival_start_date` is.
+    pub arrival_end_date: Option<NaiveDate>,
 }
 
 /// One windowed release record for an upstream entity — a rolling-seed
@@ -443,8 +462,28 @@ pub struct GenericViolationWriteRecord {
     pub slack_cost: f64,
 }
 
+/// Generic constraint activation for one (stage, block, constraint) tuple.
+#[derive(Debug)]
+pub struct GenericActivationWriteRecord {
+    /// Stage index (0-based).
+    pub stage_id: u32,
+    /// Declared node id visited at this stage.
+    pub node_id: i32,
+    /// Block index, or `None` for a row that holds for every block of the stage.
+    pub block_id: Option<u32>,
+    /// Generic constraint entity ID.
+    pub constraint_id: i32,
+    /// Whether the constraint is active; `false` where its activation
+    /// condition does not hold.
+    pub active: bool,
+    /// Lower bound, if the row carries one.
+    pub bound_lower: Option<f64>,
+    /// Upper bound, if the row carries one.
+    pub bound_upper: Option<f64>,
+}
+
 /// One post-horizon commitment lane result for one declared window, one
-/// terminal scenario — keyed `(thermal_id, delivery_date)`.
+/// terminal scenario — keyed `(thermal_id, delivery_start_date)`.
 #[derive(Debug)]
 pub struct AnticipatedLaneWriteRecord {
     /// Stage index (0-based) — the lane's own in-study decider stage.
@@ -453,12 +492,14 @@ pub struct AnticipatedLaneWriteRecord {
     pub node_id: i32,
     /// Thermal unit entity ID owning this lane.
     pub thermal_id: i32,
-    /// `YYYYMM01` anchor of the lane's resolved post-study delivery stage.
-    pub delivery_date: i32,
     /// Deposited decision in MW.
     pub deposited_decision_mw: f64,
     /// Carried committed value in MW.
     pub carried_committed_mw: f64,
+    /// First day of the delivery stage.
+    pub delivery_start_date: NaiveDate,
+    /// End of the delivery stage (exclusive).
+    pub delivery_end_date: NaiveDate,
 }
 
 /// All simulation results for one stage within one scenario.
@@ -492,6 +533,8 @@ pub struct StageWritePayload {
     pub transit_buckets: Vec<TransitBucketWriteRecord>,
     /// Generic constraint violation records for this stage.
     pub generic_violations: Vec<GenericViolationWriteRecord>,
+    /// Generic constraint activation records for this stage.
+    pub generic_activation: Vec<GenericActivationWriteRecord>,
     /// Post-horizon commitment lane records for this stage.
     pub anticipated_lanes: Vec<AnticipatedLaneWriteRecord>,
 }
@@ -780,6 +823,13 @@ fn family_has_generic_constraints(system: &System) -> bool {
     !system.generic_constraints().is_empty()
 }
 
+/// A family whose rows come from data resolved outside `System` has no
+/// predicate that can declare it up front: the family directory is created by
+/// its first partition.
+fn family_declared_by_its_rows(_system: &System) -> bool {
+    false
+}
+
 fn family_declares_post_study(system: &System) -> bool {
     system
         .post_study_stages()
@@ -1040,6 +1090,30 @@ fn scenario_batch_generic_violations(
     Ok(Some(batch))
 }
 
+fn scenario_batch_generic_activation(
+    _writer: &SimulationParquetWriter,
+    result: &ScenarioWritePayload,
+    scenario_id: i32,
+) -> Result<Option<RecordBatch>, OutputError> {
+    let n: usize = result
+        .stages
+        .iter()
+        .map(|s| s.generic_activation.len())
+        .sum();
+    if n == 0 {
+        return Ok(None);
+    }
+    let batch = build_generic_activation_batch(
+        result
+            .stages
+            .iter()
+            .flat_map(|s| s.generic_activation.iter()),
+        scenario_id,
+        n,
+    )?;
+    Ok(Some(batch))
+}
+
 fn scenario_batch_anticipated_lanes(
     _writer: &SimulationParquetWriter,
     result: &ScenarioWritePayload,
@@ -1133,6 +1207,11 @@ const SIMULATION_FAMILIES: &[SimulationFamily] = &[
         subpath: "violations/generic",
         declared: family_has_generic_constraints,
         build: scenario_batch_generic_violations,
+    },
+    SimulationFamily {
+        subpath: "generic_activation",
+        declared: family_declared_by_its_rows,
+        build: scenario_batch_generic_activation,
     },
     SimulationFamily {
         subpath: "anticipated_lanes",
@@ -1482,6 +1561,9 @@ struct HydroBuilders {
     integrated_accumulated_productivity_mw_per_m3s: Float64Builder,
     stored_energy_initial_mw: Float64Builder,
     stored_energy_final_mw: Float64Builder,
+    tailrace_flow_m3s: Float64Builder,
+    tailrace_level_m: Float64Builder,
+    net_head_m: Float64Builder,
 }
 
 impl HydroBuilders {
@@ -1529,6 +1611,9 @@ impl HydroBuilders {
             integrated_accumulated_productivity_mw_per_m3s: Float64Builder::with_capacity(n),
             stored_energy_initial_mw: Float64Builder::with_capacity(n),
             stored_energy_final_mw: Float64Builder::with_capacity(n),
+            tailrace_flow_m3s: Float64Builder::with_capacity(n),
+            tailrace_level_m: Float64Builder::with_capacity(n),
+            net_head_m: Float64Builder::with_capacity(n),
         }
     }
 }
@@ -1606,6 +1691,9 @@ fn fill_hydro_builders<'a>(
             .append_value(r.stored_energy_initial_mw);
         b.stored_energy_final_mw
             .append_value(r.stored_energy_final_mw);
+        b.tailrace_flow_m3s.append_option(r.tailrace_flow_m3s);
+        b.tailrace_level_m.append_option(r.tailrace_level_m);
+        b.net_head_m.append_option(r.net_head_m);
     }
 }
 
@@ -1665,6 +1753,9 @@ fn build_hydros_batch<'a>(
             Arc::new(b.integrated_accumulated_productivity_mw_per_m3s.finish()),
             Arc::new(b.stored_energy_initial_mw.finish()),
             Arc::new(b.stored_energy_final_mw.finish()),
+            Arc::new(b.tailrace_flow_m3s.finish()),
+            Arc::new(b.tailrace_level_m.finish()),
+            Arc::new(b.net_head_m.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydros", e.to_string()))
@@ -1928,9 +2019,9 @@ fn build_buses_batch<'a>(
 /// holding per-block `block_duration_hours`, so the two duration-scaled columns
 /// are derived here, **never** at extraction:
 ///
-/// - `pumped_volume_hm3 = pumped_flow_m3s * block_duration_hours * 3600.0 / 1e6`
-///   — do **not** substitute `M3S_TO_HM3`, which carries its own duration factor
-///   and would double-count it.
+/// - `pumped_volume_hm3 = pumped_flow_m3s * block_duration_hours * 3600.0 / 1e6`,
+///   in this association order: the per-hour factor `3600 / 1e6` applied first
+///   rounds differently and can change the last bits of the published column.
 /// - `energy_consumption_mwh = power_consumption_mw * block_duration_hours`.
 ///
 /// `power_consumption_mw` and `pumping_cost` are **not** recomputed here —
@@ -2159,6 +2250,8 @@ fn build_in_transit_batch<'a>(
     let mut lag = Int32Builder::with_capacity(n);
     let mut in_transit_volume_hm3 = Float64Builder::with_capacity(n);
     let mut delayed_arrival_hm3 = Float64Builder::with_capacity(n);
+    let mut arrival_start_date = Date32Builder::with_capacity(n);
+    let mut arrival_end_date = Date32Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
@@ -2168,6 +2261,8 @@ fn build_in_transit_batch<'a>(
         lag.append_value(r.lag as i32);
         in_transit_volume_hm3.append_value(r.in_transit_volume_hm3);
         delayed_arrival_hm3.append_value(r.delayed_arrival_hm3);
+        arrival_start_date.append_option(r.arrival_start_date.map(date32_days));
+        arrival_end_date.append_option(r.arrival_end_date.map(date32_days));
     }
 
     RecordBatch::try_new(
@@ -2180,6 +2275,8 @@ fn build_in_transit_batch<'a>(
             Arc::new(lag.finish()),
             Arc::new(in_transit_volume_hm3.finish()),
             Arc::new(delayed_arrival_hm3.finish()),
+            Arc::new(arrival_start_date.finish()),
+            Arc::new(arrival_end_date.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("in_transit", e.to_string()))
@@ -2262,6 +2359,50 @@ fn build_generic_violations_batch<'a>(
 }
 
 #[allow(clippy::cast_possible_wrap)]
+fn build_generic_activation_batch<'a>(
+    records: impl IntoIterator<Item = &'a GenericActivationWriteRecord>,
+    scenario_id: i32,
+    n: usize,
+) -> Result<RecordBatch, OutputError> {
+    let schema = generic_activation_schema();
+
+    let mut scenario_id_col = Int32Builder::with_capacity(n);
+    let mut stage_id = Int32Builder::with_capacity(n);
+    let mut node_id = Int32Builder::with_capacity(n);
+    let mut block_id = Int32Builder::with_capacity(n);
+    let mut constraint_id = Int32Builder::with_capacity(n);
+    let mut active = BooleanBuilder::with_capacity(n);
+    let mut bound_lower = Float64Builder::with_capacity(n);
+    let mut bound_upper = Float64Builder::with_capacity(n);
+
+    for r in records {
+        scenario_id_col.append_value(scenario_id);
+        stage_id.append_value(r.stage_id as i32);
+        node_id.append_value(r.node_id);
+        block_id.append_option(r.block_id.map(|b| b as i32));
+        constraint_id.append_value(r.constraint_id);
+        active.append_value(r.active);
+        bound_lower.append_option(r.bound_lower);
+        bound_upper.append_option(r.bound_upper);
+    }
+
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(scenario_id_col.finish()),
+            Arc::new(stage_id.finish()),
+            Arc::new(node_id.finish()),
+            Arc::new(block_id.finish()),
+            Arc::new(constraint_id.finish()),
+            Arc::new(active.finish()),
+            Arc::new(bound_lower.finish()),
+            Arc::new(bound_upper.finish()),
+        ],
+    )
+    .map_err(|e| OutputError::serialization("generic_activation", e.to_string()))
+}
+
+#[allow(clippy::cast_possible_wrap)]
 fn build_anticipated_lanes_batch<'a>(
     records: impl IntoIterator<Item = &'a AnticipatedLaneWriteRecord>,
     scenario_id: i32,
@@ -2273,18 +2414,20 @@ fn build_anticipated_lanes_batch<'a>(
     let mut stage_id = Int32Builder::with_capacity(n);
     let mut node_id = Int32Builder::with_capacity(n);
     let mut thermal_id = Int32Builder::with_capacity(n);
-    let mut delivery_date = Int32Builder::with_capacity(n);
     let mut deposited_decision_mw = Float64Builder::with_capacity(n);
     let mut carried_committed_mw = Float64Builder::with_capacity(n);
+    let mut delivery_start_date = Date32Builder::with_capacity(n);
+    let mut delivery_end_date = Date32Builder::with_capacity(n);
 
     for r in records {
         scenario_id_col.append_value(scenario_id);
         stage_id.append_value(r.stage_id as i32);
         node_id.append_value(r.node_id);
         thermal_id.append_value(r.thermal_id);
-        delivery_date.append_value(r.delivery_date);
         deposited_decision_mw.append_value(r.deposited_decision_mw);
         carried_committed_mw.append_value(r.carried_committed_mw);
+        delivery_start_date.append_value(date32_days(r.delivery_start_date));
+        delivery_end_date.append_value(date32_days(r.delivery_end_date));
     }
 
     RecordBatch::try_new(
@@ -2294,9 +2437,10 @@ fn build_anticipated_lanes_batch<'a>(
             Arc::new(stage_id.finish()),
             Arc::new(node_id.finish()),
             Arc::new(thermal_id.finish()),
-            Arc::new(delivery_date.finish()),
             Arc::new(deposited_decision_mw.finish()),
             Arc::new(carried_committed_mw.finish()),
+            Arc::new(delivery_start_date.finish()),
+            Arc::new(delivery_end_date.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("anticipated_lanes", e.to_string()))
@@ -2317,136 +2461,58 @@ fn build_anticipated_lanes_batch<'a>(
 )]
 mod tests {
     use super::*;
-    use crate::test_support::output::read_first_batch;
-    use chrono::NaiveDate;
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
-    use novomodelo_core::{
-        Block, BlockMode, Bus, DeficitSegment, EntityId, Hydro, HydroGenerationModel,
-        HydroPenalties, Line, NoiseMethod, PumpingStation, ScenarioSourceConfig, Stage,
-        StageRiskConfig, StageStateConfig, SystemBuilder,
+    use crate::test_support::{
+        make_bus_with_deficit, make_line, make_pumping_station, make_thermal,
+        output::read_first_batch, penalties_all,
     };
+    use novomodelo_core::{EntityId, Hydro, Stage, SystemBuilder};
 
     // -----------------------------------------------------------------------
     // Test fixture helpers
     // -----------------------------------------------------------------------
 
-    fn make_hydro_penalties_zero() -> HydroPenalties {
-        HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
-        }
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
     }
 
     fn make_hydro(id: i32) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            downstream_id: None,
-            travel_time_hours: None,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 1000.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 1000.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 900.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: make_hydro_penalties_zero(),
-        };
+        let mut hydro = crate::test_support::make_hydro(id, None);
+        hydro.name = format!("H{id}");
+        hydro.max_generation_mw = 900.0;
+        hydro.penalties = penalties_all(0.0);
         hydro.declare_mirror_unit_group(EntityId(1));
         hydro
     }
 
     fn make_stage(id: i32, duration_hours: f64) -> Stage {
-        Stage {
-            index: u32::try_from(id.max(0)).unwrap_or(0) as usize,
-            id,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-            season_id: Some(0),
-            blocks: vec![Block {
-                index: 0,
-                name: "SINGLE".to_string(),
-                duration_hours,
-            }],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
-            },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 10,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        let mut stage = crate::test_support::make_stage(id);
+        stage.index = u32::try_from(id.max(0)).unwrap_or(0) as usize;
+        stage.season_id = Some(0);
+        stage.blocks[0].name = "SINGLE".to_string();
+        stage.blocks[0].duration_hours = duration_hours;
+        stage.scenario_config.branching_factor = 10;
+        stage
     }
 
     /// A minimal two-stage, one-block-per-stage system with 2 hydros,
     /// 1 thermal, 1 bus, and 1 line (2.5% losses).
     fn make_test_system() -> System {
-        let bus = Bus {
-            id: EntityId(1),
-            name: "B1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            excess_cost: 0.0,
-        };
+        let mut bus = make_bus_with_deficit(1, 1000.0);
+        bus.name = "B1".to_string();
+        bus.excess_cost = 0.0;
 
-        let line = Line {
-            id: EntityId(1),
-            name: "L1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            source_bus_id: EntityId(1),
-            target_bus_id: EntityId(1),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            direct_capacity_mw: 500.0,
-            reverse_capacity_mw: 500.0,
-            losses_percent: 2.5,
-            exchange_cost: 0.0,
-        };
+        let mut line = make_line(1, 1, 1);
+        line.name = "L1".to_string();
+        line.direct_capacity_mw = 500.0;
+        line.reverse_capacity_mw = 500.0;
+        line.losses_percent = 2.5;
 
         let hydro1 = make_hydro(1);
         let hydro2 = make_hydro(2);
 
-        let thermal = make_thermal(ThermalSpec {
-            id: 1,
-            name: "T1".to_string(),
-            bus_id: 1,
-            ..Default::default()
-        });
+        let mut thermal = make_thermal(1, 0.0, 100.0);
+        thermal.name = "T1".to_string();
+        thermal.cost_per_mwh = 50.0;
 
         // Stage 0: duration 720h; Stage 1: duration 744h.
         let stage0 = make_stage(0, 720.0);
@@ -2466,44 +2532,19 @@ mod tests {
     /// `n_pumping_stations() > 0` and the writer's directory gate fires. The
     /// station references bus 1 and hydros 1/2, all present in the base system.
     fn make_test_system_with_pumping() -> System {
-        let bus = Bus {
-            id: EntityId(1),
-            name: "B1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            excess_cost: 0.0,
-        };
+        let mut bus = make_bus_with_deficit(1, 1000.0);
+        bus.name = "B1".to_string();
+        bus.excess_cost = 0.0;
 
-        let line = Line {
-            id: EntityId(1),
-            name: "L1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            source_bus_id: EntityId(1),
-            target_bus_id: EntityId(1),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            direct_capacity_mw: 500.0,
-            reverse_capacity_mw: 500.0,
-            losses_percent: 2.5,
-            exchange_cost: 0.0,
-        };
+        let mut line = make_line(1, 1, 1);
+        line.name = "L1".to_string();
+        line.direct_capacity_mw = 500.0;
+        line.reverse_capacity_mw = 500.0;
+        line.losses_percent = 2.5;
 
-        let pumping_station = PumpingStation {
-            id: EntityId(1),
-            name: "P1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId(1),
-            source_hydro_id: EntityId(1),
-            destination_hydro_id: EntityId(2),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            consumption_mw_per_m3s: 0.5,
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 150.0,
-        };
+        let mut pumping_station = make_pumping_station(1, 1, 1, 2);
+        pumping_station.name = "P1".to_string();
+        pumping_station.max_flow_m3s = 150.0;
 
         SystemBuilder::new()
             .buses(vec![bus])
@@ -2609,6 +2650,9 @@ mod tests {
             integrated_accumulated_productivity_mw_per_m3s: 6.0,
             stored_energy_initial_mw: 1.7145,
             stored_energy_final_mw: 1.7222,
+            tailrace_flow_m3s: None,
+            tailrace_level_m: None,
+            net_head_m: None,
         }
     }
 
@@ -2632,6 +2676,7 @@ mod tests {
                 inflow_lags: vec![],
                 transit_buckets: vec![],
                 generic_violations: vec![],
+                generic_activation: vec![],
                 anticipated_lanes: vec![],
             })
             .collect();
@@ -3262,6 +3307,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         let payload = ScenarioWritePayload {
@@ -3401,6 +3447,8 @@ mod tests {
 
     #[test]
     fn write_scenario_parquet_roundtrip_hydros_derived_mwh() {
+        use arrow::array::Array;
+
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
 
@@ -3410,7 +3458,11 @@ mod tests {
             SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
 
         // 2 stages x 2 hydros = 4 rows in hydros parquet.
-        let payload = make_scenario_payload(0, 2);
+        let mut payload = make_scenario_payload(0, 2);
+        let fpha_row = &mut payload.stages[0].hydros[0];
+        fpha_row.tailrace_flow_m3s = Some(219.0);
+        fpha_row.tailrace_level_m = Some(10.219);
+        fpha_row.net_head_m = Some(138.781);
         writer
             .write_scenario(payload)
             .expect("write_scenario must succeed");
@@ -3512,6 +3564,37 @@ mod tests {
             1.7222,
             "stored_energy_final_mw must round-trip"
         );
+
+        for (col, expected_index, expected_value) in [
+            ("tailrace_flow_m3s", 42, 219.0),
+            ("tailrace_level_m", 43, 10.219),
+            ("net_head_m", 44, 138.781),
+        ] {
+            let field = schema
+                .field_with_name(col)
+                .unwrap_or_else(|_| panic!("{col} column must exist in schema"));
+            assert_eq!(
+                field.data_type(),
+                &arrow::datatypes::DataType::Float64,
+                "{col} must be Float64"
+            );
+            assert!(field.is_nullable(), "{col} must be nullable");
+            assert_eq!(
+                schema.index_of(col).expect("column must exist"),
+                expected_index,
+                "{col} must sit at its declared tail position"
+            );
+            let arr = batch
+                .column(expected_index)
+                .as_any()
+                .downcast_ref::<arrow::array::Float64Array>()
+                .unwrap_or_else(|| panic!("column {col} must be Float64Array"));
+            assert_eq!(arr.value(0), expected_value, "{col} must round-trip");
+            assert!(
+                arr.is_null(1),
+                "{col} must be null where the record is None"
+            );
+        }
     }
 
     #[test]
@@ -3584,11 +3667,11 @@ mod tests {
     }
 
     #[test]
-    fn hydros_schema_drops_old_productivity_field() {
+    fn hydros_schema_has_no_productivity_field() {
         let schema = hydros_schema();
         assert!(
             schema.field_with_name("productivity_mw_per_m3s").is_err(),
-            "productivity_mw_per_m3s must not exist in the updated schema"
+            "productivity_mw_per_m3s must not exist in the hydros schema"
         );
     }
 
@@ -3611,7 +3694,7 @@ mod tests {
     }
 
     #[test]
-    fn hydros_batch_round_trips_new_columns() {
+    fn hydros_batch_round_trips_energy_columns() {
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
 
@@ -3695,16 +3778,9 @@ mod tests {
     /// [`make_test_system`] plus a declared travel-time arc (hydro 2 → hydro 1,
     /// 720 h), so the writer's `in_transit` directory gate fires.
     fn make_test_system_with_travel_time() -> System {
-        let bus = Bus {
-            id: EntityId(1),
-            name: "B1".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            excess_cost: 0.0,
-        };
+        let mut bus = make_bus_with_deficit(1, 1000.0);
+        bus.name = "B1".to_string();
+        bus.excess_cost = 0.0;
         let downstream = make_hydro(1);
         let mut upstream = make_hydro(2);
         upstream.downstream_id = Some(EntityId(1));
@@ -3750,6 +3826,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -3803,6 +3880,8 @@ mod tests {
                     lag: 1,
                     in_transit_volume_hm3: 11.0,
                     delayed_arrival_hm3: 7.0,
+                    arrival_start_date: Some(date(2024, 2, 1)),
+                    arrival_end_date: Some(date(2024, 3, 1)),
                 },
                 TransitBucketWriteRecord {
                     stage_id: 0,
@@ -3811,9 +3890,12 @@ mod tests {
                     lag: 2,
                     in_transit_volume_hm3: 22.0,
                     delayed_arrival_hm3: 0.0,
+                    arrival_start_date: None,
+                    arrival_end_date: None,
                 },
             ],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -3863,6 +3945,27 @@ mod tests {
         assert_eq!((i32_col("hydro_id", 1), i32_col("lag", 1)), (1, 2));
         assert_eq!(f64_col("in_transit_volume_hm3", 1), 22.0);
         assert_eq!(f64_col("delayed_arrival_hm3", 1), 0.0);
+
+        let nullable_date = |name: &str, row: usize| {
+            let column = batch
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<arrow::array::Date32Array>()
+                .unwrap_or_else(|| panic!("{name} must be Date32Array"));
+            column
+                .iter()
+                .nth(row)
+                .unwrap()
+                .and(column.value_as_date(row))
+        };
+        assert_eq!(
+            nullable_date("arrival_start_date", 0),
+            Some(date(2024, 2, 1))
+        );
+        assert_eq!(nullable_date("arrival_end_date", 0), Some(date(2024, 3, 1)));
+        assert_eq!(nullable_date("arrival_start_date", 1), None);
+        assert_eq!(nullable_date("arrival_end_date", 1), None);
     }
 
     #[test]
@@ -3946,6 +4049,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -4029,6 +4133,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         let stage1 = StageWritePayload {
@@ -4054,6 +4159,7 @@ mod tests {
             inflow_lags: vec![],
             transit_buckets: vec![],
             generic_violations: vec![],
+            generic_activation: vec![],
             anticipated_lanes: vec![],
         };
         writer
@@ -4119,15 +4225,115 @@ mod tests {
         );
     }
 
+    #[test]
+    fn generic_activation_partition_holds_its_records_with_a_null_block() {
+        use arrow::array::{BooleanArray, Float64Array, Int32Array};
+
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
+        let system = make_test_system();
+        let mut writer =
+            SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
+
+        let mut payload = make_scenario_payload(3, 2);
+        payload.stages[0].generic_activation = vec![GenericActivationWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            block_id: Some(1),
+            constraint_id: 701,
+            active: true,
+            bound_lower: None,
+            bound_upper: Some(50.0),
+        }];
+        payload.stages[1].generic_activation = vec![GenericActivationWriteRecord {
+            stage_id: 1,
+            node_id: 1,
+            block_id: None,
+            constraint_id: 702,
+            active: false,
+            bound_lower: None,
+            bound_upper: None,
+        }];
+        writer
+            .write_scenario(payload)
+            .expect("write_scenario must succeed");
+
+        let activation = read_first_batch(
+            &tmp.path()
+                .join("simulation/generic_activation/scenario_id=0003/data.parquet"),
+        );
+        assert_eq!(
+            activation.schema().fields(),
+            generic_activation_schema().fields()
+        );
+        assert_eq!(activation.num_rows(), 2);
+
+        let i32_col = |name: &str| -> Vec<Option<i32>> {
+            activation
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap_or_else(|| panic!("{name} must be Int32Array"))
+                .iter()
+                .collect()
+        };
+        let f64_col = |name: &str| -> Vec<Option<f64>> {
+            activation
+                .column_by_name(name)
+                .unwrap_or_else(|| panic!("{name} column must exist"))
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap_or_else(|| panic!("{name} must be Float64Array"))
+                .iter()
+                .collect()
+        };
+        let active: Vec<Option<bool>> = activation
+            .column_by_name("active")
+            .expect("active column must exist")
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .expect("active must be BooleanArray")
+            .iter()
+            .collect();
+
+        assert_eq!(i32_col("scenario_id"), [Some(3), Some(3)]);
+        assert_eq!(i32_col("stage_id"), [Some(0), Some(1)]);
+        assert_eq!(i32_col("node_id"), [Some(0), Some(1)]);
+        assert_eq!(i32_col("block_id"), [Some(1), None]);
+        assert_eq!(i32_col("constraint_id"), [Some(701), Some(702)]);
+        assert_eq!(active, [Some(true), Some(false)]);
+        assert_eq!(f64_col("bound_lower"), [None, None]);
+        assert_eq!(f64_col("bound_upper"), [Some(50.0), None]);
+    }
+
+    #[test]
+    fn no_generic_activation_partition_without_records() {
+        let tmp = tempfile::tempdir().expect("tempdir must succeed");
+        std::fs::create_dir_all(tmp.path().join("simulation")).unwrap();
+        let system = make_test_system();
+        let mut writer =
+            SimulationParquetWriter::new(tmp.path(), &system).expect("new must succeed");
+
+        writer
+            .write_scenario(make_scenario_payload(3, 2))
+            .expect("write_scenario must succeed");
+
+        assert!(
+            !tmp.path().join("simulation/generic_activation").exists(),
+            "simulation/generic_activation must not exist without activation records"
+        );
+    }
+
     /// `SIMULATION_FAMILIES` must list every entity family exactly once: the
-    /// 13 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
+    /// 14 `Vec` fields of `StageWritePayload` plus `ScenarioWritePayload`'s own
     /// scenario-level `transit_seed`. This count is a manual pin, not a
     /// reflection-derived count (Rust has no runtime enumeration of a struct's
     /// fields) — adding or removing a family must add or remove its row and
     /// update this count in the same change.
     #[test]
     fn simulation_family_table_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_FAMILY_COUNT: usize = 14;
+        const EXPECTED_FAMILY_COUNT: usize = 15;
         assert_eq!(
             SIMULATION_FAMILIES.len(),
             EXPECTED_FAMILY_COUNT,
@@ -4157,6 +4363,7 @@ mod tests {
             "hydro_bus_generation",
             "in_transit",
             "transit_seed",
+            "generic_activation",
             "anticipated_lanes",
         ] {
             assert!(
@@ -4180,6 +4387,7 @@ mod tests {
             "costs/scenario_id=0000/data.parquet",
             "pumping_stations/scenario_id=0003/data.parquet",
             "violations/generic/scenario_id=0001/data.parquet",
+            "generic_activation/scenario_id=0001/data.parquet",
             "solver/iterations.parquet",
             "solver/retry_histogram.parquet",
             "paths.parquet",
@@ -4199,10 +4407,12 @@ mod tests {
 
         remove_simulation_outputs(tmp.path()).expect("every seeded output is removable");
 
-        for relative in removed
-            .iter()
-            .chain(&["costs", "pumping_stations", "violations"])
-        {
+        for relative in removed.iter().chain(&[
+            "costs",
+            "pumping_stations",
+            "violations",
+            "generic_activation",
+        ]) {
             assert!(
                 !sim.join(relative).exists(),
                 "simulation/{relative} must be removed"
@@ -4270,5 +4480,107 @@ mod tests {
                 "the {blocker} blocker must be left in place"
             );
         }
+    }
+
+    #[test]
+    fn anticipated_lanes_batch_appends_the_delivery_date_range_after_every_earlier_column() {
+        let records = [AnticipatedLaneWriteRecord {
+            stage_id: 2,
+            node_id: 4,
+            thermal_id: 7,
+            deposited_decision_mw: 55.0,
+            carried_committed_mw: 60.0,
+            delivery_start_date: date(2024, 4, 15),
+            delivery_end_date: date(2024, 5, 15),
+        }];
+
+        let batch = build_anticipated_lanes_batch(&records, 3, records.len()).unwrap();
+
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "thermal_id",
+                "deposited_decision_mw",
+                "carried_committed_mw",
+                "delivery_start_date",
+                "delivery_end_date",
+            ]
+        );
+        for tail in ["delivery_start_date", "delivery_end_date"] {
+            let field = schema.field_with_name(tail).unwrap();
+            assert_eq!(field.data_type(), &arrow::datatypes::DataType::Date32);
+            assert!(!field.is_nullable(), "{tail} must be non-nullable");
+        }
+        let date_at = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Date32Array>()
+                .unwrap()
+                .value_as_date(0)
+                .unwrap()
+        };
+        assert_eq!(date_at("delivery_start_date"), date(2024, 4, 15));
+        assert_eq!(date_at("delivery_end_date"), date(2024, 5, 15));
+    }
+
+    #[test]
+    fn in_transit_batch_appends_the_arrival_date_range_after_every_earlier_column() {
+        let records = [TransitBucketWriteRecord {
+            stage_id: 0,
+            node_id: 0,
+            hydro_id: 1,
+            lag: 1,
+            in_transit_volume_hm3: 11.0,
+            delayed_arrival_hm3: 7.0,
+            arrival_start_date: Some(date(2024, 2, 1)),
+            arrival_end_date: Some(date(2024, 3, 1)),
+        }];
+
+        let batch = build_in_transit_batch(&records, 3, records.len()).unwrap();
+
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "scenario_id",
+                "stage_id",
+                "node_id",
+                "hydro_id",
+                "lag",
+                "in_transit_volume_hm3",
+                "delayed_arrival_hm3",
+                "arrival_start_date",
+                "arrival_end_date",
+            ]
+        );
+        for tail in ["arrival_start_date", "arrival_end_date"] {
+            let field = schema.field_with_name(tail).unwrap();
+            assert_eq!(field.data_type(), &arrow::datatypes::DataType::Date32);
+            assert!(field.is_nullable(), "{tail} must be nullable");
+        }
+        let column = |name: &str| {
+            batch
+                .column_by_name(name)
+                .unwrap()
+                .as_any()
+                .downcast_ref::<arrow::array::Date32Array>()
+                .unwrap()
+        };
+        assert_eq!(
+            column("arrival_start_date").value_as_date(0),
+            Some(date(2024, 2, 1))
+        );
+        assert_eq!(
+            column("arrival_end_date").value_as_date(0),
+            Some(date(2024, 3, 1))
+        );
     }
 }

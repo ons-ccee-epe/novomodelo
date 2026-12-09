@@ -19,6 +19,9 @@ use crate::lp::builder::{StageLayout, TemplateBuildCtx};
 use crate::lp::indexer::{
     AnticipatedPlants, Boundary, EntityPositions, FphaLocal, HydroCell, HydroCellIndex, HydroSys,
 };
+use crate::test_support::builders::{
+    self, BusSpec, ContractSpec, HydroSpec, LineSpec, PumpingSpec, StageSpec, ThermalSpec,
+};
 use crate::test_support::ctx_fixture::CtxFixture;
 use crate::test_support::{
     geometry_hydro, geometry_hydro_with_groups, make_unit_group, minimal_hydros,
@@ -29,9 +32,9 @@ use novomodelo_core::{
     AnticipatedConfig, Block, BlockMode, BoundsCountsSpec, BoundsDefaults, Bus, CascadeTopology,
     ConstraintExpression, ContractBlockBounds, ContractType, DeficitSegment, EnergyContract,
     EntityId, GenericConstraint, Hydro, HydroBlockBounds, HydroStageBounds, Line, LineBlockBounds,
-    LinearTerm, NoiseMethod, PumpingBlockBounds, PumpingStation, ResolvedBounds,
-    ResolvedGenericConstraintBounds, ScenarioSourceConfig, Stage, StageRiskConfig,
-    StageStateConfig, Thermal, ThermalBlockBounds, VariableRef,
+    LinearTerm, NonControllableSource, PumpingBlockBounds, PumpingStation, ResolvedBounds,
+    ResolvedGenericConstraintBounds, Stage, StageStateConfig, Thermal, ThermalBlockBounds,
+    VariableRef,
 };
 
 // ── Test helpers ──────────────────────────────────────────────────────────
@@ -42,30 +45,24 @@ use novomodelo_core::{
 /// `stage.block_mode` after construction (see `chronological_default_fixture`)
 /// to give the interior-boundary family a genuinely non-empty column range.
 fn fixture_stage(n_blks: usize) -> Stage {
-    Stage {
-        index: 0,
-        id: 0,
-        start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        end_date: chrono::NaiveDate::from_ymd_opt(2024, 2, 1).unwrap(),
-        season_id: Some(0),
-        blocks: (0..n_blks)
-            .map(|index| Block {
-                index,
-                name: format!("BLK{index}"),
-                duration_hours: 744.0,
-            })
-            .collect(),
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: false,
-            inflow_lags: false,
+    builders::make_stage(
+        0,
+        StageSpec {
+            season_id: Some(0),
+            blocks: (0..n_blks)
+                .map(|index| Block {
+                    index,
+                    name: format!("BLK{index}"),
+                    duration_hours: 744.0,
+                })
+                .collect(),
+            state_config: StageStateConfig {
+                storage: false,
+                inflow_lags: false,
+            },
+            ..StageSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor: 1,
-            noise_method: NoiseMethod::Saa,
-        },
-    }
+    )
 }
 
 /// Owns every borrow target for a resolver test's `TemplateBuildCtx`/
@@ -114,7 +111,6 @@ impl ResolverFixture {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -181,32 +177,18 @@ impl ResolverFixture {
 /// A `Thermal` carrying only the `id`/`anticipated_config` the resolver and
 /// `StageLayout::new` read; every other field is an inert value.
 fn make_thermal(id: i32, anticipated_config: Option<AnticipatedConfig>) -> Thermal {
-    Thermal {
-        anticipated_config,
-        ..novomodelo_core::test_support::make_thermal(novomodelo_core::test_support::ThermalSpec {
-            id,
-            cost_per_mwh: 0.0,
-            max_generation_mw: 0.0,
-            ..Default::default()
-        })
-    }
+    builders::make_thermal(
+        EntityId(id),
+        ThermalSpec {
+            anticipated_config,
+            ..ThermalSpec::default()
+        },
+    )
 }
 
 /// A `Line` carrying only the `id`; every other field is an inert value.
 fn make_line(id: i32) -> Line {
-    Line {
-        id: EntityId(id),
-        name: String::new(),
-        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        source_bus_id: EntityId(0),
-        target_bus_id: EntityId(0),
-        entry_stage_id: None,
-        exit_stage_id: None,
-        direct_capacity_mw: 0.0,
-        reverse_capacity_mw: 0.0,
-        losses_percent: 0.0,
-        exchange_cost: 0.0,
-    }
+    builders::make_line(EntityId(id), LineSpec::default())
 }
 
 /// A `Bus` carrying the `id` and `max_deficit_segments` deficit segments —
@@ -214,19 +196,19 @@ fn make_line(id: i32) -> Line {
 /// `ctx.buses.iter().map(|b| b.deficit_segments.len()).max()`, so every bus
 /// must carry the caller's count for that derivation to reproduce it.
 fn make_bus(id: i32, max_deficit_segments: usize) -> Bus {
-    Bus {
-        id: EntityId(id),
-        name: String::new(),
-        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        deficit_segments: vec![
-            DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 0.0,
-            };
-            max_deficit_segments
-        ],
-        excess_cost: 0.0,
-    }
+    builders::make_bus(
+        EntityId(id),
+        BusSpec {
+            deficit_segments: vec![
+                DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 0.0,
+                };
+                max_deficit_segments
+            ],
+            ..BusSpec::default()
+        },
+    )
 }
 
 /// A single-stage [`ProductionModelSet`] where every one of `n_hydros` hydros
@@ -345,55 +327,20 @@ fn anticipated_fixture() -> ResolverFixture {
 /// Minimal `Hydro` carrying only the `id`/`downstream_id` that
 /// [`CascadeTopology::build`] reads; every other field is an inert default.
 fn make_hydro(id: i32, downstream_id: Option<i32>) -> Hydro {
-    let zero_penalties = HydroPenalties {
-        spillage_cost: 0.0,
-        diversion_cost: 0.0,
-        turbined_cost: 0.0,
-        storage_violation_below_cost: 0.0,
-        filling_target_violation_cost: 0.0,
-        turbined_violation_below_cost: 0.0,
-        outflow_violation_below_cost: 0.0,
-        outflow_violation_above_cost: 0.0,
-        generation_violation_below_cost: 0.0,
-        fpha_violation_cost: 0.0,
-        evaporation_violation_cost: 0.0,
-        water_withdrawal_violation_cost: 0.0,
-        water_withdrawal_violation_pos_cost: 0.0,
-        water_withdrawal_violation_neg_cost: 0.0,
-        evaporation_violation_pos_cost: 0.0,
-        evaporation_violation_neg_cost: 0.0,
-        inflow_nonnegativity_cost: 1000.0,
-    };
-    let mut hydro = Hydro {
-        unit_groups: Vec::new(),
-        id: EntityId(id),
-        name: String::new(),
-        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        downstream_id: downstream_id.map(EntityId),
-        travel_time_hours: None,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        min_storage_hm3: 0.0,
-        max_storage_hm3: 1.0,
-        min_outflow_m3s: 0.0,
-        max_outflow_m3s: None,
-        generation_model: HydroGenerationModel::ConstantProductivity,
-        min_turbined_m3s: 0.0,
-        max_turbined_m3s: 1.0,
-        specific_productivity_mw_per_m3s_per_m: None,
-        min_generation_mw: 0.0,
-        max_generation_mw: 1.0,
-        tailrace: None,
-        hydraulic_losses: None,
-        efficiency: None,
-        evaporation_coefficients_mm: None,
-        evaporation_reference_volumes_hm3: None,
-        diversion: None,
-        filling: None,
-        penalties: zero_penalties,
-    };
-    hydro.declare_mirror_unit_group(EntityId(0));
-    hydro
+    builders::make_hydro(
+        EntityId(id),
+        HydroSpec {
+            downstream_id: downstream_id.map(EntityId),
+            max_storage_hm3: 1.0,
+            max_turbined_m3s: 1.0,
+            max_generation_mw: 1.0,
+            penalties: HydroPenalties {
+                inflow_nonnegativity_cost: 1000.0,
+                ..HydroPenalties::uniform(0.0)
+            },
+            ..HydroSpec::default()
+        },
+    )
 }
 
 fn make_production_models() -> ProductionModelSet {
@@ -453,18 +400,14 @@ fn call_with_inflow(
 /// An energy contract carrying only the `id`/`bus_id`/`contract_type` the
 /// resolver and load-balance fill read; every other field is an inert value.
 fn make_contract(id: i32, contract_type: ContractType) -> EnergyContract {
-    EnergyContract {
-        id: EntityId(id),
-        name: String::new(),
-        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        bus_id: EntityId(0),
-        contract_type,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        price_per_mwh: 0.0,
-        min_mw: 0.0,
-        max_mw: 1.0,
-    }
+    builders::make_contract(
+        EntityId(id),
+        ContractSpec {
+            contract_type,
+            max_mw: 1.0,
+            ..ContractSpec::default()
+        },
+    )
 }
 
 /// A pumping station carrying a `consumption_mw_per_m3s` rate and its
@@ -476,19 +419,16 @@ fn make_pumping_station(
     source_hydro_id: EntityId,
     destination_hydro_id: EntityId,
 ) -> PumpingStation {
-    PumpingStation {
-        id: EntityId(id),
-        name: String::new(),
-        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-        bus_id: EntityId(0),
-        source_hydro_id,
-        destination_hydro_id,
-        entry_stage_id: None,
-        exit_stage_id: None,
-        consumption_mw_per_m3s,
-        min_flow_m3s: 0.0,
-        max_flow_m3s: 1.0,
-    }
+    builders::make_pumping_station(
+        EntityId(id),
+        PumpingSpec {
+            source_hydro_id,
+            destination_hydro_id,
+            consumption_mw_per_m3s,
+            max_flow_m3s: 1.0,
+            ..PumpingSpec::default()
+        },
+    )
 }
 
 // ── ThermalGeneration tests ───────────────────────────────────────────────
@@ -1515,6 +1455,7 @@ fn pumping_no_stations_returns_empty() {
         ctx.buses.iter().map(|b| b.id),
         [],
         ctx.contracts.iter().map(|c| c.id),
+        ctx.non_controllable_sources.iter().map(|n| n.id),
     );
     ctx.positions = &positions_no_stations;
 
@@ -1641,17 +1582,70 @@ fn contract_unknown_id_returns_empty() {
     assert!(result.is_empty());
 }
 
-// ── Stub entity tests ─────────────────────────────────────────────────────
+// ── NonControllableGeneration tests ───────────────────────────────────────
+
+/// N=0 hydros, B=1 bus, K=2 blocks, two non-controllable sources: id 3 at
+/// position 0 and id 7 at position 1.
+fn ncs_fixture() -> ResolverFixture {
+    let mut fx = ResolverFixture::new(
+        vec![],
+        vec![],
+        vec![],
+        vec![make_bus(100, 1)],
+        2,
+        ProductionModelSet::new(vec![], &[], 1),
+        EvaporationModelSet::new(vec![]),
+        vec![],
+        vec![],
+        vec![],
+    );
+    let source = |id| NonControllableSource {
+        id: EntityId(id),
+        name: String::new(),
+        operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+        bus_id: EntityId(100),
+        entry_stage_id: None,
+        exit_stage_id: None,
+        max_generation_mw: 0.0,
+        allow_curtailment: false,
+        curtailment_cost: 0.0,
+    };
+    fx.base.non_controllable_sources = vec![source(3), source(7)];
+    fx
+}
+
+/// Source 7 is NCS position 1 of a K=2 stage: `ncs_start + 1*2 + blk`, at the
+/// current block for `block_id = None` and at block 0 for `Some(0)`.
+#[test]
+fn non_controllable_generation_resolves_to_its_generation_column() {
+    let mut fx = ncs_fixture();
+    let ctx = fx.base.ctx();
+    let layout = StageLayout::new(&ctx, &fx.stage, 0);
+    let ncs_start = layout.geometry.ncs_generation.start;
+    let source_7 = |block_id| VariableRef::NonControllableGeneration {
+        source_id: EntityId(7),
+        block_id,
+    };
+
+    assert_eq!(
+        call(source_7(None), 1, &ctx, &layout),
+        vec![(ncs_start + 1 * 2 + 1, 1.0)]
+    );
+    assert_eq!(
+        call(source_7(Some(0)), 1, &ctx, &layout),
+        vec![(ncs_start + 1 * 2 + 0, 1.0)]
+    );
+}
 
 #[test]
-fn non_controllable_generation_returns_empty() {
-    let mut fx = default_fixture();
+fn unknown_non_controllable_source_resolves_to_nothing() {
+    let mut fx = ncs_fixture();
     let ctx = fx.base.ctx();
     let layout = StageLayout::new(&ctx, &fx.stage, 0);
 
     let result = call(
         VariableRef::NonControllableGeneration {
-            source_id: EntityId(7),
+            source_id: EntityId(999),
             block_id: None,
         },
         0,
@@ -1661,6 +1655,8 @@ fn non_controllable_generation_returns_empty() {
 
     assert!(result.is_empty());
 }
+
+// ── Stub entity tests ─────────────────────────────────────────────────────
 
 /// `HydroWithdrawal` resolves to an empty vec: withdrawal carries no LP
 /// decision column (a schedule fixed by bounds, not a decision variable), so
@@ -1691,10 +1687,10 @@ fn hydro_withdrawal_returns_empty() {
     );
 }
 
-/// `NonControllableCurtailment` resolves to an empty vec: non-controllable
-/// sources carry no decision column, so a generic-constraint term referencing
-/// curtailment contributes no `(column, coefficient)` pair — the same
-/// deliberate stub contract as `NonControllableGeneration`. `EntityId(999)` is
+/// `NonControllableCurtailment` resolves to an empty vec: curtailment has no
+/// decision column of its own, so a generic-constraint term referencing it
+/// contributes no `(column, coefficient)` pair — the same deliberate stub
+/// contract as `HydroWithdrawal`. `EntityId(999)` is
 /// in no position map, confirming the empty return is unconditional, not a
 /// missing-id fall-through.
 #[test]

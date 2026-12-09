@@ -8,7 +8,7 @@ use crate::indexer::{
 };
 
 use super::fpha_cursor::for_each_fpha_plane;
-use super::hydro_state::{MaxCap, MinFloor, hydro_phase};
+use super::hydro_state::{MaxCap, MinFloor, hydro_phase, outflow_bounds_apply};
 use super::layout::{StageLayout, TemplateBuildCtx, position_table_row};
 
 /// Fill row lower/upper bounds for one stage.
@@ -27,14 +27,7 @@ pub(super) fn fill_stage_rows(
     fill_transit_bucket_definition_rows(layout, &mut row_lower, &mut row_upper);
     fill_filling_target_rows(ctx, stage.id, layout, &mut row_lower, &mut row_upper);
     fill_filled_min_storage_floor_rows(ctx, stage_idx, layout, &mut row_lower, &mut row_upper);
-    fill_load_balance_rows(
-        ctx,
-        stage,
-        stage_idx,
-        layout,
-        &mut row_lower,
-        &mut row_upper,
-    );
+    fill_load_balance_rows(layout, &mut row_lower, &mut row_upper);
     fill_fpha_rows(ctx, stage_idx, layout, &mut row_lower, &mut row_upper);
     fill_evaporation_rows(ctx, stage_idx, layout, &mut row_lower, &mut row_upper);
     fill_operational_violation_rows(
@@ -163,21 +156,10 @@ fn fill_transit_bucket_definition_rows(
 }
 
 /// Fill the soft filling-target row bounds (`v_h + σ_fill ≥ V_target[t]`, in hm³):
-/// `row_lower = V_target[t]`, `row_upper = +∞`. LHS coefficients are emitted by
-/// `entries::fill_filling_target_entries`.
-///
-/// **Contract — the RHS is the per-stage `V_target[t]` (backward-anchored), NOT
-/// `min_storage` at every stage.** `V_target[t]` is the precomputed trajectory
-/// folded backward from the dead volume in setup's `build_filling_v_target`
-/// precompute, so only the LAST Filling stage's floor equals `min_storage_hm3`
-/// and earlier floors are strictly lower. Writing `min_storage_hm3` at every
-/// Filling stage would demand the full dead volume from the FIRST Filling
-/// stage — an over-strict floor the soft slack absorbs at cost every stage.
-/// A per-stage helper cannot see other stages' ζ·rate, so the trajectory MUST
-/// come from the precompute.
-///
-/// SOFT `≥` (the `σ_fill` slack relaxes it), never a hard column bound on `v_h`, so
-/// a hydro that fills short keeps a feasible LP.
+/// `row_lower` is setup's `build_filling_v_target` value, NOT `min_storage_hm3` at
+/// every Filling stage (the full dead volume from the first one), and never a hard
+/// bound on `v_h`, so a hydro that fills short keeps a feasible LP. LHS coefficients
+/// are emitted by `entries::fill_filling_target_entries`.
 fn fill_filling_target_rows(
     ctx: &TemplateBuildCtx<'_>,
     stage_id: i32,
@@ -248,35 +230,16 @@ fn fill_filled_min_storage_floor_rows(
     }
 }
 
-/// Fill load-balance row bounds: static RHS = `mean_mw · block_factor` (the
-/// per-block load scaling from `load_factors.json`) for a bus whose load is
-/// deterministic; `0` for a load-noise member, patched at solve time.
-fn fill_load_balance_rows(
-    ctx: &TemplateBuildCtx<'_>,
-    stage: &Stage,
-    stage_idx: usize,
-    layout: &StageLayout,
-    row_lower: &mut [f64],
-    row_upper: &mut [f64],
-) {
-    for (b_idx, bus) in ctx.buses.iter().enumerate() {
-        let mean_mw = ctx
-            .load_models
-            .iter()
-            .find(|lm| lm.bus_id == bus.id && lm.stage_id == stage.id)
-            .map_or(0.0, |lm| lm.mean_mw);
-        for blk in 0..layout.clock.n_blks() {
-            let factor = ctx
-                .resolved
-                .resolved_load_factors
-                .factor(b_idx, stage_idx, blk);
-            let row = layout
-                .geometry
-                .load_balance_row(BusSys::new(b_idx), BlockIdx::new(blk));
-            let rhs = mean_mw * factor;
-            row_lower[row] = rhs;
-            row_upper[row] = rhs;
-        }
+/// Fill load-balance row bounds with the stage's [`StageLayout::deterministic_loads`]; a
+/// load-noise member's `0` is patched at solve time.
+fn fill_load_balance_rows(layout: &StageLayout, row_lower: &mut [f64], row_upper: &mut [f64]) {
+    let n_blks = layout.clock.n_blks();
+    for (i, &load) in layout.deterministic_loads.iter().enumerate() {
+        let row = layout
+            .geometry
+            .load_balance_row(BusSys::new(i / n_blks), BlockIdx::new(i % n_blks));
+        row_lower[row] = load;
+        row_upper[row] = load;
     }
 }
 
@@ -359,6 +322,8 @@ fn fill_evaporation_rows(
 /// - **Min outflow** (`>=`): `row_lower = min_outflow_m3s`, `row_upper = +INF`.
 /// - **Max outflow** (`<=`): `row_lower = -INF`, `row_upper = max_outflow_m3s`
 ///   (or `+INF` when the bound is absent, making the row non-binding).
+/// - Both outflow rows are free (`-INF`, `+INF`) where [`outflow_bounds_apply`]
+///   is false.
 /// - **Min turbine / generation** (`>=`, per cell): `row_lower =
 ///   PlantFloor::cell_rhs`, `row_upper = +INF`.
 /// - **Plant min turbine / generation** (`>=`, per plant-floor hydro):
@@ -377,22 +342,31 @@ pub(super) fn fill_operational_violation_rows(
     // row-region order so the write order stays auditable against the layout.
     for h_idx in 0..layout.state.hydro_count {
         let hydro_sys = HydroSys::new(h_idx);
+        let bounds_apply = outflow_bounds_apply(&ctx.hydros[h_idx], stage_id);
         for blk in 0..layout.clock.n_blks() {
             let b = BlockIdx::new(blk);
-            let hb = ctx
-                .resolved
-                .bounds
-                .hydro_bounds_at_block(h_idx, stage_idx, blk);
+            let (min_outflow_lower, max_outflow_upper) = if bounds_apply {
+                let hb = ctx
+                    .resolved
+                    .bounds
+                    .hydro_bounds_at_block(h_idx, stage_idx, blk);
+                (
+                    hb.min_outflow_m3s,
+                    hb.max_outflow_m3s.unwrap_or(f64::INFINITY),
+                )
+            } else {
+                (f64::NEG_INFINITY, f64::INFINITY)
+            };
             let families = [
                 (
                     layout.min_outflow_row(hydro_sys, b),
-                    hb.min_outflow_m3s,
+                    min_outflow_lower,
                     f64::INFINITY,
                 ),
                 (
                     layout.max_outflow_row(hydro_sys, b),
                     f64::NEG_INFINITY,
-                    hb.max_outflow_m3s.unwrap_or(f64::INFINITY),
+                    max_outflow_upper,
                 ),
             ];
             for (row, lower, upper) in families {

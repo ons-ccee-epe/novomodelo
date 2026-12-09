@@ -391,7 +391,6 @@ fn test_highs_statistics_into_equals_statistics() {
         buf.total_basis_set_time_seconds,
         owned.total_basis_set_time_seconds
     );
-    assert_eq!(buf.basis_reconstructions, owned.basis_reconstructions);
     assert_eq!(buf.retry_level_histogram, owned.retry_level_histogram);
 }
 
@@ -660,7 +659,7 @@ fn test_solve_warm_start_non_alien_success() {
 fn test_solve_warm_start_rejects_inconsistent_basis() {
     use crate::types::SolverError;
 
-    // Arrange: non-alien setter is now the only warm-start path.
+    // Arrange: the non-alien setter is the only warm-start path.
     let template = make_fixture_stage_template();
     let mut solver = HighsSolver::new().expect("HighsSolver::new() must succeed");
 
@@ -668,14 +667,8 @@ fn test_solve_warm_start_rejects_inconsistent_basis() {
 
     // Build a deliberately inconsistent basis: all BASIC (5 basics, rank 2).
     let mut bad_basis = Basis::new(template.num_cols, template.num_rows);
-    bad_basis
-        .col_status
-        .iter_mut()
-        .for_each(|v| *v = BasisStatus::Basic);
-    bad_basis
-        .row_status
-        .iter_mut()
-        .for_each(|v| *v = BasisStatus::Basic);
+    bad_basis.col_status.fill(BasisStatus::Basic);
+    bad_basis.row_status.fill(BasisStatus::Basic);
 
     let before = solver.statistics();
 
@@ -860,6 +853,68 @@ fn a_retried_solve_is_judged_by_the_tolerance_it_was_accepted_under() {
         let _ = solver.extract_solution_view(0.0);
         assert_eq!(solver.stats.row_violations, before, "rung {level}");
     }
+}
+
+#[test]
+fn first_solve_retries_only_the_spurious_statuses() {
+    use crate::ffi::{
+        HIGHS_MODEL_STATUS_INFEASIBLE, HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_OPTIMAL, HIGHS_MODEL_STATUS_SOLVE_ERROR, HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_UNBOUNDED, HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    };
+    let retried: Vec<i32> = [
+        HIGHS_MODEL_STATUS_SOLVE_ERROR,
+        HIGHS_MODEL_STATUS_OPTIMAL,
+        HIGHS_MODEL_STATUS_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED,
+        HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    ]
+    .into_iter()
+    .filter(|&status| super::retry::first_solve_is_retryable(status))
+    .collect();
+    assert_eq!(
+        retried,
+        [
+            HIGHS_MODEL_STATUS_INFEASIBLE,
+            HIGHS_MODEL_STATUS_UNBOUNDED,
+            HIGHS_MODEL_STATUS_TIME_LIMIT,
+            HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        ]
+    );
+}
+
+#[test]
+fn retry_attempt_continues_only_on_unbounded_or_iteration_limit() {
+    use crate::ffi::{
+        HIGHS_MODEL_STATUS_INFEASIBLE, HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_OPTIMAL, HIGHS_MODEL_STATUS_SOLVE_ERROR, HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_UNBOUNDED, HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    };
+    let continued: Vec<i32> = [
+        HIGHS_MODEL_STATUS_SOLVE_ERROR,
+        HIGHS_MODEL_STATUS_OPTIMAL,
+        HIGHS_MODEL_STATUS_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED_OR_INFEASIBLE,
+        HIGHS_MODEL_STATUS_UNBOUNDED,
+        HIGHS_MODEL_STATUS_TIME_LIMIT,
+        HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        HIGHS_MODEL_STATUS_UNKNOWN,
+    ]
+    .into_iter()
+    .filter(|&status| super::retry::retry_attempt_is_retryable(status))
+    .collect();
+    assert_eq!(
+        continued,
+        [
+            HIGHS_MODEL_STATUS_UNBOUNDED,
+            HIGHS_MODEL_STATUS_ITERATION_LIMIT,
+        ]
+    );
 }
 
 #[cfg(feature = "test-support")]
@@ -1456,7 +1511,7 @@ mod research_tests {
         );
         assert!(
             solver.statistics().retry_count >= 1,
-            "INFEASIBLE must now enter the escalation (>= 1 cold-restart attempt); got retry_count {}",
+            "INFEASIBLE must enter the escalation (>= 1 cold-restart attempt); got retry_count {}",
             solver.statistics().retry_count
         );
     }

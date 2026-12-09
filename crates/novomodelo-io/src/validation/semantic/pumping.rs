@@ -2,15 +2,16 @@
 //!
 //! Referential integrity is discharged in Layer 3 (`check_pumping_references`);
 //! this module covers two invariants: a station must move water between two
-//! *distinct* reservoirs (rule 19), and it may be active only at stages where both
-//! endpoint hydros are `Operating` (rule 52).
+//! *distinct* reservoirs ([`rules::SEMANTIC_PUMPING_SAME_ENDPOINTS`]), and it may be
+//! active only at stages where both endpoint hydros are `Operating`
+//! ([`rules::SEMANTIC_PUMPING_ENDPOINT_NOT_OPERATING`]).
 
 use novomodelo_core::commissioning::{commissioning_active, hydro_operating_active};
 use novomodelo_core::{Hydro, PumpingStation};
 
 use super::super::{ValidationContext, rules, schema::ParsedData};
 
-/// Rule 19: rejects pumping stations whose source and destination hydros are identical.
+/// Rejects pumping stations whose source and destination hydros are identical.
 ///
 /// A `source_hydro_id == destination_hydro_id` station passes referential
 /// validation (the ID resolves) yet models a degenerate self-transfer: a
@@ -33,7 +34,7 @@ pub(super) fn check_pumping_semantics(data: &ParsedData, ctx: &mut ValidationCon
     }
 }
 
-/// Rule 52: rejects a pumping station that is active at a study stage where its
+/// Rejects a pumping station that is active at a study stage where its
 /// source or destination hydro is not `Operating`.
 ///
 /// An active pumping column writes `±τ` onto both endpoints' water-balance rows,
@@ -96,27 +97,16 @@ fn first_stage_outside_operating_window(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::doc_markdown)]
 mod tests {
-    use chrono::NaiveDate;
-    use novomodelo_core::{EntityId, FillingConfig, Hydro, entities::PumpingStation};
+    use novomodelo_core::{FillingConfig, Hydro, entities::PumpingStation};
 
     use super::super::validate_semantic_hydro_thermal;
-    use crate::test_support::{make_data, make_hydro, make_stages};
+    use crate::test_support::{make_data, make_hydro, make_pumping_station, make_stages};
     use crate::validation::{ErrorKind, ValidationContext, schema::ParsedData};
 
     fn make_pumping(id: i32, bus_id: i32, src_hydro: i32, dst_hydro: i32) -> PumpingStation {
-        PumpingStation {
-            id: EntityId::from(id),
-            name: format!("Pump_{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId::from(bus_id),
-            source_hydro_id: EntityId::from(src_hydro),
-            destination_hydro_id: EntityId::from(dst_hydro),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            consumption_mw_per_m3s: 0.5,
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 100.0,
-        }
+        let mut station = make_pumping_station(id, bus_id, src_hydro, dst_hydro);
+        station.name = format!("Pump_{id}");
+        station
     }
 
     /// A station whose source and destination hydros are identical (hydro 10)

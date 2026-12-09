@@ -5,6 +5,7 @@
 
 #![allow(clippy::expect_used, dead_code)]
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::mpsc;
@@ -16,7 +17,7 @@ use novomodelo_io::test_support::owned_piece_defaults;
 use novomodelo_io::{Config, OwnedPolicyCutRecord};
 use novomodelo_sddp::{
     BoundaryLoadRequest, BoundaryStateRequirements, CutPool, SddpError, SimulationScenarioResult,
-    StudySetup,
+    StudySetup, TrainingResult,
     hydro_models::{PrepareHydroModelsResult, prepare_hydro_models},
     indexer::{CutSlot, CutStateProjection},
     inject_boundary_cuts, load_boundary_cuts,
@@ -31,11 +32,14 @@ use novomodelo_stochastic::{
 use tempfile::TempDir;
 
 pub mod anticipated_structural_assertions;
-pub mod builders;
+pub use novomodelo_sddp::test_support::builders;
+pub mod constraint_oracle;
+pub mod constraint_oracle_cases;
 pub mod determinism_gates;
 pub mod expanded_solve;
 pub mod forward_replay;
 pub mod in_code_studies;
+pub mod lognormal_branches;
 pub mod oracle_tolerance;
 pub mod parity_hash;
 pub mod parquet_fixtures;
@@ -251,13 +255,16 @@ pub fn build_setup_for_case_with_boundary(
         .simulation_scenario_source(sentinel)
         .expect("simulation_scenario_source must parse");
 
-    let mut construction = StudyParams::from_config(config, Vec::new())
-        .expect("StudyParams::from_config must succeed");
-    construction.boundary = boundary;
-    construction.scalar_parameters = novomodelo_io::load_case_with_artifacts(case_dir)
+    let artifacts = novomodelo_io::load_case_with_artifacts(case_dir)
         .expect("load_case_with_artifacts must succeed")
-        .artifacts
-        .scalar_parameters;
+        .artifacts;
+    let mut construction = StudyParams::from_config(
+        config,
+        artifacts.scalar_parameters,
+        artifacts.generic_scenario,
+    )
+    .expect("StudyParams::from_config must succeed");
+    construction.boundary = boundary;
 
     StudySetup::from_broadcast_params(
         system,
@@ -297,7 +304,8 @@ pub fn fresh_system_and_setup_with_boundary(
     let config_path = case_dir.join("config.json");
     let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
     mutate(&mut config);
-    let system = novomodelo_io::load_case(case_dir).expect("load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case must succeed");
 
     let training_source = config
         .training_scenario_source(&config_path)
@@ -305,6 +313,7 @@ pub fn fresh_system_and_setup_with_boundary(
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &training_source,
@@ -445,7 +454,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 
 /// Copies `case_dir` into a temporary directory and sets `field` to `value` on
 /// every `stages.json` stage.
-fn copy_case_with_stage_field(
+pub fn copy_case_with_stage_field(
     case_dir: &Path,
     field: &str,
     value: &serde_json::Value,
@@ -657,7 +666,14 @@ fn try_build_setup_in_code_with_models(
     hydro_models: PrepareHydroModelsResult,
 ) -> Result<StudySetup, SddpError> {
     let stochastic = stochastic_in_code(&system);
-    StudySetup::new(&system, config, stochastic, hydro_models, Vec::new())
+    StudySetup::new(
+        &system,
+        config,
+        stochastic,
+        hydro_models,
+        Vec::new(),
+        ScenarioLayer::default(),
+    )
 }
 
 /// Construct a [`StudySetup`] in-process from an explicit `hydro_models`
@@ -791,21 +807,14 @@ pub fn stored_trial_states(setup: &StudySetup, node: NodePos) -> Vec<Vec<f64>> {
         .unwrap_or_else(|| panic!("the pool of node {node} must project every state dimension"))
 }
 
-/// Train `iterations`, then run the one-scenario simulation and return the drained
+/// Train on `n_threads` threads, then run the simulation and return the drained
 /// per-scenario results.
-pub fn run_simulation(setup: &mut StudySetup, iterations: usize) -> Vec<SimulationScenarioResult> {
+pub fn run_simulation(setup: &mut StudySetup, n_threads: usize) -> Vec<SimulationScenarioResult> {
     let comm = StubComm;
     let mut solver = ActiveSolver::new().expect("ActiveSolver::new: must succeed");
 
     let outcome = setup
-        .train(
-            &mut solver,
-            &comm,
-            iterations,
-            ActiveSolver::new,
-            None,
-            None,
-        )
+        .train(&mut solver, &comm, n_threads, ActiveSolver::new, None, None)
         .expect("training error: train() must not return Err");
     assert!(
         outcome.error.is_none(),
@@ -813,6 +822,16 @@ pub fn run_simulation(setup: &mut StudySetup, iterations: usize) -> Vec<Simulati
         outcome.error,
     );
 
+    simulate_policy(setup, &outcome.result)
+}
+
+/// Run the simulation of `setup` over the policy and bases `result` holds and return
+/// the drained per-scenario results.
+pub fn simulate_policy(
+    setup: &mut StudySetup,
+    result: &TrainingResult,
+) -> Vec<SimulationScenarioResult> {
+    let comm = StubComm;
     let mut pool = setup
         .create_workspace_pool(&comm, 1, ActiveSolver::new)
         .expect("workspace pool error: create_workspace_pool must succeed");
@@ -827,7 +846,7 @@ pub fn run_simulation(setup: &mut StudySetup, iterations: usize) -> Vec<Simulati
             &result_tx,
             None,
             None,
-            &outcome.result.basis_cache,
+            &result.basis_cache,
         )
         .expect("simulation error: simulate() must not return Err");
     // Drop the sender before the join below; a live result_tx keeps

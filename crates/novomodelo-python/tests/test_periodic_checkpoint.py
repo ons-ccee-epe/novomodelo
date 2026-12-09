@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from _novomodelo_cli import run_cli
+from _output_compare import relative_files
 
 _REPO_ROOT = pathlib.Path(__file__).parents[3]
 _TOY_CASE = _REPO_ROOT / "examples" / "1dtoy"
@@ -82,10 +83,6 @@ def _assert_loadable_periodic_checkpoint(output_dir: pathlib.Path) -> None:
     assert producer["max_iterations"] == _UNREACHABLE_ITERATION_LIMIT, producer
 
 
-def _relative_files(root: pathlib.Path) -> set[str]:
-    return {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
-
-
 def test_killed_python_run_leaves_a_loadable_periodic_checkpoint(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -123,8 +120,8 @@ def test_periodic_checkpoint_runs_write_the_same_file_set_on_cli_and_python(
     run_cli(case, cli_output, cli_binary)
     novomodelo.run.run(str(case), output_dir=str(python_output))
 
-    cli_files = _relative_files(cli_output)
-    python_files = _relative_files(python_output)
+    cli_files = relative_files(cli_output)
+    python_files = relative_files(python_output)
     assert cli_files == python_files, (
         f"only CLI: {sorted(cli_files - python_files)}; "
         f"only Python: {sorted(python_files - cli_files)}"

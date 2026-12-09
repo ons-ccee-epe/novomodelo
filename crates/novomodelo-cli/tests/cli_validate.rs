@@ -5,8 +5,19 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
+use arrow::array::{ArrayRef, Float64Array, Int32Array};
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
+use novomodelo_core::EntityId;
+use novomodelo_io::InflowSeasonalStatsRow;
+use novomodelo_io::output::write_inflow_seasonal_stats;
+use novomodelo_sddp::test_support::decks::committed_decks;
+use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
@@ -325,11 +336,11 @@ fn valid_case_piped_stdout_has_no_ansi_escapes() {
 /// An unknown `cut_selection` key is a hard schema error under
 /// `deny_unknown_fields`, not silently ignored.
 #[test]
-fn removed_cut_selection_field_fails_validate() {
+fn unknown_cut_selection_key_fails_validate() {
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
 
-    let removed_field_config = r#"{
+    let unknown_key_config = r#"{
         "training": {
             "selection": { "method": "sampled", "forward_passes": 10 },
             "stopping_rules": [
@@ -339,7 +350,7 @@ fn removed_cut_selection_field_fails_validate() {
             "cut_selection": { "basis_activity_window": 100 }
         }
     }"#;
-    write_file(dir.path(), "config.json", removed_field_config);
+    write_file(dir.path(), "config.json", unknown_key_config);
 
     novomodelo()
         .args(["validate", dir.path().to_str().unwrap()])
@@ -763,6 +774,292 @@ fn simulation_out_of_sample_with_its_own_seed_passes_validate_and_run() {
 }
 
 #[test]
+fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent() {
+    const NONPOSITIVE_MEAN: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\": \
+        the seasonal mean inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the \
+        normal residual whenever its conditional mean is not positive";
+    const NEGATIVE_INFLOW: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\" \
+        with modeling.inflow_non_negativity.method = \"none\": an inflow that takes the normal \
+        residual can be negative";
+
+    let dir = TempDir::new().unwrap();
+    copy_dir_recursive(&common::case_dir("1dtoy"), dir.path());
+    let config_path = dir.path().join("config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["modeling"]["inflow_residual"] = serde_json::json!({ "distribution": "lognormal_3p" });
+    config["modeling"]["inflow_non_negativity"] = serde_json::json!({ "method": "none" });
+    config["training"]["stopping_rules"] =
+        serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
+    config["simulation"]["selection"]["num_scenarios"] = serde_json::json!(4);
+    fs::write(&config_path, config.to_string()).unwrap();
+    let rows: Vec<_> = (0..4)
+        .map(|stage_id| InflowSeasonalStatsRow {
+            hydro_id: EntityId(0),
+            stage_id,
+            mean_m3s: if stage_id % 2 == 0 { 0.0 } else { 40.0 },
+            std_m3s: 10.0,
+        })
+        .collect();
+    write_inflow_seasonal_stats(
+        &dir.path().join("scenarios/inflow_seasonal_stats.parquet"),
+        &rows,
+    )
+    .unwrap();
+
+    let validate = novomodelo()
+        .args(["validate", dir.path().to_str().unwrap()])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
+    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+        assert_eq!(stdout.matches(message).count(), 1, "stdout: {stdout}");
+    }
+
+    // The run is infeasible at stage 2 (a negative inflow under "none"); only its output is checked.
+    let output = TempDir::new().unwrap();
+    let run = novomodelo()
+        .args([
+            "run",
+            dir.path().to_str().unwrap(),
+            "--output",
+            output.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let run_stdout = String::from_utf8_lossy(&run.stdout);
+    let run_stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run_stdout.contains("Training"),
+        "run did not reach training: {run_stdout}{run_stderr}"
+    );
+    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+        assert!(!run_stdout.contains(message), "stdout: {run_stdout}");
+        assert!(!run_stderr.contains(message), "stderr: {run_stderr}");
+    }
+}
+
+#[test]
+fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
+    let dir = TempDir::new().unwrap();
+    copy_dir_recursive(&common::case_dir("1dtoy"), dir.path());
+    let hydros_path = dir.path().join("system/hydros.json");
+    let mut hydros: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["entry_stage_id"] = serde_json::json!(2);
+    fs::write(&hydros_path, hydros.to_string()).unwrap();
+    fs::create_dir_all(dir.path().join("constraints")).unwrap();
+    write_parquet(
+        &dir.path().join("constraints/hydro_bounds.parquet"),
+        vec![
+            ("hydro_id", Column::Int32(vec![0, 0])),
+            ("stage_id", Column::Int32(vec![0, 2])),
+            ("min_outflow_m3s", Column::Float64(vec![20.0, 30.0])),
+        ],
+    );
+
+    let validate = novomodelo()
+        .args(["validate", dir.path().to_str().unwrap()])
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
+    let warning = "warning: constraints/hydro_bounds.parquet: A minimum outflow has no effect \
+        before a hydro enters operation or starts filling, or after it leaves operation, at 1 \
+        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)";
+    assert_eq!(stdout.matches(warning).count(), 1, "stdout: {stdout}");
+}
+
+#[test]
+fn historical_scheme_with_a_zero_deviation_season_passes_validate_and_run() {
+    let dir = TempDir::new().unwrap();
+    copy_dir_recursive(
+        &common::case_dir("deterministic/d26-estimated-par2"),
+        dir.path(),
+    );
+    let config_path = dir.path().join("config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["training"]["scenario_source"] =
+        serde_json::json!({ "seed": 1, "inflow": { "scheme": "historical" } });
+    config["training"]["stopping_rules"] =
+        serde_json::json!([{ "type": "iteration_limit", "limit": 3 }]);
+    config["estimation"] = serde_json::json!({ "max_order": 0 });
+    fs::write(&config_path, config.to_string()).unwrap();
+    write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(
+        &dir.path().join("scenarios/inflow_seasonal_stats.parquet"),
+    );
+
+    novomodelo()
+        .args(["validate", dir.path().to_str().unwrap()])
+        .assert()
+        .success();
+
+    let output = TempDir::new().unwrap();
+    novomodelo()
+        .args([
+            "run",
+            dir.path().to_str().unwrap(),
+            "--output",
+            output.path().to_str().unwrap(),
+            "--quiet",
+        ])
+        .assert()
+        .success();
+}
+
+fn write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(path: &Path) {
+    let stage_ids: Vec<i32> = (-2..=11).collect();
+    let rows = stage_ids.len();
+    let std_m3s: Vec<f64> = stage_ids
+        .iter()
+        .map(|&stage| if stage == 3 { 0.0 } else { 50.0 })
+        .collect();
+    write_parquet(
+        path,
+        vec![
+            ("hydro_id", Column::Int32(vec![0; rows])),
+            ("stage_id", Column::Int32(stage_ids)),
+            ("mean_m3s", Column::Float64(vec![200.0; rows])),
+            ("std_m3s", Column::Float64(std_m3s)),
+        ],
+    );
+}
+
+#[test]
+fn external_constant_inflow_column_under_an_ar_model_replays_as_recorded() {
+    let dir = TempDir::new().unwrap();
+    copy_dir_recursive(
+        &common::case_dir("deterministic/d56-external-authoritative"),
+        dir.path(),
+    );
+    edit_json(&dir.path().join("config.json"), |config| {
+        config["simulation"] = serde_json::json!({
+            "enabled": true,
+            "selection": { "method": "sampled", "num_scenarios": 1 }
+        });
+    });
+    edit_json(&dir.path().join("stages.json"), |stages| {
+        for stage in stages["stages"].as_array_mut().unwrap() {
+            stage["state_variables"] = serde_json::json!({ "storage": true, "inflow_lags": true });
+        }
+    });
+    let scenarios = dir.path().join("scenarios");
+    write_parquet(
+        &scenarios.join("external_inflow_scenarios.parquet"),
+        vec![
+            ("stage_id", Column::Int32(vec![0, 1])),
+            ("scenario_id", Column::Int32(vec![0, 0])),
+            ("hydro_id", Column::Int32(vec![1, 1])),
+            ("value_m3s", Column::Float64(vec![100.0, 100.0])),
+        ],
+    );
+    write_parquet(
+        &scenarios.join("inflow_seasonal_stats.parquet"),
+        vec![
+            ("hydro_id", Column::Int32(vec![1, 1])),
+            ("stage_id", Column::Int32(vec![0, 1])),
+            ("mean_m3s", Column::Float64(vec![160.0, 160.0])),
+            ("std_m3s", Column::Float64(vec![25.0, 25.0])),
+        ],
+    );
+    write_parquet(
+        &scenarios.join("inflow_ar_coefficients.parquet"),
+        vec![
+            ("hydro_id", Column::Int32(vec![1, 1])),
+            ("stage_id", Column::Int32(vec![0, 1])),
+            ("lag", Column::Int32(vec![1, 1])),
+            ("coefficient", Column::Float64(vec![0.5, 0.5])),
+        ],
+    );
+
+    novomodelo()
+        .args(["validate", dir.path().to_str().unwrap()])
+        .assert()
+        .success();
+
+    let output = TempDir::new().unwrap();
+    novomodelo()
+        .args([
+            "run",
+            dir.path().to_str().unwrap(),
+            "--output",
+            output.path().to_str().unwrap(),
+            "--quiet",
+        ])
+        .assert()
+        .success();
+
+    let hydros = fs::File::open(
+        output
+            .path()
+            .join("simulation/hydros/scenario_id=0000/data.parquet"),
+    )
+    .unwrap();
+    let mut inflow_by_stage = Vec::new();
+    for batch in ParquetRecordBatchReaderBuilder::try_new(hydros)
+        .unwrap()
+        .build()
+        .unwrap()
+    {
+        let batch = batch.unwrap();
+        let column = |name: &str| batch.column_by_name(name).unwrap().clone();
+        let stage_ids = column("stage_id");
+        let inflows = column("incremental_inflow_m3s");
+        let stage_ids = stage_ids.as_any().downcast_ref::<Int32Array>().unwrap();
+        let inflows = inflows.as_any().downcast_ref::<Float64Array>().unwrap();
+        inflow_by_stage.extend(
+            stage_ids
+                .values()
+                .iter()
+                .copied()
+                .zip(inflows.values().iter().copied()),
+        );
+    }
+    inflow_by_stage.sort_by_key(|&(stage_id, _)| stage_id);
+
+    assert_eq!(
+        inflow_by_stage
+            .iter()
+            .map(|&(stage_id, _)| stage_id)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    for (stage_id, inflow) in inflow_by_stage {
+        assert!(
+            (inflow - 100.0).abs() < 1e-9,
+            "stage {stage_id} must replay the recorded 100 m3/s, got {inflow}"
+        );
+    }
+}
+
+enum Column {
+    Int32(Vec<i32>),
+    Float64(Vec<f64>),
+}
+
+fn write_parquet(path: &Path, columns: Vec<(&str, Column)>) {
+    let (fields, arrays): (Vec<Field>, Vec<ArrayRef>) = columns
+        .into_iter()
+        .map(|(name, column)| match column {
+            Column::Int32(values) => (
+                Field::new(name, DataType::Int32, false),
+                Arc::new(Int32Array::from(values)) as ArrayRef,
+            ),
+            Column::Float64(values) => (
+                Field::new(name, DataType::Float64, false),
+                Arc::new(Float64Array::from(values)) as ArrayRef,
+            ),
+        })
+        .unzip();
+    let schema = Arc::new(Schema::new(fields));
+    let batch = RecordBatch::try_new(schema.clone(), arrays).unwrap();
+    let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+#[test]
 fn checkpointing_enabled_without_interval_exits_1() {
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
@@ -883,7 +1180,7 @@ fn boundary_production_model_entry_json(hydro_id: i64) -> String {
 }
 
 /// Writes one entry per id in `hydro_ids` into `system/hydros.json`,
-/// `system/hydro_production_models.json` and `initial_conditions.json`, each
+/// `system/hydro_production_models.json` and `boundary_conditions.json`, each
 /// hydro on bus 0 with `downstream_id: null`. [`write_boundary_case`] is the
 /// one-element form.
 fn write_boundary_case_with_hydros(dir: &Path, hydro_ids: &[i64]) {
@@ -960,13 +1257,13 @@ fn write_boundary_case_with_hydros(dir: &Path, hydro_ids: &[i64]) {
     write_file(dir, "system/thermals.json", THERMALS_JSON);
     let storage_entries = hydro_ids
         .iter()
-        .map(|&id| format!(r#"{{ "hydro_id": {id}, "value_hm3": 100.0 }}"#))
+        .map(|&id| format!(r#"{{ "hydro_id": {id}, "storage_hm3": 100.0 }}"#))
         .collect::<Vec<_>>()
         .join(", ");
     write_file(
         dir,
-        "initial_conditions.json",
-        &format!(r#"{{ "storage": [{storage_entries}], "filling_storage": [] }}"#),
+        "boundary_conditions.json",
+        &format!(r#"{{ "hydros": [{storage_entries}], "thermals": [] }}"#),
     );
     write_file(
         dir,
@@ -2036,32 +2333,29 @@ fn validate_help_lists_the_output_flag() {
         .stdout(predicate::str::contains("<DIR>"));
 }
 
-fn deprecation_lines(output: &std::process::Output) -> Vec<String> {
+const PADDED_WATER_CALENDAR_WARNING: &str = "padded to cover the travel time";
+const LEGACY_BOUNDARY_FILE_SET_WARNING: &str = "'boundary_conditions.json' replaces them";
+
+fn deprecation_lines(output: &std::process::Output, warning: &str) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .chain(String::from_utf8_lossy(&output.stderr).lines())
-        .filter(|line| line.contains("is deprecated"))
+        .filter(|line| line.contains(warning))
         .map(str::to_owned)
         .collect()
 }
 
 #[test]
-fn validate_warns_once_on_legacy_post_study_format() {
+fn validate_warns_once_on_arc_deck_without_post_study_file() {
+    const DECK: &str = "deterministic/d44-travel-time-substage";
     let dir = TempDir::new().unwrap();
-    copy_dir_recursive(
-        &common::case_dir("deterministic/d55-post-study-anticipated-lanes"),
+    copy_dir_recursive(&common::case_dir(DECK), dir.path());
+    materialize_twin(
+        Generation::PostStudyStagesKey,
+        &format!("examples/{DECK}"),
         dir.path(),
-    );
-    write_file(
-        dir.path(),
-        "post_study_stages.json",
-        r#"{
-            "stages": [{ "start_date": "2024-07-01", "duration_hours": 744.0 }],
-            "thermal_bounds": [
-                { "thermal_id": 1, "post_study_stage_index": 0, "cost_per_mwh": 5.0, "min_mw": 0.0, "max_mw": 150.0 }
-            ]
-        }"#,
-    );
+    )
+    .unwrap();
 
     let output = novomodelo()
         .env_remove("RUST_LOG")
@@ -2070,33 +2364,62 @@ fn validate_warns_once_on_legacy_post_study_format() {
         .unwrap();
 
     assert!(output.status.success(), "{output:?}");
-    let lines = deprecation_lines(&output);
+    let lines = deprecation_lines(&output, PADDED_WATER_CALENDAR_WARNING);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("thermal_stages"), "{lines:?}");
+    assert!(lines[0].contains("post_study_water_stages"), "{lines:?}");
+    let file_set_lines = deprecation_lines(&output, LEGACY_BOUNDARY_FILE_SET_WARNING);
+    assert_eq!(file_set_lines.len(), 1, "{file_set_lines:?}");
+}
+
+const LEGACY_ONLY_DECKS: &[&str] = &["crates/novomodelo-sddp/tests/fixtures/travel_time_arc"];
+
+const DECKS_OUTSIDE_THE_COMMITTED_SWEEP: &[&str] = &[
+    "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary",
+    "tests/slurm/1dtoy-fan",
+];
+
+fn legacy_boundary_file_set_warnings(deck: &Path) -> usize {
+    let (_system, report) = novomodelo_io::validate_case(deck).unwrap();
+    report
+        .warnings
+        .iter()
+        .filter(|warning| warning.message.contains(LEGACY_BOUNDARY_FILE_SET_WARNING))
+        .count()
 }
 
 #[test]
-fn validate_warns_once_on_arc_deck_without_post_study_file() {
-    let dir = TempDir::new().unwrap();
-    copy_dir_recursive(
-        &common::case_dir("deterministic/d44-travel-time-substage"),
-        dir.path(),
+fn only_the_legacy_only_deck_warns_on_its_boundary_file_set() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+
+    let mut keys: Vec<String> = committed_decks().into_iter().map(|deck| deck.key).collect();
+    keys.extend(
+        DECKS_OUTSIDE_THE_COMMITTED_SWEEP
+            .iter()
+            .map(|key| (*key).to_owned()),
     );
-    let post_study = dir.path().join("post_study_stages.json");
-    if post_study.exists() {
-        fs::remove_file(post_study).unwrap();
+    let warned: Vec<&str> = keys
+        .iter()
+        .filter(|key| legacy_boundary_file_set_warnings(&root.join(key)) > 0)
+        .map(String::as_str)
+        .collect();
+    assert_eq!(warned, LEGACY_ONLY_DECKS);
+
+    let mut covered = 0;
+    for key in deck_keys(Generation::InitialConditions) {
+        let twin = TempDir::new().unwrap();
+        copy_dir_recursive(&root.join(&key), twin.path());
+        materialize_twin(Generation::InitialConditions, &key, twin.path()).unwrap();
+        assert_eq!(legacy_boundary_file_set_warnings(twin.path()), 1, "{key}");
+        covered += 1;
     }
-
-    let output = novomodelo()
-        .env_remove("RUST_LOG")
-        .args(["validate", dir.path().to_str().unwrap()])
-        .output()
-        .unwrap();
-
-    assert!(output.status.success(), "{output:?}");
-    let lines = deprecation_lines(&output);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].contains("water_bucket_stages"), "{lines:?}");
+    let overlay_dirs = fs::read_dir(root.join(
+        "crates/novomodelo-sddp/tests/unswept_fixtures/unmigrated_inputs/initial_conditions",
+    ))
+    .unwrap()
+    .filter(|entry| entry.as_ref().unwrap().path().is_dir())
+    .count();
+    assert!(covered > 0, "no deck has an initial_conditions overlay");
+    assert_eq!(covered, overlay_dirs);
 }
 
 #[test]

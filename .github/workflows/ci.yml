@@ -24,11 +24,11 @@ env:
   #   novomodelo-stochastic: slow-tests
   #   novomodelo-cli:        mpi, slow-tests
   # `slow-tests` is kept ON: the D-case `parity_hash` correctness sweep is gated
-  # behind it, so the primary backend must enable it to run that sweep.
+  # behind it, and both backend jobs run that sweep.
   # `novomodelo-sddp/dhat-heap` is deliberately EXCLUDED: it swaps in a profiling
   # global allocator ("Never enable by default") that alters allocation behavior
   # for every test; it belongs only to the `dhat_baseline` example, never the
-  # regular test/coverage runs.
+  # regular test runs.
   NON_SOLVER_FEATURES: "mpi numa shared-memory serde schema slow-tests flatc-conformance test-support"
 
 jobs:
@@ -114,6 +114,9 @@ jobs:
       - run: cargo test --workspace --features "${{ env.NON_SOLVER_FEATURES }}"
       - name: MPI world-size gates under mpiexec
         run: TEST_FEATURES="$NON_SOLVER_FEATURES" bash scripts/ci/run-mpi-launcher-gates.sh
+      # Not NON_SOLVER_FEATURES: its numa hides a metadata loss under mpi alone.
+      - name: SLURM job metadata with the mpi feature the CLI ships
+        run: cargo test -p novomodelo-comm --features mpi --test slurm_topology -- --test-threads=1
 
   clippy:
     name: Clippy (HiGHS)
@@ -155,16 +158,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --features "${{ env.NON_SOLVER_FEATURES }}" -- -D warnings
 
-  # Lean secondary-backend job: builds the workspace against the CLP/CoinUtils
-  # backend (vendored COIN superbuild) for plumbing correctness. Runs
-  # check + clippy + build + unit + integration + CLP-specific parity baselines.
-  # It does NOT run docs, fmt, coverage, or the heavy D-case correctness sweep —
-  # those run once on the primary (HiGHS) backend.
-  #
-  # Built in its final `--no-default-features --features "clp <non-solver>"`
-  # form. A green status across the whole workspace depends on the SDDP and
-  # CLI/Python backend decoupling that lands later; until then this job exercises
-  # the CLP wiring that is already decoupled.
+  # Secondary-backend job: check, clippy, build and the workspace suite under
+  # `--no-default-features --features "clp <non-solver>"`, against the vendored
+  # COIN superbuild. The suite runs under cargo nextest with slow-tests on, so the
+  # D-case sweep and the CLP parity baselines run here too; nextest runs no
+  # doctests. Docs, fmt and the MPI launcher gates run on the HiGHS side only.
   clp:
     name: CLP Backend
     runs-on: ubuntu-24.04
@@ -223,14 +221,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --no-default-features --features "clp ${{ env.NON_SOLVER_FEATURES }}" -- -D warnings
       - name: Build (CLP)
         run: cargo build --workspace --all-targets --no-default-features --features "clp ${{ env.NON_SOLVER_FEATURES }}"
-      # Unit + integration tests + the CLP-specific parity baselines (gated behind
-      # `feature = "clp"`; the parity sweep un-ignores under `slow-tests`, which is
-      # in NON_SOLVER_FEATURES). The HiGHS-keyed correctness tests are feature-gated
-      # off under CLP and are neither compiled nor run here. Run under cargo nextest
-      # for per-process isolation so the CLP parity sweep is a real regression gate
-      # that surfaces any CLP FFI fault instead of masking it in-process.
-      # `--no-fail-fast` runs the full multi-crate CLP sweep so one failure does not
-      # hide later regressions.
+      # Tests that hold on HiGHS only are `cfg(feature = "highs")` and compile
+      # out here; the CLP parity baselines are `cfg(feature = "clp")`.
       - name: Test (CLP)
         run: cargo nextest run --workspace --no-default-features --features "clp ${{ env.NON_SOLVER_FEATURES }}" --no-fail-fast
 
@@ -277,6 +269,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      # cargo metadata, for the MPI SLURM paths-filter gate.
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Infra genericity gate self-test
+        run: bash scripts/ci/check-infra-genericity.sh --verify
       - name: Infra genericity gate
         run: bash scripts/ci/check-infra-genericity.sh
       - name: Lint table drift gate
@@ -315,6 +311,18 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/ci/check-allow-rationale.sh
+      - name: Fixture-table gate self-test
+        run: bash scripts/ci/check-fixture-tables.sh --verify
+      - name: Fixture-table gate
+        run: bash scripts/ci/check-fixture-tables.sh
+      - name: Rule-anchor gate self-test
+        run: bash scripts/ci/check-rule-anchors.sh --verify
+      - name: Rule-anchor gate
+        run: bash scripts/ci/check-rule-anchors.sh
+      - name: MPI SLURM paths-filter gate self-test
+        run: bash scripts/ci/check-mpi-slurm-paths.sh --verify
+      - name: MPI SLURM paths-filter gate
+        run: bash scripts/ci/check-mpi-slurm-paths.sh
       - name: Check Python parity
         run: python3 scripts/ci/check_python_parity.py --max 0
       - name: Check Python binding version lockstep
@@ -323,11 +331,11 @@ jobs:
         run: python3 scripts/ci/check_doc_voice.py
       - name: Check for leftovers of the rename
         run: python3 scripts/rebrand/rebrand.py check
-      - name: Test the rename and migration tools
+      - name: Test the rename and CI tools
         run: |
-          python3 -m pip install --quiet pytest
+          python3 -m pip install --quiet pytest pyarrow
           python3 -m pytest -q -p no:cacheprovider scripts/rebrand
-          python3 -m pytest -q -p no:cacheprovider scripts/migrate
+          python3 -m pytest -q -p no:cacheprovider scripts/ci/test_differential_compare.py
       - name: Advisory — code-quality hotspot report
         # ADVISORY: always exits 0. Prints a ranked "where to act first" table
         # (churn x size x suppression density x in-body banners) to the job log.

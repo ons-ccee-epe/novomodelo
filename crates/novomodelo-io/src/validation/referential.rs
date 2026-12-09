@@ -7,11 +7,15 @@
 //!
 //! The primary entry point is `validate_referential_integrity`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use novomodelo_core::ScalarExpr;
+use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
 
-use super::{ValidationContext, rules, schema::ParsedData};
+use super::{
+    ValidationContext, rules,
+    schema::{BoundaryFormat, ParsedData},
+};
+use crate::constraints::scenario::{DataAtom, ScenarioLayer};
 
 // ── validate_referential_integrity ───────────────────────────────────────────
 
@@ -62,8 +66,10 @@ pub(crate) fn validate_referential_integrity(data: &ParsedData, ctx: &mut Valida
     check_penalty_override_references(data, ctx, &ids.bus, &ids.hydro, &ids.line, &ids.ncs);
     check_load_factor_references(data, ctx, &ids.bus);
     check_generic_constraint_expression_references(data, ctx, &ids);
+    check_generic_scenario_references(data, ctx, &ids);
     check_generic_constraint_bounds_validity(data, ctx);
     check_ncs_bounds_and_factors(data, ctx, &ids.ncs);
+    check_boundary_plant_references(data, ctx, &ids);
 }
 
 /// O(1) lookup sets for all entity registries, built once and shared across helpers.
@@ -201,6 +207,16 @@ const THERMAL_BOUNDS_ROW_THERMAL: DanglingRefDescriptor = DanglingRefDescriptor 
     target_entity: "Thermal",
     field: "thermal_id",
 };
+const BOUNDARY_PLANT_HYDRO: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "boundary_conditions.json",
+    target_entity: "hydro",
+    field: "hydro_id",
+};
+const BOUNDARY_PLANT_THERMAL: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "boundary_conditions.json",
+    target_entity: "thermal",
+    field: "thermal_id",
+};
 const HYDRO_BOUNDS_ROW_HYDRO: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "constraints/hydro_bounds.parquet",
     target_entity: "Hydro",
@@ -233,6 +249,11 @@ const GENERIC_CONSTRAINT_BOUNDS_ROW_CONSTRAINT: DanglingRefDescriptor = Dangling
 };
 const BUS_PENALTY_OVERRIDE_ROW_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "constraints/penalty_overrides_bus.parquet",
+    target_entity: "Bus",
+    field: "bus_id",
+};
+const BUS_DEFICIT_OVERRIDE_ROW_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "constraints/penalty_overrides_bus_deficit.parquet",
     target_entity: "Bus",
     field: "bus_id",
 };
@@ -291,6 +312,16 @@ const HYDRO_DIVERSION_DOWNSTREAM_HYDRO: DanglingRefDescriptor = DanglingRefDescr
     file: "system/hydros.json",
     target_entity: "Hydro",
     field: "diversion.downstream_id",
+};
+const HYDRO_TAILRACE_OUTFLOW_INFLUENCE: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "system/hydros.json",
+    target_entity: "Hydro",
+    field: "tailrace_flow.outflow_influences.hydro_id",
+};
+const HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "system/hydros.json",
+    target_entity: "Hydro",
+    field: "tailrace_flow.incremental_inflow_influences.hydro_id",
 };
 const HYDRO_UNIT_GROUP_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "system/hydros.json",
@@ -370,6 +401,28 @@ fn check_hydro_references(
                 diversion.downstream_id.0,
                 ctx,
             );
+        }
+
+        for influence in &hydro.tailrace_flow.outflow_influences {
+            if !hydro_ids.contains(&influence.hydro_id.0) {
+                emit_dangling_ref_at(
+                    &HYDRO_TAILRACE_OUTFLOW_INFLUENCE,
+                    &entity_str,
+                    influence.hydro_id.0,
+                    ctx,
+                );
+            }
+        }
+
+        for influence in &hydro.tailrace_flow.incremental_inflow_influences {
+            if !hydro_ids.contains(&influence.hydro_id.0) {
+                emit_dangling_ref_at(
+                    &HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE,
+                    &entity_str,
+                    influence.hydro_id.0,
+                    ctx,
+                );
+            }
         }
 
         for group in &hydro.unit_groups {
@@ -761,6 +814,58 @@ fn check_bounds_references(data: &ParsedData, ctx: &mut ValidationContext, ids: 
     }
 }
 
+/// `boundary_conditions.json` plant ids -> entity references.
+fn check_boundary_plant_references(
+    data: &ParsedData,
+    ctx: &mut ValidationContext,
+    ids: &LookupSets,
+) {
+    if data.boundary_format != BoundaryFormat::Current {
+        return;
+    }
+    let conditions = &data.initial_conditions;
+
+    let undeclared_hydros: BTreeSet<i32> = conditions
+        .storage
+        .iter()
+        .chain(&conditions.filling_storage)
+        .map(|seed| seed.hydro_id.0)
+        .chain(conditions.recent_observations.iter().map(|w| w.hydro_id.0))
+        .chain(conditions.past_defluences.iter().map(|w| w.hydro_id.0))
+        .filter(|id| !ids.hydro.contains(id))
+        .collect();
+    for id in undeclared_hydros {
+        emit_dangling_ref_at(
+            &BOUNDARY_PLANT_HYDRO,
+            &format!("hydros[hydro_id={id}]"),
+            id,
+            ctx,
+        );
+    }
+
+    let undeclared_thermals: BTreeSet<i32> = data
+        .post_study_stages
+        .iter()
+        .flat_map(|stages| &stages.thermal_bounds)
+        .map(|bound| bound.thermal_id.0)
+        .filter(|id| !ids.thermal.contains(id))
+        .filter(|id| {
+            !conditions
+                .past_anticipated_commitments
+                .iter()
+                .any(|window| window.thermal_id.0 == *id)
+        })
+        .collect();
+    for id in undeclared_thermals {
+        emit_dangling_ref_at(
+            &BOUNDARY_PLANT_THERMAL,
+            &format!("thermals[thermal_id={id}]"),
+            id,
+            ctx,
+        );
+    }
+}
+
 /// Penalty override rows -> entity references.
 fn check_penalty_override_references(
     data: &ParsedData,
@@ -777,6 +882,26 @@ fn check_penalty_override_references(
                 "BusPenaltyOverrideRow",
                 i,
                 row.bus_id.0,
+                ctx,
+            );
+        }
+    }
+
+    // One finding per bus, at its first row: deduplicating against the previous
+    // row relies on `parse_penalty_overrides_bus_deficit` sorting rows by bus.
+    let mut previous_bus: Option<i32> = None;
+    for (i, row) in data.penalty_overrides_bus_deficit.iter().enumerate() {
+        let bus = row.bus_id.0;
+        if previous_bus == Some(bus) {
+            continue;
+        }
+        previous_bus = Some(bus);
+        if !bus_ids.contains(&bus) {
+            emit_dangling_ref(
+                &BUS_DEFICIT_OVERRIDE_ROW_BUS,
+                "BusDeficitOverrideRow",
+                i,
+                bus,
                 ctx,
             );
         }
@@ -861,18 +986,137 @@ fn check_load_factor_references(
 }
 
 /// `GenericConstraint` expression entity ID existence.
+///
+/// A dangling reference is an `ErrorKind::InvalidReference` error for every
+/// modeled entity type. `Contract` is the sole remaining stub (data-complete but
+/// contributing no LP variables), so a dangling `Contract` reference is downgraded
+/// to an `ErrorKind::UnusedEntity` warning, not an error.
 fn check_generic_constraint_expression_references(
     data: &ParsedData,
     ctx: &mut ValidationContext,
     ids: &LookupSets,
 ) {
+    let file = "constraints/generic_constraints.json";
     for constraint in &data.generic_constraints {
         let gc_label = format!("GenericConstraint {}", constraint.id.0);
         for (term_idx, term) in constraint.expression.terms.iter().enumerate() {
+            let Some(fault) = validate_variable_ref_entity(&term.variable, ids) else {
+                continue;
+            };
             let label = format!("{gc_label} term[{term_idx}]");
-            validate_variable_ref_entity(&term.variable, &label, ids, ctx);
+            match fault {
+                TermFault::Undeclared(entity, id) => emit_undeclared_term_entity(
+                    ctx,
+                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
+                    file,
+                    &label,
+                    entity,
+                    id,
+                ),
+                TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.emit(
+                    &rules::REFERENTIAL_GENERIC_TERM_BUS_WITHOUT_UNIT_GROUP,
+                    file,
+                    Some(&label),
+                    format!(
+                        "{label} references bus {bus_id}, on which Hydro {hydro_id} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
+                    ),
+                ),
+                TermFault::UndeclaredContract(contract_id) => ctx.emit(
+                    &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
+                    file,
+                    Some(&label),
+                    format!(
+                        "{label} references Contract {contract_id} which is a stub entity with no LP effect"
+                    ),
+                ),
+            }
         }
     }
+}
+
+/// Entity existence of the bus loads and plant capacities the generic constraints read as data.
+///
+/// Each undeclared entity is one error per constraint that reads it, prefixed with the
+/// constraint, in constraint and then entity and id order. An entity only a named expression no
+/// constraint references reads is one error on the file.
+fn check_generic_scenario_references(
+    data: &ParsedData,
+    ctx: &mut ValidationContext,
+    ids: &LookupSets,
+) {
+    let scenario = &data.generic_scenario;
+    let bus_reads = scenario
+        .data_atoms
+        .iter()
+        .map(|&(param, DataAtom::BusLoadValue { bus_id, .. })| (param, bus_id.0))
+        .filter(|(_, id)| !ids.bus.contains(id))
+        .map(|(param, id)| (param, ("Bus", id, "data term bus_load_value")));
+    let capacity_reads = scenario
+        .availability_atoms
+        .iter()
+        .map(|&(param, atom)| (param, atom.hydro_id.0))
+        .filter(|(_, id)| !ids.hydro.contains(id))
+        .map(|(param, id)| (param, ("Hydro", id, "hydro_availability")));
+    let undeclared: BTreeMap<EntityId, (&str, i32, &str)> =
+        bus_reads.chain(capacity_reads).collect();
+    let mut unread: BTreeSet<(&str, i32, &str)> = undeclared.values().copied().collect();
+    let mut emit = |label: String, entity: &str, id: i32| {
+        emit_undeclared_term_entity(
+            ctx,
+            &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
+            "constraints/generic_constraints.json",
+            &label,
+            entity,
+            id,
+        );
+    };
+    for constraint in &data.generic_constraints {
+        let reads: BTreeSet<(&str, i32, &str)> = generic_reads(constraint, scenario)
+            .iter()
+            .filter_map(|param| undeclared.get(param).copied())
+            .collect();
+        for (entity, id, term) in reads {
+            unread.remove(&(entity, id, term));
+            emit(
+                format!("GenericConstraint {} {term}({id})", constraint.id.0),
+                entity,
+                id,
+            );
+        }
+    }
+    for (entity, id, term) in unread {
+        emit(format!("{term}({id})"), entity, id);
+    }
+}
+
+/// The parameter ids `constraint` reads: its coefficients and bounds, its condition and endpoint
+/// shift in `scenario`, and the selectors these reach.
+fn generic_reads(constraint: &GenericConstraint, scenario: &ScenarioLayer) -> BTreeSet<EntityId> {
+    let entry = scenario
+        .constraints
+        .iter()
+        .find(|entry| entry.constraint_id == constraint.id);
+    let mut programs = Vec::new();
+    if let Some(condition) = entry.and_then(|entry| entry.active_when.as_ref()) {
+        condition.operands(&mut programs);
+    }
+    programs.extend(entry.and_then(|entry| entry.endpoint_shift.as_ref()));
+    let mut pending: Vec<EntityId> = constraint
+        .parameter_ids()
+        .chain(programs.iter().flat_map(|program| program.params()))
+        .collect();
+    let mut read = BTreeSet::new();
+    while let Some(param) = pending.pop() {
+        if !read.insert(param) {
+            continue;
+        }
+        if let Some((_, selector)) = scenario.selectors.iter().find(|(id, _)| *id == param) {
+            let mut programs = vec![&selector.then, &selector.else_];
+            selector.cond.operands(&mut programs);
+            pending.extend(programs.iter().flat_map(|program| program.params()));
+        }
+    }
+    read
 }
 
 /// A generic-constraint endpoint's fold, resolved to one scalar only when it is static:
@@ -1029,22 +1273,44 @@ fn check_ncs_bounds_and_factors(
     }
 }
 
-/// Validate that a [`VariableRef`](novomodelo_core::VariableRef) references an existing entity.
-///
-/// A dangling reference is an `ErrorKind::InvalidReference` error for every
-/// modeled entity type. `Contract` is the sole remaining stub (data-complete but
-/// contributing no LP variables), so a dangling `Contract` reference is downgraded
-/// to an `ErrorKind::UnusedEntity` warning, not an error.
+fn emit_undeclared_term_entity(
+    ctx: &mut ValidationContext,
+    rule: &rules::ValidationRule,
+    file: &'static str,
+    label: &str,
+    entity: &str,
+    id: i32,
+) {
+    ctx.emit(
+        rule,
+        file,
+        Some(label),
+        format!("{label} references non-existent {entity} {id}"),
+    );
+}
+
+/// A reference of a term to an entity the case does not declare.
+enum TermFault {
+    /// The entity, as a diagnostic names it, and its id.
+    Undeclared(&'static str, i32),
+    /// A `bus` selector naming a bus on which the plant has no unit group.
+    BusWithoutUnitGroup { hydro_id: i32, bus_id: i32 },
+    /// A contract, which generic constraints report as a stub rather than an error.
+    UndeclaredContract(i32),
+}
+
+/// The reference of `var` to an entity the case does not declare, if any. A plant the case does
+/// not declare is the only fault of a term that also selects a bus of it.
 fn validate_variable_ref_entity(
     var: &novomodelo_core::VariableRef,
-    label: &str,
     ids: &LookupSets,
-    ctx: &mut ValidationContext,
-) {
+) -> Option<TermFault> {
     use novomodelo_core::VariableRef;
 
-    let file = "constraints/generic_constraints.json";
-    match var {
+    let undeclared = |declared: &HashSet<i32>, entity: &'static str, id: EntityId| {
+        (!declared.contains(&id.0)).then_some(TermFault::Undeclared(entity, id.0))
+    };
+    match *var {
         VariableRef::HydroStorage { hydro_id, .. }
         | VariableRef::HydroEvaporation { hydro_id, .. }
         | VariableRef::HydroWithdrawal { hydro_id, .. }
@@ -1058,120 +1324,47 @@ fn validate_variable_ref_entity(
         | VariableRef::HydroUsefulVolumeFinal { hydro_id, .. }
         | VariableRef::HydroOutflowVolume { hydro_id, .. }
         | VariableRef::HydroDiversionVolume { hydro_id, .. } => {
-            if !ids.hydro.contains(&hydro_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!("{label} references non-existent Hydro {}", hydro_id.0),
-                );
-            }
+            undeclared(&ids.hydro, "Hydro", hydro_id)
         }
         VariableRef::HydroTurbined {
             hydro_id, bus_id, ..
         }
         | VariableRef::HydroGeneration {
             hydro_id, bus_id, ..
-        } => {
-            if !ids.hydro.contains(&hydro_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!("{label} references non-existent Hydro {}", hydro_id.0),
-                );
-            } else if let Some(b) = bus_id
-                && !ids
-                    .hydro_group_bus
-                    .get(&hydro_id.0)
-                    .is_some_and(|buses| buses.contains(&b.0))
-            {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_BUS_WITHOUT_UNIT_GROUP,
-                    file,
-                    Some(label.to_string()),
-                    format!(
-                        "{label} references bus {}, on which Hydro {} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system",
-                        b.0, hydro_id.0
-                    ),
-                );
-            }
-        }
+        } => undeclared(&ids.hydro, "Hydro", hydro_id).or_else(|| {
+            let bus_id = bus_id?;
+            (!ids
+                .hydro_group_bus
+                .get(&hydro_id.0)
+                .is_some_and(|buses| buses.contains(&bus_id.0)))
+            .then_some(TermFault::BusWithoutUnitGroup {
+                hydro_id: hydro_id.0,
+                bus_id: bus_id.0,
+            })
+        }),
         VariableRef::ThermalGeneration { thermal_id, .. }
         | VariableRef::AnticipatedDecision { thermal_id, .. } => {
-            if !ids.thermal.contains(&thermal_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!("{label} references non-existent Thermal {}", thermal_id.0),
-                );
-            }
+            undeclared(&ids.thermal, "Thermal", thermal_id)
         }
         VariableRef::LineDirect { line_id, .. }
         | VariableRef::LineReverse { line_id, .. }
-        | VariableRef::LineExchange { line_id, .. } => {
-            if !ids.line.contains(&line_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!("{label} references non-existent Line {}", line_id.0),
-                );
-            }
-        }
+        | VariableRef::LineExchange { line_id, .. } => undeclared(&ids.line, "Line", line_id),
         VariableRef::BusDeficit { bus_id, .. } | VariableRef::BusExcess { bus_id, .. } => {
-            if !ids.bus.contains(&bus_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!("{label} references non-existent Bus {}", bus_id.0),
-                );
-            }
+            undeclared(&ids.bus, "Bus", bus_id)
         }
         VariableRef::PumpingFlow { station_id, .. }
         | VariableRef::PumpingPower { station_id, .. }
         | VariableRef::PumpingVolume { station_id, .. } => {
-            if !ids.pumping.contains(&station_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!(
-                        "{label} references non-existent PumpingStation {}",
-                        station_id.0
-                    ),
-                );
-            }
+            undeclared(&ids.pumping, "PumpingStation", station_id)
         }
         VariableRef::ContractImport { contract_id, .. }
         | VariableRef::ContractExport { contract_id, .. } => {
-            if !ids.contract.contains(&contract_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_STUB_CONTRACT,
-                    file,
-                    Some(label.to_string()),
-                    format!(
-                        "{label} references Contract {} which is a stub entity with no LP effect",
-                        contract_id.0
-                    ),
-                );
-            }
+            (!ids.contract.contains(&contract_id.0))
+                .then_some(TermFault::UndeclaredContract(contract_id.0))
         }
         VariableRef::NonControllableGeneration { source_id, .. }
         | VariableRef::NonControllableCurtailment { source_id, .. } => {
-            if !ids.ncs.contains(&source_id.0) {
-                ctx.emit(
-                    &rules::REFERENTIAL_GENERIC_TERM_UNDECLARED_ENTITY,
-                    file,
-                    Some(label.to_string()),
-                    format!(
-                        "{label} references non-existent NonControllableSource {}",
-                        source_id.0
-                    ),
-                );
-            }
+            undeclared(&ids.ncs, "NonControllableSource", source_id)
         }
     }
 }
@@ -1189,12 +1382,11 @@ fn validate_variable_ref_entity(
 mod tests {
     use super::*;
     use chrono::NaiveDate;
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
     use novomodelo_core::{
-        EntityId,
-        entities::{
-            Bus, DiversionChannel, HydroUnitGroup, Line, NonControllableSource, PumpingStation,
-        },
+        AnticipatedCommitmentHistory, EntityId, HydroPastDefluence, HydroStorage, PostStudyStages,
+        PostStudyThermalBound, RecentObservation, TailraceFlow, TailraceFlowInfluence,
+        WaterBucketStages,
+        entities::{DiversionChannel, Line, NonControllableSource, PumpingStation},
         scenario::{CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile},
     };
     use std::collections::BTreeMap;
@@ -1204,14 +1396,18 @@ mod tests {
         constraints::{
             BusPenaltyOverrideRow, GenericConstraintBoundsRow, HydroBoundsRow,
             HydroUnitGroupBoundsRow, LineBoundsRow, NcsBoundsRow, NcsPenaltyOverrideRow,
-            ThermalBoundsRow,
+            ScenarioLayer, ThermalBoundsRow, scenario::AvailabilityAtom,
         },
         extensions::HydroGeometryRow,
+        legacy::post_study_stages::PostStudyFormat,
         scenarios::{
             BlockFactor, InflowSeasonalStatsRow, LoadFactorEntry, LoadSeasonalStatsRow,
             NcsFactorEntry,
         },
-        test_support::{make_hydro, make_minimal_case, make_unit_group},
+        test_support::{
+            make_bus_with_deficit, make_data, make_hydro, make_minimal_case, make_pumping_station,
+            make_stages, make_thermal, make_unit_group,
+        },
         validation::{
             ErrorKind,
             schema::{ParsedData, validate_schema},
@@ -1240,49 +1436,23 @@ mod tests {
     }
 
     fn make_line(id: i32, source_bus: i32, target_bus: i32) -> Line {
-        Line {
-            id: EntityId::from(id),
-            name: format!("Line_{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            source_bus_id: EntityId::from(source_bus),
-            target_bus_id: EntityId::from(target_bus),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            direct_capacity_mw: 100.0,
-            reverse_capacity_mw: 100.0,
-            losses_percent: 0.0,
-            exchange_cost: 0.0,
-        }
+        let mut line = crate::test_support::make_line(id, source_bus, target_bus);
+        line.name = format!("Line_{id}");
+        line
     }
 
     fn make_ncs(id: i32, bus_id: i32) -> NonControllableSource {
-        NonControllableSource {
-            id: EntityId::from(id),
-            name: format!("Ncs_{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId::from(bus_id),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            max_generation_mw: 50.0,
-            allow_curtailment: true,
-            curtailment_cost: 1.0,
-        }
+        let mut ncs = crate::test_support::make_ncs(id, bus_id);
+        ncs.name = format!("Ncs_{id}");
+        ncs.max_generation_mw = 50.0;
+        ncs.curtailment_cost = 1.0;
+        ncs
     }
 
     fn make_pumping(id: i32, bus_id: i32, src_hydro: i32, dst_hydro: i32) -> PumpingStation {
-        PumpingStation {
-            id: EntityId::from(id),
-            name: format!("Pump_{id}"),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            bus_id: EntityId::from(bus_id),
-            source_hydro_id: EntityId::from(src_hydro),
-            destination_hydro_id: EntityId::from(dst_hydro),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            consumption_mw_per_m3s: 0.5,
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 100.0,
-        }
+        let mut station = make_pumping_station(id, bus_id, src_hydro, dst_hydro);
+        station.name = format!("Pump_{id}");
+        station
     }
 
     /// Given a `ParsedData` where all entity cross-references are valid,
@@ -1372,6 +1542,84 @@ mod tests {
         );
     }
 
+    /// Given hydro 3 lists hydro 100 in `outflow_influences` and hydro 200 in
+    /// `incremental_inflow_influences` and neither exists, each dangling id is
+    /// reported once, naming its list.
+    #[test]
+    fn test_hydro_tailrace_flow_dangling_influence_ids() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        let mut hydro = make_hydro(3, None);
+        hydro.tailrace_flow = TailraceFlow {
+            outflow_influences: vec![TailraceFlowInfluence {
+                hydro_id: EntityId::from(100),
+                factor: 1.0,
+            }],
+            incremental_inflow_influences: vec![TailraceFlowInfluence {
+                hydro_id: EntityId::from(200),
+                factor: 1.0,
+            }],
+            ..TailraceFlow::default()
+        };
+        data.hydros = vec![hydro];
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        let errors = ctx.errors();
+        let inv_ref: Vec<_> = errors
+            .iter()
+            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .collect();
+        assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
+        let outflow = &inv_ref[0].message;
+        assert!(
+            outflow.contains("Hydro 3")
+                && outflow.contains("100")
+                && outflow.contains("tailrace_flow.outflow_influences.hydro_id"),
+            "got: {outflow}"
+        );
+        let incremental = &inv_ref[1].message;
+        assert!(
+            incremental.contains("200")
+                && incremental.contains("tailrace_flow.incremental_inflow_influences.hydro_id"),
+            "got: {incremental}"
+        );
+    }
+
+    /// Given hydros 3 and 4 list each other in both influence lists and hydro 3
+    /// also lists itself in `incremental_inflow_influences`, no reference is
+    /// dangling.
+    #[test]
+    fn test_hydro_tailrace_flow_declared_influence_ids_pass() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        let influence = |id: i32| TailraceFlowInfluence {
+            hydro_id: EntityId::from(id),
+            factor: 1.0,
+        };
+        let mut hydro_3 = make_hydro(3, None);
+        hydro_3.tailrace_flow = TailraceFlow {
+            outflow_influences: vec![influence(4)],
+            incremental_inflow_influences: vec![influence(3), influence(4)],
+            ..TailraceFlow::default()
+        };
+        let mut hydro_4 = make_hydro(4, None);
+        hydro_4.tailrace_flow = TailraceFlow {
+            outflow_influences: vec![influence(3)],
+            incremental_inflow_influences: vec![influence(3)],
+            ..TailraceFlow::default()
+        };
+        data.hydros = vec![hydro_3, hydro_4];
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        let errors = ctx.errors();
+        assert!(
+            errors.iter().all(|e| e.kind != ErrorKind::InvalidReference),
+            "got: {errors:?}"
+        );
+    }
+
     /// Given a `ParsedData` with empty `pumping_stations` and `energy_contracts`,
     /// `validate_referential_integrity` produces no errors for those rules.
     #[test]
@@ -1400,12 +1648,11 @@ mod tests {
         // Line with bad target_bus_id (bus 999 does not exist)
         data.lines = vec![make_line(5, 1, 999)];
         // Thermal with bad bus_id (bus 777 does not exist)
-        data.thermals = vec![make_thermal(ThermalSpec {
-            id: 20,
-            name: "T20".to_string(),
-            bus_id: 777,
-            ..Default::default()
-        })];
+        let mut thermal = make_thermal(20, 0.0, 100.0);
+        thermal.name = "T20".to_string();
+        thermal.bus_id = EntityId::from(777); // bad
+        thermal.cost_per_mwh = 50.0;
+        data.thermals = vec![thermal];
         // HydroGeometryRow referencing non-existent hydro (888)
         data.hydro_geometry = vec![HydroGeometryRow {
             hydro_id: EntityId::from(888),
@@ -1447,11 +1694,10 @@ mod tests {
         assert!(!ctx.has_errors());
     }
 
-    /// A hydro whose plant `bus_id` names a nonexistent bus is no longer
-    /// checked at plant level: with a group on a valid bus, Layer 3 reports
-    /// no error at all.
+    /// A hydro with a unit group on an existing bus produces no referential
+    /// error: the bus check is per unit group, and `Hydro` has no bus of its own.
     #[test]
-    fn test_hydro_invalid_plant_bus_with_valid_group_bus_produces_no_error() {
+    fn test_hydro_unit_group_on_existing_bus_produces_no_error() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
@@ -1556,35 +1802,22 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        data.buses.push(Bus {
-            id: EntityId::from(0),
-            name: "BUS_0".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![],
-            excess_cost: 100.0,
-        });
+        let mut bus0 = make_bus_with_deficit(0, 0.0);
+        bus0.name = "BUS_0".to_string();
+        bus0.deficit_segments = Vec::new();
+        data.buses.push(bus0);
 
         let mut hydro1 = make_hydro(1, None);
-        hydro1.unit_groups = vec![HydroUnitGroup {
-            id: EntityId::from(4),
-            name: "Group A".to_string(),
-            bus_id: EntityId::from(0), // bus 0 exists, distinct from hydro1's own bus 1
-            min_generation_mw: 0.0,
-            max_generation_mw: 100.0,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-        }];
+        // bus 0 exists, distinct from hydro1's own bus 1
+        let mut group_a = make_unit_group(4, 0, 0.0, 100.0, 0.0, 100.0);
+        group_a.name = "Group A".to_string();
+        hydro1.unit_groups = vec![group_a];
 
         let mut hydro2 = make_hydro(2, None);
-        hydro2.unit_groups = vec![HydroUnitGroup {
-            id: EntityId::from(7),
-            name: "Group B".to_string(),
-            bus_id: EntityId::from(42), // does not exist
-            min_generation_mw: 0.0,
-            max_generation_mw: 100.0,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-        }];
+        // bus 42 does not exist
+        let mut group_b = make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0);
+        group_b.name = "Group B".to_string();
+        hydro2.unit_groups = vec![group_b];
 
         data.hydros = vec![hydro1, hydro2];
 
@@ -3137,20 +3370,14 @@ mod tests {
     /// bus lookup.
     fn make_split_plant_bus_selector_fixture(dir: &TempDir) -> ParsedData {
         let mut data = parse_case(dir);
-        data.buses.push(Bus {
-            id: EntityId::from(4),
-            name: "BUS_4".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![],
-            excess_cost: 100.0,
-        });
-        data.buses.push(Bus {
-            id: EntityId::from(9),
-            name: "BUS_9".to_string(),
-            operational_start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            deficit_segments: vec![],
-            excess_cost: 100.0,
-        });
+        let mut bus4 = make_bus_with_deficit(4, 0.0);
+        bus4.name = "BUS_4".to_string();
+        bus4.deficit_segments = Vec::new();
+        data.buses.push(bus4);
+        let mut bus9 = make_bus_with_deficit(9, 0.0);
+        bus9.name = "BUS_9".to_string();
+        bus9.deficit_segments = Vec::new();
+        data.buses.push(bus9);
 
         let mut hydro7 = make_hydro(7, None);
         hydro7.unit_groups = vec![
@@ -3468,5 +3695,543 @@ mod tests {
                 entry.message
             );
         }
+    }
+
+    fn undeclared_hydro_seed(data: &mut ParsedData, hydro_id: i32) {
+        data.initial_conditions.storage = vec![HydroStorage {
+            hydro_id: EntityId::from(hydro_id),
+            value_hm3: 100.0,
+        }];
+    }
+
+    fn boundary_invalid_refs(ctx: &ValidationContext) -> Vec<crate::validation::ValidationEntry> {
+        ctx.errors()
+            .into_iter()
+            .filter(|e| e.kind == ErrorKind::InvalidReference)
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn undeclared_boundary_hydro_is_referential_1() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        data.boundary_format = BoundaryFormat::Current;
+        undeclared_hydro_seed(&mut data, 999);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        let inv = boundary_invalid_refs(&ctx);
+        assert_eq!(inv.len(), 1, "got: {inv:?}");
+        assert_eq!(
+            inv[0].file,
+            std::path::Path::new("boundary_conditions.json")
+        );
+        assert_eq!(inv[0].entity.as_deref(), Some("hydros[hydro_id=999]"));
+        assert!(inv[0].message.contains("hydro_id"));
+    }
+
+    #[test]
+    fn undeclared_boundary_hydro_is_reported_once() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        data.boundary_format = BoundaryFormat::Current;
+        undeclared_hydro_seed(&mut data, 999);
+        let start = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let end = NaiveDate::from_ymd_opt(2024, 1, 8).unwrap();
+        data.initial_conditions.recent_observations = vec![RecentObservation {
+            hydro_id: EntityId::from(999),
+            start_date: start,
+            end_date: end,
+            value_m3s: 10.0,
+        }];
+        data.initial_conditions.past_defluences = vec![HydroPastDefluence {
+            hydro_id: EntityId::from(999),
+            start_date: start,
+            end_date: end,
+            value_m3s: 10.0,
+        }];
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        let inv = boundary_invalid_refs(&ctx);
+        assert_eq!(inv.len(), 1, "got: {inv:?}");
+        assert_eq!(inv[0].entity.as_deref(), Some("hydros[hydro_id=999]"));
+    }
+
+    #[test]
+    fn undeclared_bounds_only_thermal_is_referential_1() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        data.boundary_format = BoundaryFormat::Current;
+        data.post_study_stages = Some(PostStudyStages {
+            thermal_stages: vec![],
+            thermal_bounds: vec![PostStudyThermalBound {
+                thermal_id: EntityId::from(777),
+                post_study_stage_index: 0,
+                cost_per_mwh: 1.0,
+                min_mw: 0.0,
+                max_mw: 10.0,
+            }],
+            water_bucket_stages: WaterBucketStages::Declared(vec![]),
+        });
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        let inv = boundary_invalid_refs(&ctx);
+        assert_eq!(inv.len(), 1, "got: {inv:?}");
+        assert_eq!(
+            inv[0].file,
+            std::path::Path::new("boundary_conditions.json")
+        );
+        assert_eq!(inv[0].entity.as_deref(), Some("thermals[thermal_id=777]"));
+
+        data.initial_conditions.past_anticipated_commitments = vec![AnticipatedCommitmentHistory {
+            thermal_id: EntityId::from(777),
+            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+            end_date: NaiveDate::from_ymd_opt(2024, 1, 8).unwrap(),
+            value_mw: 5.0,
+        }];
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        assert!(
+            boundary_invalid_refs(&ctx).is_empty(),
+            "a thermal with commitments is reported by semantic.5a.15 only"
+        );
+    }
+
+    #[test]
+    fn legacy_boundary_format_keeps_undeclared_seed_silent() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        let mut data = parse_case(&dir);
+        data.boundary_format = BoundaryFormat::Legacy(PostStudyFormat::Absent);
+        undeclared_hydro_seed(&mut data, 999);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+        assert!(boundary_invalid_refs(&ctx).is_empty());
+    }
+
+    /// Buses 0 and 1 and plant 0, with `layer` as the scenario layer of the generic constraints.
+    fn scenario_case(layer: ScenarioLayer) -> ParsedData {
+        let mut data = make_data(
+            vec![make_hydro(0, None)],
+            vec![],
+            vec![],
+            make_stages(vec![1]),
+            vec![],
+            vec![],
+        );
+        data.buses = vec![make_bus_with_deficit(0, 0.0), make_bus_with_deficit(1, 0.0)];
+        data.generic_scenario = layer;
+        data
+    }
+
+    /// The entity and message of each diagnostic the referential layer reports for `data`, after
+    /// checking that every one is an `InvalidReference` error on the generic constraints file.
+    fn scenario_errors(data: &ParsedData) -> Vec<(Option<String>, String)> {
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(data, &mut ctx);
+        assert!(ctx.warnings().is_empty(), "{:?}", ctx.warnings());
+        ctx.errors()
+            .into_iter()
+            .map(|entry| {
+                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(
+                    entry.file,
+                    std::path::Path::new("constraints/generic_constraints.json"),
+                    "{entry:?}"
+                );
+                (entry.entity.clone(), entry.message.clone())
+            })
+            .collect()
+    }
+
+    fn bus_load_value(bus_id: i32, block_id: Option<usize>) -> DataAtom {
+        DataAtom::BusLoadValue {
+            bus_id: EntityId(bus_id),
+            block_id,
+        }
+    }
+
+    fn capacity(hydro_id: i32) -> AvailabilityAtom {
+        AvailabilityAtom {
+            hydro_id: EntityId(hydro_id),
+            block_id: None,
+        }
+    }
+
+    #[test]
+    fn a_data_term_must_name_a_declared_bus() {
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(0), bus_load_value(97, None)),
+                (EntityId(1), bus_load_value(97, Some(1))),
+            ],
+            ..ScenarioLayer::default()
+        };
+
+        let errors = scenario_errors(&scenario_case(layer));
+
+        assert_eq!(
+            errors,
+            [(
+                Some("data term bus_load_value(97)".to_string()),
+                "data term bus_load_value(97) references non-existent Bus 97".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn an_availability_term_must_name_a_declared_hydro() {
+        let layer = ScenarioLayer {
+            availability_atoms: vec![(EntityId(0), capacity(99))],
+            ..ScenarioLayer::default()
+        };
+
+        let errors = scenario_errors(&scenario_case(layer));
+
+        assert_eq!(
+            errors,
+            [(
+                Some("hydro_availability(99)".to_string()),
+                "hydro_availability(99) references non-existent Hydro 99".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn declared_reads_have_no_finding() {
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(0), bus_load_value(1, None)),
+                (EntityId(1), bus_load_value(0, None)),
+            ],
+            availability_atoms: vec![(EntityId(2), capacity(0))],
+            ..ScenarioLayer::default()
+        };
+
+        let errors = scenario_errors(&scenario_case(layer));
+
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn scenario_findings_come_in_entity_then_id_order() {
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(0), bus_load_value(98, None)),
+                (EntityId(1), bus_load_value(97, None)),
+            ],
+            availability_atoms: vec![(EntityId(2), capacity(99)), (EntityId(3), capacity(96))],
+            ..ScenarioLayer::default()
+        };
+
+        let messages: Vec<String> = scenario_errors(&scenario_case(layer))
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+
+        assert_eq!(
+            messages,
+            [
+                "data term bus_load_value(97) references non-existent Bus 97",
+                "data term bus_load_value(98) references non-existent Bus 98",
+                "hydro_availability(96) references non-existent Hydro 96",
+                "hydro_availability(99) references non-existent Hydro 99",
+            ]
+        );
+    }
+
+    /// A constraint reads an entity through its condition, its endpoint shift and the selectors
+    /// these reach, and each such read names the constraint; an entity no constraint reads is one
+    /// finding on the file.
+    #[test]
+    fn a_scenario_read_names_the_constraint_that_reaches_it() {
+        use crate::constraints::scenario::{
+            CompareOp, ConditionalScalar, ConstraintScenario, ResolvedCondition,
+        };
+
+        let positive = |id: i32| ResolvedCondition::Compare {
+            lhs: ScalarExpr::param(EntityId(id)),
+            op: CompareOp::Gt,
+            rhs: ScalarExpr::literal(0.0),
+        };
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(500), bus_load_value(97, None)),
+                (EntityId(501), bus_load_value(96, None)),
+                (EntityId(503), bus_load_value(95, None)),
+            ],
+            availability_atoms: vec![(EntityId(502), capacity(98))],
+            selectors: vec![(
+                EntityId(600),
+                ConditionalScalar {
+                    cond: positive(501),
+                    then: ScalarExpr::param(EntityId(502)),
+                    else_: ScalarExpr::literal(0.0),
+                },
+            )],
+            constraints: vec![
+                ConstraintScenario {
+                    constraint_id: EntityId(9),
+                    active_when: Some(positive(500)),
+                    endpoint_shift: None,
+                },
+                ConstraintScenario {
+                    constraint_id: EntityId(10),
+                    active_when: None,
+                    endpoint_shift: Some(ScalarExpr::param(EntityId(600))),
+                },
+            ],
+        };
+        let constraints = vec![
+            generic_constraint(9, vec![]),
+            generic_constraint(10, vec![]),
+        ];
+
+        let messages: Vec<String> = scenario_errors(&plant_14_case(constraints, layer))
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect();
+
+        assert_eq!(
+            messages,
+            [
+                "GenericConstraint 9 data term bus_load_value(97) references non-existent Bus 97",
+                "GenericConstraint 10 data term bus_load_value(96) references non-existent Bus 96",
+                "GenericConstraint 10 hydro_availability(98) references non-existent Hydro 98",
+                "data term bus_load_value(95) references non-existent Bus 95",
+            ]
+        );
+    }
+
+    /// Generic constraint `id` summing `variables` with coefficient 1.
+    fn generic_constraint(
+        id: i32,
+        variables: Vec<novomodelo_core::VariableRef>,
+    ) -> novomodelo_core::GenericConstraint {
+        novomodelo_core::GenericConstraint {
+            id: EntityId(id),
+            name: format!("constraint_{id}"),
+            description: None,
+            expression: novomodelo_core::ConstraintExpression {
+                terms: variables
+                    .into_iter()
+                    .map(|variable| novomodelo_core::LinearTerm::literal(1.0, variable))
+                    .collect(),
+            },
+            slack: None,
+            bound_lower: None,
+            bound_upper: None,
+        }
+    }
+
+    /// `make_data` with plant 14, whose unit groups 0 and 1 sit on bus 1, the bus 1, and
+    /// `constraints` and `layer` as the generic constraints and their scenario layer.
+    fn plant_14_case(
+        constraints: Vec<novomodelo_core::GenericConstraint>,
+        layer: ScenarioLayer,
+    ) -> ParsedData {
+        let mut hydro = make_hydro(14, None);
+        hydro.unit_groups = vec![
+            make_unit_group(0, 1, 0.0, 100.0, 0.0, 100.0),
+            make_unit_group(1, 1, 0.0, 100.0, 0.0, 100.0),
+        ];
+        let mut data = make_data(
+            vec![hydro],
+            vec![],
+            vec![],
+            make_stages(vec![1]),
+            vec![],
+            vec![],
+        );
+        data.generic_constraints = constraints;
+        data.generic_scenario = layer;
+        data
+    }
+
+    #[test]
+    fn generic_terms_must_name_declared_entities() {
+        use novomodelo_core::VariableRef;
+
+        let constraint = generic_constraint(
+            7,
+            vec![
+                VariableRef::HydroGeneration {
+                    hydro_id: EntityId(99),
+                    block_id: None,
+                    bus_id: None,
+                },
+                VariableRef::ThermalGeneration {
+                    thermal_id: EntityId(98),
+                    block_id: None,
+                },
+                VariableRef::BusDeficit {
+                    bus_id: EntityId(97),
+                    block_id: None,
+                },
+            ],
+        );
+
+        let messages: Vec<String> =
+            scenario_errors(&plant_14_case(vec![constraint], ScenarioLayer::default()))
+                .into_iter()
+                .map(|(_, message)| message)
+                .collect();
+
+        assert_eq!(
+            messages,
+            [
+                "GenericConstraint 7 term[0] references non-existent Hydro 99",
+                "GenericConstraint 7 term[1] references non-existent Thermal 98",
+                "GenericConstraint 7 term[2] references non-existent Bus 97",
+            ]
+        );
+    }
+
+    /// Every entity named — by a term of each kind and by each kind of data read — is declared, so
+    /// the referential layer reports nothing at all.
+    #[test]
+    fn generic_constraints_naming_declared_entities_add_no_diagnostic() {
+        use novomodelo_core::VariableRef;
+
+        let constraint = generic_constraint(
+            7,
+            vec![VariableRef::HydroGeneration {
+                hydro_id: EntityId(14),
+                block_id: None,
+                bus_id: Some(EntityId(1)),
+            }],
+        );
+        let layer = ScenarioLayer {
+            data_atoms: vec![(EntityId(500), bus_load_value(1, None))],
+            availability_atoms: vec![(EntityId(501), capacity(14))],
+            ..ScenarioLayer::default()
+        };
+
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&plant_14_case(vec![constraint], layer), &mut ctx);
+
+        assert!(ctx.errors().is_empty(), "{:?}", ctx.errors());
+        assert!(ctx.warnings().is_empty(), "{:?}", ctx.warnings());
+    }
+
+    /// A term is a finding wherever it stands, so an entity two terms name is reported twice, and a
+    /// data read is one finding per constraint that reads it. A contract stays a stub warning, and
+    /// a `bus` selector off the plant's unit groups names the bus.
+    #[test]
+    fn generic_findings_are_one_per_term_and_one_per_read_entity() {
+        use crate::constraints::scenario::ConstraintScenario;
+        use novomodelo_core::VariableRef;
+
+        let bus_deficit_97 = VariableRef::BusDeficit {
+            bus_id: EntityId(97),
+            block_id: None,
+        };
+        let constraint_7 = generic_constraint(
+            7,
+            vec![
+                VariableRef::HydroGeneration {
+                    hydro_id: EntityId(99),
+                    block_id: None,
+                    bus_id: None,
+                },
+                VariableRef::ContractImport {
+                    contract_id: EntityId(5),
+                    block_id: None,
+                },
+                VariableRef::HydroStorage {
+                    hydro_id: EntityId(99),
+                },
+                VariableRef::HydroGeneration {
+                    hydro_id: EntityId(14),
+                    block_id: None,
+                    bus_id: Some(EntityId(5)),
+                },
+                bus_deficit_97,
+                VariableRef::NonControllableGeneration {
+                    source_id: EntityId(4),
+                    block_id: None,
+                },
+            ],
+        );
+        let constraint_8 = generic_constraint(8, vec![bus_deficit_97]);
+        let shift = |constraint_id: i32, program: ScalarExpr| ConstraintScenario {
+            constraint_id: EntityId(constraint_id),
+            active_when: None,
+            endpoint_shift: Some(program),
+        };
+        let layer = ScenarioLayer {
+            data_atoms: vec![
+                (EntityId(500), bus_load_value(97, None)),
+                (EntityId(501), bus_load_value(1, None)),
+            ],
+            availability_atoms: vec![(EntityId(502), capacity(98))],
+            constraints: vec![
+                shift(
+                    7,
+                    ScalarExpr::param(EntityId(500)) + ScalarExpr::param(EntityId(501)),
+                ),
+                shift(
+                    8,
+                    ScalarExpr::param(EntityId(502)) - ScalarExpr::param(EntityId(500)),
+                ),
+            ],
+            ..ScenarioLayer::default()
+        };
+
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(
+            &plant_14_case(vec![constraint_7, constraint_8], layer),
+            &mut ctx,
+        );
+
+        let file = std::path::Path::new("constraints/generic_constraints.json");
+        let errors: Vec<&str> = ctx
+            .errors()
+            .into_iter()
+            .map(|entry| {
+                assert_eq!(entry.kind, ErrorKind::InvalidReference, "{entry:?}");
+                assert_eq!(entry.file, file, "{entry:?}");
+                entry.message.as_str()
+            })
+            .collect();
+        let c7 = "GenericConstraint 7 term";
+        assert_eq!(
+            errors,
+            [
+                format!("{c7}[0] references non-existent Hydro 99"),
+                format!("{c7}[2] references non-existent Hydro 99"),
+                format!(
+                    "{c7}[3] references bus 5, on which Hydro 14 has no unit group, via field \
+                     'bus_id'; a bus selector names one side of a split plant, not any bus in the \
+                     system"
+                ),
+                format!("{c7}[4] references non-existent Bus 97"),
+                format!("{c7}[5] references non-existent NonControllableSource 4"),
+                "GenericConstraint 8 term[0] references non-existent Bus 97".to_string(),
+                "GenericConstraint 7 data term bus_load_value(97) references non-existent Bus 97"
+                    .to_string(),
+                "GenericConstraint 8 data term bus_load_value(97) references non-existent Bus 97"
+                    .to_string(),
+                "GenericConstraint 8 hydro_availability(98) references non-existent Hydro 98"
+                    .to_string(),
+            ]
+        );
+        let warnings: Vec<&str> = ctx
+            .warnings()
+            .into_iter()
+            .map(|entry| {
+                assert_eq!(entry.file, file, "{entry:?}");
+                entry.message.as_str()
+            })
+            .collect();
+        assert_eq!(
+            warnings,
+            [format!(
+                "{c7}[1] references Contract 5 which is a stub entity with no LP effect"
+            )]
+        );
     }
 }

@@ -18,6 +18,7 @@ use novomodelo_io::BroadcastScalarParameter;
 use novomodelo_io::Config;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::SetupTimings;
+use novomodelo_io::constraints::ScenarioLayer;
 use novomodelo_io::load_case_with_artifacts;
 use novomodelo_io::parse_config;
 use novomodelo_io::remove_conditional_training_outputs;
@@ -28,6 +29,7 @@ use novomodelo_io::write_provenance_report;
 use novomodelo_io::write_scaling_report;
 use novomodelo_sddp::EstimationPath;
 use novomodelo_sddp::HydroFitTimings;
+use novomodelo_sddp::build_post_study_provenance;
 use novomodelo_sddp::build_provenance_report;
 use novomodelo_sddp::hydro_models::prepare_hydro_models_from_artifacts;
 use novomodelo_sddp::policy::orchestration::export_stochastic_artifacts;
@@ -67,17 +69,18 @@ pub(super) fn resolve_thread_count(cli_threads: Option<u32>) -> usize {
     }
 }
 
-/// Values loaded on rank 0 by [`load_case_and_config`]. The trailing
-/// [`novomodelo_io::SetupTimings`] leaves `broadcast_seconds` zero;
-/// [`broadcast_and_build_setup`] fills it after the broadcast region runs.
-type LoadedCase = (
-    PrepareStochasticResult,
-    PrepareHydroModelsResult,
-    BroadcastConfig,
-    Config,
-    Vec<ScalarParameter>,
-    SetupTimings,
-);
+/// Values loaded on rank 0 by [`load_case_and_config`]. `timings` leaves
+/// `broadcast_seconds` zero; [`broadcast_and_build_setup`] fills it after the
+/// broadcast region runs.
+struct LoadCaseResult {
+    prepared: PrepareStochasticResult,
+    hydro_models: PrepareHydroModelsResult,
+    bcast: BroadcastConfig,
+    config: Config,
+    scalar_parameters: Vec<ScalarParameter>,
+    generic_scenario: ScenarioLayer,
+    timings: SetupTimings,
+}
 
 /// Load case and config on rank 0, capturing errors for MPI collective participation.
 fn load_case_and_config(
@@ -85,7 +88,7 @@ fn load_case_and_config(
     output_dir: &Path,
     quiet: bool,
     out: &Term,
-) -> Result<LoadedCase, CliError> {
+) -> Result<LoadCaseResult, CliError> {
     if !args.case_dir.exists() {
         return Err(CliError::Io {
             source: std::io::Error::new(
@@ -109,10 +112,8 @@ fn load_case_and_config(
         .check_dir(&config_path, output_dir, config.policy_dir_intent())?;
     timings.load_seconds = load_start.elapsed().as_secs_f64();
 
-    // Resolve the boundary-derived state requirements once (rank 0, the sole
-    // reader of the case dir) and carry them on the broadcast config, so both the
-    // state layout and the boundary-load reject see the identical requirements on
-    // every rank.
+    // Resolved once on rank 0 and carried on the broadcast config, so the state
+    // layout and the boundary-load reject see identical requirements on every rank.
     let boundary_requirements = resolve_boundary_state_requirements(&args.case_dir, &config)?;
     if !quiet && let Some(d) = boundary_requirements.inflow_lag_depth() {
         let _ = out.write_line(&format!("Boundary policy: inflow-lag depth {d}"));
@@ -120,18 +121,17 @@ fn load_case_and_config(
 
     let mut bcast = BroadcastConfig::from_config(&config)?;
     bcast.boundary = boundary_requirements;
-    let seed = bcast.seed;
 
     let stochastic_start = std::time::Instant::now();
     let prepared = prepare_stochastic(
         system,
         &args.case_dir,
+        &artifacts,
         &config,
-        seed,
+        bcast.seed,
         &bcast.training_source,
         bcast.boundary.inflow_lag_depth(),
-    )
-    .map_err(CliError::from)?;
+    )?;
     timings.stochastic_fit_seconds = stochastic_start.elapsed().as_secs_f64();
 
     let mut hydro_timings = HydroFitTimings::default();
@@ -140,19 +140,19 @@ fn load_case_and_config(
         &artifacts,
         config.exports.fpha_deviation_points,
         Some(&mut hydro_timings),
-    )
-    .map_err(CliError::from)?;
+    )?;
     timings.production_fit_seconds = hydro_timings.production_fit_seconds;
     timings.evaporation_fit_seconds = hydro_timings.evaporation_fit_seconds;
 
-    Ok((
+    Ok(LoadCaseResult {
         prepared,
         hydro_models,
         bcast,
         config,
-        artifacts.scalar_parameters,
+        scalar_parameters: artifacts.scalar_parameters,
+        generic_scenario: artifacts.generic_scenario,
         timings,
-    ))
+    })
 }
 
 /// Output of [`broadcast_and_build_setup`]. `root_*` fields are `Some` only on
@@ -274,10 +274,19 @@ pub(super) fn broadcast_and_build_setup(
         raw_bcast_tree,
         root_hydro_models,
         raw_scalar_parameters,
+        raw_generic_scenario,
         load_err,
     ) = if ctx.is_root {
         match load_case_and_config(args, &ctx.output_dir, ctx.quiet, &ctx.stdout) {
-            Ok((prepared, hydro_models, bcast, config, scalar_parameters, timings)) => {
+            Ok(LoadCaseResult {
+                prepared,
+                hydro_models,
+                bcast,
+                config,
+                scalar_parameters,
+                generic_scenario,
+                timings,
+            }) => {
                 root_setup_timings = Some(timings);
                 let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
                 let PrepareStochasticResult {
@@ -302,10 +311,12 @@ pub(super) fn broadcast_and_build_setup(
                     Some(bcast_tree),
                     Some(hydro_models),
                     Some(bcast_params),
+                    Some(generic_scenario),
                     None,
                 )
             }
             Err(e) => (
+                None,
                 None,
                 None,
                 None,
@@ -321,13 +332,14 @@ pub(super) fn broadcast_and_build_setup(
         }
     } else {
         (
-            None, None, None, None, None, None, None, None, None, None, None,
+            None, None, None, None, None, None, None, None, None, None, None, None,
         )
     };
     let broadcast_start = std::time::Instant::now();
     let system_result = broadcast_value(raw_system, &ctx.comm);
     let bcast_config_result = broadcast_value(raw_bcast_config, &ctx.comm);
     let scalar_parameters_result = broadcast_value(raw_scalar_parameters, &ctx.comm);
+    let generic_scenario_result = broadcast_value(raw_generic_scenario, &ctx.comm);
 
     let tree_result = broadcast_value(raw_bcast_tree, &ctx.comm);
 
@@ -349,13 +361,7 @@ pub(super) fn broadcast_and_build_setup(
     } else {
         let user_tree: Option<OpeningTree> =
             tree_result?.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
-        reconstruct_stochastic_context_non_root(
-            &system,
-            &bcast_config,
-            user_tree,
-            seed,
-            &args.case_dir,
-        )?
+        reconstruct_stochastic_context_non_root(&system, &bcast_config, user_tree, seed)?
     };
 
     let hydro_models = if ctx.is_root {
@@ -382,22 +388,15 @@ pub(super) fn broadcast_and_build_setup(
         stochastic,
         hydro_models,
         scalar_parameters,
+        generic_scenario_result?,
     )?;
 
     if ctx.comm.size() > 1 {
-        let fingerprint = setup.inputs.stochastic.opening_tree().fingerprint();
-        let (min, max) =
-            min_max_across_ranks(&ctx.comm, fingerprint).map_err(|e| CliError::Internal {
-                message: format!("opening tree fingerprint exchange failed: {e}"),
-            })?;
-        if min != max {
-            return Err(CliError::Internal {
-                message: format!(
-                    "opening tree differs across MPI ranks (fingerprints {min:#018x} to \
-                     {max:#018x}); every rank must build the same tree from the broadcast inputs"
-                ),
-            });
-        }
+        refuse_rank_disagreement(
+            &ctx.comm,
+            &RANK_CHECKED_ARTIFACTS,
+            rank_checked_fingerprints(&setup),
+        )?;
     }
 
     if let Some(timings) = root_setup_timings.as_mut() {
@@ -414,6 +413,61 @@ pub(super) fn broadcast_and_build_setup(
         training_enabled,
         policy_mode,
         setup_timings: root_setup_timings,
+    })
+}
+
+/// Entry `i` names element `i` of [`rank_checked_fingerprints`].
+const RANK_CHECKED_ARTIFACTS: [&str; 8] = [
+    "opening tree",
+    "PAR model",
+    "hydro model set",
+    "load model",
+    "non-controllable source model",
+    "training historical inflow library",
+    "simulation historical inflow library",
+    "stage LP template set",
+];
+
+fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+    let stochastic = &setup.inputs.stochastic;
+    let libraries = &setup.inputs.scenario_libraries;
+    [
+        stochastic.opening_tree().fingerprint(),
+        stochastic.par().fingerprint(),
+        setup.hydro_models.fingerprint(),
+        stochastic.normal().fingerprint(),
+        stochastic.ncs_normal().fingerprint(),
+        libraries
+            .training
+            .historical
+            .as_ref()
+            .map_or(0, HistoricalScenarioLibrary::fingerprint),
+        libraries
+            .simulation
+            .historical
+            .as_ref()
+            .map_or(0, HistoricalScenarioLibrary::fingerprint),
+        setup.template_digest(),
+    ]
+}
+
+fn refuse_rank_disagreement<C: Communicator, const N: usize>(
+    comm: &C,
+    labels: &[&str; N],
+    fingerprints: [u64; N],
+) -> Result<(), CliError> {
+    let ranges = min_max_across_ranks(comm, &fingerprints).map_err(|e| CliError::Internal {
+        message: format!("rank fingerprint exchange failed: {e}"),
+    })?;
+    let Some(first) = ranges.iter().position(|(min, max)| min != max) else {
+        return Ok(());
+    };
+    let (what, (min, max)) = (labels[first], ranges[first]);
+    Err(CliError::Internal {
+        message: format!(
+            "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
+             every rank must build the same {what} from the same inputs"
+        ),
     })
 }
 
@@ -436,16 +490,13 @@ fn reconstruct_stochastic_context_non_root(
     bcast_config: &BroadcastConfig,
     user_tree: Option<OpeningTree>,
     seed: u64,
-    case_dir: &Path,
 ) -> Result<novomodelo_stochastic::StochasticContext, CliError> {
     build_stochastic_context_for_study(
         system,
-        case_dir,
         seed,
         &bcast_config.training_source,
         bcast_config.boundary.inflow_lag_depth(),
         user_tree,
-        bcast_config.training_moment_matching.into(),
     )
     .map_err(CliError::from)
 }
@@ -460,6 +511,7 @@ fn build_study_setup(
     stochastic: novomodelo_stochastic::StochasticContext,
     hydro_models: PrepareHydroModelsResult,
     scalar_parameters: Vec<ScalarParameter>,
+    generic_scenario: ScenarioLayer,
 ) -> Result<StudySetup, CliError> {
     let stopping_rule_set = stopping_rules_from_broadcast(bcast_config);
     let cut_selection = bcast_config.cut_selection.take();
@@ -470,19 +522,22 @@ fn build_study_setup(
         seed: bcast_config.seed,
         forward_passes: bcast_config.forward_passes,
         training_enumerated: bcast_config.training_enumerated,
+        first_iteration_trial_storage: bcast_config.first_iteration_trial_storage,
         stopping_rule_set,
         n_scenarios: bcast_config.n_scenarios,
-        simulation_enumerated: bcast_config.simulation_enumerated,
+        simulation_count: bcast_config.simulation_count,
         simulation_cut_set: bcast_config.simulation_cut_set,
-        io_channel_capacity: usize::try_from(bcast_config.io_channel_capacity).unwrap_or(64),
+        io_channel_capacity: bcast_config.io_channel_capacity,
         policy_path: bcast_config.policy_path.clone(),
         inflow_method: bcast_config.inflow_method,
+        inflow_residual: bcast_config.inflow_residual,
         cut_selection,
         cut_activity_tolerance: bcast_config.cut_activity_tolerance,
         budget: bcast_config.budget,
         export_states: bcast_config.export_states,
         checkpoint_schedule: bcast_config.checkpoint_schedule,
         scalar_parameters,
+        generic_scenario,
         training_solver_backward,
         training_solver_forward,
         simulation_solver,
@@ -571,14 +626,14 @@ fn run_root_exports(
     root_correlation_origin: Option<CorrelationOrigin>,
 ) -> Result<(), CliError> {
     if root_config.is_some_and(|c| c.training.enabled) {
-        remove_success_marker(&ctx.output_dir.join("training")).map_err(CliError::from)?;
+        remove_success_marker(&ctx.output_dir.join("training"))?;
     }
     if setup.simulation_config.n_scenarios > 0 {
-        remove_success_marker(&ctx.output_dir.join("simulation")).map_err(CliError::from)?;
-        remove_simulation_outputs(&ctx.output_dir).map_err(CliError::from)?;
+        remove_success_marker(&ctx.output_dir.join("simulation"))?;
+        remove_simulation_outputs(&ctx.output_dir)?;
     }
     if root_config.is_some_and(|c| c.training.enabled) {
-        remove_conditional_training_outputs(&ctx.output_dir).map_err(CliError::from)?;
+        remove_conditional_training_outputs(&ctx.output_dir)?;
     }
 
     // Built regardless of `quiet`: it feeds the `training/hydro_models.json`
@@ -607,6 +662,7 @@ fn run_root_exports(
             setup.inputs.stochastic.provenance(),
             system.hydros(),
             &setup.hydro_models.provenance,
+            build_post_study_provenance(system),
         );
         // Stale-library detection compares this digest on later runs.
         provenance.inflow.historical_library_seed_digest = setup
@@ -657,19 +713,22 @@ fn run_root_exports(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::any::Any;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use console::Term;
     use serde::Serialize;
     use serde::de::DeserializeOwned;
     use tempfile::TempDir;
 
+    use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
     use novomodelo_core::ScalarParameter;
     use novomodelo_core::System;
     use novomodelo_io::BroadcastScalarParameter;
     use novomodelo_sddp::PrepareStochasticResult;
+    use novomodelo_sddp::StudySetup;
     use novomodelo_sddp::cut::CutSet;
     use novomodelo_sddp::prepare_hydro_models;
     use novomodelo_sddp::setup::study_stage_noise_group_ids;
@@ -679,8 +738,9 @@ mod tests {
     use novomodelo_stochastic::context::OpeningTree;
 
     use super::{
-        build_study_setup, load_case_and_config, reconstruct_stochastic_context_non_root,
-        user_supplied_opening_tree,
+        LoadCaseResult, RANK_CHECKED_ARTIFACTS, build_study_setup, load_case_and_config,
+        rank_checked_fingerprints, reconstruct_stochastic_context_non_root,
+        refuse_rank_disagreement, user_supplied_opening_tree,
     };
     use crate::commands::broadcast::BroadcastOpeningTree;
     use crate::commands::resolve_output_dir;
@@ -698,91 +758,74 @@ mod tests {
     /// exercise.
     #[test]
     fn non_root_opening_tree_matches_rank_0_under_shared_noise_groups() {
-        let mut leg_bits = Vec::new();
-        for moment_matching in ["none", "per_coordinate"] {
-            let case = TempDir::new().expect("tempdir");
-            copy_dir_recursive(&d29_case_dir(), case.path());
-            set_moment_matching(case.path(), moment_matching);
-            let (system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
-            let ids = study_stage_noise_group_ids(&system);
-            assert!(
-                ids.windows(2).any(|w| w[0] == w[1]),
-                "D29 fixture must exercise shared noise groups; got {ids:?}",
-            );
-            assert_same_tree(
-                rank0.opening_tree(),
-                non_root.opening_tree(),
-                &format!("shared noise groups, {moment_matching}"),
-            );
-            leg_bits.push(tree_bits(rank0.opening_tree()));
-        }
-        assert_ne!(
-            leg_bits[0], leg_bits[1],
-            "per_coordinate must change the D29 tree, or the rank comparison above has no power"
+        let case = TempDir::new().expect("tempdir");
+        copy_dir_recursive(&d29_case_dir(), case.path());
+        let (system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
+        let ids = study_stage_noise_group_ids(&system);
+        assert!(
+            ids.windows(2).any(|w| w[0] == w[1]),
+            "D29 fixture must exercise shared noise groups; got {ids:?}",
         );
+        assert_same_tree(
+            rank0.opening_tree(),
+            non_root.opening_tree(),
+            "shared noise groups",
+        );
+        assert_hydro_openings_sum_to_zero(rank0.opening_tree());
     }
 
     #[test]
     fn non_root_opening_tree_matches_rank_0_when_external_scenarios_clamp_openings() {
-        let mut leg_bits = Vec::new();
-        for moment_matching in ["none", "per_coordinate"] {
-            let case = d56_with_num_openings(3, moment_matching);
-            let (_system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
-            assert_eq!(
-                rank0.opening_tree().openings_per_stage_slice(),
-                &[1, 1],
-                "fixture must clamp every stage to the external library's scenario count"
-            );
-            assert_same_tree(
-                rank0.opening_tree(),
-                non_root.opening_tree(),
-                &format!("external clamp, {moment_matching}"),
-            );
-            leg_bits.push(tree_bits(rank0.opening_tree()));
-        }
+        let case = d56_with_num_openings(3);
+        let (_system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
         assert_eq!(
-            leg_bits[0], leg_bits[1],
-            "per_coordinate must leave a one-opening stage as drawn"
+            rank0.opening_tree().openings_per_stage_slice(),
+            &[1, 1],
+            "fixture must clamp every stage to the external library's scenario count"
+        );
+        assert_same_tree(
+            rank0.opening_tree(),
+            non_root.opening_tree(),
+            "external clamp",
         );
     }
 
     #[test]
     fn non_root_opening_tree_matches_rank_0_when_external_scenarios_clamp_a_matched_tree() {
-        let mut leg_bits = Vec::new();
-        for moment_matching in ["none", "per_coordinate"] {
-            let case = TempDir::new().expect("tempdir");
-            copy_dir_recursive(&d56_case_dir(), case.path());
-            crate::varying_external_deck::write_varying_external_deck(case.path(), moment_matching);
-            let (_system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
-            assert_eq!(
-                rank0.opening_tree().openings_per_stage_slice(),
-                &[3, 3],
-                "fixture must clamp the 5 openings of every stage to the 3 external scenarios"
-            );
-            assert_same_tree(
-                rank0.opening_tree(),
-                non_root.opening_tree(),
-                &format!("external clamp, {moment_matching}"),
-            );
-            leg_bits.push(tree_bits(rank0.opening_tree()));
-        }
-        assert_ne!(
-            leg_bits[0], leg_bits[1],
-            "per_coordinate must change a clamped stage with several openings, or the rank comparison above has no power"
+        let case = TempDir::new().expect("tempdir");
+        copy_dir_recursive(&d56_case_dir(), case.path());
+        crate::varying_external_deck::write_varying_external_deck(case.path());
+        let (_system, rank0, non_root) = load_rank0_and_rebuild_non_root(case.path());
+        assert_eq!(
+            rank0.opening_tree().openings_per_stage_slice(),
+            &[3, 3],
+            "fixture must clamp the 5 openings of every stage to the 3 external scenarios"
         );
+        assert_same_tree(
+            rank0.opening_tree(),
+            non_root.opening_tree(),
+            "external clamp",
+        );
+        assert_hydro_openings_sum_to_zero(rank0.opening_tree());
     }
 
-    fn load_rank0_and_rebuild_non_root(
-        case_dir: &Path,
-    ) -> (System, StochasticContext, StochasticContext) {
-        let args = RunArgs {
+    fn local_run_args(case_dir: &Path) -> RunArgs {
+        RunArgs {
             case_dir: case_dir.to_path_buf(),
             output: None,
             quiet: true,
             threads: None,
             comm_backend: CommBackendArg::Local,
-        };
-        let (prepared, _hydro_models, bcast, _config, _scalars, _timings) = load_case_and_config(
+        }
+    }
+
+    fn load_rank0_and_rebuild_non_root(
+        case_dir: &Path,
+    ) -> (System, StochasticContext, StochasticContext) {
+        let args = local_run_args(case_dir);
+        let LoadCaseResult {
+            prepared, bcast, ..
+        } = load_case_and_config(
             &args,
             &resolve_output_dir(&args.case_dir, None),
             true,
@@ -805,7 +848,6 @@ mod tests {
             &non_root_bcast,
             user_tree,
             non_root_bcast.seed,
-            case_dir,
         )
         .expect("non-root reconstruction must succeed");
         (system, stochastic, non_root)
@@ -833,11 +875,22 @@ mod tests {
         tree.data().iter().map(|v| v.to_bits()).collect()
     }
 
-    fn set_moment_matching(case: &Path, moment_matching: &str) {
-        crate::varying_external_deck::edit_json(&case.join("config.json"), |config| {
-            config["training"]["scenario_source"]["openings"] =
-                serde_json::json!({"source": "generated", "moment_matching": moment_matching});
-        });
+    fn assert_hydro_openings_sum_to_zero(tree: &OpeningTree) {
+        assert!(
+            tree.openings_per_stage_slice().iter().any(|&n| n >= 2),
+            "the tree must hold a stage with several openings, or per-coordinate matching is not exercised"
+        );
+        for stage in 0..tree.n_stages() {
+            let n = tree.n_openings(stage);
+            if n < 2 {
+                continue;
+            }
+            let sum: f64 = (0..n).map(|k| tree.opening(stage, k)[0]).sum();
+            assert!(
+                sum.abs() < 1e-12,
+                "stage {stage}: the first hydro's openings must sum to zero, got {sum}"
+            );
+        }
     }
 
     fn d56_case_dir() -> PathBuf {
@@ -845,10 +898,9 @@ mod tests {
             .join("../../examples/deterministic/d56-external-authoritative")
     }
 
-    fn d56_with_num_openings(num_openings: u32, moment_matching: &str) -> TempDir {
+    fn d56_with_num_openings(num_openings: u32) -> TempDir {
         let case = TempDir::new().expect("tempdir");
         copy_dir_recursive(&d56_case_dir(), case.path());
-        set_moment_matching(case.path(), moment_matching);
         crate::varying_external_deck::edit_json(&case.path().join("stages.json"), |stages| {
             for stage in stages["stages"]
                 .as_array_mut()
@@ -889,87 +941,91 @@ mod tests {
         })
     }
 
+    /// Rank 0's and a non-root rank's `StudySetup` of `deck`, in that order.
+    fn rank_0_and_non_root_setups(deck: &Deck) -> Result<[StudySetup; 2], CliError> {
+        let args = local_run_args(&deck.dir);
+        let LoadCaseResult {
+            prepared,
+            hydro_models,
+            mut bcast,
+            scalar_parameters: scalars,
+            generic_scenario,
+            ..
+        } = load_case_and_config(
+            &args,
+            &resolve_output_dir(&args.case_dir, None),
+            true,
+            &Term::stderr(),
+        )?;
+
+        let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
+        let bcast_params: Vec<BroadcastScalarParameter> =
+            scalars.iter().map(BroadcastScalarParameter::from).collect();
+
+        let PrepareStochasticResult {
+            system, stochastic, ..
+        } = prepared;
+
+        // Encode/decode every payload before rank 0's build_study_setup
+        // takes fields from bcast and consumes stochastic.
+        let non_root_system = broadcast_round_trip(&system)?;
+        let mut non_root_bcast = broadcast_round_trip(&bcast)?;
+        let non_root_tree: Option<BroadcastOpeningTree> = broadcast_round_trip(&bcast_tree)?;
+        let non_root_params: Vec<BroadcastScalarParameter> = broadcast_round_trip(&bcast_params)?;
+        let non_root_generic_scenario = broadcast_round_trip(&generic_scenario)?;
+
+        let user_tree: Option<OpeningTree> =
+            non_root_tree.map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
+        let non_root_stochastic = reconstruct_stochastic_context_non_root(
+            &non_root_system,
+            &non_root_bcast,
+            user_tree,
+            non_root_bcast.seed,
+        )?;
+        assert_same_tree(
+            stochastic.opening_tree(),
+            non_root_stochastic.opening_tree(),
+            &deck.key,
+        );
+        let non_root_hydro_models = prepare_hydro_models(&non_root_system, &deck.dir, false)
+            .map_err(|e| CliError::Internal {
+                message: format!("hydro model preprocessing error on non-root rank: {e}"),
+            })?;
+        let non_root_scalars: Vec<ScalarParameter> = non_root_params
+            .into_iter()
+            .map(ScalarParameter::from)
+            .collect();
+        let non_root_setup = build_study_setup(
+            &non_root_system,
+            &mut non_root_bcast,
+            non_root_stochastic,
+            non_root_hydro_models,
+            non_root_scalars,
+            non_root_generic_scenario,
+        )?;
+
+        let rank0_scalars: Vec<ScalarParameter> = bcast_params
+            .into_iter()
+            .map(ScalarParameter::from)
+            .collect();
+        let rank0_setup = build_study_setup(
+            &system,
+            &mut bcast,
+            stochastic,
+            hydro_models,
+            rank0_scalars,
+            generic_scenario,
+        )?;
+
+        Ok([rank0_setup, non_root_setup])
+    }
+
     /// A non-root rank rebuilds the stochastic context and hydro models from
     /// the case directory instead of rank 0's broadcast/artifact path, and
     /// this must produce byte-identical stage-LP template facts on every
     /// committed deck.
     #[test]
     fn non_root_rebuild_matches_rank_0_template_facts_on_every_committed_deck() {
-        let build_both = |deck: &Deck| -> Result<[BTreeMap<&'static str, Vec<u8>>; 2], CliError> {
-            let args = RunArgs {
-                case_dir: deck.dir.clone(),
-                output: None,
-                quiet: true,
-                threads: None,
-                comm_backend: CommBackendArg::Local,
-            };
-            let (prepared, hydro_models, mut bcast, _config, scalars, _timings) =
-                load_case_and_config(
-                    &args,
-                    &resolve_output_dir(&args.case_dir, None),
-                    true,
-                    &Term::stderr(),
-                )?;
-
-            let bcast_tree = user_supplied_opening_tree(&prepared.stochastic);
-            let bcast_params: Vec<BroadcastScalarParameter> =
-                scalars.iter().map(BroadcastScalarParameter::from).collect();
-
-            let PrepareStochasticResult {
-                system, stochastic, ..
-            } = prepared;
-
-            // Encode/decode every payload before rank 0's build_study_setup
-            // takes fields from bcast and consumes stochastic.
-            let non_root_system = broadcast_round_trip(&system)?;
-            let mut non_root_bcast = broadcast_round_trip(&bcast)?;
-            let non_root_tree: Option<BroadcastOpeningTree> = broadcast_round_trip(&bcast_tree)?;
-            let non_root_params: Vec<BroadcastScalarParameter> =
-                broadcast_round_trip(&bcast_params)?;
-
-            let user_tree: Option<OpeningTree> = non_root_tree
-                .map(|bt| OpeningTree::from_parts(bt.data, bt.openings_per_stage, bt.dim));
-            let non_root_stochastic = reconstruct_stochastic_context_non_root(
-                &non_root_system,
-                &non_root_bcast,
-                user_tree,
-                non_root_bcast.seed,
-                &deck.dir,
-            )?;
-            assert_same_tree(
-                stochastic.opening_tree(),
-                non_root_stochastic.opening_tree(),
-                &deck.key,
-            );
-            let non_root_hydro_models = prepare_hydro_models(&non_root_system, &deck.dir, false)
-                .map_err(|e| CliError::Internal {
-                    message: format!("hydro model preprocessing error on non-root rank: {e}"),
-                })?;
-            let non_root_scalars: Vec<ScalarParameter> = non_root_params
-                .into_iter()
-                .map(ScalarParameter::from)
-                .collect();
-            let non_root_setup = build_study_setup(
-                &non_root_system,
-                &mut non_root_bcast,
-                non_root_stochastic,
-                non_root_hydro_models,
-                non_root_scalars,
-            )?;
-
-            let rank0_scalars: Vec<ScalarParameter> = bcast_params
-                .into_iter()
-                .map(ScalarParameter::from)
-                .collect();
-            let rank0_setup =
-                build_study_setup(&system, &mut bcast, stochastic, hydro_models, rank0_scalars)?;
-
-            Ok([
-                template_fact_groups(&rank0_setup),
-                template_fact_groups(&non_root_setup),
-            ])
-        };
-
         let slow_tests_enabled = cfg!(feature = "slow-tests");
         let mut failures: Vec<String> = Vec::new();
         let mut compared = 0_usize;
@@ -981,10 +1037,11 @@ mod tests {
                 continue;
             }
             let deck_key = deck.key.as_str();
-            match build_both(&deck) {
+            match rank_0_and_non_root_setups(&deck) {
                 Err(e) => failures.push(format!("{deck_key}: {e}")),
-                Ok([rank_0, non_root]) => {
+                Ok(setups) => {
                     compared += 1;
+                    let [rank_0, non_root] = setups.each_ref().map(template_fact_groups);
                     if rank_0.is_empty() {
                         failures.push(format!("{deck_key}: rank 0 has no template fact groups"));
                     }
@@ -1034,23 +1091,124 @@ mod tests {
     }
 
     #[test]
+    fn non_root_rebuild_matches_rank_0_fingerprints_on_every_committed_deck() {
+        let slow_tests_enabled = cfg!(feature = "slow-tests");
+        let mut failures: Vec<String> = Vec::new();
+        let mut compared = 0_usize;
+        let mut skipped = 0_usize;
+
+        for deck in committed_decks() {
+            if !slow_tests_enabled && SLOW_DECKS.contains(&deck.key.as_str()) {
+                skipped += 1;
+                continue;
+            }
+            let deck_key = deck.key.as_str();
+            match rank_0_and_non_root_setups(&deck) {
+                Err(e) => failures.push(format!("{deck_key}: {e}")),
+                Ok(setups) => {
+                    compared += 1;
+                    let [rank_0, non_root] = setups.each_ref().map(rank_checked_fingerprints);
+                    if let Some(first) = rank_0.iter().zip(&non_root).position(|(a, b)| a != b) {
+                        failures.push(format!(
+                            "{deck_key}: {} differs (rank 0 {:#018x}, non-root {:#018x})",
+                            RANK_CHECKED_ARTIFACTS[first], rank_0[first], non_root[first]
+                        ));
+                    }
+                }
+            }
+        }
+
+        assert!(compared > 0, "no committed deck was compared");
+        assert_eq!(
+            compared,
+            committed_decks().len() - skipped,
+            "every committed deck (minus SLOW_DECKS skips) must be compared"
+        );
+        assert!(
+            failures.is_empty(),
+            "non-root fingerprints diverge from rank 0 on {} deck(s):\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn rank_fingerprints_end_with_the_template_digest() {
+        let deck = Deck {
+            key: "examples/deterministic/d29-weekly-par-noise-sharing".to_owned(),
+            dir: d29_case_dir(),
+        };
+        let [rank_0, _] = rank_0_and_non_root_setups(&deck).expect("D29 must build on both ranks");
+        let fingerprints = rank_checked_fingerprints(&rank_0);
+        assert_eq!(fingerprints.len(), RANK_CHECKED_ARTIFACTS.len());
+        assert_eq!(fingerprints.last(), Some(&rank_0.template_digest()));
+    }
+
+    #[test]
+    fn a_scenario_layer_survives_the_broadcast_wire() {
+        use novomodelo_core::{EntityId, ScalarExpr};
+        use novomodelo_io::constraints::scenario::{
+            AvailabilityAtom, CompareOp, ConditionalScalar, DataAtom, ResolvedCondition,
+        };
+        use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
+
+        let load_above = |threshold: f64| ResolvedCondition::Compare {
+            lhs: ScalarExpr::param(EntityId(1)),
+            op: CompareOp::Gt,
+            rhs: ScalarExpr::literal(threshold),
+        };
+        let layer = ScenarioLayer {
+            data_atoms: vec![(
+                EntityId(1),
+                DataAtom::BusLoadValue {
+                    bus_id: EntityId(3),
+                    block_id: Some(1),
+                },
+            )],
+            availability_atoms: vec![(
+                EntityId(2),
+                AvailabilityAtom {
+                    hydro_id: EntityId(5),
+                    block_id: None,
+                },
+            )],
+            selectors: vec![(
+                EntityId(3),
+                ConditionalScalar {
+                    cond: load_above(80.0),
+                    then: ScalarExpr::literal(1.5),
+                    else_: ScalarExpr::literal(-0.5),
+                },
+            )],
+            constraints: vec![ConstraintScenario {
+                constraint_id: EntityId(7),
+                active_when: Some(load_above(95.0)),
+                endpoint_shift: Some(ScalarExpr::param(EntityId(2))),
+            }],
+        };
+
+        let received = broadcast_round_trip(&layer).expect("scenario layer must survive the wire");
+
+        assert_eq!(received, layer);
+    }
+
+    #[test]
     fn non_root_rebuild_carries_the_simulation_cut_set() {
         let case_dir = d29_case_dir();
-        let args = RunArgs {
-            case_dir: case_dir.clone(),
-            output: None,
-            quiet: true,
-            threads: None,
-            comm_backend: CommBackendArg::Local,
-        };
-        let (prepared, _hydro_models, mut bcast, _config, scalars, _timings) =
-            load_case_and_config(
-                &args,
-                &resolve_output_dir(&args.case_dir, None),
-                true,
-                &Term::stderr(),
-            )
-            .expect("D29 must load on rank 0");
+        let args = local_run_args(&case_dir);
+        let LoadCaseResult {
+            prepared,
+            mut bcast,
+            scalar_parameters: scalars,
+            generic_scenario,
+            ..
+        } = load_case_and_config(
+            &args,
+            &resolve_output_dir(&args.case_dir, None),
+            true,
+            &Term::stderr(),
+        )
+        .expect("D29 must load on rank 0");
         let system = broadcast_round_trip(&prepared.system).expect("system round trip");
 
         for cut_set in [CutSet::All, CutSet::Active] {
@@ -1061,7 +1219,6 @@ mod tests {
                 &non_root_bcast,
                 None,
                 non_root_bcast.seed,
-                &case_dir,
             )
             .expect("non-root reconstruction must succeed for D29");
             let hydro_models = prepare_hydro_models(&system, &case_dir, false)
@@ -1072,10 +1229,270 @@ mod tests {
                 stochastic,
                 hydro_models,
                 scalars.clone(),
+                generic_scenario.clone(),
             )
             .expect("non-root setup must build for D29");
 
             assert_eq!(setup.simulation_cut_set, cut_set);
         }
+    }
+
+    #[test]
+    fn non_root_rebuild_carries_the_io_channel_capacity() {
+        let case_dir = d29_case_dir();
+        let args = local_run_args(&case_dir);
+        let LoadCaseResult {
+            prepared,
+            mut bcast,
+            scalar_parameters: scalars,
+            generic_scenario,
+            ..
+        } = load_case_and_config(
+            &args,
+            &resolve_output_dir(&args.case_dir, None),
+            true,
+            &Term::stderr(),
+        )
+        .expect("D29 must load on rank 0");
+        let system = broadcast_round_trip(&prepared.system).expect("system round trip");
+
+        bcast.io_channel_capacity = 7;
+        let mut non_root_bcast = broadcast_round_trip(&bcast).expect("config round trip");
+        let stochastic = reconstruct_stochastic_context_non_root(
+            &system,
+            &non_root_bcast,
+            None,
+            non_root_bcast.seed,
+        )
+        .expect("non-root reconstruction must succeed for D29");
+        let hydro_models = prepare_hydro_models(&system, &case_dir, false)
+            .expect("hydro model preprocessing must succeed for D29");
+        let setup = build_study_setup(
+            &system,
+            &mut non_root_bcast,
+            stochastic,
+            hydro_models,
+            scalars,
+            generic_scenario,
+        )
+        .expect("non-root setup must build for D29");
+
+        assert_eq!(setup.simulation_config().io_channel_capacity, 7);
+    }
+
+    struct TwoRankComm {
+        peer: Option<Vec<u64>>,
+        allreduce_calls: AtomicUsize,
+    }
+
+    impl TwoRankComm {
+        fn with_peer(peer: &[u64]) -> Self {
+            Self {
+                peer: Some(peer.to_vec()),
+                allreduce_calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                peer: None,
+                allreduce_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    fn refused(operation: &'static str) -> CommError {
+        CommError::CollectiveFailed {
+            operation,
+            mpi_error_code: 1,
+            message: "the stub peer refused the collective".to_string(),
+        }
+    }
+
+    impl Communicator for TwoRankComm {
+        fn allgatherv<T: CommData>(
+            &self,
+            _send: &[T],
+            _recv: &mut [T],
+            _counts: &[usize],
+            _displs: &[usize],
+        ) -> Result<(), CommError> {
+            Err(refused("allgatherv"))
+        }
+
+        fn allreduce<T: CommData>(
+            &self,
+            send: &[T],
+            recv: &mut [T],
+            op: ReduceOp,
+        ) -> Result<(), CommError> {
+            self.allreduce_calls.fetch_add(1, Ordering::Relaxed);
+            let Some(peer) = &self.peer else {
+                return Err(refused("allreduce"));
+            };
+            let theirs: Vec<u64> = peer
+                .iter()
+                .map(|&v| !v)
+                .chain(peer.iter().copied())
+                .collect();
+            if op != ReduceOp::Max || send.len() != theirs.len() || recv.len() != theirs.len() {
+                return Err(refused("allreduce"));
+            }
+            for ((mine, out), theirs) in send.iter().zip(recv.iter_mut()).zip(theirs) {
+                let (Some(&mine), Some(out)) = (
+                    (mine as &dyn Any).downcast_ref::<u64>(),
+                    (out as &mut dyn Any).downcast_mut::<u64>(),
+                ) else {
+                    return Err(refused("allreduce"));
+                };
+                *out = mine.max(theirs);
+            }
+            Ok(())
+        }
+
+        fn broadcast<T: CommData>(&self, _buf: &mut [T], _root: usize) -> Result<(), CommError> {
+            Err(refused("broadcast"))
+        }
+
+        fn barrier(&self) -> Result<(), CommError> {
+            Err(refused("barrier"))
+        }
+
+        fn rank(&self) -> usize {
+            0
+        }
+
+        fn size(&self) -> usize {
+            2
+        }
+
+        fn abort(&self, _error_code: i32) -> ! {
+            unreachable!("refuse_rank_disagreement never aborts")
+        }
+    }
+
+    fn fingerprints_starting_with(leading: &[u64]) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+        let mut fingerprints = [0x0000_0000_0000_0100; RANK_CHECKED_ARTIFACTS.len()];
+        fingerprints[..leading.len()].copy_from_slice(leading);
+        fingerprints
+    }
+
+    fn assert_refuses_with(
+        local: [u64; RANK_CHECKED_ARTIFACTS.len()],
+        peer: [u64; RANK_CHECKED_ARTIFACTS.len()],
+        expected: &str,
+    ) {
+        let err = refuse_rank_disagreement(
+            &TwoRankComm::with_peer(&peer),
+            &RANK_CHECKED_ARTIFACTS,
+            local,
+        )
+        .expect_err("ranks holding different fingerprints must refuse");
+        assert!(
+            matches!(&err, CliError::Internal { message } if message == expected),
+            "local {local:x?}, peer {peer:x?}: got {err:?}"
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_passes_when_every_rank_agrees() {
+        let fingerprints =
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]);
+        let comm = TwoRankComm::with_peer(&fingerprints);
+        refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
+            .expect("ranks holding the same fingerprints must pass");
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ() {
+        let expected = "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
+                        0x00000000000000bb); every rank must build the same PAR model from the \
+                        same inputs";
+        for (local, peer) in [
+            (0x0000_0000_0000_00aa, 0x0000_0000_0000_00bb),
+            (0x0000_0000_0000_00bb, 0x0000_0000_0000_00aa),
+        ] {
+            let tree = 0x0000_0000_0000_0011;
+            assert_refuses_with(
+                fingerprints_starting_with(&[tree, local]),
+                fingerprints_starting_with(&[tree, peer]),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_the_first_artifact_that_differs() {
+        assert_refuses_with(
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
+            fingerprints_starting_with(&[0x0000_0000_0000_0002, 0x0000_0000_0000_00bb]),
+            "opening tree differs across MPI ranks (fingerprints 0x0000000000000001 to \
+             0x0000000000000002); every rank must build the same opening tree from the \
+             same inputs",
+        );
+        assert_refuses_with(
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
+            fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00bb]),
+            "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
+             0x00000000000000bb); every rank must build the same PAR model from the \
+             same inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_the_hydro_model_set_when_only_it_differs() {
+        const HYDRO_MODEL_SET: usize = 2;
+        let local = fingerprints_starting_with(&[]);
+        let mut peer = local;
+        peer[HYDRO_MODEL_SET] = 0x0000_0000_0000_0200;
+        assert_refuses_with(
+            local,
+            peer,
+            "hydro model set differs across MPI ranks (fingerprints 0x0000000000000100 to \
+             0x0000000000000200); every rank must build the same hydro model set from the same \
+             inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_names_the_stage_lp_templates_when_only_they_differ() {
+        let local = fingerprints_starting_with(&[]);
+        let mut peer = local;
+        peer[RANK_CHECKED_ARTIFACTS.len() - 1] = 0x0000_0000_0000_0200;
+        assert_refuses_with(
+            local,
+            peer,
+            "stage LP template set differs across MPI ranks (fingerprints 0x0000000000000100 to \
+             0x0000000000000200); every rank must build the same stage LP template set from the \
+             same inputs",
+        );
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_exchanges_every_fingerprint_in_one_collective() {
+        let fingerprints =
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]);
+        let comm = TwoRankComm::with_peer(&fingerprints);
+        refuse_rank_disagreement(&comm, &RANK_CHECKED_ARTIFACTS, fingerprints)
+            .expect("one exchange of the whole vector must pass");
+        assert_eq!(comm.allreduce_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn refuse_rank_disagreement_reports_a_failed_exchange() {
+        let err = refuse_rank_disagreement(
+            &TwoRankComm::failing(),
+            &RANK_CHECKED_ARTIFACTS,
+            fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]),
+        )
+        .expect_err("a failed exchange must refuse");
+        assert!(
+            matches!(
+                &err,
+                CliError::Internal { message }
+                    if message.starts_with("rank fingerprint exchange failed: ")
+            ),
+            "got {err:?}"
+        );
     }
 }

@@ -7,6 +7,7 @@
 //! values and plant-axis `hydro_bounds.parquet` override, and must never
 //! collapse to the fold-after-sum plant product.
 
+use novomodelo_io::constraints::ScenarioLayer;
 use std::path::Path;
 
 use novomodelo_core::EntityId;
@@ -27,11 +28,13 @@ fn build_d51_templates() -> (novomodelo_core::System, StageTemplates) {
 fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageTemplates) {
     let config_path = case_dir.join("config.json");
     let config = novomodelo_io::parse_config(&config_path).expect("d51 config must parse");
-    let system = novomodelo_io::load_case(case_dir).expect("d51 load_case must succeed");
+    let novomodelo_io::LoadedCase { system, artifacts } =
+        novomodelo_io::load_case_with_artifacts(case_dir).expect("d51 load_case must succeed");
 
     let prepare_result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         42,
         &ScenarioSource::default(),
@@ -43,7 +46,7 @@ fn build_d51_templates_from(case_dir: &Path) -> (novomodelo_core::System, StageT
 
     let hydro_models = prepare_hydro_models(&system, case_dir, false)
         .expect("prepare_hydro_models must succeed for d51");
-    let params = StudyParams::from_config(&config, Vec::new())
+    let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
         .expect("StudyParams::from_config must succeed");
 
     let templates = build_stage_templates_resolving_layout(
@@ -112,7 +115,7 @@ fn cell_generation_bounds_at(
 /// resolved envelope falls back to its declared `60.0` MW — above both
 /// groups — and every cell resolves to its own group term.
 #[test]
-fn split_plant_ac1_resolved_cell_bound_matches_group_wise_overlay() {
+fn split_plant_resolved_cell_bound_matches_group_wise_overlay() {
     let (system, templates) = build_d51_templates();
 
     let cases: [(usize, f64, f64); 2] = [(0, 28.0, 20.0), (1, 30.0, 20.0)];
@@ -151,7 +154,7 @@ fn split_plant_ac1_resolved_cell_bound_matches_group_wise_overlay() {
 /// exactly the plant's own resolved envelope, discarding H0-B1's cell
 /// entirely).
 #[test]
-fn split_plant_ac2_available_capacity_is_not_the_fold_after_sum_plant_product() {
+fn split_plant_available_capacity_is_not_the_fold_after_sum_plant_product() {
     let (system, templates) = build_d51_templates();
 
     let (cell0_bound, cell1_bound) = cell_generation_bounds_at(&system, &templates, 0, 0);

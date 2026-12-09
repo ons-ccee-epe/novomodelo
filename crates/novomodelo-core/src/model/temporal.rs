@@ -125,7 +125,7 @@ pub struct Block {
     pub name: String,
 
     /// Block duration in hours. Must be positive; the block hours within a stage
-    /// must sum to the stage duration ([Input Scenarios §1.10](input-scenarios.md), rule 3).
+    /// must sum to the stage duration ([Input Scenarios §1.10](input-scenarios.md)).
     pub duration_hours: f64,
 }
 

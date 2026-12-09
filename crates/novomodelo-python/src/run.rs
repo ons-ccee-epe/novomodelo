@@ -7,10 +7,11 @@
 //!
 //! ## Signal handling and Ctrl-C
 //!
-//! While the GIL is released, Python's signal machinery cannot deliver
-//! `SIGINT`. If the user presses Ctrl-C during a long training run, the
-//! interrupt will be queued and delivered only after the current iteration
-//! completes and control returns to the Python interpreter.
+//! Training runs on a worker thread while the calling thread runs the Python
+//! signal handlers, so a `SIGINT` (Ctrl-C) stops training at the next iteration
+//! boundary: the partial outputs are written, then the handler's exception
+//! (`KeyboardInterrupt` for Ctrl-C) is raised. Outside training, a signal waits
+//! until the call returns to Python.
 //!
 //! ## Single-process only
 //!
@@ -23,8 +24,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::time::Duration;
 
-use pyo3::exceptions::{PyOSError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde_json::Map;
@@ -47,12 +49,12 @@ use novomodelo_io::LoadError;
 use novomodelo_comm::LocalBackend;
 use novomodelo_core::System;
 use novomodelo_core::TrainingEvent::IterationSummary;
+use novomodelo_io::BOUNDARY_RECONCILIATION_FILE;
 use novomodelo_io::Config;
 use novomodelo_io::DistributionInfo;
 use novomodelo_io::EVAPORATION_MODELS_FILE;
 use novomodelo_io::FPHA_DEVIATION_POINTS_FILE;
 use novomodelo_io::FPHA_HYPERPLANES_FILE;
-use novomodelo_io::GENERIC_CONSTRAINT_ECHO_FILE;
 use novomodelo_io::LoadedCase;
 use novomodelo_io::MetadataCost;
 use novomodelo_io::MetadataSimulationSolveStats;
@@ -65,8 +67,6 @@ use novomodelo_io::ReportEntry;
 use novomodelo_io::SetupTimings;
 use novomodelo_io::SolverStatsRow;
 use novomodelo_io::TrainingOutput;
-use novomodelo_io::config::CorrelationTarget;
-use novomodelo_io::config::MomentMatching;
 use novomodelo_io::get_hostname;
 use novomodelo_io::now_iso8601;
 use novomodelo_io::output::simulation_writer::{
@@ -79,6 +79,7 @@ use novomodelo_io::parse_config;
 use novomodelo_io::remove_simulation_outputs;
 use novomodelo_io::remove_success_marker;
 use novomodelo_io::validate_case_with_artifacts;
+use novomodelo_io::write_boundary_reconciliation;
 use novomodelo_io::write_fixed_delivery;
 use novomodelo_io::write_generic_constraint_echo;
 use novomodelo_io::write_hydro_model_summary;
@@ -92,10 +93,8 @@ use novomodelo_io::write_solver_stats;
 use novomodelo_io::write_success_marker;
 use novomodelo_io::write_training_results;
 use novomodelo_sddp::HydroFitTimings;
-use novomodelo_sddp::RowViolationReport;
 use novomodelo_sddp::SddpError;
 use novomodelo_sddp::SimulationWeighting;
-use novomodelo_sddp::SolveTotals;
 use novomodelo_sddp::StatsFoldMode;
 use novomodelo_sddp::TrainingResult;
 use novomodelo_sddp::aggregate_simulation;
@@ -103,7 +102,7 @@ use novomodelo_sddp::aggregate_solver_stats_log;
 use novomodelo_sddp::build_deviation_summary;
 use novomodelo_sddp::build_evaporation_model_rows;
 use novomodelo_sddp::build_fixed_delivery_rows;
-use novomodelo_sddp::build_generic_constraint_echo_rows;
+use novomodelo_sddp::build_generic_constraint_echo;
 use novomodelo_sddp::config::ShutdownSource;
 use novomodelo_sddp::delta_to_stats_row;
 use novomodelo_sddp::hydro_models::prepare_hydro_models_from_artifacts;
@@ -123,7 +122,8 @@ use novomodelo_sddp::solver_stats_log_to_rows;
 use novomodelo_sddp::{
     ArOrderSummary, DEFAULT_SEED, HydroModelSummary, ModelProvenanceReport, SolverStatsDelta,
     StochasticSource, StochasticSummary, StudyParams, StudySetup, build_hydro_model_summary,
-    build_provenance_report, build_stochastic_summary, prepare_stochastic,
+    build_post_study_provenance, build_provenance_report, build_stochastic_summary,
+    prepare_stochastic,
 };
 use novomodelo_solver::ActiveSolver;
 use novomodelo_solver::active_solver_metadata_id;
@@ -235,8 +235,7 @@ pub(crate) struct RunSummary {
 pub(crate) struct SimSummary {
     pub(crate) n_scenarios: u32,
     pub(crate) completed: u32,
-    /// Solver-stats aggregate over every simulated scenario; zero when skipped.
-    pub(crate) solve_stats: SolverStatsDelta,
+    pub(crate) failed: u32,
 }
 
 /// Validate that `threads`, when given, is >= 1.
@@ -244,12 +243,10 @@ pub(crate) struct SimSummary {
 /// `None` is valid (means "let the runtime choose", defaulting to 1);
 /// `Some(0)` raises [`PyValueError`].
 pub(crate) fn validated_threads(threads: Option<u32>) -> PyResult<Option<u32>> {
-    if let Some(t) = threads
-        && t == 0
-    {
-        return Err(PyValueError::new_err(format!(
-            "threads must be >= 1 when given, got {t}"
-        )));
+    if threads == Some(0) {
+        return Err(PyValueError::new_err(
+            "threads must be >= 1 when given, got 0",
+        ));
     }
     Ok(threads)
 }
@@ -279,6 +276,73 @@ where
         .build()
         .map_err(|e| format!("{INTERNAL_ERROR_PREFIX}: rayon pool construction failed: {e}"))?;
     Ok(pool.install(|| f(n)))
+}
+
+/// Severity of a diagnostic sent to the `novomodelo` Python logger.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum DiagnosticLevel {
+    Info,
+    Warning,
+}
+
+/// Logs `message` on `logging.getLogger("novomodelo")`; an exception the
+/// logging call raises goes to `sys.unraisablehook`, since no caller handles it.
+pub(crate) fn log_diagnostic(level: DiagnosticLevel, message: &str) {
+    let method = match level {
+        DiagnosticLevel::Info => "info",
+        DiagnosticLevel::Warning => "warning",
+    };
+    Python::attach(|py| {
+        let logged = py
+            .import("logging")
+            .and_then(|logging| logging.call_method1("getLogger", ("novomodelo",)))
+            .and_then(|logger| logger.call_method1(method, (message,)));
+        if let Err(err) = logged {
+            err.write_unraisable(py, None);
+        }
+    });
+}
+
+/// How often [`run_watching_signals`] runs the Python signal handlers.
+const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Runs `work` on a scoped thread while the calling thread runs the Python
+/// signal handlers every [`SIGNAL_POLL_INTERVAL`].
+///
+/// `CPython` runs signal handlers only on its main thread, so this call stays on
+/// the thread that entered the extension. The first exception a handler
+/// raises (`KeyboardInterrupt` for Ctrl-C) raises `shutdown_flag` to the signal
+/// level and is returned once `work` has finished.
+pub(crate) fn run_watching_signals<T: Send>(
+    shutdown_flag: &AtomicUsize,
+    work: impl FnOnce() -> T + Send,
+) -> (T, Option<PyErr>) {
+    let mut interrupt = None;
+    let value = std::thread::scope(|scope| {
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        let worker = scope.spawn(move || {
+            let value = work();
+            let _ = done_tx.send(());
+            value
+        });
+        loop {
+            match done_rx.recv_timeout(SIGNAL_POLL_INTERVAL) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if interrupt.is_none() {
+                interrupt = Python::attach(|py| py.check_signals().err());
+                if interrupt.is_some() {
+                    shutdown_flag.fetch_max(ShutdownSource::Signal.level(), Ordering::Relaxed);
+                }
+            }
+        }
+        match worker.join() {
+            Ok(value) => value,
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
+    });
+    (value, interrupt)
 }
 
 pub(crate) fn resolved_thread_count(threads: Option<u32>) -> usize {
@@ -393,7 +457,7 @@ pub(crate) fn run_training_phase_py(
 /// # Errors
 ///
 /// Returns `Err(String)` on `HiGHS` init failure, a `train` error, or a drain
-/// thread panic. A captured callback `PyErr` (or `KeyboardInterrupt`) is NOT an
+/// thread panic. A captured callback `PyErr` is NOT an
 /// error here — it is returned alongside the phase result so the caller can
 /// propagate it *after* writing artifacts.
 pub(crate) fn run_training_phase_py_streaming(
@@ -450,7 +514,7 @@ pub(crate) fn run_training_phase_py_streaming(
 }
 
 /// Drain-thread body: collect every event, forward boundary summaries to the
-/// Python callback under the GIL, and honor early-stop / Ctrl-C / raising-callback
+/// Python callback under the GIL, and honor early-stop and raising-callback
 /// requests via the shared `shutdown_flag`.
 ///
 /// Returns the complete event collection (for `build_training_output` parity)
@@ -476,30 +540,25 @@ fn drain_training_events(
         // acquire/release synchronization is needed.
         if shutdown_flag.load(Ordering::Relaxed) == 0 {
             Python::attach(|py| {
-                let mut request_stop = |source: ShutdownSource, err: Option<PyErr>| {
-                    shutdown_flag.fetch_max(source.level(), Ordering::Relaxed);
+                let mut request_stop = |err: Option<PyErr>| {
+                    shutdown_flag.fetch_max(ShutdownSource::Cooperative.level(), Ordering::Relaxed);
                     if let Some(err) = err {
                         captured_pyerr.get_or_insert(err);
                     }
                 };
 
-                if let Err(err) = py.check_signals() {
-                    request_stop(ShutdownSource::Signal, Some(err));
-                    return;
-                }
-
                 match iteration_summary_to_dict(py, &event) {
                     Ok(Some(dict)) => match on_iteration.bind(py).call1((dict,)) {
                         Ok(ret) => match ret.is_truthy() {
-                            Ok(true) => request_stop(ShutdownSource::Cooperative, None),
+                            Ok(true) => request_stop(None),
                             Ok(false) => {}
-                            Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                            Err(err) => request_stop(Some(err)),
                         },
-                        Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                        Err(err) => request_stop(Some(err)),
                     },
                     Ok(None) => {}
                     // Surface a conversion failure rather than silently dropping it.
-                    Err(err) => request_stop(ShutdownSource::Cooperative, Some(err)),
+                    Err(err) => request_stop(Some(err)),
                 }
             });
         }
@@ -595,9 +654,9 @@ pub(crate) fn write_training_outputs(
     }
 
     if !system.generic_constraints().is_empty() {
-        let rows = build_generic_constraint_echo_rows(setup, system);
-        let echo_path = output_dir.join(GENERIC_CONSTRAINT_ECHO_FILE);
-        write_generic_constraint_echo(&echo_path, &rows).map_err(|e| {
+        let echo = build_generic_constraint_echo(setup, system)
+            .map_err(|e| format!("{INTERNAL_ERROR_PREFIX}: generic_constraint_echo: {e}"))?;
+        write_generic_constraint_echo(output_dir, &echo).map_err(|e| {
             format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write generic_constraint_echo: {e}")
         })?;
     }
@@ -655,7 +714,10 @@ pub(crate) fn run_simulation_phase_py(
         let mut failed: u32 = 0;
         for scenario_result in result_rx {
             if let Err(e) = writer.write_scenario(ScenarioWritePayload::from(scenario_result)) {
-                eprintln!("novomodelo-python: simulation write warning: {e}");
+                log_diagnostic(
+                    DiagnosticLevel::Warning,
+                    &format!("simulation write warning: {e}"),
+                );
                 failed += 1;
             }
         }
@@ -673,8 +735,6 @@ pub(crate) fn run_simulation_phase_py(
             &training_result.basis_cache,
         )
         .map_err(|e| {
-            // Build the message from the original `SimulationError` before
-            // wrapping, so the text stays byte-identical to the old string path.
             let message = format!("{SIMULATION_ERROR_PREFIX}: {e}");
             PhaseError::Sddp {
                 message,
@@ -792,7 +852,7 @@ pub(crate) fn run_simulation_phase_py(
     Ok(SimSummary {
         n_scenarios: sim_out.n_scenarios,
         completed: sim_out.completed,
-        solve_stats: agg,
+        failed: sim_out.failed,
     })
 }
 
@@ -822,7 +882,7 @@ pub(crate) fn write_skipped_simulation_py(
     Ok(SimSummary {
         n_scenarios,
         completed: 0,
-        solve_stats: SolverStatsDelta::default(),
+        failed: 0,
     })
 }
 
@@ -921,7 +981,8 @@ pub(crate) struct LoadedStudy {
 /// [`StudySetup`] and the provenance/summary carriers, and write the front-half
 /// sidecar artifacts.
 ///
-/// Python-free, and the ONLY place the front half runs: both [`run_via_study`]
+/// Takes no GIL token (it attaches Python only to log a stochastic export
+/// warning), and is the ONLY place the front half runs: both [`run_via_study`]
 /// and the `Study` pyclass call it, so there is a single load path with no
 /// divergence.
 ///
@@ -978,6 +1039,7 @@ pub(crate) fn build_study_setup(
     let result = prepare_stochastic(
         system,
         case_dir,
+        &artifacts,
         &config,
         seed,
         &training_source,
@@ -1004,10 +1066,13 @@ pub(crate) fn build_study_setup(
     let simulation_source = config
         .simulation_scenario_source(&case_dir.join("config.json"))
         .map_err(|e| format!("{SCENARIO_SOURCE_ERROR_PREFIX}: {e}"))?;
-    let mut construction =
-        StudyParams::from_config(&config, Vec::new()).map_err(|e| setup_phase_error(e, None))?;
+    let mut construction = StudyParams::from_config(
+        &config,
+        artifacts.scalar_parameters,
+        artifacts.generic_scenario,
+    )
+    .map_err(|e| setup_phase_error(e, None))?;
     construction.boundary = boundary_requirements;
-    construction.scalar_parameters = artifacts.scalar_parameters;
     let setup = StudySetup::from_broadcast_params(
         &system,
         result.stochastic,
@@ -1025,6 +1090,7 @@ pub(crate) fn build_study_setup(
         setup.inputs.stochastic.provenance(),
         system.hydros(),
         &setup.hydro_models.provenance,
+        build_post_study_provenance(&system),
     );
     // Fingerprint the derived lag seed (training-side library only) so
     // stale-library detection can compare against a fresh digest on later runs.
@@ -1038,7 +1104,10 @@ pub(crate) fn build_study_setup(
 
     if config.exports.stochastic {
         let mut on_warning = |msg: &str| {
-            eprintln!("novomodelo-python: stochastic export warning: {msg}");
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!("stochastic export warning: {msg}"),
+            );
         };
         export_stochastic_artifacts(
             output_dir,
@@ -1088,8 +1157,9 @@ pub(crate) fn build_study_setup(
 /// Apply the configured policy mode (warm-start / resume / boundary cuts) to
 /// `setup` BEFORE training.
 ///
-/// Shared by the monolithic `run` path and `Study::train` (no divergence), and
-/// Python-free. The default mode with no boundary cuts is a no-op.
+/// Shared by the monolithic `run` path and `Study::train` (no divergence). Takes
+/// no GIL token and attaches Python only to log a policy validation warning or the
+/// boundary cut summary. The default mode with no boundary cuts is a no-op.
 ///
 /// # Errors
 ///
@@ -1112,8 +1182,22 @@ pub(crate) fn apply_training_policy_mode(
     if let Some(kind) = kind {
         let policy_dir = locate_policy_dir(kind, output_dir, setup)?;
         let checked = check_full_fcf_load(kind, &policy_dir, system, setup, &mut |msg| {
-            eprintln!("novomodelo-python: policy validation warning: {msg}");
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!("policy validation warning: {msg}"),
+            );
         })?;
+        let completed = checked.completed_iterations();
+        let max_iterations = setup.loop_params.max_iterations;
+        if matches!(kind, FullFcfLoadKind::Resume) && completed >= max_iterations {
+            log_diagnostic(
+                DiagnosticLevel::Warning,
+                &format!(
+                    "Checkpoint already completed {completed} iterations \
+                     (max_iterations = {max_iterations}). No additional training will occur."
+                ),
+            );
+        }
         checked.apply_to_training(setup);
     }
 
@@ -1123,14 +1207,28 @@ pub(crate) fn apply_training_policy_mode(
     if let Some(ref bp) = config.policy.boundary {
         let recon =
             reconcile_boundary_policy(setup, system, bp, case_dir).map_err(boundary_phase_error)?;
+        write_boundary_reconciliation(
+            &output_dir.join(BOUNDARY_RECONCILIATION_FILE),
+            &recon.record(),
+        )
+        .map_err(|e| {
+            format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write boundary reconciliation: {e}")
+        })?;
         inject_boundary_cuts(setup, &recon.cuts).map_err(boundary_phase_error)?;
         let cut_count = recon.cuts.len();
-        eprintln!(
-            "novomodelo-python: boundary cuts: {cut_count} loaded from {} (priced at {})",
-            recon.checkpoint_path.display(),
-            recon.boundary_date
+        log_diagnostic(
+            DiagnosticLevel::Info,
+            &format!(
+                "boundary cuts: {cut_count} loaded from {} (priced at {})",
+                recon.checkpoint_path.display(),
+                recon.boundary_date
+            ),
         );
-        eprintln!("novomodelo-python: {}", recon.cuts.report().summary_line());
+        let report = recon.cuts.report();
+        log_diagnostic(DiagnosticLevel::Info, &report.summary_line());
+        for line in report.par_order_difference_lines() {
+            log_diagnostic(DiagnosticLevel::Info, &line);
+        }
     }
 
     Ok(())
@@ -1178,7 +1276,7 @@ pub(crate) fn run_via_study(
                 })?;
             }
             let shutdown_flag = Arc::new(AtomicUsize::new(0));
-            let policy = study.train_native(on_iteration, &shutdown_flag)?;
+            let (policy, interrupt) = study.train_native(on_iteration, &shutdown_flag)?;
 
             let simulation = match PostTrainingSimulation::resolve(
                 should_simulate,
@@ -1191,14 +1289,11 @@ pub(crate) fn run_via_study(
                 }
                 PostTrainingSimulation::NotRequested => None,
             };
+            if let Some(err) = interrupt {
+                return Err(RunError::Callback(err));
+            }
 
             let result = policy.training_result();
-            let training_totals =
-                aggregate_solver_stats_log(&result.solver_stats_log, StatsFoldMode::AllEntries);
-            warn_on_row_violations(&RowViolationReport::new(
-                &training_totals,
-                simulation.as_ref().map(|sim| &sim.solve_stats),
-            ));
             Ok(RunSummary {
                 converged: policy.converged,
                 iterations: result.iterations,
@@ -1215,12 +1310,7 @@ pub(crate) fn run_via_study(
         }
         RunPhasePlan::SimulateFromPolicy => {
             let policy = study.load_policy_native(None)?;
-            let simulation = study.simulate_native(&policy, None)?;
-            warn_on_row_violations(&RowViolationReport::new(
-                &SolveTotals::default(),
-                Some(&simulation.solve_stats),
-            ));
-            let simulation = Some(simulation);
+            let simulation = Some(study.simulate_native(&policy, None)?);
 
             let result = policy.training_result();
             Ok(RunSummary {
@@ -1250,13 +1340,6 @@ pub(crate) fn run_via_study(
             hydro_models,
             provenance,
         }),
-    }
-}
-
-/// Print the end-of-run row-violation warning when any solve was counted.
-fn warn_on_row_violations(report: &RowViolationReport) {
-    if report.should_emit() {
-        eprintln!("novomodelo-python: warning: {report}");
     }
 }
 
@@ -1321,30 +1404,18 @@ pub(crate) fn stochastic_summary_to_dict<'py>(
     )?;
     dict.set_item("n_hydros", summary.n_hydros)?;
     dict.set_item("n_seasons", summary.n_seasons)?;
-    if let Some(ar) = &summary.ar_summary {
-        let ar_dict = ar_order_to_dict(py, ar)?;
-        dict.set_item("ar_order", ar_dict)?;
-    } else {
-        dict.set_item("ar_order", py.None())?;
-    }
+    dict.set_item(
+        "ar_order",
+        optional_summary_dict(py, summary.ar_summary.as_ref(), ar_order_to_dict)?,
+    )?;
     dict.set_item(
         "correlation_source",
         stochastic_source_str(&summary.correlation_source),
-    )?;
-    dict.set_item(
-        "correlation_target",
-        summary.correlation_target.map(CorrelationTarget::as_str),
     )?;
     dict.set_item("correlation_dim", summary.correlation_dim.as_deref())?;
     dict.set_item(
         "opening_tree_source",
         stochastic_source_str(&summary.opening_tree_source),
-    )?;
-    dict.set_item(
-        "opening_tree_moment_matching",
-        summary
-            .opening_tree_moment_matching
-            .map(MomentMatching::as_str),
     )?;
     dict.set_item("openings_per_stage", summary.openings_per_stage.clone())?;
     dict.set_item("n_stages", summary.n_stages)?;
@@ -1373,22 +1444,8 @@ pub(crate) fn provenance_to_dict<'py>(
         report.inflow.correlation_source.to_string(),
     )?;
     dict.set_item(
-        "correlation_target",
-        report
-            .inflow
-            .correlation_target
-            .map(CorrelationTarget::as_str),
-    )?;
-    dict.set_item(
         "opening_tree_source",
         report.inflow.opening_tree_source.to_string(),
-    )?;
-    dict.set_item(
-        "opening_tree_moment_matching",
-        report
-            .inflow
-            .opening_tree_moment_matching
-            .map(MomentMatching::as_str),
     )?;
     dict.set_item("n_hydros", report.inflow.n_hydros)?;
     dict.set_item("ar_method", report.inflow.ar_method.as_deref())?;
@@ -1416,6 +1473,13 @@ pub(crate) fn provenance_to_dict<'py>(
         report.hydro_production.n_evaporation_ref_default_midpoint,
     )?;
     dict.set_item("hydro_production", hp_dict)?;
+
+    if let Some(post_study) = &report.post_study {
+        let value = serde_json::to_value(post_study).map_err(|e| {
+            PyRuntimeError::new_err(format!("failed to convert post_study provenance: {e}"))
+        })?;
+        dict.set_item("post_study", crate::results::json_value_to_py(py, &value)?)?;
+    }
 
     Ok(dict)
 }
@@ -1473,11 +1537,9 @@ fn iteration_summary_to_dict<'py>(
 /// drain thread under the GIL — never in the solver's hot loop. When `None`
 /// (the default), the run is bit-identical to the no-callback path.
 ///
-/// Warning diagnostics (simulation write warnings, policy validation warnings,
-/// and boundary reconciliation summaries) are written directly to standard error
-/// from Rust, with no parameter to suppress them. These diagnostics are emitted to
-/// file descriptor 2 and are **not** captured by `contextlib.redirect_stderr` or
-/// pytest's `capsys`.
+/// Diagnostics go to the `novomodelo` logger of the `logging` module: simulation
+/// write, stochastic export and policy validation warnings at `WARNING`, the
+/// boundary cut summary at `INFO`.
 // needless_pass_by_value: PyO3's from-Python extraction hands over owned values,
 // so the `PathBuf`/`Py<PyAny>` arguments cannot be borrowed at this boundary.
 #[allow(clippy::needless_pass_by_value)]
@@ -1506,7 +1568,7 @@ pub fn run(
         .map(|dict| pydict_to_json_map(&dict))
         .transpose()?;
 
-    let result: Result<RunSummary, RunError> = py.detach(move || {
+    let result = py.detach(move || {
         run_via_study(&case_dir, resolved_output, threads, overrides, on_iteration)
     });
 
@@ -1527,6 +1589,7 @@ pub fn run(
                     let sim_dict = PyDict::new(py);
                     sim_dict.set_item("n_scenarios", sim.n_scenarios)?;
                     sim_dict.set_item("completed", sim.completed)?;
+                    sim_dict.set_item("failed", sim.failed)?;
                     sim_dict.into()
                 } else {
                     py.None()
@@ -1610,8 +1673,9 @@ mod tests {
             .join(relative)
     }
 
-    /// `build_study_setup` is Python-free, so its happy path can be exercised
-    /// without a GIL token. It must load `examples/1dtoy`, resolve the effective
+    /// `build_study_setup` attaches Python only to log a stochastic export warning,
+    /// so its happy path on a case that raises none can be exercised without a GIL
+    /// token. It must load `examples/1dtoy`, resolve the effective
     /// config, build a fully prepared `StudySetup`, and return populated
     /// summaries — the single load path both `run_via_study` and `Study::__new__`
     /// rely on.
@@ -1668,10 +1732,10 @@ mod tests {
         std::fs::remove_dir_all(&output_dir).ok();
     }
 
-    /// `apply_training_policy_mode` is Python-free: under the default
-    /// `PolicyMode` (no warm-start/resume) and no boundary cuts, it must be a
-    /// no-op that returns `Ok(())` and leaves the freshly built FCF untouched.
-    /// No GIL token is required (no `Python::initialize()`).
+    /// Under the default `PolicyMode` (no warm-start/resume) and no boundary cuts,
+    /// `apply_training_policy_mode` touches no Python: it must be a no-op that
+    /// returns `Ok(())` and leaves the freshly built FCF untouched. No GIL token
+    /// is required (no `Python::initialize()`).
     #[test]
     fn apply_training_policy_mode_default_mode_is_noop() {
         let case_dir = example_case_dir("examples/1dtoy");
@@ -1895,7 +1959,10 @@ mod tests {
         let summary = write_skipped_simulation_py(output.path(), 100, 1)
             .expect("the skipped-simulation writer must succeed");
 
-        assert_eq!((summary.n_scenarios, summary.completed), (100, 0));
+        assert_eq!(
+            (summary.n_scenarios, summary.completed, summary.failed),
+            (100, 0, 0)
+        );
         let sim_dir = output.path().join("simulation");
         novomodelo_io::read_simulation_metadata(&sim_dir.join("metadata.json"))
             .expect("simulation/metadata.json must decode");
@@ -1914,7 +1981,6 @@ mod tests {
     fn aggregate_training_solve_stats_folds_and_splits_by_phase() {
         let forward_delta = SolverStatsDelta {
             lp_solves: 10,
-            row_violations: 2,
             first_try_successes: 7,
             lp_successes: 9,
             lp_failures: 1,
@@ -1949,24 +2015,14 @@ mod tests {
         // Phase split with /1000.0 ms→s conversion.
         assert_eq!(totals.forward_solve_seconds, 2.5);
         assert_eq!(totals.backward_solve_seconds, 1.5);
-        assert_eq!(
-            (
-                totals.row_violations.forward,
-                totals.row_violations.backward
-            ),
-            (2, 0)
-        );
-        assert_eq!(
-            (totals.lp_solves.forward, totals.lp_solves.backward),
-            (10, 4)
-        );
     }
 
     #[test]
     fn prepare_stochastic_succeeds_for_d01_case_via_python_path() {
         let case_dir = example_case_dir("examples/deterministic/d01-thermal-dispatch");
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed for D01");
+        let loaded = novomodelo_io::load_case_with_artifacts(&case_dir)
+            .expect("load_case_with_artifacts must succeed for D01");
         let config = novomodelo_io::parse_config(&case_dir.join("config.json"))
             .expect("parse_config must succeed for D01");
 
@@ -1976,7 +2032,15 @@ mod tests {
             .training_scenario_source(&case_dir.join("config.json"))
             .expect("training_scenario_source must succeed for D01");
 
-        let result = prepare_stochastic(system, &case_dir, &config, seed, &training_source, None);
+        let result = prepare_stochastic(
+            loaded.system,
+            &case_dir,
+            &loaded.artifacts,
+            &config,
+            seed,
+            &training_source,
+            None,
+        );
         assert!(
             result.is_ok(),
             "prepare_stochastic failed for D01 via Python path: {:?}",
@@ -2091,10 +2155,9 @@ mod tests {
     /// sequential calls in the same process with different thread counts each
     /// receive the value they were configured with.
     ///
-    /// This is the per-call replacement for the old process-global pool, whose
-    /// configuration only took effect on the first call per process. The closure
-    /// receives `n = threads.map_or(1, |t| t as usize)`, so distinct
-    /// requests yield distinct values regardless of call order.
+    /// A process-global pool would apply only the first call's thread count.
+    /// The closure receives `n = threads.map_or(1, |t| t as usize)`, so
+    /// distinct requests yield distinct values regardless of call order.
     #[test]
     fn scoped_pool_honors_per_call_thread_count() {
         let first = run_in_scoped_pool(Some(2), |n| n);
@@ -2128,8 +2191,8 @@ mod tests {
         }
     }
 
-    /// The fifth acceptance criterion: the override path and the edited-config
-    /// path are equivalent. Running the unedited 1dtoy case with
+    /// The override path and the edited-config path are equivalent. Running the
+    /// unedited 1dtoy case with
     /// `config_overrides={"training.tree_seed": 7}` must produce the same
     /// `final_lower_bound` as physically editing `config.json` to set
     /// `tree_seed = 7` and running it. This proves overrides flow through the

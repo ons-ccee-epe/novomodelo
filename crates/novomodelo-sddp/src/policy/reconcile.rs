@@ -25,6 +25,7 @@ use novomodelo_io::ENTITY_SLOT_DATE_SENTINEL;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::OwnedPolicyCutRecord;
 use novomodelo_io::StateFamily;
+use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use serde::Serialize;
 
@@ -276,24 +277,20 @@ fn resolve_target_slot(
     match slot.family() {
         Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
         Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
-        Some(family @ (StateFamily::HydroTransitBucket | StateFamily::AnticipatedThermalState)) => {
-            match quantity_class(family) {
-                Some(class) => {
-                    let on_source_miss = match family {
-                        StateFamily::HydroTransitBucket => receiver_storage_fill(slot, by_identity),
-                        _ => RebindOp::Zero,
-                    };
-                    resolve_by_interval_overlap(
-                        slot,
-                        boundary_date,
-                        source_index,
-                        class,
-                        on_source_miss,
-                    )
-                }
-                None => resolve_by_identity(i, slot, by_identity),
-            }
-        }
+        Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Volume,
+            receiver_storage_fill(slot, by_identity),
+        ),
+        Some(StateFamily::AnticipatedThermalState) => resolve_by_interval_overlap(
+            slot,
+            boundary_date,
+            source_index,
+            QuantityClass::Rate,
+            RebindOp::Zero,
+        ),
         None => resolve_by_identity(i, slot, by_identity),
     }
 }
@@ -308,16 +305,6 @@ pub(crate) enum QuantityClass {
     /// A held quantity (hm3): the target's coefficient is the hours-average
     /// of the source values it overlaps, weighted `overlap / H_target`.
     Volume,
-}
-
-/// The [`QuantityClass`] of a dated forward family; `None` for a family that
-/// never joins by interval.
-fn quantity_class(family: StateFamily) -> Option<QuantityClass> {
-    match family {
-        StateFamily::AnticipatedThermalState => Some(QuantityClass::Rate),
-        StateFamily::HydroTransitBucket => Some(QuantityClass::Volume),
-        StateFamily::HydroStorage | StateFamily::HydroInflowLag => None,
-    }
 }
 
 /// `HydroStorage` resolution, by `(entity_type, entity_id)` identity. Through
@@ -646,7 +633,8 @@ pub struct FamilyTally {
     pub straddling: usize,
     /// Target slots resolved by [`RebindOp::FillFromStorage`].
     pub filled_from_storage: usize,
-    /// Target-only [`RebindOp::Zero`] slots (excludes a sentinel-anticipated pad).
+    /// Target-only [`RebindOp::Zero`] slots, excluding a sentinel-dated anticipated or
+    /// transit-bucket pad.
     pub default_zero: usize,
     /// This family's source positions no op references.
     pub dropped_source: usize,
@@ -704,6 +692,59 @@ fn slot_detail(slot: &EntitySlot) -> SlotDetail {
     }
 }
 
+/// A hydro's PAR order that differs between the boundary source and the loading
+/// study at a season the study reaches; `season` is the dense season ordinal,
+/// the index into the checkpoint descriptor's `orders`, not the season id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ParOrderDifference {
+    /// Hydro whose order differs.
+    pub hydro_id: i32,
+    /// Dense season ordinal.
+    pub season: u32,
+    /// Order the boundary source was fitted at.
+    pub source_order: u32,
+    /// Order the loading study declares.
+    pub destination_order: u32,
+}
+
+/// How a target transit bucket's coefficient was resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitBucketResolution {
+    /// An hours-weighted blend of source buckets; a bucket carried over
+    /// unchanged is one source at weight `1.0`.
+    FanOut,
+    /// A blend renormalized over a partially covered target bucket.
+    Straddling,
+    /// Taken from the receiving hydro's source storage slot.
+    FilledFromStorage,
+    /// No source applies; the coefficient is `0.0`.
+    DefaultZero,
+}
+
+/// One source slot feeding a [`TransitBucketMappingEntry`], with the weight
+/// applied to its coefficient.
+#[derive(Debug, Clone, Serialize)]
+pub struct TransitBucketSource {
+    /// The source slot.
+    pub slot: SlotDetail,
+    /// The applied weight.
+    pub weight: f64,
+}
+
+/// One target transit bucket's resolution, as rendered into
+/// [`BoundaryReconciliationReport::transit_bucket_mapping`].
+#[derive(Debug, Clone, Serialize)]
+pub struct TransitBucketMappingEntry {
+    /// The target bucket.
+    pub target: SlotDetail,
+    /// How its coefficient was resolved.
+    pub resolution: TransitBucketResolution,
+    /// The source slots and weights applied, in the op's term order; empty
+    /// for [`TransitBucketResolution::DefaultZero`].
+    pub sources: Vec<TransitBucketSource>,
+}
+
 /// The "which boundary policy we have + what got reconciled" diagnostic:
 /// [`build_reconciliation_report`]'s pure per-family tally of one
 /// `load_boundary_cuts` reconciliation.
@@ -732,6 +773,19 @@ pub struct BoundaryReconciliationReport {
     /// Every [`RebindOp::FillFromStorage`] target slot's own identity and
     /// dating, in ascending target position.
     pub filled_from_storage_slots: Vec<SlotDetail>,
+    /// Every hydro's PAR order that differs at a season the study reaches, in
+    /// ascending `(hydro_id, season)`; serialized even when empty.
+    pub par_order_differences: Vec<ParOrderDifference>,
+    /// The destination study's training inflow sampling scheme, always
+    /// serialized. Every load through `reconcile_boundary_policy` sets it, on the
+    /// reconciled and the dimension-only path alike, so it is `null` only on a
+    /// report no such load produced (`BoundaryReconciliationReport::default()`,
+    /// such as a peer rank's broadcast report) or on a direct `load_boundary_cuts`
+    /// caller whose request names no scheme.
+    pub destination_inflow_scheme: Option<RawSamplingScheme>,
+    /// One entry per non-pad `HydroTransitBucket` target slot, in ascending
+    /// target position.
+    pub transit_bucket_mapping: Vec<TransitBucketMappingEntry>,
 }
 
 impl BoundaryReconciliationReport {
@@ -851,38 +905,78 @@ impl BoundaryReconciliationReport {
             self.anticipated.straddling,
             self.anticipated.default_zero
         ));
-        push_capped_slot_lines(&mut lines, "dropped", &self.dropped_source_slots);
-        push_capped_slot_lines(&mut lines, "straddling", &self.straddling_slots);
-        push_capped_slot_lines(&mut lines, "filled", &self.filled_from_storage_slots);
+        push_capped_lines(&mut lines, &self.dropped_source_slots, |detail| {
+            slot_detail_line("dropped", detail)
+        });
+        push_capped_lines(&mut lines, &self.straddling_slots, |detail| {
+            slot_detail_line("straddling", detail)
+        });
+        push_capped_lines(&mut lines, &self.filled_from_storage_slots, |detail| {
+            slot_detail_line("filled", detail)
+        });
+        lines
+    }
+
+    /// The PAR-order difference count with a capped sample of the pairs, empty
+    /// when none differ; independent of `reconciled`.
+    #[must_use]
+    pub fn par_order_difference_lines(&self) -> Vec<String> {
+        if self.par_order_differences.is_empty() {
+            return Vec::new();
+        }
+        let scheme = match self.destination_inflow_scheme {
+            Some(RawSamplingScheme::InSample) => "in_sample",
+            Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
+            Some(RawSamplingScheme::External) => "external",
+            Some(RawSamplingScheme::Historical) => "historical",
+            None => "unknown",
+        };
+        let mut lines = Vec::with_capacity(DETAIL_LINES_SLOT_CAP + 2);
+        lines.push(format!(
+            "PAR order differs from the source at {} hydro-season pair(s); cuts loaded \
+             unchanged (destination inflow scheme: {scheme})",
+            self.par_order_differences.len()
+        ));
+        push_capped_lines(&mut lines, &self.par_order_differences, |difference| {
+            format!(
+                "  hydro {} season {}: source order {}, destination order {}",
+                difference.hydro_id,
+                difference.season,
+                difference.source_order,
+                difference.destination_order
+            )
+        });
         lines
     }
 }
 
-/// [`BoundaryReconciliationReport::detail_lines`]'s per-list rendering cap for
-/// `dropped_source_slots`/`straddling_slots`/`filled_from_storage_slots` — a
+/// Per-list rendering cap of [`BoundaryReconciliationReport::detail_lines`] and
+/// [`BoundaryReconciliationReport::par_order_difference_lines`] — a
 /// terminal-rendering concern only; the report's own vectors stay uncapped.
 const DETAIL_LINES_SLOT_CAP: usize = 5;
 
-/// Renders `details`' first [`DETAIL_LINES_SLOT_CAP`] entries, appending a
+/// Renders `items`' first [`DETAIL_LINES_SLOT_CAP`] entries, appending a
 /// `"... and N more"` line past the cap.
-fn push_capped_slot_lines(lines: &mut Vec<String>, prefix: &str, details: &[SlotDetail]) {
-    for detail in details.iter().take(DETAIL_LINES_SLOT_CAP) {
-        let date_clause = match (detail.interval, detail.reference_date) {
-            (Some((start, end)), _) => format!(" @ [{start}, {end})"),
-            (None, Some(reference_date)) => format!(" @ {reference_date}"),
-            (None, None) => String::new(),
-        };
-        lines.push(format!(
-            "{prefix}: {} {}/{}{date_clause}",
-            detail.family, detail.entity_id, detail.subindex
-        ));
-    }
-    if details.len() > DETAIL_LINES_SLOT_CAP {
+fn push_capped_lines<T>(lines: &mut Vec<String>, items: &[T], render: impl Fn(&T) -> String) {
+    lines.extend(items.iter().take(DETAIL_LINES_SLOT_CAP).map(&render));
+    if items.len() > DETAIL_LINES_SLOT_CAP {
         lines.push(format!(
             "... and {} more",
-            details.len() - DETAIL_LINES_SLOT_CAP
+            items.len() - DETAIL_LINES_SLOT_CAP
         ));
     }
+}
+
+fn slot_detail_line(prefix: &str, detail: &SlotDetail) -> String {
+    let date_clause = match (detail.interval, detail.reference_date) {
+        (Some((start, end)), _) => format!(" @ [{start}, {end})"),
+        (None, Some(reference_date)) => format!(" @ {reference_date}"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "{prefix}: {} {}/{}{date_clause}",
+        detail.family, detail.entity_id, detail.subindex
+    )
 }
 
 /// A sentinel-interval forward-family slot — the ring buffer's structural
@@ -920,6 +1014,53 @@ fn classify_op(op: &RebindOp, slot: &EntitySlot, tally: &mut FamilyTally) {
     }
 }
 
+fn source_entry(source: &[EntitySlot], pos: usize, weight: f64) -> TransitBucketSource {
+    TransitBucketSource {
+        slot: slot_detail(&source[pos]),
+        weight,
+    }
+}
+
+fn transit_mapping_entry(
+    slot: &EntitySlot,
+    op: &RebindOp,
+    source: &[EntitySlot],
+) -> TransitBucketMappingEntry {
+    let (resolution, sources) = match op {
+        RebindOp::Copy(_) => unreachable!(
+            "build_rebind resolves a transit bucket by interval overlap, which never yields Copy"
+        ),
+        RebindOp::Blend(terms) => (
+            TransitBucketResolution::FanOut,
+            terms
+                .iter()
+                .map(|&(pos, weight)| source_entry(source, pos, weight))
+                .collect(),
+        ),
+        RebindOp::Renormalize(terms) => (
+            TransitBucketResolution::Straddling,
+            terms
+                .iter()
+                .map(|&(pos, weight)| source_entry(source, pos, weight))
+                .collect(),
+        ),
+        RebindOp::FillFromStorage(pos) => (
+            TransitBucketResolution::FilledFromStorage,
+            vec![source_entry(source, *pos, 1.0)],
+        ),
+        RebindOp::Zero => (TransitBucketResolution::DefaultZero, Vec::new()),
+        RebindOp::Reject { reason } => unreachable!(
+            "build_rebind must convert Reject into an error before build_reconciliation_report \
+             sees it: {reason}"
+        ),
+    };
+    TransitBucketMappingEntry {
+        target: slot_detail(slot),
+        resolution,
+        sources,
+    }
+}
+
 /// Build a [`BoundaryReconciliationReport`] over one `load_boundary_cuts`
 /// reconciliation: a pure pass over the aligned `target`/`rebind` vectors,
 /// against the same [`build_source_interval_index`] output [`build_rebind`]
@@ -951,6 +1092,11 @@ pub(crate) fn build_reconciliation_report(
             }
             _ => {}
         }
+        if family == Some(StateFamily::HydroTransitBucket) && !is_structural_pad(slot) {
+            report
+                .transit_bucket_mapping
+                .push(transit_mapping_entry(slot, op, source));
+        }
         classify_op(op, slot, report.tally_mut(family));
     }
 
@@ -977,10 +1123,10 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::{
-        BoundaryReconciliationReport, FamilyTally, QuantityClass, RebindOp, SlotDetail,
-        build_boundary_fold, build_identity_index, build_rebind, build_reconciliation_report,
-        build_source_interval_index, dropped_source_positions, quantity_class, rebind_cut,
-        slot_detail,
+        BoundaryReconciliationReport, FamilyTally, ParOrderDifference, RebindOp, SlotDetail,
+        TransitBucketResolution, build_boundary_fold, build_identity_index, build_rebind,
+        build_reconciliation_report, build_source_interval_index, dropped_source_positions,
+        rebind_cut, slot_detail,
     };
     use crate::SddpError;
     use crate::test_support::{
@@ -988,6 +1134,7 @@ mod tests {
         storage_slot, transit_bucket_slot, transit_bucket_slot_over, ymd,
     };
     use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+    use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::owned_piece_defaults;
     use novomodelo_io::{EntitySlot, OwnedPolicyCutRecord, StateFamily, encode_slot_date};
 
@@ -1284,7 +1431,7 @@ mod tests {
     /// A storage slot no op references is a genuine superset drop, never a
     /// structural pad — `is_structural_pad` never widens to storage.
     #[test]
-    fn dropped_source_positions_still_reports_an_unreferenced_storage_slot() {
+    fn dropped_source_positions_reports_an_unreferenced_storage_slot() {
         let source = vec![storage_slot(1), storage_slot(2)];
         let rebind = vec![RebindOp::Copy(0)];
 
@@ -1330,9 +1477,9 @@ mod tests {
 
     /// Given a source and a target transit-bucket slot sharing the SAME
     /// arrival interval, when `build_rebind` runs, then it resolves to
-    /// `Blend` with a single unit-weight term — the exact-match acceptance
-    /// case, whose coefficient is bit-identical to the source's own — and
-    /// the reconciliation report tallies it as `fan_out`, never `copy`: the
+    /// `Blend` with a single unit-weight term — the exact-match case, whose
+    /// coefficient is bit-identical to the source's own — and the
+    /// reconciliation report tallies it as `fan_out`, never `copy`: the
     /// join mechanism changed even though the coefficient did not.
     #[test]
     fn transit_bucket_identical_arrival_interval_blends_at_unit_weight() {
@@ -1500,7 +1647,7 @@ mod tests {
     }
 
     /// Given a weekly-dated source bucket index read by a monthly-dated
-    /// target slot — the shape any deck, legacy included, has when it loads
+    /// target slot — the shape a deck has when it loads
     /// a boundary policy on a foreign bucket grid — when `build_rebind`
     /// runs, then the target takes `overlap / H_target` volume weights:
     /// full coverage blends to an hours-average, and a target reaching past
@@ -1610,23 +1757,6 @@ mod tests {
                 "target bucket {slot} cannot tell target- from source-hours weighting"
             );
         }
-    }
-
-    /// Given every `StateFamily`, when it is classified, then the anticipated
-    /// lane is a `Rate`, the transit bucket a `Volume`, and the two
-    /// identity-joined families have no class.
-    #[test]
-    fn quantity_class_covers_every_state_family() {
-        assert_eq!(
-            quantity_class(StateFamily::AnticipatedThermalState),
-            Some(QuantityClass::Rate)
-        );
-        assert_eq!(
-            quantity_class(StateFamily::HydroTransitBucket),
-            Some(QuantityClass::Volume)
-        );
-        assert_eq!(quantity_class(StateFamily::HydroStorage), None);
-        assert_eq!(quantity_class(StateFamily::HydroInflowLag), None);
     }
 
     /// Given a target transit-bucket slot whose arrival interval does not
@@ -1933,12 +2063,77 @@ mod tests {
         assert_eq!(report.transit_bucket.fan_out, 0);
     }
 
+    /// Given transit-bucket targets reaching every resolution branch — the
+    /// sentinel pad, an in-study arrival, full and partial coverage, no
+    /// overlap, a zero-hour arrival, and a receiver with no live source
+    /// interval with and without priced storage — each sharing its identity
+    /// with a source slot, when `build_rebind` runs, then no transit target
+    /// resolves to `Copy` while the storage target beside them still does.
+    #[test]
+    fn transit_bucket_never_resolves_to_copy_on_any_branch() {
+        let date = |month, day| encode_slot_date(ymd(2026, month, day));
+        let source = vec![
+            transit_bucket_slot_over(1, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(2, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(5, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot(6, 1),
+            storage_slot(6),
+            transit_bucket_slot(7, 1),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(6, 1)),
+        ];
+        let target = vec![
+            transit_bucket_slot(1, 1),
+            transit_bucket_slot_over(2, 1, date(3, 1), date(4, 1)),
+            transit_bucket_slot_over(3, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(4, 1, date(4, 1), date(6, 1)),
+            transit_bucket_slot_over(5, 1, date(5, 1), date(6, 1)),
+            transit_bucket_slot_over(6, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(7, 1, date(4, 1), date(5, 1)),
+            transit_bucket_slot_over(8, 1, date(5, 1), date(5, 1)),
+            storage_slot(6),
+        ];
+
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+
+        for (slot, op) in target.iter().zip(&rebind) {
+            if slot.family() == Some(StateFamily::HydroTransitBucket) {
+                assert!(
+                    !matches!(op, RebindOp::Copy(_)),
+                    "transit bucket {}/{} resolved to {op:?}",
+                    slot.entity_id,
+                    slot.subindex
+                );
+            }
+        }
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Blend(vec![(2, 1.0)]),
+                RebindOp::Renormalize(vec![(3, 1.0)]),
+                RebindOp::Zero,
+                RebindOp::FillFromStorage(6),
+                RebindOp::Zero,
+                RebindOp::Zero,
+                RebindOp::Copy(6),
+            ],
+            "the fixture must keep reaching every transit resolution branch"
+        );
+
+        let report = report_via_index(&source, &target, &rebind);
+        assert_eq!(report.transit_bucket.copy, 0);
+        assert_eq!(report.storage.copy, 1);
+    }
+
     /// Given a target slot whose `entity_type` is a byte no `StateFamily`
     /// variant defines, when `build_rebind` runs, then it still rejects by identity
     /// via `resolve_by_identity`, naming the target's own position and
     /// identity — unaffected by the forward-family dispatch this module adds.
     #[test]
-    fn unrecognized_entity_type_still_rejects_by_identity() {
+    fn unrecognized_entity_type_rejects_by_identity() {
         let mut unrecognized = storage_slot(42);
         unrecognized.entity_type = 99;
         let source: Vec<EntitySlot> = vec![];
@@ -2032,9 +2227,8 @@ mod tests {
     /// Given a source anticipated slot whose OWN delivery interval is a
     /// 7-day stage (not a calendar month) and a target slot covering that
     /// same span, when `build_rebind` runs, then the fanned coefficient
-    /// equals the source's own value (weight `1.0`) — under the retired
-    /// month-reconstruction the same fixture would have produced `7/30` of
-    /// it.
+    /// equals the source's own value (weight `1.0`) — reconstructing the
+    /// source interval as its calendar month would give `7/30` of it.
     #[test]
     fn anticipated_source_interval_shorter_than_a_month_weights_by_its_own_hours() {
         let source_coeff = 42.0;
@@ -2146,8 +2340,8 @@ mod tests {
 
     /// Given a target anticipated slot whose fan-out weights come purely from
     /// its OWN `interval_start`/`interval_end` fields, when `build_rebind`
-    /// runs, then it fans out exactly as the (retired) parallel interval
-    /// vector would have.
+    /// runs, then its weight is that interval's overlap with the source month
+    /// over the month's hours (`14/31`).
     #[test]
     fn anticipated_target_reads_its_own_manifest_interval() {
         let source = vec![anticipated_slot_at(9, 0, 20_260_301)];
@@ -2592,6 +2786,274 @@ mod tests {
         assert_eq!(detail.interval, Some((ymd(2026, 4, 8), ymd(2026, 4, 15))));
     }
 
+    fn filled_transit_report() -> BoundaryReconciliationReport {
+        let source = vec![storage_slot(2)];
+        let target = vec![transit_bucket_slot_over(
+            2,
+            1,
+            encode_slot_date(ymd(2026, 4, 8)),
+            encode_slot_date(ymd(2026, 4, 15)),
+        )];
+        let rebind = rebind_via_index(&source, &target, ymd(2026, 4, 1)).unwrap();
+        report_via_index(&source, &target, &rebind)
+    }
+
+    /// Given a source pricing hydro 2's storage and a target holding hydro
+    /// 2's post-boundary transit bucket, when the report is serialized, then
+    /// the entry is `filled_from_storage` with the receiver's storage slot as
+    /// its one source at weight `1.0`.
+    #[test]
+    fn transit_bucket_mapping_fill_names_the_receiver_storage() {
+        let report = filled_transit_report();
+        assert_eq!(
+            report.transit_bucket_mapping[0].resolution,
+            TransitBucketResolution::FilledFromStorage
+        );
+
+        let value = serde_json::to_value(&report).unwrap();
+        let entry = &value["transit_bucket_mapping"][0];
+        assert_eq!(entry["resolution"], "filled_from_storage");
+        assert_eq!(entry["target"]["family"], "transit-bucket");
+        assert_eq!(
+            entry["target"]["interval"],
+            serde_json::json!(["2026-04-08", "2026-04-15"])
+        );
+        let sources = entry["sources"].as_array().unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["slot"]["family"], "storage");
+        assert_eq!(sources[0]["slot"]["entity_id"], 2);
+        assert_eq!(sources[0]["slot"]["subindex"], 0);
+        assert_eq!(sources[0]["weight"], 1.0);
+    }
+
+    /// Given a sentinel-interval transit-bucket target (a structural pad),
+    /// when the report is built, then the mapping holds no entry for it.
+    #[test]
+    fn transit_bucket_mapping_skips_structural_pads() {
+        let source = vec![transit_bucket_slot_over(
+            2,
+            1,
+            encode_slot_date(ymd(2026, 4, 1)),
+            encode_slot_date(ymd(2026, 5, 1)),
+        )];
+        let target = vec![transit_bucket_slot(2, 1)];
+        let rebind = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap();
+        assert_eq!(rebind, vec![RebindOp::Zero]);
+
+        let report = report_via_index(&source, &target, &rebind);
+
+        assert!(report.transit_bucket_mapping.is_empty());
+    }
+
+    /// Given a storage target resolved by `Copy`, when the report is built,
+    /// then the mapping holds no entry for it.
+    #[test]
+    fn transit_bucket_mapping_skips_non_transit_targets() {
+        let source = vec![storage_slot(1)];
+        let target = vec![storage_slot(1)];
+        let rebind = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap();
+        assert_eq!(rebind, vec![RebindOp::Copy(0)]);
+
+        let report = report_via_index(&source, &target, &rebind);
+
+        assert!(report.transit_bucket_mapping.is_empty());
+    }
+
+    /// Every resolution serializes as its `snake_case` name.
+    #[test]
+    fn transit_bucket_mapping_resolutions_serialize_in_snake_case() {
+        let names = [
+            TransitBucketResolution::FanOut,
+            TransitBucketResolution::Straddling,
+            TransitBucketResolution::FilledFromStorage,
+            TransitBucketResolution::DefaultZero,
+        ]
+        .map(|resolution| serde_json::to_value(resolution).unwrap());
+
+        assert_eq!(
+            names,
+            [
+                "fan_out",
+                "straddling",
+                "filled_from_storage",
+                "default_zero"
+            ]
+            .map(serde_json::Value::from)
+        );
+    }
+
+    fn mapping_fixture() -> (Vec<EntitySlot>, Vec<EntitySlot>) {
+        let transit = |hydro, lag, start: NaiveDate, end: NaiveDate| {
+            transit_bucket_slot_over(hydro, lag, encode_slot_date(start), encode_slot_date(end))
+        };
+        let source = vec![
+            storage_slot(1),
+            storage_slot(2),
+            transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+            transit(1, 2, ymd(2027, 1, 8), ymd(2027, 1, 22)),
+        ];
+        let target = vec![
+            storage_slot(1),
+            transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 11)),
+            transit(1, 2, ymd(2027, 1, 4), ymd(2027, 1, 25)),
+            transit(2, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+            transit(3, 1, ymd(2027, 2, 1), ymd(2027, 2, 8)),
+            transit_bucket_slot(1, 4),
+        ];
+        (source, target)
+    }
+
+    #[test]
+    fn transit_bucket_mapping_pins_hand_derived_weights() {
+        type Slot = (&'static str, i32, u32, Option<(NaiveDate, NaiveDate)>);
+        type Entry<'a> = (Slot, TransitBucketResolution, &'a [(Slot, f64)]);
+        let transit = |hydro, lag, start: NaiveDate, end: NaiveDate| -> Slot {
+            ("transit-bucket", hydro, lag, Some((start, end)))
+        };
+        let slot_key = |d: &SlotDetail| (d.family, d.entity_id, d.subindex, d.interval);
+
+        let (source, target) = mapping_fixture();
+        let rebind = rebind_via_index(&source, &target, ymd(2027, 1, 1)).unwrap();
+        assert_eq!(
+            rebind,
+            vec![
+                RebindOp::Copy(0),
+                RebindOp::Blend(vec![(2, 168.0 / 240.0), (3, 72.0 / 240.0)]),
+                RebindOp::Renormalize(vec![(2, 96.0 / 432.0), (3, 336.0 / 432.0)]),
+                RebindOp::FillFromStorage(1),
+                RebindOp::Zero,
+                RebindOp::Zero,
+            ]
+        );
+
+        let first_week = transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 8));
+        let next_fortnight = transit(1, 2, ymd(2027, 1, 8), ymd(2027, 1, 22));
+        let expected: [Entry; 4] = [
+            (
+                transit(1, 1, ymd(2027, 1, 1), ymd(2027, 1, 11)),
+                TransitBucketResolution::FanOut,
+                &[(first_week, 168.0 / 240.0), (next_fortnight, 72.0 / 240.0)],
+            ),
+            (
+                transit(1, 2, ymd(2027, 1, 4), ymd(2027, 1, 25)),
+                TransitBucketResolution::Straddling,
+                &[(first_week, 96.0 / 432.0), (next_fortnight, 336.0 / 432.0)],
+            ),
+            (
+                transit(2, 1, ymd(2027, 1, 1), ymd(2027, 1, 8)),
+                TransitBucketResolution::FilledFromStorage,
+                &[(("storage", 2, 0, None), 1.0)],
+            ),
+            (
+                transit(3, 1, ymd(2027, 2, 1), ymd(2027, 2, 8)),
+                TransitBucketResolution::DefaultZero,
+                &[],
+            ),
+        ];
+
+        let report = report_via_index(&source, &target, &rebind);
+        let entries = &report.transit_bucket_mapping;
+        assert_eq!(entries.len(), expected.len());
+        for (i, (entry, (want_target, want_resolution, want_sources))) in
+            entries.iter().zip(expected).enumerate()
+        {
+            assert_eq!(
+                slot_key(&entry.target),
+                want_target,
+                "mapping entry {i}: target"
+            );
+            assert_eq!(
+                entry.resolution, want_resolution,
+                "mapping entry {i}: resolution"
+            );
+            assert_eq!(
+                entry.sources.len(),
+                want_sources.len(),
+                "mapping entry {i}: source count"
+            );
+            for (j, (got, &(want_slot, want_weight))) in
+                entry.sources.iter().zip(want_sources).enumerate()
+            {
+                assert_eq!(
+                    slot_key(&got.slot),
+                    want_slot,
+                    "mapping entry {i} source {j}: slot"
+                );
+                assert_eq!(
+                    got.weight.to_bits(),
+                    want_weight.to_bits(),
+                    "mapping entry {i} source {j}: weight {} != {want_weight}",
+                    got.weight
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transit_bucket_mapping_rebuilds_the_applied_coefficients() {
+        fn position_of(manifest: &[EntitySlot], detail: &SlotDetail) -> usize {
+            manifest
+                .iter()
+                .position(|slot| {
+                    let candidate = slot_detail(slot);
+                    candidate.family == detail.family
+                        && candidate.entity_id == detail.entity_id
+                        && candidate.subindex == detail.subindex
+                        && candidate.interval == detail.interval
+                })
+                .unwrap_or_else(|| panic!("mapping names a slot the manifest lacks: {detail:?}"))
+        }
+
+        let (source, target) = mapping_fixture();
+        let rebind = rebind_via_index(&source, &target, ymd(2027, 1, 1)).unwrap();
+        let report = report_via_index(&source, &target, &rebind);
+        let cut = owned_cut(vec![-11.5, -7.25, -3.125, -1.0625]);
+        let applied = rebind_cut(&cut, &rebind);
+
+        assert_eq!(report.transit_bucket_mapping.len(), 4);
+        for entry in &report.transit_bucket_mapping {
+            let target_pos = position_of(&target, &entry.target);
+            let listed: Vec<usize> = entry
+                .sources
+                .iter()
+                .map(|s| position_of(&source, &s.slot))
+                .collect();
+
+            // a two-term f64 sum is commutative bit for bit; only this check sees a term reversal
+            let op_positions: Vec<usize> = match &rebind[target_pos] {
+                RebindOp::Copy(pos) | RebindOp::FillFromStorage(pos) => vec![*pos],
+                RebindOp::Blend(terms) | RebindOp::Renormalize(terms) => {
+                    terms.iter().map(|&(pos, _)| pos).collect()
+                }
+                RebindOp::Zero | RebindOp::Reject { .. } => Vec::new(),
+            };
+            assert_eq!(
+                listed, op_positions,
+                "target {target_pos}: mapped source positions must follow the op's term order"
+            );
+
+            let rebuilt: f64 = listed
+                .iter()
+                .zip(&entry.sources)
+                .map(|(&pos, s)| cut.coefficients[pos] * s.weight)
+                .sum();
+            let actual = applied[target_pos];
+            if entry.resolution == TransitBucketResolution::DefaultZero {
+                // an empty f64 sum can be -0.0, which to_bits tells apart from 0.0
+                assert!(
+                    rebuilt == 0.0 && actual == 0.0,
+                    "target {target_pos}: default_zero rebuilt {rebuilt}, applied {actual}"
+                );
+            } else {
+                assert_eq!(
+                    rebuilt.to_bits(),
+                    actual.to_bits(),
+                    "target {target_pos}: rebuilt {rebuilt}, applied {actual}"
+                );
+            }
+        }
+    }
+
     /// A source manifest's two dropped slots (a transit bucket and an
     /// anticipated slot the target models neither of) are declared in one
     /// order; a second manifest declares the SAME two slots at swapped
@@ -2748,6 +3210,129 @@ mod tests {
             report.detail_lines().is_empty(),
             "the skip path carries no per-family detail"
         );
+    }
+
+    #[test]
+    fn par_order_differences_serialize_as_an_always_present_sorted_list() {
+        let difference = |hydro_id, season, source_order, destination_order| ParOrderDifference {
+            hydro_id,
+            season,
+            source_order,
+            destination_order,
+        };
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![difference(1, 0, 4, 2), difference(3, 1, 3, 1)],
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let value = serde_json::to_value(&report).unwrap();
+
+        let entries = value["par_order_differences"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["hydro_id"], 1);
+        assert_eq!(entries[1]["hydro_id"], 3);
+        for entry in entries {
+            let mut keys: Vec<&str> = entry
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                ["destination_order", "hydro_id", "season", "source_order"]
+            );
+        }
+        let default_value = serde_json::to_value(BoundaryReconciliationReport::default()).unwrap();
+        assert_eq!(
+            default_value["par_order_differences"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn destination_inflow_scheme_serializes_as_null_when_unset() {
+        let value = serde_json::to_value(BoundaryReconciliationReport::default()).unwrap();
+
+        assert_eq!(
+            value.as_object().unwrap().get("destination_inflow_scheme"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    /// Given a report with seven PAR-order differences and scheme `External`,
+    /// when `par_order_difference_lines` renders, then it emits the header
+    /// naming the count and the scheme, five entries in list order and a
+    /// `... and 2 more` line, whether or not the report is reconciled.
+    #[test]
+    fn par_order_difference_lines_render_a_count_and_a_capped_sample() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: (1..=7)
+                .map(|hydro_id| ParOrderDifference {
+                    hydro_id,
+                    season: 2,
+                    source_order: 4,
+                    destination_order: 3,
+                })
+                .collect(),
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..BoundaryReconciliationReport::default()
+        };
+
+        let mut expected = vec![
+            "PAR order differs from the source at 7 hydro-season pair(s); cuts loaded unchanged \
+             (destination inflow scheme: external)"
+                .to_string(),
+        ];
+        expected.extend((1..=5).map(|hydro_id| {
+            format!("  hydro {hydro_id} season 2: source order 4, destination order 3")
+        }));
+        expected.push("... and 2 more".to_string());
+        assert_eq!(report.par_order_difference_lines(), expected);
+    }
+
+    #[test]
+    fn par_order_difference_lines_are_empty_without_differences() {
+        assert!(
+            BoundaryReconciliationReport::default()
+                .par_order_difference_lines()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn par_order_difference_lines_spell_the_scheme_as_serde_does() {
+        let spelled = |scheme: Option<RawSamplingScheme>| {
+            let report = BoundaryReconciliationReport {
+                par_order_differences: vec![ParOrderDifference {
+                    hydro_id: 1,
+                    season: 0,
+                    source_order: 2,
+                    destination_order: 1,
+                }],
+                destination_inflow_scheme: scheme,
+                ..BoundaryReconciliationReport::default()
+            };
+            report.par_order_difference_lines().remove(0)
+        };
+
+        for scheme in [
+            RawSamplingScheme::InSample,
+            RawSamplingScheme::OutOfSample,
+            RawSamplingScheme::External,
+            RawSamplingScheme::Historical,
+        ] {
+            let spelling = serde_json::to_value(scheme).unwrap();
+            assert!(
+                spelled(Some(scheme)).ends_with(&format!(
+                    "(destination inflow scheme: {})",
+                    spelling.as_str().unwrap()
+                )),
+                "{scheme:?}"
+            );
+        }
+        assert!(spelled(None).ends_with("(destination inflow scheme: unknown)"));
     }
 
     /// `summary_line()`'s reconciled-path wording is a correctness contract for

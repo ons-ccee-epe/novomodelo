@@ -1,12 +1,11 @@
-//! Runs `scripts/ci/check-infra-genericity.sh` and asserts it exits successfully.
+//! Runs `scripts/ci/check-infra-genericity.sh` and its `--verify` self-test.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
-#[test]
-fn infra_genericity_gate() {
+fn run_gate(args: &[&str]) -> Output {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir
         .parent()
@@ -22,12 +21,17 @@ fn infra_genericity_gate() {
         script.display()
     );
 
-    let output = Command::new("bash")
+    Command::new("bash")
         .arg(&script)
+        .args(args)
         .current_dir(workspace_root)
         .output()
-        .expect("failed to execute check-infra-genericity.sh");
+        .expect("failed to execute check-infra-genericity.sh")
+}
 
+#[test]
+fn infra_genericity_gate() {
+    let output = run_gate(&[]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -37,5 +41,19 @@ fn infra_genericity_gate() {
          --- stdout ---\n{stdout}\n\
          --- stderr ---\n{stderr}\n\
          Fix the flagged violations before committing."
+    );
+}
+
+#[test]
+fn infra_genericity_gate_self_test() {
+    let output = run_gate(&["--verify"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success() && stdout.contains("OK: --verify passed"),
+        "Infra genericity gate self-test FAILED.\n\
+         --- stdout ---\n{stdout}\n\
+         --- stderr ---\n{stderr}"
     );
 }

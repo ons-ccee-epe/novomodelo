@@ -3,7 +3,7 @@
 
 use novomodelo_core::{
     EntityId, HorizonGraph, PostStudyStage, PostStudyStages, PostStudyThermalBound, Stage, System,
-    WaterBucketStages,
+    WaterBucketStages, post_study_thermal_stage_id,
 };
 use novomodelo_stochastic::season_cast::post_study_calendar_stages;
 
@@ -93,7 +93,6 @@ impl PostStudyThermalLookup {
 
     /// The one field, for the canonical byte-encoding snapshot — the
     /// no-`..` destructure fails to compile the moment a field is added.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> &[PostStudyThermalBound] {
         let Self { bounds } = self;
         bounds
@@ -134,7 +133,6 @@ pub(crate) struct PostStudyResolved {
 /// Return type of [`PostStudyResolved::canonical_fields`] — a `type` alias
 /// rather than a struct, since the fields are consumed positionally by the
 /// one encoder call site.
-#[cfg(any(test, feature = "test-support"))]
 type PostStudyResolvedCanonicalFields<'a> = (
     &'a [f64],
     &'a PostStudyThermalLookup,
@@ -166,7 +164,6 @@ impl PostStudyResolved {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> PostStudyResolvedCanonicalFields<'_> {
         let Self {
             cumulative_discount_factors,
@@ -272,21 +269,21 @@ pub(crate) fn resolve_post_study_artifacts(
 }
 
 /// Which water calendar a deck carries. `Declared` is a water calendar used
-/// exactly; `Legacy` is a deck without a declared water calendar, whose water
+/// exactly; `PaddedThermal` is a deck without a declared water calendar, whose water
 /// calendar is the thermal calendar, padded by the bucket topology. Resolved
 /// once per study from the [`System`] by [`Self::of`], passed by value and
 /// never stored on a digested struct.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum WaterDeliveryBasis<'a> {
     Declared(&'a [PostStudyStage]),
-    Legacy,
+    PaddedThermal,
 }
 
 impl<'a> WaterDeliveryBasis<'a> {
     pub(crate) fn of(system: &'a System) -> Self {
         match system.post_study_stages().map(|p| &p.water_bucket_stages) {
             Some(WaterBucketStages::Declared(w)) => Self::Declared(w),
-            Some(WaterBucketStages::FromThermalStages) | None => Self::Legacy,
+            None => Self::PaddedThermal,
         }
     }
 }
@@ -319,14 +316,18 @@ impl DeliveryCalendar {
         )
     }
 
-    /// The water calendar, read only by
-    /// `crate::bucket_topology::build_transit_bucket_topology`; never stored in
-    /// [`TimeValue`].
+    /// The water calendar under `basis`; never stored in [`TimeValue`].
     pub(crate) fn water(system: &System, basis: WaterDeliveryBasis<'_>) -> Self {
         match basis {
             WaterDeliveryBasis::Declared(water) => Self::from_post_study(system, Some(water)),
-            WaterDeliveryBasis::Legacy => Self::thermal(system),
+            WaterDeliveryBasis::PaddedThermal => Self::thermal(system),
         }
+    }
+
+    /// The water calendar under `system`'s own basis: the one the policy manifest
+    /// dates its transit-bucket slots by and the simulation dates arrivals by.
+    pub(crate) fn water_for(system: &System) -> Self {
+        Self::water(system, WaterDeliveryBasis::of(system))
     }
 
     /// The study stages' (`id >= 0`) total hours, each `post_study` stage's own
@@ -411,7 +412,6 @@ impl DeliveryCalendar {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(&self) -> (&[f64], &[Stage]) {
         let Self {
             total_hours,
@@ -505,16 +505,16 @@ impl TimeValue {
         );
 
         let study_stage_ids: Vec<i32> = study_stages.iter().map(|s| s.id).collect();
-        // Synthetic continuation from `study_stage_ids.last()`, never
+        // Synthetic continuation from the last study id, never
         // `post_study_calendar_stages`'s own `Stage::id`: those restart at `0`
         // and would make a post-study delivery compare as an early study stage.
-        let next_delivery_id = study_stage_ids.last().map_or(0, |&last| last + 1);
-        let end_delivery_id =
-            next_delivery_id.saturating_add(i32::try_from(calendar.n_post()).unwrap_or(i32::MAX));
+        let max_study_id = study_stage_ids.last().copied().unwrap_or(-1);
         let delivery_stage_ids: Vec<i32> = study_stage_ids
             .iter()
             .copied()
-            .chain(next_delivery_id..end_delivery_id)
+            .chain((0..calendar.n_post()).map(|position| {
+                post_study_thermal_stage_id(max_study_id, position).unwrap_or(i32::MAX)
+            }))
             .collect();
         debug_assert_eq!(
             delivery_stage_ids.len(),
@@ -632,7 +632,6 @@ impl TimeValue {
     /// Every field, in declaration order, for the canonical byte-encoding
     /// snapshot — the no-`..` destructure fails to compile the moment a field
     /// is added, so the digest cannot silently drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(
         &self,
     ) -> (
@@ -765,12 +764,12 @@ mod tests {
             .expect("two-study-stage, two-post-study-stage system must build")
     }
 
-    /// The new owner: `DeliveryCalendar` splits a deck's study
-    /// and post-study hours into disjoint prefix/suffix slices, and the split
-    /// point matches `n_study`/`n_post`.
+    /// `DeliveryCalendar` splits a deck's study and post-study hours into
+    /// disjoint prefix/suffix slices, and the split point matches
+    /// `n_study`/`n_post`.
     #[test]
     fn delivery_calendar_splits_study_and_post_study_hours() {
-        let system = system_with_post_study(WaterBucketStages::FromThermalStages);
+        let system = system_with_post_study(WaterBucketStages::Declared(Vec::new()));
 
         let calendar = DeliveryCalendar::thermal(&system);
 
@@ -782,14 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn water_calendar_reads_the_declared_list_and_otherwise_the_thermal_stages() {
-        let from_thermal = system_with_post_study(WaterBucketStages::FromThermalStages);
-        assert_eq!(
-            DeliveryCalendar::water(&from_thermal, WaterDeliveryBasis::of(&from_thermal))
-                .post_study_total_hours(),
-            &[720.0, 744.0]
-        );
-
+    fn water_calendar_reads_the_declared_list() {
         let declared = system_with_post_study(WaterBucketStages::Declared(vec![PostStudyStage {
             start_date: ymd(2024, 3, 1),
             duration_hours: 168.0,
@@ -806,17 +798,14 @@ mod tests {
     }
 
     #[test]
-    fn water_delivery_basis_maps_absent_and_from_thermal_stages_to_legacy() {
+    fn water_delivery_basis_maps_absent_to_padded_thermal() {
         let absent = SystemBuilder::new()
             .stages(two_study_stages())
             .build()
             .expect("a system without a post-study carrier must build");
-        assert_eq!(WaterDeliveryBasis::of(&absent), WaterDeliveryBasis::Legacy);
-
-        let from_thermal = system_with_post_study(WaterBucketStages::FromThermalStages);
         assert_eq!(
-            WaterDeliveryBasis::of(&from_thermal),
-            WaterDeliveryBasis::Legacy
+            WaterDeliveryBasis::of(&absent),
+            WaterDeliveryBasis::PaddedThermal
         );
 
         let declared_stages = vec![PostStudyStage {
@@ -831,8 +820,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_water_calendar_equals_thermal_calendar() {
-        let system = system_with_post_study(WaterBucketStages::FromThermalStages);
+    fn padded_thermal_water_calendar_equals_thermal_calendar() {
+        let system = SystemBuilder::new()
+            .stages(two_study_stages())
+            .build()
+            .expect("a system without a post-study carrier must build");
 
         let water = DeliveryCalendar::water(&system, WaterDeliveryBasis::of(&system));
         let thermal = DeliveryCalendar::thermal(&system);
@@ -843,41 +835,35 @@ mod tests {
 }
 
 #[cfg(test)]
-use novomodelo_core::temporal::{
-    BlockMode, NoiseMethod, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
-};
+use crate::test_support::builders::{self, StageSpec};
 
 /// A minimal parallel-mode, no-block stage for a delivery-calendar fixture.
 #[cfg(test)]
 fn stage(id: i32, start: chrono::NaiveDate, end: chrono::NaiveDate) -> Stage {
-    Stage {
-        index: 0,
-        id,
-        start_date: start,
-        end_date: end,
-        season_id: None,
-        blocks: vec![],
-        block_mode: BlockMode::Parallel,
-        state_config: StageStateConfig {
-            storage: true,
-            inflow_lags: false,
+    let mut stage = builders::make_stage(
+        0,
+        StageSpec {
+            start_date: start,
+            end_date: end,
+            blocks: vec![],
+            ..StageSpec::default()
         },
-        risk_config: StageRiskConfig::Expectation,
-        scenario_config: ScenarioSourceConfig {
-            branching_factor: 1,
-            noise_method: NoiseMethod::Saa,
-        },
-    }
+    );
+    stage.id = id;
+    stage
 }
 
 #[cfg(test)]
 mod from_system_tests {
     use super::{AnticipatedPlants, DeliveryCalendar, TimeValue, stage};
+    use crate::test_support::builders::{self, BusSpec, ThermalSpec};
+    use crate::test_support::decks::{Deck, committed_decks};
     use crate::test_support::ymd;
-    use novomodelo_core::test_support::{ThermalSpec, make_thermal};
-    use novomodelo_core::{
-        AnticipatedConfig, Bus, DeficitSegment, EntityId, SystemBuilder, Thermal,
+    use novomodelo_core::{AnticipatedConfig, DeficitSegment, EntityId, SystemBuilder};
+    use novomodelo_io::test_support::{
+        declared_post_study_thermal_ids, declares_anticipated_thermal,
     };
+    use std::path::Path;
 
     /// A two-stage system with one anticipated thermal resolves through
     /// `from_system` to the same `delivery_stage_ids` a study-only-axis
@@ -887,26 +873,28 @@ mod from_system_tests {
     fn from_system_derives_study_stages_and_anticipated_ids_then_resolves() {
         let s0 = stage(0, ymd(2024, 1, 1), ymd(2024, 2, 1));
         let s1 = stage(1, ymd(2024, 2, 1), ymd(2024, 3, 1));
-        let bus = Bus {
-            id: EntityId(1),
-            name: "B1".to_string(),
-            operational_start_date: ymd(2024, 1, 1),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            excess_cost: 0.0,
-        };
-        let thermal = Thermal {
-            anticipated_config: Some(AnticipatedConfig::LeadStages(1)),
-            ..make_thermal(ThermalSpec {
-                id: 7,
+        let bus = builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 1000.0,
+                }],
+                ..BusSpec::default()
+            },
+        );
+        let thermal = builders::make_thermal(
+            EntityId(7),
+            ThermalSpec {
                 name: "T1".to_string(),
-                bus_id: 1,
+                bus_id: EntityId(1),
+                max_generation_mw: 100.0,
                 cost_per_mwh: 10.0,
-                ..Default::default()
-            })
-        };
+                anticipated_config: Some(AnticipatedConfig::LeadStages(1)),
+                ..ThermalSpec::default()
+            },
+        );
         let system = SystemBuilder::new()
             .buses(vec![bus])
             .stages(vec![s0, s1])
@@ -920,6 +908,49 @@ mod from_system_tests {
 
         assert_eq!(tv.delivery_stage_ids(), &[0, 1]);
     }
+
+    #[test]
+    fn delivery_stage_ids_continue_into_the_declared_post_study_ids() {
+        let unswept = Deck {
+            key: "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary".to_string(),
+            dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/unswept_fixtures/dual_calendar_boundary"),
+        };
+        let decks: Vec<Deck> = committed_decks()
+            .into_iter()
+            .chain([unswept])
+            .filter(|deck| declares_anticipated_thermal(&deck.dir))
+            .collect();
+        let mut keys: Vec<&str> = decks.iter().map(|deck| deck.key.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "crates/novomodelo-sddp/tests/unswept_fixtures/dual_calendar_boundary",
+                "examples/deterministic/d34-anticipated-varying-blocks",
+                "examples/deterministic/d37-anticipated-commissioning",
+                "examples/deterministic/d55-post-study-anticipated-lanes",
+            ]
+        );
+
+        for deck in &decks {
+            let system = novomodelo_io::load_case(&deck.dir)
+                .unwrap_or_else(|e| panic!("{}: load_case failed: {e}", deck.key));
+            let anticipated_plants = AnticipatedPlants::build(system.thermals());
+            let tv = TimeValue::from_system(
+                &system,
+                &anticipated_plants,
+                DeliveryCalendar::thermal(&system),
+            );
+            let n_study = system.stages().iter().filter(|s| s.id >= 0).count();
+            assert_eq!(
+                &tv.delivery_stage_ids()[n_study..],
+                declared_post_study_thermal_ids(&deck.dir).as_slice(),
+                "{}: the delivery stage ids must continue into the ids declared in stages.json",
+                deck.key
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -928,7 +959,7 @@ mod post_study_resolution_tests {
         PostStudyResolved, compute_cumulative_discount_factors, compute_per_stage_discount_factors,
         resolve_post_study_artifacts,
     };
-    use chrono::NaiveDate;
+    use crate::test_support::ymd;
     use novomodelo_core::{
         EntityId, HorizonGraph, PostStudyStage, PostStudyStages, PostStudyThermalBound,
         WaterBucketStages,
@@ -939,13 +970,11 @@ mod post_study_resolution_tests {
         PostStudyStages {
             thermal_stages: vec![
                 PostStudyStage {
-                    start_date: NaiveDate::from_ymd_opt(2026, 11, 1)
-                        .unwrap_or_else(|| unreachable!("hardcoded date is valid")),
+                    start_date: ymd(2026, 11, 1),
                     duration_hours: 720.0,
                 },
                 PostStudyStage {
-                    start_date: NaiveDate::from_ymd_opt(2026, 12, 1)
-                        .unwrap_or_else(|| unreachable!("hardcoded date is valid")),
+                    start_date: ymd(2026, 12, 1),
                     duration_hours: 744.0,
                 },
             ],
@@ -965,7 +994,7 @@ mod post_study_resolution_tests {
                     max_mw: 300.0,
                 },
             ],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -981,7 +1010,7 @@ mod post_study_resolution_tests {
         let empty = PostStudyStages {
             thermal_stages: Vec::new(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let resolved = resolve_post_study_artifacts(
             Some(&empty),
@@ -1079,33 +1108,23 @@ mod post_study_resolution_tests {
 #[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod discount_factor_tests {
     use super::{compute_cumulative_discount_factors, compute_per_stage_discount_factors};
-    use chrono::NaiveDate;
+    use crate::test_support::builders::{self, StageSpec};
+    use crate::test_support::ymd;
     use novomodelo_core::HorizonGraph;
-    use novomodelo_core::temporal::{
-        BlockMode, NoiseMethod, PolicyGraphType, ScenarioSourceConfig, Stage, StageRiskConfig,
-        StageStateConfig,
-    };
+    use novomodelo_core::temporal::{PolicyGraphType, Stage};
     use std::collections::BTreeMap;
 
     fn one_year_stage(id: i32) -> Stage {
-        Stage {
-            index: 0,
-            id,
-            start_date: NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
-            end_date: NaiveDate::from_ymd_opt(2025, 1, 1).unwrap(),
-            season_id: None,
-            blocks: vec![],
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
+        let mut stage = builders::make_stage(
+            0,
+            StageSpec {
+                end_date: ymd(2025, 1, 1),
+                blocks: vec![],
+                ..StageSpec::default()
             },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        );
+        stage.id = id;
+        stage
     }
 
     /// A `stages[].annual_discount_rate_override` (carried on
@@ -1240,7 +1259,7 @@ mod resolve_tests {
                 },
             ],
             thermal_bounds: vec![],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         };
         let post_study_durations: Vec<f64> = post_study
             .thermal_stages

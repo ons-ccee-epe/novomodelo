@@ -70,6 +70,35 @@ tracked enum on this basis; the discriminant pin plus the full round-trip is
 the complete discipline for an append-only, non-versioned, non-persisted wire
 enum.
 
+## Broadcast enums outside the table
+
+`ScenarioLayer` (`crates/novomodelo-io/src/constraints/scenario.rs`) crosses
+the run-setup broadcast as postcard, and so do the enums it carries:
+`DataAtom`, `ResolvedCondition` and `CompareOp`. They have no row in the
+table and no discriminant pin. Unlike the scalar parameters, which cross as
+`BroadcastScalarParameter`, the layer has no wire mirror: it crosses as the io
+type.
+
+They are exempt because nothing outside one run reads their bytes. Rank 0
+builds the layer from the case's constraint files on every run, and the other
+ranks of that run decode it with the same binary. The layer is never written
+to disk or into a policy checkpoint, and no committed digest or golden holds
+its bytes. A variant reordered or inserted mid-enum therefore changes the
+encoder and the decoder together.
+
+Two round-trip tests guard the broadcast:
+
+- `a_layer_with_any_list_filled_is_not_empty_and_round_trips`, in the same
+  file, round-trips each list of the layer.
+- `non_root_rebuild_matches_rank_0_template_facts_on_every_committed_deck`
+  (`crates/novomodelo-cli/src/commands/run/setup.rs`) builds a non-root rank
+  from a postcard round trip of the layer, as the broadcast delivers it, and
+  checks that its stage-LP templates equal rank 0's.
+
+If one of these enums becomes part of a persisted value, it joins the table
+with a pin, as [How to append a new variant](#how-to-append-a-new-variant)
+describes.
+
 ## How to append a new variant
 
 Add the variant at the enum's tail — never mid-enum. Add a first-byte
@@ -152,3 +181,34 @@ stored-value rule by `export_then_load_same_factor_round_trips_bit_for_bit`,
 `a_marked_checkpoint_converts_by_its_own_factor` and
 `a_cross_factor_load_multiplies_by_the_source_before_dividing`
 (`crates/novomodelo-sddp/src/policy/policy_load.rs`).
+
+### Semantic redefinitions
+
+#### `EntitySlot.reference_date` for `HydroInflowLag`
+
+- **What changed.** A `HydroInflowLag` slot's `reference_date` used to hold
+  the `start_date` of the past stage the lag referred to. It now holds the
+  inclusive start day of the seasonal period window that the slot's lag
+  denotes. The bytes, the field `id` and `FORMAT_VERSION` are unchanged. The
+  meaning, its `YYYYMMDD` encoding and the cases that keep the sentinel are
+  owned by the field docs: the `reference_date` comment in
+  `crates/novomodelo-io/schemas/policy.fbs` and the rustdoc of
+  `EntitySlot::reference_date` in
+  `crates/novomodelo-io/src/output/policy/records.rs`.
+- **Why this change took no version step.** The policy load gate compares the
+  checkpoint's `SoftwareIdentity` with the running build's and refuses any
+  other build's checkpoint, so no checkpoint stamped with the earlier meaning
+  is ever read. That gate does not cover `write_policy_checkpoint` in
+  `crates/novomodelo-python/src/policy.rs`: it stamps the running build on
+  content an external author supplies. Those writers are covered by a
+  `**BREAKING:**` CHANGELOG entry and by a notice to external writers released
+  together with the change.
+- **Guarding tests.**
+  `inflow_lag_reference_date_is_the_period_start_not_the_stage_start`
+  (`crates/novomodelo-sddp/src/policy/policy_export.rs`) and the test module
+  `inflow_lag_stamp_is_the_window_the_kernel_finalized_for_that_slot`
+  (`crates/novomodelo-sddp/tests/cut_basis/boundary_lag_period_dating.rs`,
+  one test per calendar fixture).
+- **Trigger.** Relaxing the exact identity gate, so that a build loads a
+  checkpoint another build wrote, requires a `FORMAT_VERSION` step for this
+  field.
