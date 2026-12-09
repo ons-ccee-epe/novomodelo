@@ -6,6 +6,12 @@
 // Items may be unused in one binary but used in another.
 
 pub mod golden;
+#[allow(
+    unused_imports,
+    reason = "the Active re-export is unused in test binaries that assert no catalog text"
+)]
+#[path = "../../src/i18n/mod.rs"]
+pub mod i18n;
 pub mod varying_external_deck;
 
 use std::collections::BTreeMap;

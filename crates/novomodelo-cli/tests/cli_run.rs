@@ -31,6 +31,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::golden::{Class, Rule, assert_golden, erase, normalize};
+use common::i18n::{Active as T, CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
     snapshot_files, write_file, write_supplied_correlation_case, write_supplied_opening_tree_case,
@@ -207,7 +208,7 @@ fn missing_required_file_stderr_contains_validation_error() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("error"));
+        .stderr(predicate::str::contains(T::ERROR_LABEL));
 }
 
 /// On the `run` path the "run `novomodelo validate`" hint is non-circular and
@@ -225,9 +226,7 @@ fn missing_required_file_stderr_contains_report_and_hint() {
         .failure()
         .code(1)
         .stderr(predicate::str::contains("buses.json"))
-        .stderr(predicate::str::contains(
-            "run `novomodelo validate <CASE_DIR>` for a full diagnostic report",
-        ));
+        .stderr(predicate::str::contains(T::VALIDATE_HINT));
 }
 
 #[test]
@@ -246,7 +245,10 @@ fn nonexistent_path_stderr_contains_io_error() {
         .assert()
         .failure()
         .code(2)
-        .stderr(predicate::str::contains("I/O error"));
+        .stderr(predicate::str::contains(T.io_error(
+            "/nonexistent/path/that/does/not/exist",
+            T::CASE_DIR_DOES_NOT_EXIST,
+        )));
 }
 
 #[test]
@@ -265,7 +267,7 @@ fn test_run_quiet_suppresses_banner_and_summary() {
         .assert()
         .success()
         .stdout(predicate::str::contains("NOVOMODELO v").not())
-        .stdout(predicate::str::contains("Training complete in").not());
+        .stdout(predicate::str::contains(T::TRAINING_COMPLETE_PREFIX).not());
 }
 
 #[test]
@@ -283,9 +285,9 @@ fn informational_output_goes_to_stdout_not_stderr() {
         .assert()
         .success()
         .stdout(predicate::str::contains("NOVOMODELO v"))
-        .stdout(predicate::str::contains("Training complete in"))
+        .stdout(predicate::str::contains(T::TRAINING_COMPLETE_PREFIX))
         .stderr(predicate::str::contains("NOVOMODELO v").not())
-        .stderr(predicate::str::contains("Training complete in").not());
+        .stderr(predicate::str::contains(T::TRAINING_COMPLETE_PREFIX).not());
 }
 
 const CONFIG_STOCHASTIC_PAR_A_JSON: &str = r#"{
@@ -1300,6 +1302,36 @@ fn find_line<'a>(haystack: &'a str, label: &str) -> &'a str {
         .unwrap_or_else(|| panic!("expected a {label} Time-split line in run stderr"))
 }
 
+fn assert_time_split_decomposition(stdout: &str) {
+    let forward_line = find_line(stdout, T::TRAINING_TIME_SPLIT_FORWARD_PREFIX);
+    let backward_line = find_line(stdout, T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX);
+    let serial_line = find_line(stdout, T::TRAINING_TIME_SPLIT_SERIAL_PREFIX);
+
+    for line in [forward_line, backward_line, serial_line] {
+        assert!(
+            line.contains('%'),
+            "Time-split line must carry a wall value with a percentage, got: {line:?}"
+        );
+    }
+    for line in [forward_line, backward_line] {
+        assert!(
+            line.contains(T::TRAINING_PHASE_SOLVE_LABEL)
+                && line.contains(T::TRAINING_PHASE_WAIT_LABEL),
+            "Time-split line must show the solve/wait decomposition, got: {line:?}"
+        );
+    }
+    assert_ordered(
+        stdout,
+        T::TRAINING_TIME_SPLIT_FORWARD_PREFIX,
+        T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX,
+    );
+    assert_ordered(
+        stdout,
+        T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX,
+        T::TRAINING_TIME_SPLIT_SERIAL_PREFIX,
+    );
+}
+
 const EXPECTED_MEAN_COST: f64 = 12_865_159.706_109_203;
 
 /// Golden LP counts and cost on input-committed `examples/1dtoy` (seed 42, all
@@ -1342,45 +1374,26 @@ fn golden_run_1dtoy() {
     }
 
     for needle in [
-        "Lower bound:  2.06161e7",
-        "Upper bound:  5.79592e5",
-        "LP solves:    5632 (",
-        "LP solves:    400 (",
-        "Expected cost: 1.28652e7",
-        "1 constant",
-        "0 linearized, 1 without",
-        "user_stats_white_noise",
+        format!("{}{}", T::TRAINING_LOWER_BOUND_LABEL, T.num_sci(2.06161e7)),
+        format!("{}{}", T::TRAINING_UPPER_BOUND_LABEL, T.num_sci(5.79592e5)),
+        T.lp_solves(5632, 5632, 0, 0),
+        T.lp_solves(400, 400, 0, 0),
+        format!(
+            "{}{}",
+            T::SIMULATION_EXPECTED_COST_LABEL,
+            T.num_sci(1.28652e7)
+        ),
+        T.hydro_production(1, 0, 0),
+        T.hydro_evaporation(0, 1),
+        "user_stats_white_noise".to_owned(),
     ] {
         assert!(
-            run_stdout.contains(needle),
+            run_stdout.contains(&needle),
             "live run stdout must contain {needle:?}"
         );
     }
 
-    let forward_line = find_line(&run_stdout, "Forward");
-    let backward_line = find_line(&run_stdout, "Backward");
-    let serial_line = find_line(&run_stdout, "Serial");
-
-    for (label, line) in [
-        ("Forward", forward_line),
-        ("Backward", backward_line),
-        ("Serial", serial_line),
-    ] {
-        assert!(
-            line.contains('%'),
-            "{label} Time-split line must carry a wall value with a percentage, got: {line:?}"
-        );
-    }
-    assert!(
-        forward_line.contains("solve") && forward_line.contains("wait"),
-        "Forward line must show the solve/wait decomposition, got: {forward_line:?}"
-    );
-    assert!(
-        backward_line.contains("solve") && backward_line.contains("wait"),
-        "Backward line must show the solve/wait decomposition, got: {backward_line:?}"
-    );
-    assert_ordered(&run_stdout, "Forward", "Backward");
-    assert_ordered(&run_stdout, "Backward", "Serial");
+    assert_time_split_decomposition(&run_stdout);
 
     let sim_metadata_content =
         std::fs::read_to_string(out_path.join("simulation/metadata.json")).unwrap();
@@ -1433,37 +1446,37 @@ fn golden_run_1dtoy() {
             ),
             placeholder: "<SOLVER>",
         },
-        erase("  Host:      ", Class::Eol),
-        erase("  Load:            ", Class::Duration),
-        erase("  Stochastic fit:  ", Class::Duration),
-        erase("  Production fit:  ", Class::Duration),
-        erase("  Evaporation fit: ", Class::Duration),
-        erase("  Broadcast:       ", Class::Duration),
-        erase("  LB: ", Class::Sci),
-        erase("  UB: ", Class::Sci),
-        erase("  gap: ", Class::Fixed),
-        erase("  fwd: ", Class::Int),
-        erase(" / bwd: ", Class::Int),
+        erase(T::EXECUTION_HOST_LABEL, Class::Eol),
+        erase(T::SETUP_LOAD_LABEL, Class::Duration),
+        erase(T::SETUP_STOCHASTIC_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_PRODUCTION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_EVAPORATION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_BROADCAST_LABEL, Class::Duration),
+        erase(T::LB_LABEL, Class::Sci),
+        erase(T::UB_LABEL, Class::Sci),
+        erase(T::GAP_LABEL, Class::Fixed),
+        erase(T::FWD_LABEL, Class::Int),
+        erase(T::BWD_LABEL, Class::Int),
         erase("  [", Class::Hms),
         erase(" < ", Class::Hms),
-        erase("Training complete in ", Class::Duration),
-        erase("  Lower bound:  ", Class::Sci),
-        erase("  Upper bound:  ", Class::Sci),
+        erase(T::TRAINING_COMPLETE_PREFIX, Class::Duration),
+        erase(T::TRAINING_LOWER_BOUND_LABEL, Class::Sci),
+        erase(T::TRAINING_UPPER_BOUND_LABEL, Class::Sci),
         erase(" +/- ", Class::Sci),
-        erase("  Gap:          ", Class::Fixed),
-        erase("(started at ", Class::Fixed),
-        erase("  Avg iter:     ", Class::Int),
-        erase("  Time split:   Forward  ", Class::Eol),
-        erase("                Backward ", Class::Eol),
-        erase("                Serial   ", Class::Eol),
+        erase(T::TRAINING_GAP_LABEL, Class::Fixed),
+        erase(T::TRAINING_GAP_STARTED_AT, Class::Fixed),
+        erase(T::TRAINING_AVG_ITER_LABEL, Class::Int),
+        erase(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX, Class::Eol),
         erase("/ (", Class::Fixed),
-        erase("  LP: ", Class::Fixed),
-        erase("Simulation complete in ", Class::Duration),
-        erase("  Expected cost: ", Class::Sci),
-        erase("(std: ", Class::Sci),
-        erase("  Avg/scenario: ", Class::Fixed),
-        erase("  Time split:   Solver ", Class::Eol),
-        erase("                Other  ", Class::Eol),
+        erase(T::LP_AVG_LABEL, Class::Fixed),
+        erase(T::SIMULATION_COMPLETE_PREFIX, Class::Duration),
+        erase(T::SIMULATION_EXPECTED_COST_LABEL, Class::Sci),
+        erase(T::SIMULATION_EXPECTED_COST_STD, Class::Sci),
+        erase(T::SIMULATION_AVG_SCENARIO_LABEL, Class::Fixed),
+        erase(T::SIMULATION_TIME_SPLIT_SOLVER_PREFIX, Class::Eol),
+        erase(T::SIMULATION_TIME_SPLIT_OTHER_PREFIX, Class::Eol),
     ];
     assert_golden("e2e/run-1dtoy.stdout", &normalize(&run_stdout, &rules));
     assert_golden("e2e/run-1dtoy.stderr", &run_stderr);
@@ -1506,7 +1519,7 @@ fn golden_run_refusal() {
             ),
             placeholder: "<SOLVER>",
         },
-        erase("  Host:      ", Class::Eol),
+        erase(T::EXECUTION_HOST_LABEL, Class::Eol),
     ];
     assert_golden("e2e/run-refusal.stdout", &normalize(&stdout, &rules));
     assert_golden("e2e/run-refusal.stderr", &stderr);
@@ -1720,7 +1733,7 @@ fn simulation_only_validate_warns_about_unused_stored_bases_and_exits_0() {
     let stdout = String::from_utf8_lossy(&human.get_output().stdout).into_owned();
     let line = stdout
         .lines()
-        .find(|line| line.contains("warning:") && line.contains("stored bases not used: "))
+        .find(|line| line.contains(T::WARNING_LABEL) && line.contains("stored bases not used: "))
         .unwrap_or_else(|| panic!("no unused-basis warning line: {stdout}"));
     let count: usize = line
         .split("stored bases not used: ")
@@ -1795,10 +1808,8 @@ fn missing_policy_directory_is_reported_for_each_load_kind() {
             .code(1)
             .stderr(predicate::str::contains("Policy directory not found: "))
             .stderr(predicate::str::contains(sentence))
-            .stderr(predicate::str::contains(
-                "run `novomodelo validate <CASE_DIR>` for a full diagnostic report",
-            ))
-            .stderr(predicate::str::contains("report this at").not());
+            .stderr(predicate::str::contains(T::VALIDATE_HINT))
+            .stderr(predicate::str::contains(T::REPORT_HINT).not());
     }
 }
 
@@ -1840,7 +1851,7 @@ fn unreadable_policy_checkpoint_is_reported_as_a_read_failure() {
         .stderr(predicate::str::contains(
             "failed to read policy checkpoint: ",
         ))
-        .stderr(predicate::str::contains("report this at").not());
+        .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
 
 fn warm_start_case_with_output_policy_dir() -> (TempDir, TempDir, PathBuf) {
@@ -1873,7 +1884,7 @@ fn policy_directory_without_manifest_exits_1() {
             "failed to read policy checkpoint: ",
         ))
         .stderr(predicate::str::contains("manifest.bin"))
-        .stderr(predicate::str::contains("report this at").not());
+        .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
 
 #[cfg(unix)]
@@ -1885,11 +1896,11 @@ fn policy_manifest_the_process_cannot_open_exits_2() {
     let manifest = policy.join("manifest.bin");
     fs::write(&manifest, b"garbage").unwrap();
     fs::set_permissions(&manifest, fs::Permissions::from_mode(0o000)).unwrap();
-    if fs::read(&manifest).is_ok() {
+    let Err(denied) = fs::read(&manifest) else {
         fs::set_permissions(&manifest, fs::Permissions::from_mode(0o644)).unwrap();
         println!("skipped: permission bits are not enforced for this process");
         return;
-    }
+    };
 
     let assertion = novomodelo()
         .args([
@@ -1904,7 +1915,10 @@ fn policy_manifest_the_process_cannot_open_exits_2() {
     assertion
         .failure()
         .code(2)
-        .stderr(predicate::str::contains("I/O error in"))
+        .stderr(predicate::str::contains(T.io_error(
+            format!("{}/./policy/manifest.bin", output.path().display()),
+            denied,
+        )))
         .stderr(predicate::str::contains("manifest.bin"));
 }
 
@@ -1934,10 +1948,8 @@ fn stochastic_data_refusal_exits_1_without_a_bug_report_request() {
         .stderr(predicate::str::contains(
             "stochastic error: insufficient data: no valid historical windows found",
         ))
-        .stderr(predicate::str::contains(
-            "run `novomodelo validate <CASE_DIR>` for a full diagnostic report",
-        ))
-        .stderr(predicate::str::contains("report this at").not());
+        .stderr(predicate::str::contains(T::VALIDATE_HINT))
+        .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
 
 #[test]
@@ -1957,18 +1969,20 @@ fn infeasible_training_lp_exits_3_naming_stage_iteration_and_scenario() {
         thermals["thermals"][0]["generation"]["min_mw"] = serde_json::json!(20.0);
     });
 
+    let output_dir = dir.path().join("output");
+
     novomodelo()
         .args(["run", dir.path().to_str().unwrap()])
         .assert()
         .failure()
         .code(3)
-        .stderr(predicate::str::contains(
-            "LP infeasible at stage 0, iteration 1, scenario 0",
-        ))
-        .stderr(predicate::str::contains(
-            "Training failed after 0 iterations",
-        ))
-        .stderr(predicate::str::contains("report this at").not());
+        .stderr(predicate::str::contains(T.lp_infeasible(0, 1, 0)))
+        .stderr(predicate::str::contains(T.training_failed_partial_outputs(
+            0,
+            output_dir.display(),
+            output_dir.join("policy.partial").display(),
+        )))
+        .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
 
 // ── Phase success markers ─────────────────────────────────────────────────────
@@ -2683,7 +2697,7 @@ fn a_supplied_correlation_on_an_estimated_path_is_reported_as_user_file() {
     assert!(
         stdout
             .lines()
-            .any(|line| line == "  Correlation:     user_file"),
+            .any(|line| line == T.provenance_correlation("user_file")),
         "stdout must name the supplied correlation, got: {stdout}"
     );
     assert_eq!(inflow["estimation_path"], "full_estimation");
@@ -2702,7 +2716,7 @@ fn a_supplied_correlation_on_an_estimated_path_is_reported_as_user_file() {
     assert!(
         stdout
             .lines()
-            .any(|line| line == "  Correlation:     estimated"),
+            .any(|line| line == T.provenance_correlation("estimated")),
         "stdout must name the estimated correlation, got: {stdout}"
     );
     assert_eq!(inflow["correlation_source"], "estimated");
@@ -2758,9 +2772,7 @@ fn a_failed_run_keeps_the_last_whole_checkpoint() {
         .assert()
         .failure()
         .code(3)
-        .stderr(predicate::str::contains(
-            "LP infeasible at stage 0, iteration 4, scenario 0",
-        ))
+        .stderr(predicate::str::contains(T.lp_infeasible(0, 4, 0)))
         .stderr(predicate::str::contains("policy.partial"));
 
     assert_eq!(
@@ -2785,7 +2797,7 @@ fn a_failed_run_keeps_the_last_whole_checkpoint() {
         .args(["--output", out.path().to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("resuming from iteration 3."));
+        .stdout(predicate::str::contains(T.policy_resume_loaded(0, 3)));
 }
 
 #[cfg(feature = "mpi")]

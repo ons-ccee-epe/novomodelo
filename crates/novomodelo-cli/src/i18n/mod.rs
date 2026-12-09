@@ -169,6 +169,8 @@ pub trait SummaryText {
     const TRAINING_TIME_SPLIT_FORWARD_PREFIX: &'static str;
     const TRAINING_TIME_SPLIT_BACKWARD_PREFIX: &'static str;
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str;
+    const TRAINING_PHASE_SOLVE_LABEL: &'static str;
+    const TRAINING_PHASE_WAIT_LABEL: &'static str;
     fn training_complete(&self, duration: impl Display) -> String;
     fn training_iterations(&self, iterations: u64, detail: impl Display) -> String;
     fn training_converged_at(&self, iteration: u64) -> String;

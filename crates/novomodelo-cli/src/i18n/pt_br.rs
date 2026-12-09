@@ -288,6 +288,8 @@ impl SummaryText for PtBr {
     const TRAINING_TIME_SPLIT_BACKWARD_PREFIX: &'static str =
         En::TRAINING_TIME_SPLIT_BACKWARD_PREFIX;
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str = En::TRAINING_TIME_SPLIT_SERIAL_PREFIX;
+    const TRAINING_PHASE_SOLVE_LABEL: &'static str = En::TRAINING_PHASE_SOLVE_LABEL;
+    const TRAINING_PHASE_WAIT_LABEL: &'static str = En::TRAINING_PHASE_WAIT_LABEL;
 
     fn training_complete(&self, duration: impl Display) -> String {
         En.training_complete(duration)

@@ -365,6 +365,8 @@ impl SummaryText for En {
     const TRAINING_TIME_SPLIT_FORWARD_PREFIX: &'static str = "  Time split:   Forward  ";
     const TRAINING_TIME_SPLIT_BACKWARD_PREFIX: &'static str = "                Backward ";
     const TRAINING_TIME_SPLIT_SERIAL_PREFIX: &'static str = "                Serial   ";
+    const TRAINING_PHASE_SOLVE_LABEL: &'static str = "solve";
+    const TRAINING_PHASE_WAIT_LABEL: &'static str = "wait";
 
     fn training_complete(&self, duration: impl Display) -> String {
         format!("{}{duration}", Self::TRAINING_COMPLETE_PREFIX)
@@ -500,7 +502,11 @@ impl SummaryText for En {
         wait: impl Display,
         wait_pct: impl Display,
     ) -> String {
-        format!("   solve {solve} \u{b7} wait {wait} ({wait_pct} of phase)")
+        format!(
+            "   {} {solve} \u{b7} {} {wait} ({wait_pct} of phase)",
+            Self::TRAINING_PHASE_SOLVE_LABEL,
+            Self::TRAINING_PHASE_WAIT_LABEL
+        )
     }
 
     fn training_serial_breakdown(
