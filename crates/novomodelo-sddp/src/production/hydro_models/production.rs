@@ -199,6 +199,11 @@ pub fn resolve_production_models_from_artifacts(
     for (hydro, fit) in system.hydros().iter().zip(fits) {
         if fit.provenance.1 == ProductionModelSource::NoTurbineCapacity {
             tracing::warn!(
+                code = "sddp.production.fpha_no_turbine_capacity",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
+                arg.max_turbined_m3s = hydro.max_turbined_m3s,
+                arg.max_generation_mw = hydro.max_generation_mw,
                 "hydro {} (id={}) requests FPHA but has no turbine capacity \
                  (max_turbined_m3s = {}, max_generation_mw = {}); modeling it with zero \
                  productivity",
@@ -224,6 +229,12 @@ pub fn resolve_production_models_from_artifacts(
             });
             if diag.deviation.exceeds_warn_threshold() {
                 tracing::warn!(
+                    code = "sddp.production.fpha_fit_deviation",
+                    arg.hydro_name = %diag.hydro_name,
+                    arg.stage_id = diag.stage_id,
+                    arg.deviation_percent = diag.deviation.relative * 100.0,
+                    arg.mean_abs_mw = diag.deviation.mean_abs_mw,
+                    arg.max_abs_mw = diag.deviation.max_abs_mw,
                     "FPHA fit for hydro {} (stage {}) deviates {:.1}% from the exact \
                      production function (mean |Δ| {:.1} MW, max {:.1} MW); the \
                      convex-hull approximation is poor here — typically a strongly \

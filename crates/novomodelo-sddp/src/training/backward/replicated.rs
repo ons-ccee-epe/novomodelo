@@ -359,6 +359,7 @@ pub(crate) fn run_backward_node_replicated<S: SolverInterface + Send, C: Communi
         }
         if is_eligible_terminal_leaf {
             tracing::error!(
+                code = "sddp.training.fused_terminal_slice_missing",
                 node = ?child.successor_node,
                 "fused terminal slice missing for a predicate-eligible External terminal \
                  leaf; falling back to solving this child's LP directly \

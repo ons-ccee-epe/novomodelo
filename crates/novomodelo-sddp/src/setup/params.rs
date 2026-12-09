@@ -312,6 +312,9 @@ impl StudyParams {
             && b < forward_passes
         {
             tracing::warn!(
+                code = "sddp.setup.max_active_below_forward_passes",
+                arg.max_active = b,
+                arg.forward_passes = forward_passes,
                 "max_active_per_stage ({b}) is less than forward_passes \
                  ({forward_passes}): in a stage whose row pool receives \
                  {forward_passes} rows per iteration, the cap evicts at every \
@@ -333,6 +336,10 @@ impl StudyParams {
             .contains(&cost_scale_factor)
         {
             tracing::warn!(
+                code = "sddp.setup.cost_scale_factor_outside_advisory_range",
+                arg.cost_scale_factor = cost_scale_factor,
+                arg.advisory_min = COST_SCALE_FACTOR_ADVISORY_MIN,
+                arg.advisory_max = COST_SCALE_FACTOR_ADVISORY_MAX,
                 "modeling.cost_scale_factor ({cost_scale_factor}) is outside the advisory \
                  range [{COST_SCALE_FACTOR_ADVISORY_MIN}, {COST_SCALE_FACTOR_ADVISORY_MAX}]; \
                  this only affects LP conditioning, not results in exact arithmetic, but an \

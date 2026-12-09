@@ -256,10 +256,12 @@ fn report_hard_generic_constraints(
     let ids = hard_constraint_ids(entries);
     if !ids.is_empty() {
         tracing::error!(
+            code = "sddp.solve.stage_lp_hard_generic_constraints",
             stage,
             scenario,
             iteration,
             constraints = ?ids,
+            arg.ids = ?ids,
             "the infeasible stage LP holds generic constraints without slack: {ids:?}"
         );
     }

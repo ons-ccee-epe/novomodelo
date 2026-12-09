@@ -42,6 +42,7 @@ pub mod test_support;
 pub(crate) mod time_value;
 pub mod training;
 pub mod validate_phases;
+pub(crate) mod warning_codes;
 pub mod workspace;
 
 pub use workspace::context;
@@ -159,4 +160,5 @@ pub use training::training_output::{
     PhaseTimingTotals, build_training_output, sum_phase_timing_ms,
 };
 pub use training::trajectory::TrajectoryRecord;
+pub use warning_codes::WARNING_CODES;
 pub use workspace::workspace::{BASIS_BROADCAST_FORMAT_TAG, CapturedBasis};

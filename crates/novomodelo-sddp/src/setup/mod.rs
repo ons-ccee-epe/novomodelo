@@ -1647,6 +1647,10 @@ fn warn_on_sub_stage_lead(thermals: &[&Thermal], resolution: &AnticipatedResolut
     for (thermal, point) in thermals.iter().zip(&resolution.per_plant) {
         for stage in point.self_delivered_stages() {
             tracing::warn!(
+                code = "sddp.setup.anticipated_thermal_sub_stage_lead",
+                arg.thermal_id = thermal.id.0,
+                arg.thermal_name = %thermal.name,
+                arg.stage = stage,
                 "anticipated thermal {} ({}): stage {stage} resolves to a K=0 sub-stage \
                  lead (lead_stages == 0 at this stage); no anticipation binds and this \
                  plant's generation dispatches as ordinary, unconstrained thermal output",
@@ -1705,12 +1709,16 @@ fn warn_on_boundary_absent_post_study_delivery(
     if affected.is_empty() {
         return;
     }
+    let thermals = affected.join(", ");
     tracing::warn!(
+        code = "sddp.setup.post_study_delivery_without_boundary",
+        arg.count = affected.len(),
+        arg.thermals = %thermals,
         "{} anticipated thermal(s) resolve a post-study-targeted delivery with no \
          config.policy.boundary declared: {} — the delivery prices at zero terminal \
          value until a boundary policy is loaded",
         affected.len(),
-        affected.join(", "),
+        thermals,
     );
 }
 
@@ -2666,12 +2674,14 @@ fn is_effective_non_expectation(measure: &RiskMeasure) -> bool {
 fn warn_on_enumeration_asymmetry(training_enumerated: bool, simulation_enumerated: bool) {
     match (training_enumerated, simulation_enumerated) {
         (true, false) => tracing::warn!(
+            code = "sddp.setup.training_enumerated_simulation_sampled",
             "training declares enumerated scenario selection but simulation declares \
              sampled: the exact lower bound from exhaustive training enumeration is \
              available, but the weighted census simulation statistics are not, since \
              simulation samples its scenarios"
         ),
         (false, true) => tracing::warn!(
+            code = "sddp.setup.simulation_enumerated_training_sampled",
             "simulation declares enumerated scenario selection but training declares \
              sampled: the weighted census simulation statistics are available, but the \
              exact lower bound is not, since training samples its scenarios"

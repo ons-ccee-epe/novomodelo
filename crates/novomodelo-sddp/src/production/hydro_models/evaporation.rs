@@ -183,6 +183,9 @@ fn resolve_evaporation_core(
         // the whole run — DisabledNoArea is the provenance the summary surfaces.
         if geo_rows.is_empty() {
             tracing::warn!(
+                code = "sddp.production.evaporation_without_geometry",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
                 "hydro {} (id={}) has evaporation_coefficients_mm but no geometry data \
                  in hydro_geometry.parquet; disabling evaporation for this hydro",
                 hydro.name,
@@ -196,6 +199,9 @@ fn resolve_evaporation_core(
 
         if geo_rows.iter().all(|r| r.area_km2 == 0.0) {
             tracing::warn!(
+                code = "sddp.production.evaporation_zero_area",
+                arg.hydro_name = %hydro.name,
+                arg.hydro_id = hydro.id.0,
                 "hydro {} (id={}) has evaporation_coefficients_mm but every area_km2 in \
                  hydro_geometry.parquet is zero; disabling evaporation for this hydro \
                  (zero surface area produces zero evaporation)",
