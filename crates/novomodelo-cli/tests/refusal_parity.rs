@@ -91,7 +91,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "is not Operating there",
+        fragment: by_locale(
+            "is not Operating there",
+            "não está em operação nesse estágio",
+        ),
     },
     ParityRow {
         name: "season_overlap_within_one_level",
@@ -181,7 +184,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+        fragment: by_locale(
+            "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
+            "lista segment_index [0], mas o barramento 0 tem 2 segmentos de déficit",
+        ),
     },
     ParityRow {
         name: "policy_path_empty",

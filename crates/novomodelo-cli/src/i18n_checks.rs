@@ -57,6 +57,10 @@ const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
     "hydro",
     "stages",
     "season",
+    "thermal",
+    "pumping",
+    "block_bounds",
+    "bus_deficit_overrides",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[

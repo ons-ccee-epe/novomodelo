@@ -4,9 +4,10 @@
 use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::{
-    Diagnostic, DimensionalDiagnostic, HydroDiagnostic, ProductivityResolutionDiagnostic,
-    ReferentialDiagnostic, ScalarParametersDiagnostic, SchemaDiagnostic, SeasonDiagnostic,
-    StagesDiagnostic, StructuralDiagnostic,
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, Diagnostic, DimensionalDiagnostic,
+    HydroDiagnostic, ProductivityResolutionDiagnostic, PumpingDiagnostic, ReferentialDiagnostic,
+    ScalarParametersDiagnostic, SchemaDiagnostic, SeasonDiagnostic, StagesDiagnostic,
+    StructuralDiagnostic, ThermalDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
@@ -1911,6 +1912,609 @@ impl PtBr {
             ),
         }
     }
+
+    fn commitments_subject(legacy_format: bool, thermal_id: i32) -> String {
+        if legacy_format {
+            format!("Thermal {thermal_id}: past_anticipated_commitments")
+        } else {
+            format!("thermal {thermal_id}: commitments")
+        }
+    }
+
+    fn post_study_stage(legacy_format: bool, (index, id): (usize, i32)) -> String {
+        if legacy_format {
+            format!("o estágio pós-estudo de índice {index}")
+        } else {
+            format!("o estágio pós-estudo {id}")
+        }
+    }
+
+    fn post_study_stages(legacy_format: bool, stages: &[(usize, i32)]) -> String {
+        if legacy_format {
+            let indices: Vec<usize> = stages.iter().map(|&(index, _)| index).collect();
+            let word = plural(
+                indices.len(),
+                "o índice de estágio pós-estudo",
+                "os índices de estágio pós-estudo",
+            );
+            format!("{word} {indices:?}")
+        } else {
+            let ids: Vec<i32> = stages.iter().map(|&(_, id)| id).collect();
+            let word = plural(ids.len(), "o estágio pós-estudo", "os estágios pós-estudo");
+            format!("{word} {ids:?}")
+        }
+    }
+
+    fn study_stage_ids(ids: &[i32]) -> String {
+        let word = plural(
+            ids.len(),
+            "o id de estágio do estudo",
+            "os ids de estágio do estudo",
+        );
+        format!("{word} {ids:?}")
+    }
+
+    fn leading_delivery_stages(count: usize) -> String {
+        let word = plural(
+            count,
+            "estágio de entrega inicial",
+            "estágios de entrega iniciais",
+        );
+        format!("{count} {word}")
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per thermal diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn thermal(d: &ThermalDiagnostic) -> String {
+        match d {
+            ThermalDiagnostic::GenerationBoundsInverted {
+                thermal_id,
+                min_generation_mw,
+                max_generation_mw,
+            } => format!(
+                "Thermal {thermal_id}: min_generation_mw ({min_generation_mw}) > \
+                 max_generation_mw ({max_generation_mw}); os limites de geração são inconsistentes"
+            ),
+            ThermalDiagnostic::LeadTimeExceedsHorizon {
+                thermal_id,
+                lead_time_hours,
+                total_horizon_hours,
+            } => format!(
+                "Thermal {thermal_id}: lead_time excede o horizonte de estudo \
+                 (lead_time={lead_time_hours}, total_horizon_hours={total_horizon_hours}); \
+                 a usina nunca consegue entregar dentro do horizonte de estudo"
+            ),
+            ThermalDiagnostic::LeadStagesZero { thermal_id } => format!(
+                "Thermal {thermal_id}: anticipated_config.lead_stages deve ser >= 1, mas o valor \
+                 recebido é 0"
+            ),
+            ThermalDiagnostic::LeadStagesExceedHorizon {
+                thermal_id,
+                lead_stages,
+                n_stages,
+            } => format!(
+                "Thermal {thermal_id}: lead_stages excede o horizonte de estudo \
+                 (lead_stages={lead_stages}, n_stages={n_stages}); \
+                 a usina nunca consegue entregar dentro do horizonte de estudo"
+            ),
+            ThermalDiagnostic::CommitmentsMissing {
+                thermal_id,
+                legacy_format: true,
+            } => format!(
+                "Thermal {thermal_id}: falta uma entrada em \
+                 initial_conditions.past_anticipated_commitments; toda usina termelétrica com \
+                 antecipação de despacho deve ter ao menos uma janela de compromisso"
+            ),
+            ThermalDiagnostic::CommitmentsMissing {
+                thermal_id,
+                legacy_format: false,
+            } => format!(
+                "thermal {thermal_id}: nenhum compromisso de despacho em boundary_conditions.json; \
+                 toda usina termelétrica com antecipação de despacho deve ter ao menos uma \
+                 janela de compromisso"
+            ),
+            ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
+                thermal_id,
+                legacy_format: true,
+            } => format!(
+                "Thermal {thermal_id}: é referenciada em past_anticipated_commitments, mas não é \
+                 uma usina termelétrica com antecipação de despacho (anticipated_config é None \
+                 ou a usina termelétrica não existe)"
+            ),
+            ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
+                thermal_id,
+                legacy_format: false,
+            } => format!(
+                "thermal {thermal_id}: é referenciada em commitments, mas não é uma usina \
+                 termelétrica com antecipação de despacho (anticipated_config é None ou a usina \
+                 termelétrica não existe)"
+            ),
+            ThermalDiagnostic::CadenceTransitionInLeadWindow {
+                thermal_id,
+                lead_stages,
+                stage_index,
+                previous_hours,
+                next_hours,
+            } => format!(
+                "Thermal {thermal_id}: a janela ativa de anticipated_config.lead_stages={lead_stages} \
+                 abrange uma transição de cadência de estágios entre o estágio {stage_index} \
+                 ({previous_hours}h) e o estágio {} ({next_hours}h); uma antecedência fixa em \
+                 número de estágios entrega uma antecedência física diferente de cada lado da \
+                 transição. Considere anticipated_config.lead_time, que ancora a antecedência em \
+                 horas físicas em vez de um número de estágios.",
+                stage_index + 1
+            ),
+            ThermalDiagnostic::CommitmentWindowStraddlesHorizon {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                horizon_end,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) atravessa o fim do horizonte de \
+                 estudo ({horizon_end}); uma única janela não pode cobrir a entrega dentro do \
+                 estudo e a entrega pós-estudo. Em vez disso, declare duas janelas divididas no \
+                 horizonte: uma terminando em {horizon_end}, para a cobertura dentro do estudo, e \
+                 outra começando em {horizon_end}, para a cobertura pós-estudo.",
+                Self::commitments_subject(*legacy_format, *thermal_id)
+            ),
+            ThermalDiagnostic::CommitmentsDoNotTileLeadingStages {
+                thermal_id,
+                legacy_format,
+                leading_stage_count,
+                uncovered_stage_ids,
+            } => format!(
+                "{} não ladrilham {} com cobertura 1.0; {} {} exatamente uma vez. Escreva uma \
+                 janela de compromisso (um compromisso de 0 MW é explícito) para cada estágio de \
+                 entrega inicial.",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::leading_delivery_stages(*leading_stage_count),
+                Self::study_stage_ids(uncovered_stage_ids),
+                plural(
+                    uncovered_stage_ids.len(),
+                    "não é coberto",
+                    "não são cobertos"
+                )
+            ),
+            ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
+                thermal_id,
+                legacy_format,
+                leading_stage_count,
+                stage_ids,
+            } => format!(
+                "{} cobrem {}, além de {} {} do calendário; uma janela de compromisso não pode \
+                 cobrir um estágio do estudo que o próprio estudo decide. Encurte a antecedência \
+                 de anticipated_config da usina para que sua janela fique dentro de {}.",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::study_stage_ids(stage_ids),
+                Self::leading_delivery_stages(*leading_stage_count),
+                plural(*leading_stage_count, "derivado", "derivados"),
+                Self::leading_delivery_stages(*leading_stage_count)
+            ),
+            ThermalDiagnostic::CommittedValueOutsidePlantBounds {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                value_mw,
+                min_generation_mw,
+                max_generation_mw,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) tem value_mw = {value_mw}, fora dos \
+                 limites de geração da usina [{min_generation_mw}, {max_generation_mw}]; a \
+                 igualdade de entrega do PL nos estágios cobertos não pode ser satisfeita e o PL \
+                 será inviável",
+                Self::commitments_subject(*legacy_format, *thermal_id)
+            ),
+            ThermalDiagnostic::DeliveryBoxEmpty {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                stage_id,
+                lower_mw,
+                upper_mw,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) — no estágio de entrega com id \
+                 {stage_id}, a faixa de geração resolvida [{lower_mw}, {upper_mw}] está vazia \
+                 (inferior > superior); o valor comprometido não pode ser entregue.",
+                Self::commitments_subject(*legacy_format, *thermal_id)
+            ),
+            ThermalDiagnostic::CommittedValueOutsideDeliveryBox {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                value_mw,
+                lower_mw,
+                upper_mw,
+                stage_id,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) tem value_mw = {value_mw}, fora da \
+                 faixa de geração resolvida [{lower_mw}, {upper_mw}] no estágio de entrega com id \
+                 {stage_id}; a igualdade de entrega do PL nesse estágio não pode ser satisfeita e \
+                 o PL será inviável.",
+                Self::commitments_subject(*legacy_format, *thermal_id)
+            ),
+            ThermalDiagnostic::CommittedValueOutsideCommissioningWindow {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                value_mw,
+                stage_id,
+                entry_stage_id,
+                exit_stage_id,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) tem value_mw = {value_mw}, que chega \
+                 à maturação no estágio do estudo com id {stage_id}, fora da janela de entrada em \
+                 operação da usina [entry={entry_stage_id:?}, exit={exit_stage_id:?}); a coluna \
+                 de geração maturada é fixada em [0, 0] nesse estágio, de modo que a igualdade de \
+                 fishing fica 0 == {value_mw} e o PL é inviável. Comprometa uma taxa zero nesse \
+                 estágio ou amplie a janela.",
+                Self::commitments_subject(*legacy_format, *thermal_id)
+            ),
+            ThermalDiagnostic::FixedCommitmentOutsideCommissioningWindow {
+                thermal_id,
+                legacy_format,
+                window_start,
+                window_end,
+                value_mw,
+                stage,
+                entry_stage_id,
+                exit_stage_id,
+            } => format!(
+                "{}: a janela [{window_start}, {window_end}) tem value_mw = {value_mw} e cobre {}, \
+                 que está fora da janela de entrada em operação da usina \
+                 [entry={entry_stage_id:?}, exit={exit_stage_id:?}); a usina não está em \
+                 operação nesse estágio e o compromisso fixo não pode ser entregue. Declare um \
+                 compromisso zero nesse estágio ou amplie a janela de entrada em operação.",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::post_study_stage(*legacy_format, *stage)
+            ),
+            ThermalDiagnostic::AnticipatedDecisionOnUnanticipatedThermal {
+                constraint_name,
+                thermal_id,
+            } => format!(
+                "Constraint \"{constraint_name}\": anticipated_decision({thermal_id}) referencia \
+                 Thermal {thermal_id}, que não é uma usina termelétrica com antecipação de \
+                 despacho (anticipated_config é None). A coluna anticipated_decision só existe \
+                 para usinas com anticipated_config definido."
+            ),
+            ThermalDiagnostic::ThermalGenerationOnAnticipatedThermal {
+                constraint_name,
+                thermal_id,
+            } => format!(
+                "Constraint \"{constraint_name}\": thermal_generation({thermal_id}) referencia \
+                 uma usina termelétrica com antecipação de despacho. thermal_generation se \
+                 refere à geração por patamar no estágio de entrega, e não ao compromisso \
+                 antecipado. Para restringir o próprio compromisso, use \
+                 anticipated_decision({thermal_id})."
+            ),
+            ThermalDiagnostic::PostStudyBoundMissing {
+                thermal_id,
+                legacy_format: true,
+                stage: (index, _),
+            } => format!(
+                "Thermal {thermal_id}: a antecedência alcança o estágio pós-estudo de índice \
+                 {index}, mas post_study_stages.json não tem entrada em thermal_bounds para \
+                 (thermal_id {thermal_id}, post_study_stage_index {index})."
+            ),
+            ThermalDiagnostic::PostStudyBoundMissing {
+                thermal_id,
+                legacy_format: false,
+                stage: (_, id),
+            } => format!(
+                "thermal {thermal_id}: o estágio {id} é decidido dentro do estudo e precisa de \
+                 uma linha de post_study_bounds em boundary_conditions.json."
+            ),
+            ThermalDiagnostic::FixedCommitmentsDoNotTilePostStudyStages {
+                thermal_id,
+                legacy_format,
+                stages,
+            } => format!(
+                "{} não ladrilham {} com cobertura 1.0; declare o compromisso fixo de cada um \
+                 (um compromisso de 0 MW é explícito).",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::post_study_stages(*legacy_format, stages)
+            ),
+            ThermalDiagnostic::CommitmentsCoverStudyDecidedStages {
+                thermal_id,
+                legacy_format,
+                stages,
+            } => format!(
+                "{} cobrem {}, que o próprio estudo decide; um valor fixo declarado ali \
+                 contradiz a decisão do próprio estudo. Remova a janela ou aumente a \
+                 antecedência de anticipated_config para que a entrega passe a ser decidida \
+                 antes do estudo.",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::post_study_stages(*legacy_format, stages)
+            ),
+            ThermalDiagnostic::CommitmentsCoverStagesBeyondReach {
+                thermal_id,
+                legacy_format,
+                stages,
+            } => format!(
+                "{} cobrem {}, além do alcance de decisão da usina, onde a representação não é \
+                 possível. Remova a janela ou encurte a antecedência de anticipated_config para \
+                 que a entrega fique dentro do alcance.",
+                Self::commitments_subject(*legacy_format, *thermal_id),
+                Self::post_study_stages(*legacy_format, stages)
+            ),
+        }
+    }
+
+    fn pumping(d: &PumpingDiagnostic) -> String {
+        match d {
+            PumpingDiagnostic::SameEndpoints {
+                station_id,
+                hydro_id,
+            } => format!(
+                "PumpingStation {station_id} tem source_hydro_id == destination_hydro_id \
+                 ({hydro_id}): uma usina elevatória deve transferir água entre dois \
+                 reservatórios distintos"
+            ),
+            PumpingDiagnostic::EndpointNotOperating {
+                station_id,
+                stage_id,
+                destination,
+                hydro_id,
+            } => {
+                let side = if *destination { "destino" } else { "origem" };
+                format!(
+                    "PumpingStation {station_id}: ativa no estágio {stage_id} enquanto sua usina \
+                     hidrelétrica de {side} {hydro_id} não está em operação nesse estágio (antes \
+                     de entry_stage_id, em ou após exit_stage_id, ou em enchimento); uma usina \
+                     elevatória só pode operar dentro das janelas de operação das usinas \
+                     hidrelétricas de origem e de destino"
+                )
+            }
+        }
+    }
+
+    fn group_id_message_clause(group_id: Option<i32>) -> String {
+        group_id.map_or_else(String::new, |g| {
+            format!(", grupo de unidades geradoras {g}")
+        })
+    }
+
+    fn block_id_clause(block_id: Option<i32>) -> String {
+        block_id.map_or_else(String::new, |b| format!(", block_id={b}"))
+    }
+
+    fn block_scope(block_id: Option<i32>) -> String {
+        block_id.map_or_else(
+            || "no nível do estágio".to_owned(),
+            |b| format!("block_id={b}"),
+        )
+    }
+
+    fn block_id_on_stage_level_column(
+        hydro_id: i32,
+        stage_id: i32,
+        column: &str,
+        block_id: i32,
+        reason: &str,
+    ) -> String {
+        format!(
+            "Hydro {hydro_id}: a linha de hydro_bounds em stage_id={stage_id} define {column} com \
+             block_id={block_id}, mas {reason}; remova o block_id ou mova o valor para uma linha \
+             no nível do estágio"
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per block-bounds diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn block_bounds(d: &BlockBoundsDiagnostic) -> String {
+        match d {
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                stage_id,
+                block_id,
+                block_count,
+            } => format!(
+                "{family} {entity_id}{}: a linha de {row_label} em stage_id={stage_id} tem \
+                 block_id={block_id}, mas o estágio {stage_id} declara apenas {block_count} {} \
+                 (intervalo válido: 0..{block_count})",
+                Self::group_id_message_clause(*group_id),
+                plural(*block_count, "patamar", "patamares")
+            ),
+            BlockBoundsDiagnostic::StageUnknown {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                stage_id,
+            } => format!(
+                "{family} {entity_id}{}: a substituição de {row_label} nomeia \
+                 stage_id={stage_id}, que não é um estágio do estudo declarado",
+                Self::group_id_message_clause(*group_id)
+            ),
+            BlockBoundsDiagnostic::BusDeficitSegmentDuplicate {
+                bus_id,
+                segment_index,
+                stage_id,
+                block_id,
+            } => format!(
+                "Bus {bus_id}: penalty_overrides_bus_deficit define depth_mw de \
+                 segment_index={segment_index} duas vezes para stage_id={stage_id}, {}",
+                Self::block_scope(*block_id)
+            ),
+            BlockBoundsDiagnostic::ColumnDuplicate {
+                family,
+                entity_id,
+                group_id,
+                row_label,
+                column,
+                stage_id,
+                block_id,
+            } => format!(
+                "{family} {entity_id}{}: {row_label} define {column} duas vezes para \
+                 stage_id={stage_id}, {}",
+                Self::group_id_message_clause(*group_id),
+                Self::block_scope(*block_id)
+            ),
+            BlockBoundsDiagnostic::BlockIdOnStorageBound {
+                hydro_id,
+                stage_id,
+                column,
+                block_id,
+            } => Self::block_id_on_stage_level_column(
+                *hydro_id,
+                *stage_id,
+                column,
+                *block_id,
+                "os limites de armazenamento ficam no nível do estágio e não têm variável por \
+                 patamar",
+            ),
+            BlockBoundsDiagnostic::BlockIdOnFillingRate {
+                hydro_id,
+                stage_id,
+                block_id,
+            } => Self::block_id_on_stage_level_column(
+                *hydro_id,
+                *stage_id,
+                "filling_min_rate_m3s",
+                *block_id,
+                "o cronograma de enchimento fica no nível do estágio e não tem variável por \
+                 patamar",
+            ),
+            BlockBoundsDiagnostic::BlockIdOnWaterWithdrawal {
+                hydro_id,
+                stage_id,
+                block_id,
+            } => Self::block_id_on_stage_level_column(
+                *hydro_id,
+                *stage_id,
+                "water_withdrawal_m3s",
+                *block_id,
+                "a retirada de água fica no nível do estágio e não tem variável por patamar",
+            ),
+            BlockBoundsDiagnostic::BlockIdOnAnticipatedThermal {
+                thermal_id,
+                stage_id,
+                block_id,
+            } => format!(
+                "Thermal {thermal_id}: a linha de thermal_bounds em stage_id={stage_id} traz \
+                 block_id={block_id}, mas a usina termelétrica {thermal_id} declara \
+                 anticipated_config; a sua decisão de compromisso é tomada no nível do estágio, \
+                 enquanto a reconciliação do estágio de entrega compara os limites de cada \
+                 patamar, de modo que limites por patamar podem tornar um compromisso válido \
+                 impossível de satisfazer durante o treinamento"
+            ),
+            BlockBoundsDiagnostic::BoundRaisesPlantCapacity {
+                hydro_id,
+                stage_id,
+                block_id,
+                column,
+                value,
+                declared,
+            } => format!(
+                "Hydro {hydro_id}: a linha de hydro_bounds em stage_id={stage_id}{} define \
+                 {column}={value}, acima do valor declarado de {column} da usina ({declared}) em \
+                 system/hydros.json; declare a usina com o valor final de {column} \
+                 (pós-repotenciação) e adicione linhas de hydro_bounds que restrinjam os \
+                 estágios anteriores ao seu valor real",
+                Self::block_id_clause(*block_id)
+            ),
+            BlockBoundsDiagnostic::BoundAboveReservoirMaximum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_max_storage_hm3,
+            } => format!(
+                "Hydro {hydro_id}: a linha de hydro_bounds em stage_id={stage_id}{} define \
+                 max_storage_hm3={value}, acima do max_storage_hm3 do reservatório \
+                 ({reservoir_max_storage_hm3}) em system/hydros.json; os limites de armazenamento \
+                 de um estágio devem estar dentro do intervalo do reservatório",
+                Self::block_id_clause(*block_id)
+            ),
+            BlockBoundsDiagnostic::BoundBelowReservoirMinimum {
+                hydro_id,
+                stage_id,
+                block_id,
+                value,
+                reservoir_min_storage_hm3,
+            } => format!(
+                "Hydro {hydro_id}: a linha de hydro_bounds em stage_id={stage_id}{} define \
+                 min_storage_hm3={value}, abaixo do min_storage_hm3 do reservatório \
+                 ({reservoir_min_storage_hm3}) em system/hydros.json; os limites de armazenamento \
+                 de um estágio devem estar dentro do intervalo do reservatório",
+                Self::block_id_clause(*block_id)
+            ),
+            BlockBoundsDiagnostic::BoundRaisesGroupCapacity {
+                hydro_id,
+                group_id,
+                stage_id,
+                block_id,
+                column,
+                value,
+                declared,
+            } => format!(
+                "grupo de unidades geradoras {group_id} de Hydro {hydro_id}: a linha de \
+                 hydro_unit_group_bounds em stage_id={stage_id}{} define {column}={value}, acima \
+                 do valor declarado de {column} do grupo ({declared}) em system/hydros.json; \
+                 declare o grupo com o valor final de {column} (pós-repotenciação) e adicione \
+                 linhas de hydro_unit_group_bounds que restrinjam os estágios anteriores ao seu \
+                 valor real",
+                Self::block_id_clause(*block_id)
+            ),
+        }
+    }
+
+    fn bus_deficit_key_site(bus_id: i32, stage_id: i32, block_id: Option<i32>) -> String {
+        format!(
+            "Bus {bus_id}: curva de penalty_overrides_bus_deficit (stage_id={stage_id}, {})",
+            Self::block_scope(block_id)
+        )
+    }
+
+    fn bus_deficit_overrides(d: &BusDeficitOverridesDiagnostic) -> String {
+        match d {
+            BusDeficitOverridesDiagnostic::KeyIncomplete {
+                bus_id,
+                stage_id,
+                block_id,
+                segment_indices,
+                segment_count,
+            } => {
+                let listed = segment_indices
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let segment_word = plural(*segment_count, "segmento", "segmentos");
+                format!(
+                    "{} lista segment_index [{listed}], mas o barramento {bus_id} tem \
+                     {segment_count} {segment_word} de déficit (intervalo válido: \
+                     0..{segment_count}, cada um exatamente uma vez)",
+                    Self::bus_deficit_key_site(*bus_id, *stage_id, *block_id)
+                )
+            }
+            BusDeficitOverridesDiagnostic::CurveInvalid {
+                bus_id,
+                stage_id,
+                block_id,
+                segment_index,
+                defect,
+            } => {
+                let segment =
+                    segment_index.map_or_else(String::new, |j| format!("segment_index={j}: "));
+                format!(
+                    "{}: {segment}{defect}",
+                    Self::bus_deficit_key_site(*bus_id, *stage_id, *block_id)
+                )
+            }
+        }
+    }
 }
 
 #[cfg_attr(
@@ -1969,10 +2573,10 @@ impl DiagnosticText for PtBr {
             Diagnostic::Hydro(d) => Self::hydro(d),
             Diagnostic::Stages(d) => Self::stages(d),
             Diagnostic::Season(d) => Self::season(d),
-            Diagnostic::Thermal(d) => d.to_string(),
-            Diagnostic::Pumping(d) => d.to_string(),
-            Diagnostic::BlockBounds(d) => d.to_string(),
-            Diagnostic::BusDeficitOverrides(d) => d.to_string(),
+            Diagnostic::Thermal(d) => Self::thermal(d),
+            Diagnostic::Pumping(d) => Self::pumping(d),
+            Diagnostic::BlockBounds(d) => Self::block_bounds(d),
+            Diagnostic::BusDeficitOverrides(d) => Self::bus_deficit_overrides(d),
             Diagnostic::Scenarios(d) => d.to_string(),
             Diagnostic::Correlation(d) => d.to_string(),
             Diagnostic::Sobol(d) => d.to_string(),
