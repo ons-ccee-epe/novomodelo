@@ -36,6 +36,7 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
+use crate::i18n::{Active as T, ErrorText};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
@@ -171,7 +172,7 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
         };
         lines.push(format!(
             "{} {location}: {}",
-            style("warning:").yellow().bold(),
+            style(T::WARNING_LABEL).yellow().bold(),
             entry.message
         ));
     }

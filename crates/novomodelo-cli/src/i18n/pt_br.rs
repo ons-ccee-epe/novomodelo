@@ -4,7 +4,7 @@
 use std::fmt::Display;
 
 use super::en::En;
-use super::{NumberText, ProgressText, SummaryText};
+use super::{ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The Brazilian Portuguese locale.
 #[cfg_attr(
@@ -422,5 +422,33 @@ impl SummaryText for PtBr {
 
     fn output_write_duration(&self, write_secs: f64) -> String {
         En.output_write_duration(write_secs)
+    }
+}
+
+impl ErrorText for PtBr {
+    const ERROR_LABEL: &'static str = En::ERROR_LABEL;
+    const WARNING_LABEL: &'static str = En::WARNING_LABEL;
+    const VALIDATE_HINT: &'static str = En::VALIDATE_HINT;
+    const IO_HINT: &'static str = En::IO_HINT;
+    const SOLVER_HINT: &'static str = En::SOLVER_HINT;
+    const INTERNAL_HINT: &'static str = En::INTERNAL_HINT;
+    const REPORT_HINT: &'static str = En::REPORT_HINT;
+    const PEER_FAILURE_MESSAGE: &'static str = En::PEER_FAILURE_MESSAGE;
+    const PEER_FAILURE_CONTEXT: &'static str = En::PEER_FAILURE_CONTEXT;
+
+    fn io_error(&self, context: impl Display, source: impl Display) -> String {
+        En.io_error(context, source)
+    }
+
+    fn backend_error(&self, err: impl Display) -> String {
+        En.backend_error(err)
+    }
+
+    fn checkpoint_write_prefix(&self, iteration: u64) -> String {
+        En.checkpoint_write_prefix(iteration)
+    }
+
+    fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
+        En.lp_infeasible(stage, iteration, scenario)
     }
 }

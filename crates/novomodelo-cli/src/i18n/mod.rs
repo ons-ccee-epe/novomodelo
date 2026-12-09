@@ -238,6 +238,23 @@ pub trait SummaryText {
     fn output_write_duration(&self, write_secs: f64) -> String;
 }
 
+/// Text of the terminal diagnostics.
+pub trait ErrorText {
+    const ERROR_LABEL: &'static str;
+    const WARNING_LABEL: &'static str;
+    const VALIDATE_HINT: &'static str;
+    const IO_HINT: &'static str;
+    const SOLVER_HINT: &'static str;
+    const INTERNAL_HINT: &'static str;
+    const REPORT_HINT: &'static str;
+    const PEER_FAILURE_MESSAGE: &'static str;
+    const PEER_FAILURE_CONTEXT: &'static str;
+    fn io_error(&self, context: impl Display, source: impl Display) -> String;
+    fn backend_error(&self, err: impl Display) -> String;
+    fn checkpoint_write_prefix(&self, iteration: u64) -> String;
+    fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
+}
+
 #[cfg(not(feature = "pt-br"))]
 pub use en::En as Active;
 #[cfg(feature = "pt-br")]

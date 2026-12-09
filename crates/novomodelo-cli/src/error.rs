@@ -29,6 +29,8 @@ use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
 
+use crate::i18n::{Active as T, ErrorText};
+
 /// Every way a command ends, with the code the process exits with. The exit
 /// code table of the crate README lists the same codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,22 +166,20 @@ impl CliError {
     /// The error a rank returns for a failure code agreed from rank 0's writes;
     /// the inverse of [`CliError::exit_code`], so every rank exits with that code.
     pub(crate) fn for_peer_failure(exit_code: i32) -> Self {
-        const MESSAGE: &str =
-            "rank 0 failed to write the run outputs; failing on every rank in lockstep";
         match ExitCode::from_code(exit_code) {
             Some(ExitCode::Validation) => Self::Validation {
-                report: MESSAGE.to_string(),
+                report: T::PEER_FAILURE_MESSAGE.to_string(),
                 already_rendered: false,
             },
             Some(ExitCode::Io) => Self::Io {
-                source: Error::other(MESSAGE),
-                context: "rank 0".into(),
+                source: Error::other(T::PEER_FAILURE_MESSAGE),
+                context: T::PEER_FAILURE_CONTEXT.into(),
             },
             Some(ExitCode::Solver) => Self::Solver {
-                message: MESSAGE.to_string(),
+                message: T::PEER_FAILURE_MESSAGE.to_string(),
             },
             _ => Self::Internal {
-                message: MESSAGE.to_string(),
+                message: T::PEER_FAILURE_MESSAGE.to_string(),
             },
         }
     }
@@ -210,13 +210,11 @@ impl CliError {
         if already_rendered {
             return Vec::new();
         }
-        let label = console::style("error:").red().bold();
+        let label = console::style(T::ERROR_LABEL).red().bold();
         let hint_arrow = console::style("->").yellow();
         vec![
             format!("{label} {report}"),
-            format!(
-                "  {hint_arrow} run `novomodelo validate <CASE_DIR>` for a full diagnostic report"
-            ),
+            format!("  {hint_arrow} {}", T::VALIDATE_HINT),
         ]
     }
 
@@ -239,7 +237,7 @@ impl CliError {
     }
 
     pub(crate) fn error_lines(&self) -> Vec<String> {
-        let label = console::style("error:").red().bold();
+        let label = console::style(T::ERROR_LABEL).red().bold();
         let hint_arrow = console::style("->").yellow();
 
         match self {
@@ -248,26 +246,18 @@ impl CliError {
                 already_rendered,
             } => Self::validation_lines(report, *already_rendered),
             Self::Io { source, context } => vec![
-                format!("{label} I/O error in {context}: {source}"),
-                format!(
-                    "  {hint_arrow} check that the path exists and you have read/write permissions"
-                ),
+                format!("{label} {}", T.io_error(context, source)),
+                format!("  {hint_arrow} {}", T::IO_HINT),
             ],
             Self::Solver { message } => vec![
                 format!("{label} {message}"),
-                format!(
-                    "  {hint_arrow} check constraint bounds (hydros may have conflicting min/max storage)"
-                ),
-                format!(
-                    "  {hint_arrow} run `novomodelo validate <CASE_DIR>` for a full diagnostic report"
-                ),
+                format!("  {hint_arrow} {}", T::SOLVER_HINT),
+                format!("  {hint_arrow} {}", T::VALIDATE_HINT),
             ],
             Self::Internal { message } => vec![
                 format!("{label} {message}"),
-                format!("  {hint_arrow} this may indicate a software or environment problem"),
-                format!(
-                    "  {hint_arrow} report this at https://github.com/ons-ccee-epe/novomodelo/issues"
-                ),
+                format!("  {hint_arrow} {}", T::INTERNAL_HINT),
+                format!("  {hint_arrow} {}", T::REPORT_HINT),
             ],
         }
     }
@@ -309,7 +299,7 @@ impl From<novomodelo_io::OutputError> for CliError {
 impl From<novomodelo_comm::BackendError> for CliError {
     fn from(err: BackendError) -> Self {
         Self::Internal {
-            message: format!("communication backend error: {err}"),
+            message: T.backend_error(err),
         }
     }
 }
@@ -320,16 +310,13 @@ impl From<novomodelo_sddp::SddpError> for CliError {
         let message = match err {
             Io(load_err) => return Self::from(load_err),
             CheckpointWrite { iteration, source } => {
-                return Self::from(source)
-                    .prefixed(&format!("checkpoint write at iteration {iteration}"));
+                return Self::from(source).prefixed(&T.checkpoint_write_prefix(iteration));
             }
             Infeasible {
                 stage,
                 iteration,
                 scenario,
-            } => format!(
-                "LP infeasible at stage {stage}, iteration {iteration}, scenario {scenario}"
-            ),
+            } => T.lp_infeasible(stage, iteration, scenario),
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => comm_err.to_string(),
             Validation(msg) => msg,
@@ -386,6 +373,7 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::i18n::en::En;
     use novomodelo_comm::CommError;
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
@@ -529,6 +517,11 @@ mod tests {
             .map(|(name, err)| (*name, err.error_lines()))
             .collect::<Vec<_>>();
         crate::golden::assert_golden("unit/error-lines.txt", &render_cases(&rendered));
+    }
+
+    #[test]
+    fn en_warning_label_matches_base_literal() {
+        assert_eq!(En::WARNING_LABEL, "warning:");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use super::{NumberText, ProgressText, SummaryText};
+use super::{ErrorText, NumberText, ProgressText, SummaryText};
 
 /// The English locale.
 #[cfg_attr(
@@ -580,5 +580,37 @@ impl SummaryText for En {
 
     fn output_write_duration(&self, write_secs: f64) -> String {
         format!("({}s)", self.num_fixed(write_secs, 1))
+    }
+}
+
+impl ErrorText for En {
+    const ERROR_LABEL: &'static str = "error:";
+    const WARNING_LABEL: &'static str = "warning:";
+    const VALIDATE_HINT: &'static str =
+        "run `novomodelo validate <CASE_DIR>` for a full diagnostic report";
+    const IO_HINT: &'static str = "check that the path exists and you have read/write permissions";
+    const SOLVER_HINT: &'static str =
+        "check constraint bounds (hydros may have conflicting min/max storage)";
+    const INTERNAL_HINT: &'static str = "this may indicate a software or environment problem";
+    const REPORT_HINT: &'static str =
+        "report this at https://github.com/ons-ccee-epe/novomodelo/issues";
+    const PEER_FAILURE_MESSAGE: &'static str =
+        "rank 0 failed to write the run outputs; failing on every rank in lockstep";
+    const PEER_FAILURE_CONTEXT: &'static str = "rank 0";
+
+    fn io_error(&self, context: impl Display, source: impl Display) -> String {
+        format!("I/O error in {context}: {source}")
+    }
+
+    fn backend_error(&self, err: impl Display) -> String {
+        format!("communication backend error: {err}")
+    }
+
+    fn checkpoint_write_prefix(&self, iteration: u64) -> String {
+        format!("checkpoint write at iteration {iteration}")
+    }
+
+    fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
+        format!("LP infeasible at stage {stage}, iteration {iteration}, scenario {scenario}")
     }
 }
