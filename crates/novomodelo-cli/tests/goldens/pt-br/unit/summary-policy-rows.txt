@@ -1,21 +1,21 @@
 # case: lazy
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
 
 # case: non-lazy
-  Policy rows:  480 active / 1200 generated
+  Linhas da política:  480 ativas / 1200 geradas
 
 # case: boundary-loaded
-  Policy rows:  10009 active / 10009 generated (9 this run + 10000 loaded boundary)
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 da fronteira)
 
 # case: lazy-and-boundary-loaded
-  Policy rows:  10009 active / 10009 generated (9 this run + 10000 loaded boundary)  (mean 250.2 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 da fronteira)  (média 250.2 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
 
 # case: lazy-single-solve
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 7.0, max 7  (over 1 solves)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 7.0, máx 7  (em 1 resolução)
 
 # case: lazy-zero-stages
-  Policy rows:  480 active / 1200 generated
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
+  Linhas da política:  480 ativas / 1200 geradas
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)

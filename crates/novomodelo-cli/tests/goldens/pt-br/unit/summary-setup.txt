@@ -1,15 +1,15 @@
 # case: typical
-Setup
-  Load:            1.2s
-  Stochastic fit:  500ms
-  Production fit:  2.0s
-  Evaporation fit: 0ms
-  Broadcast:       100ms
+Preparação
+  Carga de dados:       1.2s
+  Ajuste estocástico:   500ms
+  Ajuste da produção:   2.0s
+  Ajuste da evaporação: 0ms
+  Difusão (broadcast):  100ms
 
 # case: all-duration-shapes
-Setup
-  Load:            850ms
-  Stochastic fit:  1.2s
-  Production fit:  1m 3s
-  Evaporation fit: 1h 2m
-  Broadcast:       0ms
+Preparação
+  Carga de dados:       850ms
+  Ajuste estocástico:   1.2s
+  Ajuste da produção:   1m 3s
+  Ajuste da evaporação: 1h 2m
+  Difusão (broadcast):  0ms

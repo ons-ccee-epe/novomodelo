@@ -11,6 +11,8 @@ mod banner;
 mod commands;
 mod error;
 mod i18n;
+#[cfg(test)]
+mod i18n_checks;
 mod progress;
 mod summary;
 mod templates;

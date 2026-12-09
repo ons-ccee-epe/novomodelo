@@ -1,31 +1,31 @@
 # case: full-estimation
-Model provenance
-  Estimation path: full_estimation
-  Seasonal stats:  estimated
-  AR coefficients: estimated (PACF, max order 6)
-  Correlation:     estimated
-  Opening tree:    estimated
+Proveniência do modelo
+  Caminho de estimação:  full_estimation
+  Estatísticas sazonais: estimated
+  Coeficientes AR:       estimated (PACF, ordem máxima 6)
+  Correlação:            estimated
+  Árvore de aberturas:   estimated
 
 # case: deterministic
-Model provenance
-  Estimation path: deterministic
-  Seasonal stats:  n/a
-  AR coefficients: n/a
-  Correlation:     n/a
-  Opening tree:    n/a
+Proveniência do modelo
+  Caminho de estimação:  deterministic
+  Estatísticas sazonais: n/a
+  Coeficientes AR:       n/a
+  Correlação:            n/a
+  Árvore de aberturas:   n/a
 
 # case: user-file
-Model provenance
-  Estimation path: user_provided_no_history
-  Seasonal stats:  user_file
-  AR coefficients: user_file
-  Correlation:     estimated
-  Opening tree:    estimated
+Proveniência do modelo
+  Caminho de estimação:  user_provided_no_history
+  Estatísticas sazonais: user_file
+  Coeficientes AR:       user_file
+  Correlação:            estimated
+  Árvore de aberturas:   estimated
 
 # case: ar-order-unknown
-Model provenance
-  Estimation path: full_estimation
-  Seasonal stats:  estimated
-  AR coefficients: estimated
-  Correlation:     estimated
-  Opening tree:    estimated
+Proveniência do modelo
+  Caminho de estimação:  full_estimation
+  Estatísticas sazonais: estimated
+  Coeficientes AR:       estimated
+  Correlação:            estimated
+  Árvore de aberturas:   estimated

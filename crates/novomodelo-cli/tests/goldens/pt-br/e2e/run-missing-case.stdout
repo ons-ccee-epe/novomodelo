@@ -2,8 +2,8 @@
  ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
  ╺━━━━━━━━━╻●   Power systems in Rust
 
-Execution
-  Solver:    <SOLVER>
-  Backend:   local
-  Host:      <ERASED>
-  Threads:   1 rayon thread
+Execução
+  Solver:       <SOLVER>
+  Backend:      local
+  Host:         <ERASED>
+  Threads:      1 thread rayon

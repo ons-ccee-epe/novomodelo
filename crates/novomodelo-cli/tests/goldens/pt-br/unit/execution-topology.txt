@@ -1,44 +1,44 @@
 # case: local-1-thread
-Execution
-  Solver:    CLP 1.17.9
-  Backend:   local
-  Host:      node-a
-  Threads:   1 rayon thread
+Execução
+  Solver:       CLP 1.17.9
+  Backend:      local
+  Host:         node-a
+  Threads:      1 thread rayon
 
 # case: local-4-threads
-Execution
-  Solver:    CLP
-  Backend:   local
-  Host:      node-a
-  Threads:   4 rayon threads
+Execução
+  Solver:       CLP
+  Backend:      local
+  Host:         node-a
+  Threads:      4 threads rayon
 
 # case: mpi-1-rank-1-host
-Execution
-  Solver:    CLP 1.17.9
-  Backend:   MPI (Open MPI v4.1.6, MPI 4.0)
-  Threads:   Funneled, 1 rayon thread per rank
-  Layout:    1 rank on node-a
-  SLURM:     job 4242
+Execução
+  Solver:       CLP 1.17.9
+  Backend:      MPI (Open MPI v4.1.6, MPI 4.0)
+  Threads:      Funneled, 1 thread rayon por processo
+  Distribuição: 1 processo em node-a
+  SLURM:        job 4242
 
 # case: mpi-4-ranks-2-hosts-slurm
-Execution
-  Solver:    CLP 1.17.9
-  Backend:   MPI (MPICH 4.2.1, MPI 4.1)
-  Threads:   Funneled, 8 rayon threads per rank
-  Layout:    4 ranks across 2 nodes
-    node-a: ranks 0–2  (3 ranks)
-    node-b: ranks 3  (1 rank)
-  SLURM:     job 123456, nodes node-[a-b], 8 CPUs/task
+Execução
+  Solver:       CLP 1.17.9
+  Backend:      MPI (MPICH 4.2.1, MPI 4.1)
+  Threads:      Funneled, 8 threads rayon por processo
+  Distribuição: 4 processos em 2 nós
+    node-a: processos 0–2  (3 processos)
+    node-b: processo 3  (1 processo)
+  SLURM:        job 123456, nós node-[a-b], 8 CPUs/tarefa
 
 # case: mpi-without-metadata
-Execution
-  Solver:    CLP 1.17.9
-  Backend:   MPI
-  Threads:   2 rayon threads per rank
-  Layout:    2 ranks on node-a
+Execução
+  Solver:       CLP 1.17.9
+  Backend:      MPI
+  Threads:      2 threads rayon por processo
+  Distribuição: 2 processos em node-a
 
 # case: auto-backend
-Execution
-  Solver:    CLP
-  Backend:   Auto
-  Threads:   2 rayon threads
+Execução
+  Solver:       CLP
+  Backend:      Auto
+  Threads:      2 threads rayon

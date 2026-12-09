@@ -2,27 +2,27 @@
  ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
  ╺━━━━━━━━━╻●   Power systems in Rust
 
-Execution
-  Solver:    <SOLVER>
-  Backend:   local
-  Host:      <ERASED>
-  Threads:   1 rayon thread
+Execução
+  Solver:       <SOLVER>
+  Backend:      local
+  Host:         <ERASED>
+  Threads:      1 thread rayon
 Loading case: <CASE>
-Setup
-  Load:            <DURATION>
-  Stochastic fit:  <DURATION>
-  Production fit:  <DURATION>
-  Evaporation fit: <DURATION>
-  Broadcast:       <DURATION>
-Hydro models
-  Production:    1 constant
-  Evaporation:   0 linearized, 1 without
-Model provenance
-  Estimation path: user_stats_white_noise
-  Seasonal stats:  user_file
-  AR coefficients: n/a
-  Correlation:     n/a
-  Opening tree:    estimated
+Preparação
+  Carga de dados:       <DURATION>
+  Ajuste estocástico:   <DURATION>
+  Ajuste da produção:   <DURATION>
+  Ajuste da evaporação: <DURATION>
+  Difusão (broadcast):  <DURATION>
+Modelos de UHE
+  Produção:     1 constante
+  Evaporação:   0 linearizadas, 1 sem evaporação
+Proveniência do modelo
+  Caminho de estimação:  user_stats_white_noise
+  Estatísticas sazonais: user_file
+  Coeficientes AR:       n/a
+  Correlação:            n/a
+  Árvore de aberturas:   estimated
 Training   starting... (max 128 iterations)
 Training   1/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
 Training   2/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
@@ -152,18 +152,18 @@ Training   125/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms /
 Training   126/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
 Training   127/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
 Training   128/128 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:##]
-Training complete in <DURATION> (128 iterations, iteration_limit)
-  Lower bound:  #.#####e# $/stage
-  Upper bound:  #.#####e# +/- #.#####e# $/stage
-  Gap:          #.#####% (started at #.#####%)
-  Policy rows:  384 active / 384 generated
-  LP solves:    5632 (5632 first-try, 0 retried, 0 failed)
-  Avg iter:     #ms
-  Time split:   Forward  <ERASED>
-                Backward <ERASED>
-                Serial   <ERASED>
+Treinamento concluído em <DURATION> (128 iterações, iteration_limit)
+  Limite inferior:     #.#####e# $/estágio
+  Limite superior:     #.#####e# +/- #.#####e# $/estágio
+  Gap:                 #.#####% (iniciou em #.#####%)
+  Linhas da política:  384 ativas / 384 geradas
+  Resoluções de PL:    5632 (5632 de primeira, 0 repetidas, 0 falhas)
+  Média/iteração:      #ms
+  Divisão do tempo:    Forward  <ERASED>
+                       Backward <ERASED>
+                       Serial   <ERASED>
 Writing training outputs...
-Output written to <OUT>/ (#.#s)
+Saída gravada em <OUT>/ (#.#s)
 Simulation starting... (100 scenarios across 1 ranks × 1 threads)
 Simulation 1/100 scenarios  LP: #.#ms avg  [##:##:## < ##:##:##]
 Simulation 2/100 scenarios  LP: #.#ms avg  [##:##:## < ##:##:##]
@@ -265,12 +265,12 @@ Simulation 97/100 scenarios  LP: #.#ms avg  [##:##:## < ##:##:##]
 Simulation 98/100 scenarios  LP: #.#ms avg  [##:##:## < ##:##:##]
 Simulation 99/100 scenarios  LP: #.#ms avg  [##:##:## < ##:##:##]
 Simulation 100/100 scenarios  LP: #.#ms avg  [##:##:##]
-Simulation complete in <DURATION> (100 scenarios)
-  Completed: 100  Failed: 0
-  Expected cost: #.#####e# +/- #.#####e# (std: #.#####e#)
-  LP solves:    400 (400 first-try, 0 retried, 0 failed)
-  Avg/scenario: #.###s
-  Time split:   Solver <ERASED>
-                Other  <ERASED>
+Simulação concluída em <DURATION> (100 cenários)
+  Concluídos: 100  Falhos: 0
+  Custo esperado:      #.#####e# +/- #.#####e# (desvio padrão: #.#####e#)
+  Resoluções de PL:    400 (400 de primeira, 0 repetidas, 0 falhas)
+  Média/cenário:       #.###s
+  Divisão do tempo:    Solver <ERASED>
+                       Outros <ERASED>
 Writing simulation outputs...
-Output written to <OUT>/ (#.#s)
+Saída gravada em <OUT>/ (#.#s)

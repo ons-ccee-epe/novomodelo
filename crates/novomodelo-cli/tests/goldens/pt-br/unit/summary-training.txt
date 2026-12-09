@@ -1,161 +1,161 @@
 # case: converged
-Training complete in 3m 42s (38 iterations, converged at iter 38)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     5842ms
-  Time split:   Forward  15.0s (7%)   solve 12.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 16.8s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (38 iterações, convergiu na iteração 38)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      5842ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 12.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 16.8s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: converged-without-iteration
-Training complete in 3m 42s (50 iterations, bound_stalling)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)   solve 12.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 16.8s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, bound_stalling)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 12.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 16.8s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: not-converged-iteration-limit
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)   solve 12.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 16.8s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 12.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 16.8s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: not-converged-bound-stalling
-Training complete in 3m 42s (50 iterations, bound_stalling)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)   solve 12.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 16.8s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, bound_stalling)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 12.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 16.8s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: no-initial-gap
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000%
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)   solve 12.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 16.8s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000%
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 12.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 16.8s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: zero-iterations
-Training complete in 0.0s (0 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000%
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
+Treinamento concluído em 0.0s (0 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000%
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
 
 # case: no-phase-walls
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
 
 # case: multiple-workers
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)   solve 6.0s · wait 3.0s (20% of phase)
-                Backward 20.0s (9%)   solve 8.4s · wait 5.0s (25% of phase)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)   resolução 6.0s · espera 3.0s (20% da fase)
+                       Backward 20.0s (9%)   resolução 8.4s · espera 5.0s (25% da fase)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: parallelism-zero
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  15.0s (7%)
-                Backward 20.0s (9%)
-                Serial   3m 7s (84%)   bound 500ms · selection 300ms · allreduce 100ms · sync 200ms · other 3m 6s
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  15.0s (7%)
+                       Backward 20.0s (9%)
+                       Serial   3m 7s (84%)   limite 500ms · seleção 300ms · allreduce 100ms · sincronização 200ms · outros 3m 6s
 
 # case: time-split-serial-only
-Training complete in 2.5s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     50ms
-  Time split:   Forward  850ms (34%)   solve 500ms · wait 50ms (6% of phase)
-                Backward 1.2s (48%)
-                Serial   450ms (18%)   bound 100ms · selection 50ms · other 300ms
+Treinamento concluído em 2.5s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      50ms
+  Divisão do tempo:    Forward  850ms (34%)   resolução 500ms · espera 50ms (6% da fase)
+                       Backward 1.2s (48%)
+                       Serial   450ms (18%)   limite 100ms · seleção 50ms · outros 300ms
 
 # case: time-split-minutes
-Training complete in 3m 42s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     4440ms
-  Time split:   Forward  1m 3s (28%)   solve 50.0s · wait 12.0s (19% of phase)
-                Backward 2m 30s (68%)   solve 2m 25s · wait 0ms (0% of phase)
-                Serial   9.0s (4%)   bound 500ms · selection 500ms · other 8.0s
+Treinamento concluído em 3m 42s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      4440ms
+  Divisão do tempo:    Forward  1m 3s (28%)   resolução 50.0s · espera 12.0s (19% da fase)
+                       Backward 2m 30s (68%)   resolução 2m 25s · espera 0ms (0% da fase)
+                       Serial   9.0s (4%)   limite 500ms · seleção 500ms · outros 8.0s
 
 # case: time-split-hours
-Training complete in 1h 23m (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     99600ms
-  Time split:   Forward  1h 2m (75%)   solve 50m 0s · wait 2.0s (<1% of phase)
-                Backward 20m 59s (25%)   solve 16m 40s · wait 1m 0s (5% of phase)
-                Serial   1.0s (<1%)   bound 500ms · selection 300ms · other 200ms
+Treinamento concluído em 1h 23m (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      99600ms
+  Divisão do tempo:    Forward  1h 2m (75%)   resolução 50m 0s · espera 2.0s (<1% da fase)
+                       Backward 20m 59s (25%)   resolução 16m 40s · espera 1m 0s (5% da fase)
+                       Serial   1.0s (<1%)   limite 500ms · seleção 300ms · outros 200ms
 
 # case: time-split-mpi
-Training complete in 40.0s (50 iterations, iteration_limit)
-  Lower bound:  1.00000e2 $/stage
-  Upper bound:  1.05000e2 +/- 2.50000e0 $/stage
-  Gap:          4.80000% (started at 28.00000%)
-  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
-  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
-  LP solves:    36000 (35900 first-try, 100 retried, 0 failed)
-  Avg iter:     800ms
-  Time split:   Forward  24.0s (60%)   solve 20.0s · wait 2.4s (10% of phase)
-                Backward 12.0s (30%)   solve 10.0s · wait 1.2s (10% of phase)
-                Serial   4.0s (10%)   bound 500ms · selection 500ms · allreduce 100ms · sync 200ms · other 2.7s
+Treinamento concluído em 40.0s (50 iterações, iteration_limit)
+  Limite inferior:     1.00000e2 $/estágio
+  Limite superior:     1.05000e2 +/- 2.50000e0 $/estágio
+  Gap:                 4.80000% (iniciou em 28.00000%)
+  Linhas da política:  480 ativas / 1200 geradas  (média 12.0 ativas/estágio)
+  Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
+  Resoluções de PL:    36000 (35900 de primeira, 100 repetidas, 0 falhas)
+  Média/iteração:      800ms
+  Divisão do tempo:    Forward  24.0s (60%)   resolução 20.0s · espera 2.4s (10% da fase)
+                       Backward 12.0s (30%)   resolução 10.0s · espera 1.2s (10% da fase)
+                       Serial   4.0s (10%)   limite 500ms · seleção 500ms · allreduce 100ms · sincronização 200ms · outros 2.7s

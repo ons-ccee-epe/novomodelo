@@ -1,24 +1,24 @@
 # case: no-hydros
-Hydro models
-  Production:    0 hydros
-  Evaporation:   0 linearized, 0 without
+Modelos de UHE
+  Produção:     0 UHE
+  Evaporação:   0 linearizadas, 0 sem evaporação
 
 # case: all-constant
-Hydro models
-  Production:    4 constant
-  Evaporation:   0 linearized, 4 without
+Modelos de UHE
+  Produção:     4 constantes
+  Evaporação:   0 linearizadas, 4 sem evaporação
 
 # case: all-fpha
-Hydro models
-  Production:    165 FPHA (825 planes)
-  Evaporation:   162 linearized, 3 without
+Modelos de UHE
+  Produção:     165 FPHA (825 planos)
+  Evaporação:   162 linearizadas, 3 sem evaporação
 
 # case: mixed
-Hydro models
-  Production:    2 FPHA (10 planes), 2 constant
-  Evaporation:   3 linearized, 1 without
+Modelos de UHE
+  Produção:     2 FPHA (10 planos), 2 constantes
+  Evaporação:   3 linearizadas, 1 sem evaporação
 
 # case: singular
-Hydro models
-  Production:    1 FPHA (1 planes), 1 constant
-  Evaporation:   1 linearized, 1 without
+Modelos de UHE
+  Produção:     1 FPHA (1 plano), 1 constante
+  Evaporação:   1 linearizada, 1 sem evaporação

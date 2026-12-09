@@ -1,20 +1,20 @@
 # case: reconciled
-Boundary policy
-  Cuts loaded:    10000 (priced at 2031-12-01)
-  Source:         /case/boundary
-  Reconciliation: 2184 copied, 7 fanned out, 3 filled from storage, 5 defaulted to 0.0, 2 dropped
+Política de fronteira
+  Cortes carregados: 10000 (política precificada em 2031-12-01)
+  Origem:            /case/boundary
+  Reconciliação:     2184 copiados, 7 replicados, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão, 2 descartados
 
 # case: par-order-differences
-Boundary policy
-  Cuts loaded:    10000 (priced at 2031-12-01)
-  Source:         /case/boundary
-  Reconciliation: 2184 copied, 7 fanned out, 3 filled from storage, 5 defaulted to 0.0, 2 dropped
+Política de fronteira
+  Cortes carregados: 10000 (política precificada em 2031-12-01)
+  Origem:            /case/boundary
+  Reconciliação:     2184 copiados, 7 replicados, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão, 2 descartados
   PAR order differs from the source at 2 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: external)
     hydro 1 season 0: source order 4, destination order 2
     hydro 3 season 1: source order 3, destination order 1
 
 # case: dimension-only
-Boundary policy
-  Cuts loaded:    500 (priced at 2030-02-01)
-  Source:         /case/boundary
-  Reconciliation: dimension-only load (entity manifest absent)
+Política de fronteira
+  Cortes carregados: 500 (política precificada em 2030-02-01)
+  Origem:            /case/boundary
+  Reconciliação:     carga apenas das dimensões (manifesto de entidades ausente)
