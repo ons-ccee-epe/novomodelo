@@ -779,6 +779,67 @@ impl ErrorText for En {
     fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String {
         format!("simulation solver stats gather error: {err}")
     }
+
+    const CASE_DIR_DOES_NOT_EXIST: &'static str = "case directory does not exist";
+    const RAYON_ZERO_THREADS: &'static str =
+        "rayon reported zero active threads \u{2014} unexpected state";
+    const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str =
+        "stochastic context missing on rank 0 after successful load";
+    const HYDRO_MODELS_MISSING_ON_ROOT: &'static str =
+        "hydro models missing on rank 0 after successful load";
+    const PRE_TRAINING_EXPORT_FAILED: &'static str =
+        "rank 0 pre-training export failed; failing on every rank in lockstep";
+    const ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN: &'static str =
+        "rank 0 resolved an estimation path but no correlation origin";
+    const RANK_CHECKED_ARTIFACTS: [&'static str; 8] = [
+        "opening tree",
+        "PAR model",
+        "hydro model set",
+        "load model",
+        "non-controllable source model",
+        "training historical inflow library",
+        "simulation historical inflow library",
+        "stage LP template set",
+    ];
+
+    fn non_root_hydro_preprocessing_error(&self, err: impl Display) -> String {
+        format!("hydro model preprocessing error on non-root rank: {err}")
+    }
+
+    fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String {
+        format!("rank fingerprint exchange failed: {err}")
+    }
+
+    fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String {
+        format!(
+            "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
+             every rank must build the same {what} from the same inputs"
+        )
+    }
+
+    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String {
+        format!("pre-training export reconcile error: {err}")
+    }
+
+    fn post_export_barrier_error(&self, err: impl Display) -> String {
+        format!("post-export barrier error: {err}")
+    }
+
+    fn hydro_model_summary_write_failed(&self, err: impl Display) -> String {
+        format!("failed to write hydro model summary: {err}")
+    }
+
+    fn provenance_report_write_failed(&self, err: impl Display) -> String {
+        format!("failed to write provenance report: {err}")
+    }
+
+    fn scaling_report_write_failed(&self, err: impl Display) -> String {
+        format!("failed to write scaling report: {err}")
+    }
+
+    fn stochastic_export_failed(&self, msg: impl Display) -> String {
+        format!("stochastic export failed ({msg})")
+    }
 }
 
 impl CommandText for En {
@@ -893,5 +954,17 @@ impl CommandText for En {
             "Resume: loaded {cuts_per_stage} cuts per stage, \
              resuming from iteration {completed}."
         )
+    }
+
+    const RAYON_POOL_INIT_FAILED: &'static str =
+        "rayon global thread pool init failed; using existing pool";
+    const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str = "Exporting stochastic artifacts...";
+
+    fn loading_case(&self, path: impl Display) -> String {
+        format!("Loading case: {path}")
+    }
+
+    fn boundary_inflow_lag_depth(&self, depth: u32) -> String {
+        format!("Boundary policy: inflow-lag depth {depth}")
     }
 }

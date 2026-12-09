@@ -605,6 +605,51 @@ impl ErrorText for PtBr {
     fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String {
         En.simulation_solver_stats_gather_error(err)
     }
+
+    const CASE_DIR_DOES_NOT_EXIST: &'static str = En::CASE_DIR_DOES_NOT_EXIST;
+    const RAYON_ZERO_THREADS: &'static str = En::RAYON_ZERO_THREADS;
+    const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str = En::STOCHASTIC_CONTEXT_MISSING_ON_ROOT;
+    const HYDRO_MODELS_MISSING_ON_ROOT: &'static str = En::HYDRO_MODELS_MISSING_ON_ROOT;
+    const PRE_TRAINING_EXPORT_FAILED: &'static str = En::PRE_TRAINING_EXPORT_FAILED;
+    const ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN: &'static str =
+        En::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN;
+    const RANK_CHECKED_ARTIFACTS: [&'static str; 8] = En::RANK_CHECKED_ARTIFACTS;
+
+    fn non_root_hydro_preprocessing_error(&self, err: impl Display) -> String {
+        En.non_root_hydro_preprocessing_error(err)
+    }
+
+    fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String {
+        En.rank_fingerprint_exchange_failed(err)
+    }
+
+    fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String {
+        En.rank_fingerprint_mismatch(what, min, max)
+    }
+
+    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String {
+        En.pre_training_export_reconcile_error(err)
+    }
+
+    fn post_export_barrier_error(&self, err: impl Display) -> String {
+        En.post_export_barrier_error(err)
+    }
+
+    fn hydro_model_summary_write_failed(&self, err: impl Display) -> String {
+        En.hydro_model_summary_write_failed(err)
+    }
+
+    fn provenance_report_write_failed(&self, err: impl Display) -> String {
+        En.provenance_report_write_failed(err)
+    }
+
+    fn scaling_report_write_failed(&self, err: impl Display) -> String {
+        En.scaling_report_write_failed(err)
+    }
+
+    fn stochastic_export_failed(&self, msg: impl Display) -> String {
+        En.stochastic_export_failed(msg)
+    }
 }
 
 impl CommandText for PtBr {
@@ -706,5 +751,16 @@ impl CommandText for PtBr {
 
     fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String {
         En.policy_resume_loaded(cuts_per_stage, completed)
+    }
+
+    const RAYON_POOL_INIT_FAILED: &'static str = En::RAYON_POOL_INIT_FAILED;
+    const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str = En::EXPORTING_STOCHASTIC_ARTIFACTS;
+
+    fn loading_case(&self, path: impl Display) -> String {
+        En.loading_case(path)
+    }
+
+    fn boundary_inflow_lag_depth(&self, depth: u32) -> String {
+        En.boundary_inflow_lag_depth(depth)
     }
 }

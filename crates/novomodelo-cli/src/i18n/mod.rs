@@ -308,6 +308,25 @@ pub trait ErrorText {
     fn simulation_path_gather_error(&self, err: impl Display) -> String;
     fn simulation_solver_stats_allreduce_error(&self, err: impl Display) -> String;
     fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String;
+
+    const CASE_DIR_DOES_NOT_EXIST: &'static str;
+    const RAYON_ZERO_THREADS: &'static str;
+    const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str;
+    const HYDRO_MODELS_MISSING_ON_ROOT: &'static str;
+    const PRE_TRAINING_EXPORT_FAILED: &'static str;
+    const ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN: &'static str;
+    /// Entry `i` names element `i` of the rank fingerprint array: a locale changes the text, never the length or order.
+    const RANK_CHECKED_ARTIFACTS: [&'static str; 8];
+    fn non_root_hydro_preprocessing_error(&self, err: impl Display) -> String;
+    fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String;
+    /// `what` is an entry of `RANK_CHECKED_ARTIFACTS`; the fingerprints render as `0x`-prefixed 16-digit hex.
+    fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String;
+    fn pre_training_export_reconcile_error(&self, err: impl Display) -> String;
+    fn post_export_barrier_error(&self, err: impl Display) -> String;
+    fn hydro_model_summary_write_failed(&self, err: impl Display) -> String;
+    fn provenance_report_write_failed(&self, err: impl Display) -> String;
+    fn scaling_report_write_failed(&self, err: impl Display) -> String;
+    fn stochastic_export_failed(&self, msg: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.
@@ -368,6 +387,11 @@ pub trait CommandText {
     fn policy_warm_start_loaded(&self, cuts_per_stage: usize) -> String;
     fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String;
     fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String;
+
+    const RAYON_POOL_INIT_FAILED: &'static str;
+    const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str;
+    fn loading_case(&self, path: impl Display) -> String;
+    fn boundary_inflow_lag_depth(&self, depth: u32) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

@@ -47,6 +47,7 @@ use novomodelo_stochastic::context::OpeningTree;
 use novomodelo_stochastic::provenance::ComponentProvenance;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText, ErrorText};
 
 use crate::commands::broadcast::{
     BroadcastConfig, BroadcastOpeningTree, broadcast_value, stopping_rules_from_broadcast,
@@ -91,15 +92,12 @@ fn load_case_and_config(
 ) -> Result<LoadCaseResult, CliError> {
     if !args.case_dir.exists() {
         return Err(CliError::Io {
-            source: std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "case directory does not exist",
-            ),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, T::CASE_DIR_DOES_NOT_EXIST),
             context: args.case_dir.display().to_string(),
         });
     }
     if !quiet {
-        let _ = out.write_line(&format!("Loading case: {}", args.case_dir.display()));
+        let _ = out.write_line(&T.loading_case(args.case_dir.display()));
     }
     let mut timings = SetupTimings::default();
 
@@ -116,7 +114,7 @@ fn load_case_and_config(
     // layout and the boundary-load reject see identical requirements on every rank.
     let boundary_requirements = resolve_boundary_state_requirements(&args.case_dir, &config)?;
     if !quiet && let Some(d) = boundary_requirements.inflow_lag_depth() {
-        let _ = out.write_line(&format!("Boundary policy: inflow-lag depth {d}"));
+        let _ = out.write_line(&T.boundary_inflow_lag_depth(d));
     }
 
     let mut bcast = BroadcastConfig::from_config(&config)?;
@@ -208,14 +206,15 @@ pub(super) fn setup_communicator(
                 configured = configured_threads,
                 actual,
                 %err,
-                "rayon global thread pool init failed; using existing pool",
+                "{}",
+                T::RAYON_POOL_INIT_FAILED,
             );
             actual
         }
     };
     if actual_threads == 0 {
         return Err(CliError::Internal {
-            message: "rayon reported zero active threads — unexpected state".to_string(),
+            message: T::RAYON_ZERO_THREADS.to_string(),
         });
     }
 
@@ -356,7 +355,7 @@ pub(super) fn broadcast_and_build_setup(
     let stochastic = if ctx.is_root {
         drop(tree_result);
         root_stochastic.ok_or_else(|| CliError::Internal {
-            message: "stochastic context missing on rank 0 after successful load".to_string(),
+            message: T::STOCHASTIC_CONTEXT_MISSING_ON_ROOT.to_string(),
         })?
     } else {
         let user_tree: Option<OpeningTree> =
@@ -366,13 +365,13 @@ pub(super) fn broadcast_and_build_setup(
 
     let hydro_models = if ctx.is_root {
         root_hydro_models.ok_or_else(|| CliError::Internal {
-            message: "hydro models missing on rank 0 after successful load".to_string(),
+            message: T::HYDRO_MODELS_MISSING_ON_ROOT.to_string(),
         })?
     } else {
         // Deviation-points opt-in is `false` regardless of the run-level export
         // flag: non-root ranks never reach the write site (only rank 0 writes).
         prepare_hydro_models(&system, &args.case_dir, false).map_err(|e| CliError::Internal {
-            message: format!("hydro model preprocessing error on non-root rank: {e}"),
+            message: T.non_root_hydro_preprocessing_error(e),
         })?
     };
 
@@ -394,7 +393,7 @@ pub(super) fn broadcast_and_build_setup(
     if ctx.comm.size() > 1 {
         refuse_rank_disagreement(
             &ctx.comm,
-            &RANK_CHECKED_ARTIFACTS,
+            &T::RANK_CHECKED_ARTIFACTS,
             rank_checked_fingerprints(&setup),
         )?;
     }
@@ -416,19 +415,8 @@ pub(super) fn broadcast_and_build_setup(
     })
 }
 
-/// Entry `i` names element `i` of [`rank_checked_fingerprints`].
-const RANK_CHECKED_ARTIFACTS: [&str; 8] = [
-    "opening tree",
-    "PAR model",
-    "hydro model set",
-    "load model",
-    "non-controllable source model",
-    "training historical inflow library",
-    "simulation historical inflow library",
-    "stage LP template set",
-];
-
-fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; RANK_CHECKED_ARTIFACTS.len()] {
+/// Element `i` is named by `T::RANK_CHECKED_ARTIFACTS[i]`.
+fn rank_checked_fingerprints(setup: &StudySetup) -> [u64; T::RANK_CHECKED_ARTIFACTS.len()] {
     let stochastic = &setup.inputs.stochastic;
     let libraries = &setup.inputs.scenario_libraries;
     [
@@ -457,17 +445,14 @@ fn refuse_rank_disagreement<C: Communicator, const N: usize>(
     fingerprints: [u64; N],
 ) -> Result<(), CliError> {
     let ranges = min_max_across_ranks(comm, &fingerprints).map_err(|e| CliError::Internal {
-        message: format!("rank fingerprint exchange failed: {e}"),
+        message: T.rank_fingerprint_exchange_failed(e),
     })?;
     let Some(first) = ranges.iter().position(|(min, max)| min != max) else {
         return Ok(());
     };
     let (what, (min, max)) = (labels[first], ranges[first]);
     Err(CliError::Internal {
-        message: format!(
-            "{what} differs across MPI ranks (fingerprints {min:#018x} to {max:#018x}); \
-             every rank must build the same {what} from the same inputs"
-        ),
+        message: T.rank_fingerprint_mismatch(what, min, max),
     })
 }
 
@@ -593,18 +578,17 @@ pub(super) fn run_pre_training(
     let mut reconcile_scratch = [0_i32];
     let global_ok = reconcile_global_ok(export_result.is_ok(), &ctx.comm, &mut reconcile_scratch)
         .map_err(|e| CliError::Internal {
-        message: format!("pre-training export reconcile error: {e}"),
+        message: T.pre_training_export_reconcile_error(e),
     })?;
     export_result?;
     if !global_ok {
         return Err(CliError::Internal {
-            message: "rank 0 pre-training export failed; failing on every rank in lockstep"
-                .to_string(),
+            message: T::PRE_TRAINING_EXPORT_FAILED.to_string(),
         });
     }
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: format!("post-export barrier error: {e}"),
+        message: T.post_export_barrier_error(e),
     })?;
 
     Ok(())
@@ -645,14 +629,14 @@ fn run_root_exports(
     let hydro_models_path = ctx.output_dir.join("training/hydro_models.json");
     write_hydro_model_summary(&hydro_models_path, &hydro_summary).map_err(|e| {
         CliError::Internal {
-            message: format!("failed to write hydro model summary: {e}"),
+            message: T.hydro_model_summary_write_failed(e),
         }
     })?;
 
     if let Some(path) = root_estimation_path {
         let Some(correlation_origin) = root_correlation_origin else {
             return Err(CliError::Internal {
-                message: "rank 0 resolved an estimation path but no correlation origin".to_string(),
+                message: T::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN.to_string(),
             });
         };
         let mut provenance = build_provenance_report(
@@ -677,19 +661,23 @@ fn run_root_exports(
         }
         let provenance_path = ctx.output_dir.join("training/model_provenance.json");
         write_provenance_report(&provenance_path, &provenance).map_err(|e| CliError::Internal {
-            message: format!("failed to write provenance report: {e}"),
+            message: T.provenance_report_write_failed(e),
         })?;
     }
 
     if root_config.is_some_and(|c| c.exports.stochastic) {
         if !ctx.quiet {
-            let _ = ctx.stdout.write_line("Exporting stochastic artifacts...");
+            let _ = ctx.stdout.write_line(T::EXPORTING_STOCHASTIC_ARTIFACTS);
         }
         let stderr = &ctx.stderr;
         let quiet = ctx.quiet;
         let mut on_warning = |msg: &str| {
             if !quiet {
-                let _ = stderr.write_line(&format!("warning: stochastic export failed ({msg})"));
+                let _ = stderr.write_line(&format!(
+                    "{} {}",
+                    T::WARNING_LABEL,
+                    T.stochastic_export_failed(msg)
+                ));
             }
         };
         export_stochastic_artifacts(
@@ -704,7 +692,7 @@ fn run_root_exports(
     let scaling_path = ctx.output_dir.join("training/scaling_report.json");
     write_scaling_report(&scaling_path, &setup.inputs.stage_data.scaling_report).map_err(|e| {
         CliError::Internal {
-            message: format!("failed to write scaling report: {e}"),
+            message: T.scaling_report_write_failed(e),
         }
     })?;
 
@@ -738,14 +726,19 @@ mod tests {
     use novomodelo_stochastic::context::OpeningTree;
 
     use super::{
-        LoadCaseResult, RANK_CHECKED_ARTIFACTS, build_study_setup, load_case_and_config,
-        rank_checked_fingerprints, reconstruct_stochastic_context_non_root,
-        refuse_rank_disagreement, user_supplied_opening_tree,
+        LoadCaseResult, build_study_setup, load_case_and_config, rank_checked_fingerprints,
+        reconstruct_stochastic_context_non_root, refuse_rank_disagreement,
+        user_supplied_opening_tree,
     };
     use crate::commands::broadcast::BroadcastOpeningTree;
     use crate::commands::resolve_output_dir;
     use crate::commands::run::{CommBackendArg, RunArgs};
     use crate::error::CliError;
+    use crate::i18n::en::En;
+    use crate::i18n::{CommandText, ErrorText};
+
+    const RANK_CHECKED_ARTIFACTS: [&str; En::RANK_CHECKED_ARTIFACTS.len()] =
+        En::RANK_CHECKED_ARTIFACTS;
 
     fn d29_case_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1494,5 +1487,111 @@ mod tests {
             ),
             "got {err:?}"
         );
+    }
+
+    #[test]
+    fn en_setup_messages_match_base_literals() {
+        let cases = [
+            (En.loading_case("/case"), "Loading case: /case"),
+            (
+                En.boundary_inflow_lag_depth(3),
+                "Boundary policy: inflow-lag depth 3",
+            ),
+            (
+                En::RAYON_POOL_INIT_FAILED.to_string(),
+                "rayon global thread pool init failed; using existing pool",
+            ),
+            (
+                En::EXPORTING_STOCHASTIC_ARTIFACTS.to_string(),
+                "Exporting stochastic artifacts...",
+            ),
+            (
+                format!(
+                    "{} {}",
+                    En::WARNING_LABEL,
+                    En.stochastic_export_failed("disk full")
+                ),
+                "warning: stochastic export failed (disk full)",
+            ),
+            (
+                En::CASE_DIR_DOES_NOT_EXIST.to_string(),
+                "case directory does not exist",
+            ),
+            (
+                En::RAYON_ZERO_THREADS.to_string(),
+                "rayon reported zero active threads — unexpected state",
+            ),
+            (
+                En::STOCHASTIC_CONTEXT_MISSING_ON_ROOT.to_string(),
+                "stochastic context missing on rank 0 after successful load",
+            ),
+            (
+                En::HYDRO_MODELS_MISSING_ON_ROOT.to_string(),
+                "hydro models missing on rank 0 after successful load",
+            ),
+            (
+                En.non_root_hydro_preprocessing_error("peer lost"),
+                "hydro model preprocessing error on non-root rank: peer lost",
+            ),
+            (
+                En.rank_fingerprint_exchange_failed("peer lost"),
+                "rank fingerprint exchange failed: peer lost",
+            ),
+            (
+                En.rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb),
+                "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
+                 0x00000000000000bb); every rank must build the same PAR model from the \
+                 same inputs",
+            ),
+            (
+                En.pre_training_export_reconcile_error("peer lost"),
+                "pre-training export reconcile error: peer lost",
+            ),
+            (
+                En::PRE_TRAINING_EXPORT_FAILED.to_string(),
+                "rank 0 pre-training export failed; failing on every rank in lockstep",
+            ),
+            (
+                En.post_export_barrier_error("peer lost"),
+                "post-export barrier error: peer lost",
+            ),
+            (
+                En.hydro_model_summary_write_failed("disk full"),
+                "failed to write hydro model summary: disk full",
+            ),
+            (
+                En::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN.to_string(),
+                "rank 0 resolved an estimation path but no correlation origin",
+            ),
+            (
+                En.provenance_report_write_failed("disk full"),
+                "failed to write provenance report: disk full",
+            ),
+            (
+                En.scaling_report_write_failed("disk full"),
+                "failed to write scaling report: disk full",
+            ),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn en_rank_checked_artifacts_match_base_labels() {
+        let base = [
+            "opening tree",
+            "PAR model",
+            "hydro model set",
+            "load model",
+            "non-controllable source model",
+            "training historical inflow library",
+            "simulation historical inflow library",
+            "stage LP template set",
+        ];
+        assert_eq!(En::RANK_CHECKED_ARTIFACTS.len(), base.len());
+        for (index, label) in base.into_iter().enumerate() {
+            assert_eq!(En::RANK_CHECKED_ARTIFACTS[index], label, "label {index}");
+        }
     }
 }
