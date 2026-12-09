@@ -42,19 +42,23 @@ impl NumberText for PtBr {
 }
 
 impl ProgressText for PtBr {
-    const TRAINING_TEMPLATE: &'static str = En::TRAINING_TEMPLATE;
-    const SIMULATION_TEMPLATE: &'static str = En::SIMULATION_TEMPLATE;
-    const LB_LABEL: &'static str = En::LB_LABEL;
-    const UB_LABEL: &'static str = En::UB_LABEL;
-    const GAP_LABEL: &'static str = En::GAP_LABEL;
-    const FWD_LABEL: &'static str = En::FWD_LABEL;
-    const BWD_LABEL: &'static str = En::BWD_LABEL;
-    const LP_AVG_LABEL: &'static str = En::LP_AVG_LABEL;
-    const TRAINING_BAR_STARTING: &'static str = En::TRAINING_BAR_STARTING;
-    const BAR_DONE: &'static str = En::BAR_DONE;
+    const TRAINING_TEMPLATE: &'static str =
+        "Treinamento {bar:40} {pos}/{len} iter  {msg}  [{elapsed_precise} < {eta_precise}]";
+    const SIMULATION_TEMPLATE: &'static str =
+        "Simulação   {bar:40} {pos}/{len} cenários  {msg}  [{elapsed_precise} < {eta_precise}]";
+    const LB_LABEL: &'static str = "ZINF: ";
+    const UB_LABEL: &'static str = "ZSUP: ";
+    const GAP_LABEL: &'static str = "gap: ";
+    const FWD_LABEL: &'static str = "fwd: ";
+    const BWD_LABEL: &'static str = "bwd: ";
+    const LP_AVG_LABEL: &'static str = "PL média: ";
+    const TRAINING_BAR_STARTING: &'static str = "iniciando...";
+    const BAR_DONE: &'static str = "concluído";
 
     fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String {
-        En.simulation_bar_starting(ranks, threads_per_rank)
+        let rank_word = plural(ranks, "processo", "processos");
+        let thread_word = plural(threads_per_rank, "thread", "threads");
+        format!("iniciando... ({ranks} {rank_word} \u{d7} {threads_per_rank} {thread_word})")
     }
 
     fn iteration_status(
@@ -65,25 +69,37 @@ impl ProgressText for PtBr {
         forward_ms: u64,
         backward_ms: u64,
     ) -> String {
-        En.iteration_status(
-            lower_bound,
-            upper_bound,
-            gap_percent,
-            forward_ms,
-            backward_ms,
+        format!(
+            "{}{}  {}{}  {}{}%  {}{forward_ms}ms / {}{backward_ms}ms",
+            Self::LB_LABEL,
+            self.num_sci(lower_bound),
+            Self::UB_LABEL,
+            self.num_sci(upper_bound),
+            Self::GAP_LABEL,
+            self.num_fixed(gap_percent, 5),
+            Self::FWD_LABEL,
+            Self::BWD_LABEL
         )
     }
 
     fn training_bar_finished(&self, final_lower_bound: f64, final_upper_bound: f64) -> String {
-        En.training_bar_finished(final_lower_bound, final_upper_bound)
+        format!(
+            "{}{}  {}{}  {}",
+            Self::LB_LABEL,
+            self.num_sci(final_lower_bound),
+            Self::UB_LABEL,
+            self.num_sci(final_upper_bound),
+            Self::BAR_DONE
+        )
     }
 
     fn lp_avg(&self, avg_ms: f64) -> String {
-        En.lp_avg(avg_ms)
+        format!("{}{}ms", Self::LP_AVG_LABEL, self.num_fixed(avg_ms, 1))
     }
 
     fn training_log_starting(&self, max_iterations: u64) -> String {
-        En.training_log_starting(max_iterations)
+        let iteration_word = plural(max_iterations, "iteração", "iterações");
+        format!("Treinamento iniciando... (máx {max_iterations} {iteration_word})")
     }
 
     fn simulation_log_starting(
@@ -92,11 +108,16 @@ impl ProgressText for PtBr {
         ranks: u32,
         threads_per_rank: u32,
     ) -> String {
-        En.simulation_log_starting(n_scenarios, ranks, threads_per_rank)
+        let scenario_word = plural(n_scenarios, "cenário", "cenários");
+        let rank_word = plural(ranks, "processo", "processos");
+        let thread_word = plural(threads_per_rank, "thread", "threads");
+        format!(
+            "Simulação   iniciando... ({n_scenarios} {scenario_word} em {ranks} {rank_word} \u{d7} {threads_per_rank} {thread_word})"
+        )
     }
 
     fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String {
-        En.training_log_prefix(iteration, max_iterations)
+        format!("Treinamento {iteration}/{max_iterations} iter")
     }
 
     fn training_log_line(
@@ -106,7 +127,10 @@ impl ProgressText for PtBr {
         status: impl Display,
         time_cell: impl Display,
     ) -> String {
-        En.training_log_line(iteration, max_iterations, status, time_cell)
+        format!(
+            "{}  {status}  {time_cell}",
+            self.training_log_prefix(iteration, max_iterations)
+        )
     }
 
     fn simulation_log_line(
@@ -116,7 +140,10 @@ impl ProgressText for PtBr {
         avg_lp: impl Display,
         time_cell: impl Display,
     ) -> String {
-        En.simulation_log_line(scenarios_complete, scenarios_total, avg_lp, time_cell)
+        let scenario_word = plural(scenarios_total, "cenário", "cenários");
+        format!(
+            "Simulação   {scenarios_complete}/{scenarios_total} {scenario_word}  {avg_lp}  {time_cell}"
+        )
     }
 }
 

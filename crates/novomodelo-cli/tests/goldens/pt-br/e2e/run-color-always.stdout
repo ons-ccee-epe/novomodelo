@@ -23,9 +23,9 @@ Loading case: <CASE>
   Coeficientes AR:       n/a
   Correlação:            n/a
   Árvore de aberturas:   n/a
-Training   starting... (max 2 iterations)
-Training   1/2 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
-Training   2/2 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:##]
+Treinamento iniciando... (máx 2 iterações)
+Treinamento 1/2 iter  ZINF: #.#####e#  ZSUP: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
+Treinamento 2/2 iter  ZINF: #.#####e#  ZSUP: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:##]
 [1mTreinamento concluído em <DURATION>[0m (2 iterações, iteration_limit)
   Limite inferior:     #.#####e# $/estágio
   Limite superior:     #.#####e# +/- #.#####e# $/estágio

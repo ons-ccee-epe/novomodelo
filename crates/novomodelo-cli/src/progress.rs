@@ -514,7 +514,7 @@ mod tests {
     use novomodelo_core::{TrainingEvent, WelfordAccumulator};
 
     use super::{
-        RenderMode, eta_millis, fmt_avg_lp_time, fmt_hms, fmt_time_cell, run_progress_thread,
+        RenderMode, T, eta_millis, fmt_avg_lp_time, fmt_hms, fmt_time_cell, run_progress_thread,
     };
     use crate::i18n::ProgressText;
     use crate::i18n::en::En;
@@ -602,7 +602,8 @@ mod tests {
             En.training_bar_finished(105.0, 106.0),
             "LB: 1.05000e2  UB: 1.06000e2  done"
         );
-        assert_eq!(fmt_avg_lp_time(7.0, 5), "LP: 1.4ms avg");
+        assert_eq!(En.lp_avg(1.4), "LP: 1.4ms avg");
+        assert_eq!(fmt_avg_lp_time(7.0, 5), T.lp_avg(1.4));
         assert_eq!(fmt_avg_lp_time(0.0, 0), "");
         assert_eq!(En::BAR_DONE, "done");
     }
@@ -627,7 +628,7 @@ mod tests {
             "Training   2/128 iter  LB: 1.50000e7  UB: 2.50000e7  gap: 9.00000%  fwd: 80ms / bwd: 100ms  [00:00:01 < 00:02:06]"
         );
         assert_eq!(
-            En.simulation_log_line(1, 100, fmt_avg_lp_time(7.0, 5), fmt_time_cell(1_000, None)),
+            En.simulation_log_line(1, 100, En.lp_avg(1.4), fmt_time_cell(1_000, None)),
             "Simulation 1/100 scenarios  LP: 1.4ms avg  [00:00:01]"
         );
     }

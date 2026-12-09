@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
-use crate::i18n::{NumberText, SummaryText};
+use crate::i18n::{NumberText, ProgressText, SummaryText};
 
 struct Case {
     name: &'static str,
@@ -32,7 +32,7 @@ macro_rules! method {
     };
 }
 
-const COVERED_TRAITS: &[&str] = &["NumberText", "SummaryText"];
+const COVERED_TRAITS: &[&str] = &["NumberText", "ProgressText", "SummaryText"];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ("num_sci", "both locales share the numeric format"),
@@ -53,10 +53,92 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
         "output_write_duration",
         "number and unit only, no translatable word",
     ),
+    (
+        "EXECUTION_SOLVER_LABEL",
+        "\"Solver\" is kept verbatim by the glossary",
+    ),
+    (
+        "EXECUTION_BACKEND_LABEL",
+        "\"Backend\" is kept verbatim by the glossary",
+    ),
+    (
+        "EXECUTION_HOST_LABEL",
+        "\"Host\" is spelled the same in Portuguese",
+    ),
+    (
+        "EXECUTION_THREADS_LABEL",
+        "\"Threads\" is spelled the same in Portuguese",
+    ),
+    (
+        "EXECUTION_SLURM_LABEL",
+        "\"SLURM\" is the scheduler name, kept verbatim",
+    ),
+    (
+        "TRAINING_GAP_LABEL",
+        "\"Gap\" is kept verbatim by the glossary",
+    ),
+    (
+        "TRAINING_TIME_SPLIT_BACKWARD_PREFIX",
+        "\"Backward\" is kept verbatim by the glossary",
+    ),
+    (
+        "TRAINING_TIME_SPLIT_SERIAL_PREFIX",
+        "\"Serial\" is spelled the same in Portuguese",
+    ),
+    (
+        "execution_solver",
+        "the Solver label plus verbatim solver name and version",
+    ),
+    (
+        "execution_backend",
+        "the Backend label plus a verbatim backend detail",
+    ),
+    ("execution_host", "the Host label plus a verbatim host name"),
+    (
+        "training_time_split_backward",
+        "the Backward prefix plus verbatim durations",
+    ),
+    (
+        "training_time_split_serial",
+        "the Serial prefix plus verbatim durations",
+    ),
+    ("GAP_LABEL", "\"gap\" is kept verbatim by the glossary"),
+    (
+        "FWD_LABEL",
+        "\"fwd\" abbreviates \"forward\", kept verbatim by the glossary",
+    ),
+    (
+        "BWD_LABEL",
+        "\"bwd\" abbreviates \"backward\", kept verbatim by the glossary",
+    ),
 ];
 
 fn number_cases() -> Vec<Case> {
     vec![method!(num_sci(1.5e6)), method!(num_fixed(2.5, 1))]
+}
+
+fn progress_cases() -> Vec<Case> {
+    vec![
+        constant!(TRAINING_TEMPLATE),
+        constant!(SIMULATION_TEMPLATE),
+        constant!(LB_LABEL),
+        constant!(UB_LABEL),
+        constant!(GAP_LABEL),
+        constant!(FWD_LABEL),
+        constant!(BWD_LABEL),
+        constant!(LP_AVG_LABEL),
+        constant!(TRAINING_BAR_STARTING),
+        constant!(BAR_DONE),
+        method!(simulation_bar_starting(4, 8)),
+        method!(iteration_status(1.5e7, 2.5e7, 9.0, 80, 100)),
+        method!(training_bar_finished(105.0, 106.0)),
+        method!(lp_avg(1.4)),
+        method!(training_log_starting(128)),
+        method!(simulation_log_starting(100, 4, 8)),
+        method!(training_log_prefix(3, 128)),
+        method!(training_log_line(3, 128, "status", "[00:00:01]")),
+        method!(simulation_log_line(3, 100, "PL média: 1.4ms", "[00:00:01]")),
+    ]
 }
 
 fn execution_cases() -> Vec<Case> {
@@ -231,6 +313,7 @@ fn summary_cases() -> Vec<Case> {
 fn cases_for(trait_name: &str) -> Vec<Case> {
     match trait_name {
         "NumberText" => Some(number_cases()),
+        "ProgressText" => Some(progress_cases()),
         "SummaryText" => Some(summary_cases()),
         _ => None,
     }
@@ -257,6 +340,10 @@ fn pt_br_item_names(source: &str, trait_name: &str) -> BTreeSet<String> {
         .collect()
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn pt_br_differs_from_en() {
     for trait_name in COVERED_TRAITS {
@@ -265,7 +352,8 @@ fn pt_br_differs_from_en() {
                 continue;
             }
             assert_ne!(
-                case.en, case.pt,
+                collapse_whitespace(&case.en),
+                collapse_whitespace(&case.pt),
                 "{} ({trait_name}): the Portuguese text equals the English text",
                 case.name
             );
@@ -298,6 +386,22 @@ fn pt_br_leak_cases_cover_every_item() {
             );
         }
     }
+}
+
+#[test]
+fn progress_bar_labels_align_in_both_locales() {
+    let bar_column = |template: &str| {
+        let bar = template.find("{bar").expect("template has a bar");
+        template[..bar].chars().count()
+    };
+    assert_eq!(
+        bar_column(En::TRAINING_TEMPLATE),
+        bar_column(En::SIMULATION_TEMPLATE)
+    );
+    assert_eq!(
+        bar_column(PtBr::TRAINING_TEMPLATE),
+        bar_column(PtBr::SIMULATION_TEMPLATE)
+    );
 }
 
 #[test]
