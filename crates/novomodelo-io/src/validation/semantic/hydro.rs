@@ -1,6 +1,7 @@
 //! Layer 5a — hydro-domain semantic validation.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 use novomodelo_core::commissioning::{
     IncomingStorageFloor, Phase, commissioning_active, filling_phase, hard_storage_floor,
@@ -9,13 +10,1147 @@ use novomodelo_core::commissioning::{
 use novomodelo_core::{EntityId, Hydro, ResolvedBounds, TailraceFlow};
 
 use super::super::{
-    ValidationContext, rules,
+    ValidationContext,
+    rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
 use super::{envelope_tolerance, range_covers};
 use crate::StageIdResolver;
 use crate::config::InflowNonNegativityMethod;
 use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
+
+// ── HydroDiagnostic ───────────────────────────────────────────────────────────
+
+/// A finding of the hydro semantic checks; the variants carry the values its message is
+/// built from, and the `Display` text is the English rendering. A `legacy_format` field is
+/// `true` when the case reads its boundary values from the legacy `initial_conditions.json`
+/// file set and `false` for `boundary_conditions.json`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HydroDiagnostic {
+    /// The hydro cascade contains a cycle.
+    CascadeCycle {
+        /// Ids of the hydros on a cycle, ascending.
+        hydro_ids: Vec<i32>,
+    },
+    /// A hydro's minimum storage exceeds its maximum storage.
+    StorageBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `min_storage_hm3`.
+        min_storage_hm3: f64,
+        /// `max_storage_hm3`.
+        max_storage_hm3: f64,
+    },
+    /// A hydro's minimum turbined flow exceeds its maximum turbined flow.
+    TurbinedBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `min_turbined_m3s`.
+        min_turbined_m3s: f64,
+        /// `max_turbined_m3s`.
+        max_turbined_m3s: f64,
+    },
+    /// A hydro's minimum outflow exceeds its maximum outflow.
+    OutflowBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `min_outflow_m3s`.
+        min_outflow_m3s: f64,
+        /// `max_outflow_m3s`.
+        max_outflow_m3s: f64,
+    },
+    /// A hydro's minimum spillage exceeds its maximum spillage.
+    SpillageBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `min_spillage_m3s`.
+        min_spillage_m3s: f64,
+        /// `max_spillage_m3s`.
+        max_spillage_m3s: f64,
+    },
+    /// A hydro's minimum generation exceeds its maximum generation.
+    GenerationBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `min_generation_mw`.
+        min_generation_mw: f64,
+        /// `max_generation_mw`.
+        max_generation_mw: f64,
+    },
+    /// The storage range in force at a study stage is inverted for one or more
+    /// (hydro, stage) pairs.
+    StageStorageBoundsInverted {
+        /// `(hydro id, stage id, minimum storage, maximum storage)`, by hydro id then stage id.
+        pairs: Vec<(i32, i32, f64, f64)>,
+    },
+    /// A `hydro_bounds` row sets a positive diversion bound on a hydro with no diversion channel.
+    DiversionWithoutChannel {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id of the row.
+        stage_id: i32,
+        /// Block id of the row, when it names one.
+        block_id: Option<i32>,
+        /// The diversion column the row sets.
+        field: &'static str,
+        /// The value the row sets.
+        value: f64,
+    },
+    /// An entity's entry stage is not before its exit stage.
+    EntryNotBeforeExit {
+        /// Entity type name, such as `Hydro`.
+        entity_kind: &'static str,
+        /// Entity id.
+        id: i32,
+        /// `entry_stage_id`.
+        entry_stage_id: i32,
+        /// `exit_stage_id`.
+        exit_stage_id: i32,
+    },
+    /// A filling hydro's start stage is not a study stage.
+    FillingStartStageUnknown {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `filling.start_stage_id`.
+        start_stage_id: i32,
+    },
+    /// A hydro declares a filling configuration but no entry stage.
+    FillingWithoutEntry {
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// A filling hydro's start stage is not before its entry stage.
+    FillingStartNotBeforeEntry {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `filling.start_stage_id`.
+        start_stage_id: i32,
+        /// `entry_stage_id`.
+        entry_stage_id: i32,
+    },
+    /// A filling hydro's seed is not strictly below its dead volume.
+    FillingSeedNotBelowDeadVolume {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Whether the case reads the legacy file set.
+        legacy_format: bool,
+        /// The filling seed (hm³).
+        seed: f64,
+        /// `min_storage_hm3`.
+        min_storage_hm3: f64,
+    },
+    /// A filling hydro declares an exit stage.
+    FillingHydroHasExit {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `exit_stage_id`.
+        exit_stage_id: i32,
+    },
+    /// A filling hydro with a pre-filling phase has a nonzero seed.
+    FillingSeedNotEmpty {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Whether the case reads the legacy file set.
+        legacy_format: bool,
+        /// The filling seed (hm³).
+        seed: f64,
+        /// `filling.start_stage_id`.
+        start_stage_id: i32,
+    },
+    /// A non-filling hydro's initial storage lies outside its storage range.
+    InitialStorageOutOfRange {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Whether the case reads the legacy file set.
+        legacy_format: bool,
+        /// The initial storage (hm³).
+        seed: f64,
+        /// `min_storage_hm3`.
+        min_storage_hm3: f64,
+        /// `max_storage_hm3`.
+        max_storage_hm3: f64,
+    },
+    /// A hydro with a filling configuration has its seed in `storage`, not `filling_storage`.
+    FillingHydroSeedInStorage {
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// A hydro without a filling configuration has its seed in `filling_storage`, not `storage`.
+    NonFillingHydroSeedInFillingStorage {
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// An initial storage lies below the minimum storage at the end of the hydro's first
+    /// operating stage.
+    InitialStorageBelowFirstStageMinimum {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Whether the case reads the legacy file set.
+        legacy_format: bool,
+        /// The initial storage (hm³).
+        seed: f64,
+        /// Minimum storage in force at the end of that stage (hm³).
+        min_storage_hm3: f64,
+        /// The hydro's first operating study stage.
+        stage_id: i32,
+    },
+    /// An initial storage lies above the maximum storage at the end of the hydro's first
+    /// operating stage.
+    InitialStorageAboveFirstStageMaximum {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Whether the case reads the legacy file set.
+        legacy_format: bool,
+        /// The initial storage (hm³).
+        seed: f64,
+        /// Maximum storage in force at the end of that stage (hm³).
+        max_storage_hm3: f64,
+        /// The hydro's first operating study stage.
+        stage_id: i32,
+    },
+    /// A hydro's hard storage floor rises above the floor of the storage it receives, for
+    /// one or more (hydro, stage) pairs.
+    HardStorageFloorRises {
+        /// `(hydro id, stage id, hard floor, incoming floor)`, by hydro id then stage id.
+        rises: Vec<(i32, i32, f64, f64)>,
+    },
+    /// A positive `hydro_bounds` minimum outflow lies outside the hydro's operating
+    /// phases, for one or more (hydro, stage) pairs.
+    PrefillingMinOutflowIgnored {
+        /// `(hydro id, stage id, minimum outflow)`, by hydro id then stage id.
+        ignored: Vec<(i32, i32, f64)>,
+    },
+    /// A hydro's geometry volumes are not strictly increasing.
+    GeometryVolumeNotIncreasing {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `volume_hm3` of the earlier row.
+        previous_volume_hm3: f64,
+        /// `volume_hm3` of the later row.
+        volume_hm3: f64,
+    },
+    /// A hydro's geometry heights decrease with volume.
+    GeometryHeightDecreasing {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `height_m` of the earlier row.
+        previous_height_m: f64,
+        /// `height_m` of the later row.
+        height_m: f64,
+    },
+    /// A hydro's geometry areas decrease with volume.
+    GeometryAreaDecreasing {
+        /// Hydro id.
+        hydro_id: i32,
+        /// `area_km2` of the earlier row.
+        previous_area_km2: f64,
+        /// `area_km2` of the later row.
+        area_km2: f64,
+    },
+    /// A hydro declares evaporation coefficients but has no geometry rows.
+    EvaporationWithoutGeometry {
+        /// Hydro name.
+        hydro_name: String,
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// A computed-FPHA hydro's geometry volumes do not cover its storage range.
+    FphaGeometryDoesNotCoverStorage {
+        /// Hydro name.
+        hydro_name: String,
+        /// Hydro id.
+        hydro_id: i32,
+        /// Smallest geometry volume (hm³).
+        geometry_min_hm3: f64,
+        /// Largest geometry volume (hm³).
+        geometry_max_hm3: f64,
+        /// `min_storage_hm3`.
+        min_storage_hm3: f64,
+        /// `max_storage_hm3`.
+        max_storage_hm3: f64,
+    },
+    /// An FPHA plane has a negative volume coefficient.
+    FphaVolumeCoefficientNegative {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage of the plane; `None` when it applies to every stage.
+        stage_id: Option<i32>,
+        /// Plane id.
+        plane_id: i32,
+        /// `gamma_v`.
+        gamma_v: f64,
+    },
+    /// An FPHA plane has a positive spillage coefficient.
+    FphaSpillageCoefficientPositive {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage of the plane; `None` when it applies to every stage.
+        stage_id: Option<i32>,
+        /// Plane id.
+        plane_id: i32,
+        /// `gamma_s`.
+        gamma_s: f64,
+    },
+    /// A (hydro, stage) group has no FPHA planes.
+    FphaStageWithoutPlanes {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage of the group; `None` when it applies to every stage.
+        stage_id: Option<i32>,
+    },
+    /// A hydro declares a non-default `tailrace_flow` but uses FPHA at no study stage.
+    TailraceFlowNoEffect {
+        /// Hydro name.
+        hydro_name: String,
+        /// Hydro id.
+        hydro_id: i32,
+    },
+    /// A unit group id is declared more than once in a plant.
+    UnitGroupDuplicateId {
+        /// Hydro id.
+        hydro_id: i32,
+        /// The repeated unit group id.
+        unit_group_id: i32,
+    },
+    /// A unit group's minimum turbined flow exceeds its maximum turbined flow.
+    UnitGroupTurbinedBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Unit group id.
+        unit_group_id: i32,
+        /// `min_turbined_m3s`.
+        min_turbined_m3s: f64,
+        /// `max_turbined_m3s`.
+        max_turbined_m3s: f64,
+    },
+    /// A unit group's minimum generation exceeds its maximum generation.
+    UnitGroupGenerationBoundsInverted {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Unit group id.
+        unit_group_id: i32,
+        /// `min_generation_mw`.
+        min_generation_mw: f64,
+        /// `max_generation_mw`.
+        max_generation_mw: f64,
+    },
+    /// The unit groups' maximum turbined flows sum above the plant's own maximum.
+    UnitGroupTurbinedMaximaExceedPlant {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Sum of the unit groups' `max_turbined_m3s`.
+        unit_group_sum_m3s: f64,
+        /// Number of unit groups.
+        unit_group_count: usize,
+        /// The plant's `max_turbined_m3s`.
+        plant_max_turbined_m3s: f64,
+    },
+    /// The unit groups' maximum generations sum above the plant's own maximum.
+    UnitGroupGenerationMaximaExceedPlant {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Sum of the unit groups' `max_generation_mw`.
+        unit_group_sum_mw: f64,
+        /// Number of unit groups.
+        unit_group_count: usize,
+        /// The plant's `max_generation_mw`.
+        plant_max_generation_mw: f64,
+    },
+    /// The unit groups' minimum turbined flows sum below the plant's own minimum.
+    UnitGroupTurbinedMinimaBelowPlant {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Sum of the unit groups' `min_turbined_m3s`.
+        unit_group_sum_m3s: f64,
+        /// Number of unit groups.
+        unit_group_count: usize,
+        /// The plant's `min_turbined_m3s`.
+        plant_min_turbined_m3s: f64,
+    },
+    /// The unit groups' minimum generations sum below the plant's own minimum.
+    UnitGroupGenerationMinimaBelowPlant {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Sum of the unit groups' `min_generation_mw`.
+        unit_group_sum_mw: f64,
+        /// Number of unit groups.
+        unit_group_count: usize,
+        /// The plant's `min_generation_mw`.
+        plant_min_generation_mw: f64,
+    },
+}
+
+impl HydroDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::CascadeCycle { .. } => &rules::SEMANTIC_HYDRO_CASCADE_CYCLE,
+            Self::StorageBoundsInverted { .. } | Self::StageStorageBoundsInverted { .. } => {
+                &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED
+            }
+            Self::TurbinedBoundsInverted { .. } => &rules::SEMANTIC_HYDRO_TURBINED_BOUNDS_INVERTED,
+            Self::OutflowBoundsInverted { .. } => &rules::SEMANTIC_HYDRO_OUTFLOW_BOUNDS_INVERTED,
+            Self::SpillageBoundsInverted { .. } => &rules::SEMANTIC_HYDRO_SPILLAGE_BOUNDS_INVERTED,
+            Self::GenerationBoundsInverted { .. } => {
+                &rules::SEMANTIC_HYDRO_GENERATION_BOUNDS_INVERTED
+            }
+            Self::DiversionWithoutChannel { .. } => {
+                &rules::SEMANTIC_HYDRO_DIVERSION_WITHOUT_CHANNEL
+            }
+            Self::EntryNotBeforeExit { .. } => &rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT,
+            Self::FillingStartStageUnknown { .. } => &rules::SEMANTIC_FILLING_START_STAGE_UNKNOWN,
+            Self::FillingWithoutEntry { .. }
+            | Self::FillingStartNotBeforeEntry { .. }
+            | Self::FillingSeedNotBelowDeadVolume { .. }
+            | Self::FillingHydroHasExit { .. }
+            | Self::FillingSeedNotEmpty { .. } => &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+            Self::InitialStorageOutOfRange { .. } => &rules::SEMANTIC_INITIAL_STORAGE_OUT_OF_RANGE,
+            Self::FillingHydroSeedInStorage { .. }
+            | Self::NonFillingHydroSeedInFillingStorage { .. } => {
+                &rules::SEMANTIC_INITIAL_STORAGE_WRONG_ARRAY
+            }
+            Self::InitialStorageBelowFirstStageMinimum { .. }
+            | Self::InitialStorageAboveFirstStageMaximum { .. } => {
+                &rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS
+            }
+            Self::HardStorageFloorRises { .. } => &rules::SEMANTIC_HARD_STORAGE_FLOOR_RISES,
+            Self::PrefillingMinOutflowIgnored { .. } => {
+                &rules::SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED
+            }
+            Self::GeometryVolumeNotIncreasing { .. } => &rules::GEOMETRY_VOLUME_NOT_INCREASING,
+            Self::GeometryHeightDecreasing { .. } => &rules::GEOMETRY_HEIGHT_DECREASING,
+            Self::GeometryAreaDecreasing { .. } => &rules::GEOMETRY_AREA_DECREASING,
+            Self::EvaporationWithoutGeometry { .. } => {
+                &rules::SEMANTIC_HYDRO_EVAPORATION_WITHOUT_GEOMETRY
+            }
+            Self::FphaGeometryDoesNotCoverStorage { .. } => {
+                &rules::SEMANTIC_FPHA_GEOMETRY_DOES_NOT_COVER_STORAGE
+            }
+            Self::FphaVolumeCoefficientNegative { .. }
+            | Self::FphaSpillageCoefficientPositive { .. } => {
+                &rules::SEMANTIC_FPHA_PLANE_COEFFICIENT_SIGN
+            }
+            Self::FphaStageWithoutPlanes { .. } => &rules::SEMANTIC_FPHA_STAGE_WITHOUT_PLANES,
+            Self::TailraceFlowNoEffect { .. } => &rules::SEMANTIC_TAILRACE_FLOW_NO_EFFECT,
+            Self::UnitGroupDuplicateId { .. } => &rules::UNIT_GROUP_DUPLICATE_ID,
+            Self::UnitGroupTurbinedBoundsInverted { .. }
+            | Self::UnitGroupGenerationBoundsInverted { .. } => &rules::UNIT_GROUP_BOUNDS_INVERTED,
+            Self::UnitGroupTurbinedMaximaExceedPlant { .. }
+            | Self::UnitGroupGenerationMaximaExceedPlant { .. } => {
+                &rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT
+            }
+            Self::UnitGroupTurbinedMinimaBelowPlant { .. }
+            | Self::UnitGroupGenerationMinimaBelowPlant { .. } => {
+                &rules::UNIT_GROUP_MINIMA_BELOW_PLANT
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "CascadeCycle",
+                Self::CascadeCycle {
+                    hydro_ids: vec![2, 5, 9],
+                },
+            ),
+            (
+                "StorageBoundsInverted",
+                Self::StorageBoundsInverted {
+                    hydro_id: 3,
+                    min_storage_hm3: 500.5,
+                    max_storage_hm3: 100.0,
+                },
+            ),
+            (
+                "TurbinedBoundsInverted",
+                Self::TurbinedBoundsInverted {
+                    hydro_id: 3,
+                    min_turbined_m3s: 80.5,
+                    max_turbined_m3s: 40.0,
+                },
+            ),
+            (
+                "OutflowBoundsInverted",
+                Self::OutflowBoundsInverted {
+                    hydro_id: 3,
+                    min_outflow_m3s: 60.5,
+                    max_outflow_m3s: 30.0,
+                },
+            ),
+            (
+                "SpillageBoundsInverted",
+                Self::SpillageBoundsInverted {
+                    hydro_id: 3,
+                    min_spillage_m3s: 20.5,
+                    max_spillage_m3s: 10.0,
+                },
+            ),
+            (
+                "GenerationBoundsInverted",
+                Self::GenerationBoundsInverted {
+                    hydro_id: 3,
+                    min_generation_mw: 90.5,
+                    max_generation_mw: 45.0,
+                },
+            ),
+            (
+                "StageStorageBoundsInverted",
+                Self::StageStorageBoundsInverted {
+                    pairs: vec![(1, 2, 150.5, 120.0), (4, 3, 80.0, 60.25)],
+                },
+            ),
+            (
+                "DiversionWithoutChannel",
+                Self::DiversionWithoutChannel {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: Some(1),
+                    field: "min_diversion_m3s",
+                    value: 12.5,
+                },
+            ),
+            (
+                "EntryNotBeforeExit",
+                Self::EntryNotBeforeExit {
+                    entity_kind: "Thermal",
+                    id: 7,
+                    entry_stage_id: 5,
+                    exit_stage_id: 3,
+                },
+            ),
+            (
+                "FillingStartStageUnknown",
+                Self::FillingStartStageUnknown {
+                    hydro_id: 3,
+                    start_stage_id: 99,
+                },
+            ),
+            (
+                "FillingWithoutEntry",
+                Self::FillingWithoutEntry { hydro_id: 3 },
+            ),
+            (
+                "FillingStartNotBeforeEntry",
+                Self::FillingStartNotBeforeEntry {
+                    hydro_id: 3,
+                    start_stage_id: 4,
+                    entry_stage_id: 4,
+                },
+            ),
+            (
+                "FillingSeedNotBelowDeadVolume",
+                Self::FillingSeedNotBelowDeadVolume {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 120.5,
+                    min_storage_hm3: 100.0,
+                },
+            ),
+            (
+                "FillingHydroHasExit",
+                Self::FillingHydroHasExit {
+                    hydro_id: 3,
+                    exit_stage_id: 8,
+                },
+            ),
+            (
+                "FillingSeedNotEmpty",
+                Self::FillingSeedNotEmpty {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 5.5,
+                    start_stage_id: 2,
+                },
+            ),
+            (
+                "InitialStorageOutOfRange",
+                Self::InitialStorageOutOfRange {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 900.5,
+                    min_storage_hm3: 100.0,
+                    max_storage_hm3: 800.0,
+                },
+            ),
+            (
+                "FillingHydroSeedInStorage",
+                Self::FillingHydroSeedInStorage { hydro_id: 3 },
+            ),
+            (
+                "NonFillingHydroSeedInFillingStorage",
+                Self::NonFillingHydroSeedInFillingStorage { hydro_id: 3 },
+            ),
+            (
+                "InitialStorageBelowFirstStageMinimum",
+                Self::InitialStorageBelowFirstStageMinimum {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 50.5,
+                    min_storage_hm3: 80.0,
+                    stage_id: 2,
+                },
+            ),
+            (
+                "InitialStorageAboveFirstStageMaximum",
+                Self::InitialStorageAboveFirstStageMaximum {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 950.5,
+                    max_storage_hm3: 900.0,
+                    stage_id: 2,
+                },
+            ),
+            (
+                "HardStorageFloorRises",
+                Self::HardStorageFloorRises {
+                    rises: vec![(1, 2, 150.5, 120.0), (4, 3, 80.0, 60.25)],
+                },
+            ),
+            (
+                "PrefillingMinOutflowIgnored",
+                Self::PrefillingMinOutflowIgnored {
+                    ignored: vec![(1, 2, 30.5), (4, 3, 12.0)],
+                },
+            ),
+            (
+                "GeometryVolumeNotIncreasing",
+                Self::GeometryVolumeNotIncreasing {
+                    hydro_id: 3,
+                    previous_volume_hm3: 200.5,
+                    volume_hm3: 200.5,
+                },
+            ),
+            (
+                "GeometryHeightDecreasing",
+                Self::GeometryHeightDecreasing {
+                    hydro_id: 3,
+                    previous_height_m: 310.5,
+                    height_m: 305.0,
+                },
+            ),
+            (
+                "GeometryAreaDecreasing",
+                Self::GeometryAreaDecreasing {
+                    hydro_id: 3,
+                    previous_area_km2: 40.5,
+                    area_km2: 38.0,
+                },
+            ),
+            (
+                "EvaporationWithoutGeometry",
+                Self::EvaporationWithoutGeometry {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                },
+            ),
+            (
+                "FphaGeometryDoesNotCoverStorage",
+                Self::FphaGeometryDoesNotCoverStorage {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                    geometry_min_hm3: 200.5,
+                    geometry_max_hm3: 700.0,
+                    min_storage_hm3: 100.0,
+                    max_storage_hm3: 800.0,
+                },
+            ),
+            (
+                "FphaVolumeCoefficientNegative",
+                Self::FphaVolumeCoefficientNegative {
+                    hydro_id: 3,
+                    stage_id: Some(2),
+                    plane_id: 1,
+                    gamma_v: -0.5,
+                },
+            ),
+            (
+                "FphaSpillageCoefficientPositive",
+                Self::FphaSpillageCoefficientPositive {
+                    hydro_id: 3,
+                    stage_id: None,
+                    plane_id: 2,
+                    gamma_s: 0.25,
+                },
+            ),
+            (
+                "FphaStageWithoutPlanes",
+                Self::FphaStageWithoutPlanes {
+                    hydro_id: 3,
+                    stage_id: Some(4),
+                },
+            ),
+            (
+                "TailraceFlowNoEffect",
+                Self::TailraceFlowNoEffect {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                },
+            ),
+            (
+                "UnitGroupDuplicateId",
+                Self::UnitGroupDuplicateId {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                },
+            ),
+            (
+                "UnitGroupTurbinedBoundsInverted",
+                Self::UnitGroupTurbinedBoundsInverted {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                    min_turbined_m3s: 80.5,
+                    max_turbined_m3s: 40.0,
+                },
+            ),
+            (
+                "UnitGroupGenerationBoundsInverted",
+                Self::UnitGroupGenerationBoundsInverted {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                    min_generation_mw: 90.5,
+                    max_generation_mw: 45.0,
+                },
+            ),
+            (
+                "UnitGroupTurbinedMaximaExceedPlant",
+                Self::UnitGroupTurbinedMaximaExceedPlant {
+                    hydro_id: 3,
+                    unit_group_sum_m3s: 250.5,
+                    unit_group_count: 2,
+                    plant_max_turbined_m3s: 200.0,
+                },
+            ),
+            (
+                "UnitGroupGenerationMaximaExceedPlant",
+                Self::UnitGroupGenerationMaximaExceedPlant {
+                    hydro_id: 3,
+                    unit_group_sum_mw: 550.5,
+                    unit_group_count: 2,
+                    plant_max_generation_mw: 500.0,
+                },
+            ),
+            (
+                "UnitGroupTurbinedMinimaBelowPlant",
+                Self::UnitGroupTurbinedMinimaBelowPlant {
+                    hydro_id: 3,
+                    unit_group_sum_m3s: 20.5,
+                    unit_group_count: 2,
+                    plant_min_turbined_m3s: 50.0,
+                },
+            ),
+            (
+                "UnitGroupGenerationMinimaBelowPlant",
+                Self::UnitGroupGenerationMinimaBelowPlant {
+                    hydro_id: 3,
+                    unit_group_sum_mw: 30.5,
+                    unit_group_count: 2,
+                    plant_min_generation_mw: 60.0,
+                },
+            ),
+        ]
+    }
+}
+
+fn initial_storage_label(legacy_format: bool, seed: f64) -> String {
+    if legacy_format {
+        format!("initial storage ({seed})")
+    } else {
+        format!("initial storage (storage_hm3 = {seed})")
+    }
+}
+
+fn filling_seed_label(legacy_format: bool, seed: f64) -> String {
+    if legacy_format {
+        format!("filling_storage seed ({seed})")
+    } else {
+        format!("boundary_conditions.json storage_hm3 seed ({seed})")
+    }
+}
+
+fn stage_label(stage_id: Option<i32>) -> String {
+    stage_id.map_or_else(|| "all".to_string(), |s| s.to_string())
+}
+
+#[allow(clippy::too_many_lines)]
+impl fmt::Display for HydroDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CascadeCycle { hydro_ids } => write!(
+                f,
+                "hydro cascade contains a cycle involving hydro IDs: [{}]",
+                hydro_ids
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::StorageBoundsInverted {
+                hydro_id,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: min_storage_hm3 ({min_storage_hm3}) > max_storage_hm3 ({max_storage_hm3}); storage bounds are inconsistent"
+            ),
+            Self::TurbinedBoundsInverted {
+                hydro_id,
+                min_turbined_m3s,
+                max_turbined_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s ({max_turbined_m3s}); turbine bounds are inconsistent"
+            ),
+            Self::OutflowBoundsInverted {
+                hydro_id,
+                min_outflow_m3s,
+                max_outflow_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: min_outflow_m3s ({min_outflow_m3s}) > max_outflow_m3s ({max_outflow_m3s}); outflow bounds are inconsistent"
+            ),
+            Self::SpillageBoundsInverted {
+                hydro_id,
+                min_spillage_m3s,
+                max_spillage_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: min_spillage_m3s ({min_spillage_m3s}) > max_spillage_m3s ({max_spillage_m3s}); spillage bounds are inconsistent"
+            ),
+            Self::GenerationBoundsInverted {
+                hydro_id,
+                min_generation_mw,
+                max_generation_mw,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: min_generation_mw ({min_generation_mw}) > max_generation_mw ({max_generation_mw}); generation bounds are inconsistent"
+            ),
+            Self::StageStorageBoundsInverted { pairs } => write!(
+                f,
+                "min_storage_hm3 exceeds max_storage_hm3 at {} (hydro, stage) pair(s), so no \
+                 storage satisfies those stages: {}",
+                pairs.len(),
+                pairs
+                    .iter()
+                    .map(|(hydro_id, stage_id, floor, ceiling)| {
+                        format!("Hydro {hydro_id} at stage {stage_id} ({floor} > {ceiling})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::DiversionWithoutChannel {
+                hydro_id,
+                stage_id,
+                block_id,
+                field,
+                value,
+            } => {
+                let block = block_id.map_or(String::new(), |b| format!(" block_id={b}"));
+                write!(
+                    f,
+                    "Hydro {hydro_id}: hydro_bounds row at stage_id={stage_id}{block} sets {field}={value}, \
+                     but the hydro declares no diversion channel; without a channel the \
+                     diversion column is [0, 0]"
+                )
+            }
+            Self::EntryNotBeforeExit {
+                entity_kind,
+                id,
+                entry_stage_id,
+                exit_stage_id,
+            } => write!(
+                f,
+                "{entity_kind} {id}: entry_stage_id ({entry_stage_id}) >= exit_stage_id ({exit_stage_id}); entry must precede exit"
+            ),
+            Self::FillingStartStageUnknown {
+                hydro_id,
+                start_stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: filling.start_stage_id ({start_stage_id}) is not a valid study stage ID"
+            ),
+            Self::FillingWithoutEntry { hydro_id } => write!(
+                f,
+                "Hydro {hydro_id}: filling is set but entry_stage_id is absent; a filling config \
+                 requires an entry_stage_id to fill toward (a bare entry_stage_id without \
+                 filling is a valid non-filling commissioning window)"
+            ),
+            Self::FillingStartNotBeforeEntry {
+                hydro_id,
+                start_stage_id,
+                entry_stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: filling.start_stage_id ({start_stage_id}) must be less than \
+                 entry_stage_id ({entry_stage_id}); the filling phase must precede operation"
+            ),
+            Self::FillingSeedNotBelowDeadVolume {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: {} must lie in \
+                 [0, min_storage_hm3) = [0, {min_storage_hm3}); the seed must be strictly below \
+                 the dead volume",
+                filling_seed_label(*legacy_format, *seed)
+            ),
+            Self::FillingHydroHasExit {
+                hydro_id,
+                exit_stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: exit_stage_id ({exit_stage_id}) is set on a filling hydro; \
+                 a filling hydro is entry-only and exit is ill-posed for a \
+                 state-carrying reservoir"
+            ),
+            Self::FillingSeedNotEmpty {
+                hydro_id,
+                legacy_format,
+                seed,
+                start_stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: {} must be 0 (empty pit) \
+                 when start_stage_id ({start_stage_id}) > 0; a PreFilling phase freezes storage \
+                 at the seed before the dam exists",
+                filling_seed_label(*legacy_format, *seed)
+            ),
+            Self::InitialStorageOutOfRange {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: {} must lie in \
+                 [min_storage_hm3, max_storage_hm3] = [{min_storage_hm3}, {max_storage_hm3}]",
+                initial_storage_label(*legacy_format, *seed)
+            ),
+            Self::FillingHydroSeedInStorage { hydro_id } => write!(
+                f,
+                "Hydro {hydro_id}: has a filling configuration, so its initial storage belongs in \
+                 filling_storage, not storage"
+            ),
+            Self::NonFillingHydroSeedInFillingStorage { hydro_id } => write!(
+                f,
+                "Hydro {hydro_id}: has no filling configuration, so its initial storage belongs in \
+                 storage, not filling_storage"
+            ),
+            Self::InitialStorageBelowFirstStageMinimum {
+                hydro_id,
+                legacy_format,
+                seed,
+                min_storage_hm3,
+                stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: {} lies below the minimum storage ({min_storage_hm3}) at the end of stage {stage_id}, its first \
+                 operating stage; that stage must reach it from its own inflow",
+                initial_storage_label(*legacy_format, *seed)
+            ),
+            Self::InitialStorageAboveFirstStageMaximum {
+                hydro_id,
+                legacy_format,
+                seed,
+                max_storage_hm3,
+                stage_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: {} lies above the maximum storage ({max_storage_hm3}) at the end of stage {stage_id}, its first \
+                 operating stage; that stage must release the excess",
+                initial_storage_label(*legacy_format, *seed)
+            ),
+            Self::HardStorageFloorRises { rises } => write!(
+                f,
+                "Minimum storage rises above the previous stage's floor at {} (hydro, stage) \
+                 pair(s), so a stage whose inflow cannot cover the rise is infeasible: {}",
+                rises.len(),
+                rises
+                    .iter()
+                    .map(|(hydro_id, stage_id, floor, incoming)| {
+                        format!("Hydro {hydro_id} at stage {stage_id} ({floor} > {incoming})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::PrefillingMinOutflowIgnored { ignored } => write!(
+                f,
+                "A minimum outflow has no effect before a hydro enters operation or starts \
+                 filling, or after it leaves operation, at {} (hydro, stage) pair(s): {}",
+                ignored.len(),
+                ignored
+                    .iter()
+                    .map(|(hydro_id, stage_id, min_outflow)| {
+                        format!("Hydro {hydro_id} at stage {stage_id} ({min_outflow})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Self::GeometryVolumeNotIncreasing {
+                hydro_id,
+                previous_volume_hm3,
+                volume_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: volume_hm3 values are not strictly increasing ({previous_volume_hm3} then {volume_hm3}); geometry curve must have strictly increasing volume"
+            ),
+            Self::GeometryHeightDecreasing {
+                hydro_id,
+                previous_height_m,
+                height_m,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: height_m values are not non-decreasing ({previous_height_m} then {height_m}); geometry curve must have non-decreasing height with volume"
+            ),
+            Self::GeometryAreaDecreasing {
+                hydro_id,
+                previous_area_km2,
+                area_km2,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: area_km2 values are not non-decreasing ({previous_area_km2} then {area_km2}); geometry curve must have non-decreasing area with volume"
+            ),
+            Self::EvaporationWithoutGeometry {
+                hydro_name,
+                hydro_id,
+            } => write!(
+                f,
+                "hydro {hydro_name} (id={hydro_id}) has evaporation_coefficients_mm but no geometry data \
+                 in hydro_geometry.parquet; evaporation linearization requires \
+                 area-volume curve data"
+            ),
+            Self::FphaGeometryDoesNotCoverStorage {
+                hydro_name,
+                hydro_id,
+                geometry_min_hm3,
+                geometry_max_hm3,
+                min_storage_hm3,
+                max_storage_hm3,
+            } => write!(
+                f,
+                "Hydro {hydro_name} (id={hydro_id}): the hydro_geometry.parquet volume range [{geometry_min_hm3}, {geometry_max_hm3}] hm³ does not cover its storage range [{min_storage_hm3}, {max_storage_hm3}] hm³, over which its computed FPHA planes are fitted; extend the geometry to cover it"
+            ),
+            Self::FphaVolumeCoefficientNegative {
+                hydro_id,
+                stage_id,
+                plane_id,
+                gamma_v,
+            } => write!(
+                f,
+                "Hydro {hydro_id} (stage={}, plane={plane_id}): gamma_v ({gamma_v}) must be non-negative (>= 0); \
+                 power must not decrease with volume/head (zero is valid for constant-head plants)",
+                stage_label(*stage_id)
+            ),
+            Self::FphaSpillageCoefficientPositive {
+                hydro_id,
+                stage_id,
+                plane_id,
+                gamma_s,
+            } => write!(
+                f,
+                "Hydro {hydro_id} (stage={}, plane={plane_id}): gamma_s ({gamma_s}) must be non-positive (<= 0); power must not increase with spillage",
+                stage_label(*stage_id)
+            ),
+            Self::FphaStageWithoutPlanes { hydro_id, stage_id } => write!(
+                f,
+                "Hydro {hydro_id} (stage={}): no FPHA planes defined; \
+                 at least 1 plane is required",
+                stage_label(*stage_id)
+            ),
+            Self::TailraceFlowNoEffect {
+                hydro_name,
+                hydro_id,
+            } => write!(
+                f,
+                "Hydro {hydro_name} (id={hydro_id}): tailrace_flow has no effect because the hydro uses FPHA at no \
+                 study stage; select FPHA in extensions/production_models.json or remove \
+                 tailrace_flow"
+            ),
+            Self::UnitGroupDuplicateId {
+                hydro_id,
+                unit_group_id,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: unit group id {unit_group_id} is declared more than once; unit \
+                 group ids must be unique within a plant"
+            ),
+            Self::UnitGroupTurbinedBoundsInverted {
+                hydro_id,
+                unit_group_id,
+                min_turbined_m3s,
+                max_turbined_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id} unit group {unit_group_id}: min_turbined_m3s ({min_turbined_m3s}) > max_turbined_m3s ({max_turbined_m3s}); unit \
+                 group turbine bounds are inconsistent"
+            ),
+            Self::UnitGroupGenerationBoundsInverted {
+                hydro_id,
+                unit_group_id,
+                min_generation_mw,
+                max_generation_mw,
+            } => write!(
+                f,
+                "Hydro {hydro_id} unit group {unit_group_id}: min_generation_mw ({min_generation_mw}) > max_generation_mw ({max_generation_mw}); unit \
+                 group generation bounds are inconsistent"
+            ),
+            Self::UnitGroupTurbinedMaximaExceedPlant {
+                hydro_id,
+                unit_group_sum_m3s,
+                unit_group_count,
+                plant_max_turbined_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: unit group max_turbined_m3s sums to {unit_group_sum_m3s} across \
+                 {unit_group_count} unit groups, exceeding the plant's own max_turbined_m3s ({plant_max_turbined_m3s}); the \
+                 plant value is the envelope, so declaring unit groups cannot increase a \
+                 plant's capacity"
+            ),
+            Self::UnitGroupGenerationMaximaExceedPlant {
+                hydro_id,
+                unit_group_sum_mw,
+                unit_group_count,
+                plant_max_generation_mw,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: unit group max_generation_mw sums to {unit_group_sum_mw} \
+                 across {unit_group_count} unit groups, exceeding the plant's own max_generation_mw ({plant_max_generation_mw}); \
+                 the plant value is the envelope, so declaring unit groups cannot increase \
+                 a plant's capacity"
+            ),
+            Self::UnitGroupTurbinedMinimaBelowPlant {
+                hydro_id,
+                unit_group_sum_m3s,
+                unit_group_count,
+                plant_min_turbined_m3s,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: unit group min_turbined_m3s sums to {unit_group_sum_m3s} \
+                 across {unit_group_count} unit groups, below the plant's own min_turbined_m3s ({plant_min_turbined_m3s}); the \
+                 plant's declared minimum is a floor its unit groups must be able to cover"
+            ),
+            Self::UnitGroupGenerationMinimaBelowPlant {
+                hydro_id,
+                unit_group_sum_mw,
+                unit_group_count,
+                plant_min_generation_mw,
+            } => write!(
+                f,
+                "Hydro {hydro_id}: unit group min_generation_mw sums to {unit_group_sum_mw} \
+                 across {unit_group_count} unit groups, below the plant's own min_generation_mw ({plant_min_generation_mw}); the \
+                 plant's declared minimum is a floor its unit groups must be able to cover"
+            ),
+        }
+    }
+}
 
 /// The hydro cascade graph must be acyclic.
 pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -69,18 +1204,12 @@ pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationConte
             .collect();
         cycle_participants.sort_unstable();
 
-        ctx.emit(
-            &rules::SEMANTIC_HYDRO_CASCADE_CYCLE,
+        ctx.record(
             "system/hydros.json",
             None::<&str>,
-            format!(
-                "hydro cascade contains a cycle involving hydro IDs: [{}]",
-                cycle_participants
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            HydroDiagnostic::CascadeCycle {
+                hydro_ids: cycle_participants,
+            },
         );
     }
 }
@@ -92,40 +1221,40 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
         let entity_str = format!("Hydro {}", hydro.id.0);
 
         if hydro.min_storage_hm3 > hydro.max_storage_hm3 {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: min_storage_hm3 ({}) > max_storage_hm3 ({}); storage bounds are inconsistent",
-                    hydro.min_storage_hm3, hydro.max_storage_hm3
-                ),
+                HydroDiagnostic::StorageBoundsInverted {
+                    hydro_id: hydro.id.0,
+                    min_storage_hm3: hydro.min_storage_hm3,
+                    max_storage_hm3: hydro.max_storage_hm3,
+                },
             );
         }
 
         if hydro.min_turbined_m3s > hydro.max_turbined_m3s {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_TURBINED_BOUNDS_INVERTED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: min_turbined_m3s ({}) > max_turbined_m3s ({}); turbine bounds are inconsistent",
-                    hydro.min_turbined_m3s, hydro.max_turbined_m3s
-                ),
+                HydroDiagnostic::TurbinedBoundsInverted {
+                    hydro_id: hydro.id.0,
+                    min_turbined_m3s: hydro.min_turbined_m3s,
+                    max_turbined_m3s: hydro.max_turbined_m3s,
+                },
             );
         }
 
         if let Some(max_outflow) = hydro.max_outflow_m3s
             && hydro.min_outflow_m3s > max_outflow
         {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_OUTFLOW_BOUNDS_INVERTED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: min_outflow_m3s ({}) > max_outflow_m3s ({}); outflow bounds are inconsistent",
-                    hydro.min_outflow_m3s, max_outflow
-                ),
+                HydroDiagnostic::OutflowBoundsInverted {
+                    hydro_id: hydro.id.0,
+                    min_outflow_m3s: hydro.min_outflow_m3s,
+                    max_outflow_m3s: max_outflow,
+                },
             );
         }
 
@@ -133,25 +1262,26 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
             (hydro.min_spillage_m3s, hydro.max_spillage_m3s)
             && min_spillage > max_spillage
         {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_SPILLAGE_BOUNDS_INVERTED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: min_spillage_m3s ({min_spillage}) > max_spillage_m3s ({max_spillage}); spillage bounds are inconsistent"
-                ),
+                HydroDiagnostic::SpillageBoundsInverted {
+                    hydro_id: hydro.id.0,
+                    min_spillage_m3s: min_spillage,
+                    max_spillage_m3s: max_spillage,
+                },
             );
         }
 
         if hydro.min_generation_mw > hydro.max_generation_mw {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_GENERATION_BOUNDS_INVERTED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: min_generation_mw ({}) > max_generation_mw ({}); generation bounds are inconsistent",
-                    hydro.min_generation_mw, hydro.max_generation_mw
-                ),
+                HydroDiagnostic::GenerationBoundsInverted {
+                    hydro_id: hydro.id.0,
+                    min_generation_mw: hydro.min_generation_mw,
+                    max_generation_mw: hydro.max_generation_mw,
+                },
             );
         }
     }
@@ -180,22 +1310,10 @@ pub(super) fn check_stage_storage_bounds_inverted(data: &ParsedData, ctx: &mut V
         return;
     }
     inverted.sort_by_key(|&(hydro_id, stage_id, _, _)| (hydro_id, stage_id));
-    let pairs = inverted
-        .iter()
-        .map(|(hydro_id, stage_id, floor, ceiling)| {
-            format!("Hydro {hydro_id} at stage {stage_id} ({floor} > {ceiling})")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    ctx.emit(
-        &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
+    ctx.record(
         "constraints/hydro_bounds.parquet",
         None::<String>,
-        format!(
-            "min_storage_hm3 exceeds max_storage_hm3 at {} (hydro, stage) pair(s), so no \
-             storage satisfies those stages: {pairs}",
-            inverted.len()
-        ),
+        HydroDiagnostic::StageStorageBoundsInverted { pairs: inverted },
     );
 }
 
@@ -222,9 +1340,6 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
             continue;
         }
         let entity_str = format!("Hydro {}", hydro.id.0);
-        let block = row
-            .block_id
-            .map_or(String::new(), |b| format!(" block_id={b}"));
         for (field, value) in [
             ("min_diversion_m3s", row.min_diversion_m3s),
             ("max_diversion_m3s", row.max_diversion_m3s),
@@ -232,16 +1347,16 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
             let Some(value) = value.filter(|&v| v > 0.0) else {
                 continue;
             };
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_DIVERSION_WITHOUT_CHANNEL,
+            ctx.record(
                 "constraints/hydro_bounds.parquet",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: hydro_bounds row at stage_id={}{block} sets {field}={value}, \
-                     but the hydro declares no diversion channel; without a channel the \
-                     diversion column is [0, 0]",
-                    row.stage_id
-                ),
+                HydroDiagnostic::DiversionWithoutChannel {
+                    hydro_id: hydro.id.0,
+                    stage_id: row.stage_id,
+                    block_id: row.block_id,
+                    field,
+                    value,
+                },
             );
         }
     }
@@ -249,7 +1364,7 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
 
 fn check_entry_precedes_exit(
     file: &str,
-    entity_kind: &str,
+    entity_kind: &'static str,
     id: i32,
     entry: Option<i32>,
     exit: Option<i32>,
@@ -259,13 +1374,15 @@ fn check_entry_precedes_exit(
         && entry >= exit
     {
         let entity_str = format!("{entity_kind} {id}");
-        ctx.emit(
-            &rules::LIFECYCLE_ENTRY_NOT_BEFORE_EXIT,
+        ctx.record(
             file,
             Some(&entity_str),
-            format!(
-                "{entity_str}: entry_stage_id ({entry}) >= exit_stage_id ({exit}); entry must precede exit"
-            ),
+            HydroDiagnostic::EntryNotBeforeExit {
+                entity_kind,
+                id,
+                entry_stage_id: entry,
+                exit_stage_id: exit,
+            },
         );
     }
 }
@@ -366,14 +1483,13 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
             && !study_stage_ids.contains(&filling.start_stage_id)
         {
             let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_FILLING_START_STAGE_UNKNOWN,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: filling.start_stage_id ({}) is not a valid study stage ID",
-                    filling.start_stage_id
-                ),
+                HydroDiagnostic::FillingStartStageUnknown {
+                    hydro_id: hydro.id.0,
+                    start_stage_id: filling.start_stage_id,
+                },
             );
         }
     }
@@ -403,21 +1519,18 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
 ///    exists, so a nonzero seed asserts impounded water in a reservoir not yet
 ///    built. A nonzero seed is valid only mid-filling (`start_stage_id == 0`).
 pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContext) {
-    let format = data.boundary_format;
+    let legacy_format = matches!(data.boundary_format, BoundaryFormat::Legacy(_));
 
     for hydro in &data.hydros {
         let entity_str = format!("Hydro {}", hydro.id.0);
 
         if hydro.filling.is_some() && hydro.entry_stage_id.is_none() {
-            ctx.emit(
-                &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: filling is set but entry_stage_id is absent; a filling config \
-                     requires an entry_stage_id to fill toward (a bare entry_stage_id without \
-                     filling is a valid non-filling commissioning window)"
-                ),
+                HydroDiagnostic::FillingWithoutEntry {
+                    hydro_id: hydro.id.0,
+                },
             );
         }
 
@@ -431,45 +1544,40 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
             if let Some(entry) = hydro.entry_stage_id
                 && filling.start_stage_id >= entry
             {
-                ctx.emit(
-                    &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: filling.start_stage_id ({}) must be less than \
-                         entry_stage_id ({entry}); the filling phase must precede operation",
-                        filling.start_stage_id
-                    ),
+                    HydroDiagnostic::FillingStartNotBeforeEntry {
+                        hydro_id: hydro.id.0,
+                        start_stage_id: filling.start_stage_id,
+                        entry_stage_id: entry,
+                    },
                 );
             }
 
             if let Some(seed) = seed
                 && !(seed.value_hm3 >= 0.0 && seed.value_hm3 < hydro.min_storage_hm3)
             {
-                ctx.emit(
-                    &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: {} must lie in \
-                         [0, min_storage_hm3) = [0, {}); the seed must be strictly below \
-                         the dead volume",
-                        filling_seed_label(format, seed.value_hm3),
-                        hydro.min_storage_hm3
-                    ),
+                    HydroDiagnostic::FillingSeedNotBelowDeadVolume {
+                        hydro_id: hydro.id.0,
+                        legacy_format,
+                        seed: seed.value_hm3,
+                        min_storage_hm3: hydro.min_storage_hm3,
+                    },
                 );
             }
 
             if let Some(exit) = hydro.exit_stage_id {
-                ctx.emit(
-                    &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: exit_stage_id ({exit}) is set on a filling hydro; \
-                         a filling hydro is entry-only and exit is ill-posed for a \
-                         state-carrying reservoir"
-                    ),
+                    HydroDiagnostic::FillingHydroHasExit {
+                        hydro_id: hydro.id.0,
+                        exit_stage_id: exit,
+                    },
                 );
             }
 
@@ -477,17 +1585,15 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
                 && let Some(seed) = seed
                 && seed.value_hm3 != 0.0
             {
-                ctx.emit(
-                    &rules::SEMANTIC_FILLING_GUARD_VIOLATED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: {} must be 0 (empty pit) \
-                         when start_stage_id ({}) > 0; a PreFilling phase freezes storage \
-                         at the seed before the dam exists",
-                        filling_seed_label(format, seed.value_hm3),
-                        filling.start_stage_id
-                    ),
+                    HydroDiagnostic::FillingSeedNotEmpty {
+                        hydro_id: hydro.id.0,
+                        legacy_format,
+                        seed: seed.value_hm3,
+                        start_stage_id: filling.start_stage_id,
+                    },
                 );
             }
         }
@@ -501,6 +1607,7 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
 /// hydro with inverted bounds is left to [`rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED`].
 pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut ValidationContext) {
     let format = data.boundary_format;
+    let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     let seed_by_hydro = storage_seed_by_hydro(data);
     for hydro in &data.hydros {
         let Some(&seed) = seed_by_hydro.get(&hydro.id) else {
@@ -513,15 +1620,16 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
         if seed < floor - envelope_tolerance(floor) || seed > ceiling + envelope_tolerance(ceiling)
         {
             let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_INITIAL_STORAGE_OUT_OF_RANGE,
+            ctx.record(
                 format.plant_values_file(),
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: {} must lie in \
-                     [min_storage_hm3, max_storage_hm3] = [{floor}, {ceiling}]",
-                    initial_storage_label(format, seed)
-                ),
+                HydroDiagnostic::InitialStorageOutOfRange {
+                    hydro_id: hydro.id.0,
+                    legacy_format,
+                    seed,
+                    min_storage_hm3: floor,
+                    max_storage_hm3: ceiling,
+                },
             );
         }
     }
@@ -542,10 +1650,7 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
         .map(|h| (h.id, h.filling.is_some()))
         .collect();
     let ic = &data.initial_conditions;
-    for (array, seeds, for_filling) in [
-        ("storage", &ic.storage, false),
-        ("filling_storage", &ic.filling_storage, true),
-    ] {
+    for (seeds, for_filling) in [(&ic.storage, false), (&ic.filling_storage, true)] {
         for seed in seeds {
             let Some(&filling) = has_filling.get(&seed.hydro_id) else {
                 continue;
@@ -553,21 +1658,14 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
             if filling == for_filling {
                 continue;
             }
-            let (reason, expected) = if filling {
-                ("has a filling configuration", "filling_storage")
+            let hydro_id = seed.hydro_id.0;
+            let diagnostic = if filling {
+                HydroDiagnostic::FillingHydroSeedInStorage { hydro_id }
             } else {
-                ("has no filling configuration", "storage")
+                HydroDiagnostic::NonFillingHydroSeedInFillingStorage { hydro_id }
             };
-            let entity_str = format!("Hydro {}", seed.hydro_id.0);
-            ctx.emit(
-                &rules::SEMANTIC_INITIAL_STORAGE_WRONG_ARRAY,
-                "initial_conditions.json",
-                Some(&entity_str),
-                format!(
-                    "{entity_str}: {reason}, so its initial storage belongs in {expected}, \
-                     not {array}"
-                ),
-            );
+            let entity_str = format!("Hydro {hydro_id}");
+            ctx.record("initial_conditions.json", Some(&entity_str), diagnostic);
         }
     }
 }
@@ -582,6 +1680,7 @@ pub(super) fn check_initial_storage_first_stage_bounds(
     ctx: &mut ValidationContext,
 ) {
     let format = data.boundary_format;
+    let legacy_format = matches!(format, BoundaryFormat::Legacy(_));
     let seed_by_hydro = storage_seed_by_hydro(data);
     let (study_stage_ids, bounds) = resolve_study_hydro_bounds(data);
 
@@ -602,43 +1701,27 @@ pub(super) fn check_initial_storage_first_stage_bounds(
         let stage_bounds = bounds.hydro_bounds(h_idx, t);
         let floor = stage_bounds.min_storage_hm3;
         let ceiling = stage_bounds.max_storage_hm3;
-        let gap = if seed < floor - envelope_tolerance(floor) {
-            format!(
-                "below the minimum storage ({floor}) at the end of stage {stage_id}, its first \
-                 operating stage; that stage must reach it from its own inflow"
-            )
+        let diagnostic = if seed < floor - envelope_tolerance(floor) {
+            HydroDiagnostic::InitialStorageBelowFirstStageMinimum {
+                hydro_id: hydro.id.0,
+                legacy_format,
+                seed,
+                min_storage_hm3: floor,
+                stage_id,
+            }
         } else if seed > ceiling + envelope_tolerance(ceiling) {
-            format!(
-                "above the maximum storage ({ceiling}) at the end of stage {stage_id}, its first \
-                 operating stage; that stage must release the excess"
-            )
+            HydroDiagnostic::InitialStorageAboveFirstStageMaximum {
+                hydro_id: hydro.id.0,
+                legacy_format,
+                seed,
+                max_storage_hm3: ceiling,
+                stage_id,
+            }
         } else {
             continue;
         };
         let entity_str = format!("Hydro {}", hydro.id.0);
-        ctx.emit(
-            &rules::SEMANTIC_INITIAL_STORAGE_OUTSIDE_FIRST_STAGE_BOUNDS,
-            format.plant_values_file(),
-            Some(&entity_str),
-            format!(
-                "{entity_str}: {} lies {gap}",
-                initial_storage_label(format, seed)
-            ),
-        );
-    }
-}
-
-fn initial_storage_label(format: BoundaryFormat, seed: f64) -> String {
-    match format {
-        BoundaryFormat::Legacy(_) => format!("initial storage ({seed})"),
-        BoundaryFormat::Current => format!("initial storage (storage_hm3 = {seed})"),
-    }
-}
-
-fn filling_seed_label(format: BoundaryFormat, seed: f64) -> String {
-    match format {
-        BoundaryFormat::Legacy(_) => format!("filling_storage seed ({seed})"),
-        BoundaryFormat::Current => format!("boundary_conditions.json storage_hm3 seed ({seed})"),
+        ctx.record(format.plant_values_file(), Some(&entity_str), diagnostic);
     }
 }
 
@@ -714,22 +1797,10 @@ pub(super) fn check_rising_hard_storage_floor(data: &ParsedData, ctx: &mut Valid
         return;
     }
     rises.sort_by_key(|&(hydro_id, stage_id, _, _)| (hydro_id, stage_id));
-    let pairs = rises
-        .iter()
-        .map(|(hydro_id, stage_id, floor, incoming)| {
-            format!("Hydro {hydro_id} at stage {stage_id} ({floor} > {incoming})")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    ctx.emit(
-        &rules::SEMANTIC_HARD_STORAGE_FLOOR_RISES,
+    ctx.record(
         "constraints/hydro_bounds.parquet",
         None::<String>,
-        format!(
-            "Minimum storage rises above the previous stage's floor at {} (hydro, stage) \
-             pair(s), so a stage whose inflow cannot cover the rise is infeasible: {pairs}",
-            rises.len()
-        ),
+        HydroDiagnostic::HardStorageFloorRises { rises },
     );
 }
 
@@ -764,22 +1835,15 @@ pub(super) fn check_prefilling_min_outflow_override(
     if ignored.is_empty() {
         return;
     }
-    let pairs = ignored
-        .iter()
-        .map(|((hydro_id, stage_id), min_outflow)| {
-            format!("Hydro {hydro_id} at stage {stage_id} ({min_outflow})")
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    ctx.emit(
-        &rules::SEMANTIC_HYDRO_PREFILLING_MIN_OUTFLOW_IGNORED,
+    ctx.record(
         "constraints/hydro_bounds.parquet",
         None::<String>,
-        format!(
-            "A minimum outflow has no effect before a hydro enters operation or starts \
-             filling, or after it leaves operation, at {} (hydro, stage) pair(s): {pairs}",
-            ignored.len()
-        ),
+        HydroDiagnostic::PrefillingMinOutflowIgnored {
+            ignored: ignored
+                .into_iter()
+                .map(|((hydro_id, stage_id), min_outflow)| (hydro_id, stage_id, min_outflow))
+                .collect(),
+        },
     );
 }
 
@@ -817,40 +1881,40 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
             // no arithmetic upstream, so there is no computed-vs-computed
             // residual for a tolerance to absorb.
             if curr.volume_hm3 <= prev.volume_hm3 {
-                ctx.emit(
-                    &rules::GEOMETRY_VOLUME_NOT_INCREASING,
+                ctx.record(
                     "system/hydro_geometry.parquet",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: volume_hm3 values are not strictly increasing ({} then {}); geometry curve must have strictly increasing volume",
-                        prev.volume_hm3, curr.volume_hm3
-                    ),
+                    HydroDiagnostic::GeometryVolumeNotIncreasing {
+                        hydro_id: current_hydro_id,
+                        previous_volume_hm3: prev.volume_hm3,
+                        volume_hm3: curr.volume_hm3,
+                    },
                 );
             }
 
             let height_tolerance = envelope_tolerance(prev.height_m);
             if curr.height_m < prev.height_m - height_tolerance {
-                ctx.emit(
-                    &rules::GEOMETRY_HEIGHT_DECREASING,
+                ctx.record(
                     "system/hydro_geometry.parquet",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: height_m values are not non-decreasing ({} then {}); geometry curve must have non-decreasing height with volume",
-                        prev.height_m, curr.height_m
-                    ),
+                    HydroDiagnostic::GeometryHeightDecreasing {
+                        hydro_id: current_hydro_id,
+                        previous_height_m: prev.height_m,
+                        height_m: curr.height_m,
+                    },
                 );
             }
 
             let area_tolerance = envelope_tolerance(prev.area_km2);
             if curr.area_km2 < prev.area_km2 - area_tolerance {
-                ctx.emit(
-                    &rules::GEOMETRY_AREA_DECREASING,
+                ctx.record(
                     "system/hydro_geometry.parquet",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: area_km2 values are not non-decreasing ({} then {}); geometry curve must have non-decreasing area with volume",
-                        prev.area_km2, curr.area_km2
-                    ),
+                    HydroDiagnostic::GeometryAreaDecreasing {
+                        hydro_id: current_hydro_id,
+                        previous_area_km2: prev.area_km2,
+                        area_km2: curr.area_km2,
+                    },
                 );
             }
         }
@@ -866,16 +1930,13 @@ pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut V
     for hydro in &data.hydros {
         if hydro.evaporation_coefficients_mm.is_some() && !geometry_hydro_ids.contains(&hydro.id.0)
         {
-            ctx.emit(
-                &rules::SEMANTIC_HYDRO_EVAPORATION_WITHOUT_GEOMETRY,
+            ctx.record(
                 "system/hydros.json",
                 Some(format!("Hydro {} (id={})", hydro.name, hydro.id.0)),
-                format!(
-                    "hydro {} (id={}) has evaporation_coefficients_mm but no geometry data \
-                     in hydro_geometry.parquet; evaporation linearization requires \
-                     area-volume curve data",
-                    hydro.name, hydro.id.0
-                ),
+                HydroDiagnostic::EvaporationWithoutGeometry {
+                    hydro_name: hydro.name.clone(),
+                    hydro_id: hydro.id.0,
+                },
             );
         }
     }
@@ -916,14 +1977,17 @@ pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut Validati
             hydro.max_storage_hm3,
         ) {
             let entity = format!("Hydro {} (id={})", hydro.name, hydro.id.0);
-            ctx.emit(
-                &rules::SEMANTIC_FPHA_GEOMETRY_DOES_NOT_COVER_STORAGE,
+            ctx.record(
                 "system/hydro_geometry.parquet",
                 Some(&entity),
-                format!(
-                    "{entity}: the hydro_geometry.parquet volume range [{geometry_min}, {geometry_max}] hm³ does not cover its storage range [{}, {}] hm³, over which its computed FPHA planes are fitted; extend the geometry to cover it",
-                    hydro.min_storage_hm3, hydro.max_storage_hm3
-                ),
+                HydroDiagnostic::FphaGeometryDoesNotCoverStorage {
+                    hydro_name: hydro.name.clone(),
+                    hydro_id: hydro.id.0,
+                    geometry_min_hm3: geometry_min,
+                    geometry_max_hm3: geometry_max,
+                    min_storage_hm3: hydro.min_storage_hm3,
+                    max_storage_hm3: hydro.max_storage_hm3,
+                },
             );
         }
     }
@@ -940,31 +2004,28 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
         let entity_str = format!("Hydro {}", row.hydro_id.0);
 
         if row.gamma_v < 0.0 {
-            ctx.emit(
-                &rules::SEMANTIC_FPHA_PLANE_COEFFICIENT_SIGN,
+            ctx.record(
                 "system/fpha_hyperplanes.parquet",
                 Some(&entity_str),
-                format!(
-                    "{entity_str} (stage={}, plane={}): gamma_v ({}) must be non-negative (>= 0); \
-                     power must not decrease with volume/head (zero is valid for constant-head plants)",
-                    row.stage_id.map_or_else(|| "all".to_string(), |s| s.to_string()),
-                    row.plane_id,
-                    row.gamma_v
-                ),
+                HydroDiagnostic::FphaVolumeCoefficientNegative {
+                    hydro_id: row.hydro_id.0,
+                    stage_id: row.stage_id,
+                    plane_id: row.plane_id,
+                    gamma_v: row.gamma_v,
+                },
             );
         }
 
         if row.gamma_s > 0.0 {
-            ctx.emit(
-                &rules::SEMANTIC_FPHA_PLANE_COEFFICIENT_SIGN,
+            ctx.record(
                 "system/fpha_hyperplanes.parquet",
                 Some(&entity_str),
-                format!(
-                    "{entity_str} (stage={}, plane={}): gamma_s ({}) must be non-positive (<= 0); power must not increase with spillage",
-                    row.stage_id.map_or_else(|| "all".to_string(), |s| s.to_string()),
-                    row.plane_id,
-                    row.gamma_s
-                ),
+                HydroDiagnostic::FphaSpillageCoefficientPositive {
+                    hydro_id: row.hydro_id.0,
+                    stage_id: row.stage_id,
+                    plane_id: row.plane_id,
+                    gamma_s: row.gamma_s,
+                },
             );
         }
     }
@@ -988,15 +2049,13 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
 
         if plane_count < 1 {
             let entity_str = format!("Hydro {current_hydro_id}");
-            let stage_label = current_stage_id.map_or_else(|| "all".to_string(), |s| s.to_string());
-            ctx.emit(
-                &rules::SEMANTIC_FPHA_STAGE_WITHOUT_PLANES,
+            ctx.record(
                 "system/fpha_hyperplanes.parquet",
                 Some(&entity_str),
-                format!(
-                    "{entity_str} (stage={stage_label}): no FPHA planes defined; \
-                     at least 1 plane is required"
-                ),
+                HydroDiagnostic::FphaStageWithoutPlanes {
+                    hydro_id: current_hydro_id,
+                    stage_id: current_stage_id,
+                },
             );
         }
     }
@@ -1024,15 +2083,13 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
             continue;
         }
         let entity = format!("Hydro {} (id={})", hydro.name, hydro.id.0);
-        ctx.emit(
-            &rules::SEMANTIC_TAILRACE_FLOW_NO_EFFECT,
+        ctx.record(
             "system/hydros.json",
             Some(&entity),
-            format!(
-                "{entity}: tailrace_flow has no effect because the hydro uses FPHA at no \
-                 study stage; select FPHA in extensions/production_models.json or remove \
-                 tailrace_flow"
-            ),
+            HydroDiagnostic::TailraceFlowNoEffect {
+                hydro_name: hydro.name.clone(),
+                hydro_id: hydro.id.0,
+            },
         );
     }
 }
@@ -1064,15 +2121,13 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let mut seen_group_ids: HashSet<i32> = HashSet::new();
         for group in &hydro.unit_groups {
             if !seen_group_ids.insert(group.id.0) {
-                ctx.emit(
-                    &rules::UNIT_GROUP_DUPLICATE_ID,
+                ctx.record(
                     "system/hydros.json",
                     Some(&entity_str),
-                    format!(
-                        "{entity_str}: unit group id {} is declared more than once; unit \
-                         group ids must be unique within a plant",
-                        group.id.0
-                    ),
+                    HydroDiagnostic::UnitGroupDuplicateId {
+                        hydro_id: hydro.id.0,
+                        unit_group_id: group.id.0,
+                    },
                 );
             }
         }
@@ -1081,28 +2136,28 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
             let group_str = format!("{entity_str} unit group {}", group.id.0);
 
             if group.min_turbined_m3s > group.max_turbined_m3s {
-                ctx.emit(
-                    &rules::UNIT_GROUP_BOUNDS_INVERTED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&group_str),
-                    format!(
-                        "{group_str}: min_turbined_m3s ({}) > max_turbined_m3s ({}); unit \
-                         group turbine bounds are inconsistent",
-                        group.min_turbined_m3s, group.max_turbined_m3s
-                    ),
+                    HydroDiagnostic::UnitGroupTurbinedBoundsInverted {
+                        hydro_id: hydro.id.0,
+                        unit_group_id: group.id.0,
+                        min_turbined_m3s: group.min_turbined_m3s,
+                        max_turbined_m3s: group.max_turbined_m3s,
+                    },
                 );
             }
 
             if group.min_generation_mw > group.max_generation_mw {
-                ctx.emit(
-                    &rules::UNIT_GROUP_BOUNDS_INVERTED,
+                ctx.record(
                     "system/hydros.json",
                     Some(&group_str),
-                    format!(
-                        "{group_str}: min_generation_mw ({}) > max_generation_mw ({}); unit \
-                         group generation bounds are inconsistent",
-                        group.min_generation_mw, group.max_generation_mw
-                    ),
+                    HydroDiagnostic::UnitGroupGenerationBoundsInverted {
+                        hydro_id: hydro.id.0,
+                        unit_group_id: group.id.0,
+                        min_generation_mw: group.min_generation_mw,
+                        max_generation_mw: group.max_generation_mw,
+                    },
                 );
             }
         }
@@ -1110,36 +2165,30 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.max_turbined_m3s).sum();
         let turbined_tolerance = envelope_tolerance(hydro.max_turbined_m3s);
         if turbined_sum > hydro.max_turbined_m3s + turbined_tolerance {
-            ctx.emit(
-                &rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: unit group max_turbined_m3s sums to {turbined_sum} across \
-                     {} unit groups, exceeding the plant's own max_turbined_m3s ({}); the \
-                     plant value is the envelope, so declaring unit groups cannot increase a \
-                     plant's capacity",
-                    hydro.unit_groups.len(),
-                    hydro.max_turbined_m3s
-                ),
+                HydroDiagnostic::UnitGroupTurbinedMaximaExceedPlant {
+                    hydro_id: hydro.id.0,
+                    unit_group_sum_m3s: turbined_sum,
+                    unit_group_count: hydro.unit_groups.len(),
+                    plant_max_turbined_m3s: hydro.max_turbined_m3s,
+                },
             );
         }
 
         let generation_sum: f64 = hydro.unit_groups.iter().map(|g| g.max_generation_mw).sum();
         let generation_tolerance = envelope_tolerance(hydro.max_generation_mw);
         if generation_sum > hydro.max_generation_mw + generation_tolerance {
-            ctx.emit(
-                &rules::UNIT_GROUP_MAXIMA_EXCEED_PLANT,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: unit group max_generation_mw sums to {generation_sum} \
-                     across {} unit groups, exceeding the plant's own max_generation_mw ({}); \
-                     the plant value is the envelope, so declaring unit groups cannot increase \
-                     a plant's capacity",
-                    hydro.unit_groups.len(),
-                    hydro.max_generation_mw
-                ),
+                HydroDiagnostic::UnitGroupGenerationMaximaExceedPlant {
+                    hydro_id: hydro.id.0,
+                    unit_group_sum_mw: generation_sum,
+                    unit_group_count: hydro.unit_groups.len(),
+                    plant_max_generation_mw: hydro.max_generation_mw,
+                },
             );
         }
 
@@ -1150,34 +2199,30 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let min_turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_turbined_m3s).sum();
         let min_turbined_tolerance = envelope_tolerance(hydro.min_turbined_m3s);
         if min_turbined_sum < hydro.min_turbined_m3s - min_turbined_tolerance {
-            ctx.emit(
-                &rules::UNIT_GROUP_MINIMA_BELOW_PLANT,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: unit group min_turbined_m3s sums to {min_turbined_sum} \
-                     across {} unit groups, below the plant's own min_turbined_m3s ({}); the \
-                     plant's declared minimum is a floor its unit groups must be able to cover",
-                    hydro.unit_groups.len(),
-                    hydro.min_turbined_m3s
-                ),
+                HydroDiagnostic::UnitGroupTurbinedMinimaBelowPlant {
+                    hydro_id: hydro.id.0,
+                    unit_group_sum_m3s: min_turbined_sum,
+                    unit_group_count: hydro.unit_groups.len(),
+                    plant_min_turbined_m3s: hydro.min_turbined_m3s,
+                },
             );
         }
 
         let min_generation_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_generation_mw).sum();
         let min_generation_tolerance = envelope_tolerance(hydro.min_generation_mw);
         if min_generation_sum < hydro.min_generation_mw - min_generation_tolerance {
-            ctx.emit(
-                &rules::UNIT_GROUP_MINIMA_BELOW_PLANT,
+            ctx.record(
                 "system/hydros.json",
                 Some(&entity_str),
-                format!(
-                    "{entity_str}: unit group min_generation_mw sums to {min_generation_sum} \
-                     across {} unit groups, below the plant's own min_generation_mw ({}); the \
-                     plant's declared minimum is a floor its unit groups must be able to cover",
-                    hydro.unit_groups.len(),
-                    hydro.min_generation_mw
-                ),
+                HydroDiagnostic::UnitGroupGenerationMinimaBelowPlant {
+                    hydro_id: hydro.id.0,
+                    unit_group_sum_mw: min_generation_sum,
+                    unit_group_count: hydro.unit_groups.len(),
+                    plant_min_generation_mw: hydro.min_generation_mw,
+                },
             );
         }
     }
@@ -4374,5 +5419,446 @@ mod tests {
     fn tailrace_flow_effect_is_silent_for_the_default_declaration() {
         let entries = tailrace_flow_effect_warnings(TailraceFlow::default(), vec![]);
         assert!(entries.is_empty(), "got: {entries:?}");
+    }
+    #[test]
+    fn hydro_display_matches_the_pre_migration_text() {
+        use super::HydroDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::CascadeCycle {
+                    hydro_ids: vec![2, 5, 9],
+                },
+                "semantic.5a.1",
+                "hydro cascade contains a cycle involving hydro IDs: [2, 5, 9]",
+            ),
+            (
+                D::CascadeCycle { hydro_ids: vec![4] },
+                "semantic.5a.1",
+                "hydro cascade contains a cycle involving hydro IDs: [4]",
+            ),
+            (
+                D::StorageBoundsInverted {
+                    hydro_id: 3,
+                    min_storage_hm3: 500.5,
+                    max_storage_hm3: 100.0,
+                },
+                "semantic.5a.2",
+                "Hydro 3: min_storage_hm3 (500.5) > max_storage_hm3 (100); storage bounds are inconsistent",
+            ),
+            (
+                D::TurbinedBoundsInverted {
+                    hydro_id: 3,
+                    min_turbined_m3s: 80.5,
+                    max_turbined_m3s: 40.0,
+                },
+                "semantic.5a.3",
+                "Hydro 3: min_turbined_m3s (80.5) > max_turbined_m3s (40); turbine bounds are inconsistent",
+            ),
+            (
+                D::OutflowBoundsInverted {
+                    hydro_id: 3,
+                    min_outflow_m3s: 60.5,
+                    max_outflow_m3s: 30.0,
+                },
+                "semantic.5a.4",
+                "Hydro 3: min_outflow_m3s (60.5) > max_outflow_m3s (30); outflow bounds are inconsistent",
+            ),
+            (
+                D::SpillageBoundsInverted {
+                    hydro_id: 3,
+                    min_spillage_m3s: 20.5,
+                    max_spillage_m3s: 10.0,
+                },
+                "semantic.5a.69",
+                "Hydro 3: min_spillage_m3s (20.5) > max_spillage_m3s (10); spillage bounds are inconsistent",
+            ),
+            (
+                D::GenerationBoundsInverted {
+                    hydro_id: 3,
+                    min_generation_mw: 90.5,
+                    max_generation_mw: 45.0,
+                },
+                "semantic.5a.5",
+                "Hydro 3: min_generation_mw (90.5) > max_generation_mw (45); generation bounds are inconsistent",
+            ),
+            (
+                D::StageStorageBoundsInverted {
+                    pairs: vec![(1, 2, 150.5, 120.0), (4, 3, 80.0, 60.25)],
+                },
+                "semantic.5a.2",
+                "min_storage_hm3 exceeds max_storage_hm3 at 2 (hydro, stage) pair(s), so no storage satisfies those stages: Hydro 1 at stage 2 (150.5 > 120), Hydro 4 at stage 3 (80 > 60.25)",
+            ),
+            (
+                D::DiversionWithoutChannel {
+                    hydro_id: 3,
+                    stage_id: 2,
+                    block_id: Some(1),
+                    field: "min_diversion_m3s",
+                    value: 12.5,
+                },
+                "semantic.5a.46",
+                "Hydro 3: hydro_bounds row at stage_id=2 block_id=1 sets min_diversion_m3s=12.5, but the hydro declares no diversion channel; without a channel the diversion column is [0, 0]",
+            ),
+            (
+                D::DiversionWithoutChannel {
+                    hydro_id: 3,
+                    stage_id: 4,
+                    block_id: None,
+                    field: "max_diversion_m3s",
+                    value: 7.0,
+                },
+                "semantic.5a.46",
+                "Hydro 3: hydro_bounds row at stage_id=4 sets max_diversion_m3s=7, but the hydro declares no diversion channel; without a channel the diversion column is [0, 0]",
+            ),
+            (
+                D::EntryNotBeforeExit {
+                    entity_kind: "Thermal",
+                    id: 7,
+                    entry_stage_id: 5,
+                    exit_stage_id: 3,
+                },
+                "semantic.5a.6",
+                "Thermal 7: entry_stage_id (5) >= exit_stage_id (3); entry must precede exit",
+            ),
+            (
+                D::EntryNotBeforeExit {
+                    entity_kind: "PumpingStation",
+                    id: 2,
+                    entry_stage_id: 4,
+                    exit_stage_id: 4,
+                },
+                "semantic.5a.6",
+                "PumpingStation 2: entry_stage_id (4) >= exit_stage_id (4); entry must precede exit",
+            ),
+            (
+                D::FillingStartStageUnknown {
+                    hydro_id: 3,
+                    start_stage_id: 99,
+                },
+                "semantic.5a.7",
+                "Hydro 3: filling.start_stage_id (99) is not a valid study stage ID",
+            ),
+            (
+                D::FillingWithoutEntry { hydro_id: 3 },
+                "semantic.5a.7a",
+                "Hydro 3: filling is set but entry_stage_id is absent; a filling config requires an entry_stage_id to fill toward (a bare entry_stage_id without filling is a valid non-filling commissioning window)",
+            ),
+            (
+                D::FillingStartNotBeforeEntry {
+                    hydro_id: 3,
+                    start_stage_id: 4,
+                    entry_stage_id: 4,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: filling.start_stage_id (4) must be less than entry_stage_id (4); the filling phase must precede operation",
+            ),
+            (
+                D::FillingSeedNotBelowDeadVolume {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 120.5,
+                    min_storage_hm3: 100.0,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: filling_storage seed (120.5) must lie in [0, min_storage_hm3) = [0, 100); the seed must be strictly below the dead volume",
+            ),
+            (
+                D::FillingSeedNotBelowDeadVolume {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 120.5,
+                    min_storage_hm3: 100.0,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: boundary_conditions.json storage_hm3 seed (120.5) must lie in [0, min_storage_hm3) = [0, 100); the seed must be strictly below the dead volume",
+            ),
+            (
+                D::FillingHydroHasExit {
+                    hydro_id: 3,
+                    exit_stage_id: 8,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: exit_stage_id (8) is set on a filling hydro; a filling hydro is entry-only and exit is ill-posed for a state-carrying reservoir",
+            ),
+            (
+                D::FillingSeedNotEmpty {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 5.5,
+                    start_stage_id: 2,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: boundary_conditions.json storage_hm3 seed (5.5) must be 0 (empty pit) when start_stage_id (2) > 0; a PreFilling phase freezes storage at the seed before the dam exists",
+            ),
+            (
+                D::FillingSeedNotEmpty {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 5.5,
+                    start_stage_id: 2,
+                },
+                "semantic.5a.7a",
+                "Hydro 3: filling_storage seed (5.5) must be 0 (empty pit) when start_stage_id (2) > 0; a PreFilling phase freezes storage at the seed before the dam exists",
+            ),
+            (
+                D::InitialStorageOutOfRange {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 900.5,
+                    min_storage_hm3: 100.0,
+                    max_storage_hm3: 800.0,
+                },
+                "semantic.5a.53",
+                "Hydro 3: initial storage (900.5) must lie in [min_storage_hm3, max_storage_hm3] = [100, 800]",
+            ),
+            (
+                D::InitialStorageOutOfRange {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 900.5,
+                    min_storage_hm3: 100.0,
+                    max_storage_hm3: 800.0,
+                },
+                "semantic.5a.53",
+                "Hydro 3: initial storage (storage_hm3 = 900.5) must lie in [min_storage_hm3, max_storage_hm3] = [100, 800]",
+            ),
+            (
+                D::FillingHydroSeedInStorage { hydro_id: 3 },
+                "semantic.5a.54",
+                "Hydro 3: has a filling configuration, so its initial storage belongs in filling_storage, not storage",
+            ),
+            (
+                D::NonFillingHydroSeedInFillingStorage { hydro_id: 3 },
+                "semantic.5a.54",
+                "Hydro 3: has no filling configuration, so its initial storage belongs in storage, not filling_storage",
+            ),
+            (
+                D::InitialStorageBelowFirstStageMinimum {
+                    hydro_id: 3,
+                    legacy_format: false,
+                    seed: 50.5,
+                    min_storage_hm3: 80.0,
+                    stage_id: 2,
+                },
+                "semantic.5a.55",
+                "Hydro 3: initial storage (storage_hm3 = 50.5) lies below the minimum storage (80) at the end of stage 2, its first operating stage; that stage must reach it from its own inflow",
+            ),
+            (
+                D::InitialStorageAboveFirstStageMaximum {
+                    hydro_id: 3,
+                    legacy_format: true,
+                    seed: 950.5,
+                    max_storage_hm3: 900.0,
+                    stage_id: 2,
+                },
+                "semantic.5a.55",
+                "Hydro 3: initial storage (950.5) lies above the maximum storage (900) at the end of stage 2, its first operating stage; that stage must release the excess",
+            ),
+            (
+                D::HardStorageFloorRises {
+                    rises: vec![(1, 2, 150.5, 120.0), (4, 3, 80.0, 60.25)],
+                },
+                "semantic.5a.67",
+                "Minimum storage rises above the previous stage's floor at 2 (hydro, stage) pair(s), so a stage whose inflow cannot cover the rise is infeasible: Hydro 1 at stage 2 (150.5 > 120), Hydro 4 at stage 3 (80 > 60.25)",
+            ),
+            (
+                D::PrefillingMinOutflowIgnored {
+                    ignored: vec![(1, 2, 30.5), (4, 3, 12.0)],
+                },
+                "semantic.5a.73",
+                "A minimum outflow has no effect before a hydro enters operation or starts filling, or after it leaves operation, at 2 (hydro, stage) pair(s): Hydro 1 at stage 2 (30.5), Hydro 4 at stage 3 (12)",
+            ),
+            (
+                D::GeometryVolumeNotIncreasing {
+                    hydro_id: 3,
+                    previous_volume_hm3: 200.5,
+                    volume_hm3: 200.5,
+                },
+                "semantic.5a.8",
+                "Hydro 3: volume_hm3 values are not strictly increasing (200.5 then 200.5); geometry curve must have strictly increasing volume",
+            ),
+            (
+                D::GeometryHeightDecreasing {
+                    hydro_id: 3,
+                    previous_height_m: 310.5,
+                    height_m: 305.0,
+                },
+                "semantic.5a.9",
+                "Hydro 3: height_m values are not non-decreasing (310.5 then 305); geometry curve must have non-decreasing height with volume",
+            ),
+            (
+                D::GeometryAreaDecreasing {
+                    hydro_id: 3,
+                    previous_area_km2: 40.5,
+                    area_km2: 38.0,
+                },
+                "semantic.5a.10",
+                "Hydro 3: area_km2 values are not non-decreasing (40.5 then 38); geometry curve must have non-decreasing area with volume",
+            ),
+            (
+                D::EvaporationWithoutGeometry {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                },
+                "semantic.5a.50",
+                "hydro Furnas (id=3) has evaporation_coefficients_mm but no geometry data in hydro_geometry.parquet; evaporation linearization requires area-volume curve data",
+            ),
+            (
+                D::FphaGeometryDoesNotCoverStorage {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                    geometry_min_hm3: 200.5,
+                    geometry_max_hm3: 700.0,
+                    min_storage_hm3: 100.0,
+                    max_storage_hm3: 800.0,
+                },
+                "semantic.5a.66",
+                "Hydro Furnas (id=3): the hydro_geometry.parquet volume range [200.5, 700] hm³ does not cover its storage range [100, 800] hm³, over which its computed FPHA planes are fitted; extend the geometry to cover it",
+            ),
+            (
+                D::FphaVolumeCoefficientNegative {
+                    hydro_id: 3,
+                    stage_id: Some(2),
+                    plane_id: 1,
+                    gamma_v: -0.5,
+                },
+                "semantic.5a.12",
+                "Hydro 3 (stage=2, plane=1): gamma_v (-0.5) must be non-negative (>= 0); power must not decrease with volume/head (zero is valid for constant-head plants)",
+            ),
+            (
+                D::FphaVolumeCoefficientNegative {
+                    hydro_id: 3,
+                    stage_id: None,
+                    plane_id: 1,
+                    gamma_v: -0.5,
+                },
+                "semantic.5a.12",
+                "Hydro 3 (stage=all, plane=1): gamma_v (-0.5) must be non-negative (>= 0); power must not decrease with volume/head (zero is valid for constant-head plants)",
+            ),
+            (
+                D::FphaSpillageCoefficientPositive {
+                    hydro_id: 3,
+                    stage_id: None,
+                    plane_id: 2,
+                    gamma_s: 0.25,
+                },
+                "semantic.5a.12",
+                "Hydro 3 (stage=all, plane=2): gamma_s (0.25) must be non-positive (<= 0); power must not increase with spillage",
+            ),
+            (
+                D::FphaSpillageCoefficientPositive {
+                    hydro_id: 3,
+                    stage_id: Some(6),
+                    plane_id: 2,
+                    gamma_s: 0.25,
+                },
+                "semantic.5a.12",
+                "Hydro 3 (stage=6, plane=2): gamma_s (0.25) must be non-positive (<= 0); power must not increase with spillage",
+            ),
+            (
+                D::FphaStageWithoutPlanes {
+                    hydro_id: 3,
+                    stage_id: Some(4),
+                },
+                "semantic.5a.11",
+                "Hydro 3 (stage=4): no FPHA planes defined; at least 1 plane is required",
+            ),
+            (
+                D::FphaStageWithoutPlanes {
+                    hydro_id: 3,
+                    stage_id: None,
+                },
+                "semantic.5a.11",
+                "Hydro 3 (stage=all): no FPHA planes defined; at least 1 plane is required",
+            ),
+            (
+                D::TailraceFlowNoEffect {
+                    hydro_name: "Furnas".to_owned(),
+                    hydro_id: 3,
+                },
+                "semantic.5a.70",
+                "Hydro Furnas (id=3): tailrace_flow has no effect because the hydro uses FPHA at no study stage; select FPHA in extensions/production_models.json or remove tailrace_flow",
+            ),
+            (
+                D::UnitGroupDuplicateId {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                },
+                "semantic.5a.39",
+                "Hydro 3: unit group id 2 is declared more than once; unit group ids must be unique within a plant",
+            ),
+            (
+                D::UnitGroupTurbinedBoundsInverted {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                    min_turbined_m3s: 80.5,
+                    max_turbined_m3s: 40.0,
+                },
+                "semantic.5a.40",
+                "Hydro 3 unit group 2: min_turbined_m3s (80.5) > max_turbined_m3s (40); unit group turbine bounds are inconsistent",
+            ),
+            (
+                D::UnitGroupGenerationBoundsInverted {
+                    hydro_id: 3,
+                    unit_group_id: 2,
+                    min_generation_mw: 90.5,
+                    max_generation_mw: 45.0,
+                },
+                "semantic.5a.40",
+                "Hydro 3 unit group 2: min_generation_mw (90.5) > max_generation_mw (45); unit group generation bounds are inconsistent",
+            ),
+            (
+                D::UnitGroupTurbinedMaximaExceedPlant {
+                    hydro_id: 3,
+                    unit_group_sum_m3s: 250.5,
+                    unit_group_count: 2,
+                    plant_max_turbined_m3s: 200.0,
+                },
+                "semantic.5a.41",
+                "Hydro 3: unit group max_turbined_m3s sums to 250.5 across 2 unit groups, exceeding the plant's own max_turbined_m3s (200); the plant value is the envelope, so declaring unit groups cannot increase a plant's capacity",
+            ),
+            (
+                D::UnitGroupGenerationMaximaExceedPlant {
+                    hydro_id: 3,
+                    unit_group_sum_mw: 550.5,
+                    unit_group_count: 2,
+                    plant_max_generation_mw: 500.0,
+                },
+                "semantic.5a.41",
+                "Hydro 3: unit group max_generation_mw sums to 550.5 across 2 unit groups, exceeding the plant's own max_generation_mw (500); the plant value is the envelope, so declaring unit groups cannot increase a plant's capacity",
+            ),
+            (
+                D::UnitGroupTurbinedMinimaBelowPlant {
+                    hydro_id: 3,
+                    unit_group_sum_m3s: 20.5,
+                    unit_group_count: 2,
+                    plant_min_turbined_m3s: 50.0,
+                },
+                "semantic.5a.44",
+                "Hydro 3: unit group min_turbined_m3s sums to 20.5 across 2 unit groups, below the plant's own min_turbined_m3s (50); the plant's declared minimum is a floor its unit groups must be able to cover",
+            ),
+            (
+                D::UnitGroupGenerationMinimaBelowPlant {
+                    hydro_id: 3,
+                    unit_group_sum_mw: 30.5,
+                    unit_group_count: 2,
+                    plant_min_generation_mw: 60.0,
+                },
+                "semantic.5a.44",
+                "Hydro 3: unit group min_generation_mw sums to 30.5 across 2 unit groups, below the plant's own min_generation_mw (60); the plant's declared minimum is a floor its unit groups must be able to cover",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

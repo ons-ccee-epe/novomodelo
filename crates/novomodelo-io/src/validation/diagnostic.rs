@@ -14,6 +14,7 @@ pub use super::productivity_resolution::ProductivityResolutionDiagnostic;
 pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
+pub use super::semantic::HydroDiagnostic;
 pub use super::structural::StructuralDiagnostic;
 
 /// A validation finding.
@@ -31,6 +32,8 @@ pub enum Diagnostic {
     ScalarParameters(ScalarParametersDiagnostic),
     /// Layer 3: referential integrity.
     Referential(ReferentialDiagnostic),
+    /// Layer 5a: hydro semantics.
+    Hydro(HydroDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -51,6 +54,7 @@ impl Diagnostic {
             Self::ProductivityResolution(diagnostic) => diagnostic.rule(),
             Self::ScalarParameters(diagnostic) => diagnostic.rule(),
             Self::Referential(diagnostic) => diagnostic.rule(),
+            Self::Hydro(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -80,6 +84,7 @@ impl Diagnostic {
                 ScalarParametersDiagnostic::samples(),
             ))
             .chain(named("referential", ReferentialDiagnostic::samples()))
+            .chain(named("hydro", HydroDiagnostic::samples()))
             .collect()
     }
 }
@@ -93,6 +98,7 @@ impl fmt::Display for Diagnostic {
             Self::ProductivityResolution(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::ScalarParameters(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Referential(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Hydro(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -134,6 +140,12 @@ impl From<ReferentialDiagnostic> for Diagnostic {
     }
 }
 
+impl From<HydroDiagnostic> for Diagnostic {
+    fn from(diagnostic: HydroDiagnostic) -> Self {
+        Self::Hydro(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -167,6 +179,11 @@ mod tests {
             "referential",
             include_str!("referential.rs"),
             "ReferentialDiagnostic",
+        ),
+        (
+            "hydro",
+            include_str!("semantic/hydro.rs"),
+            "HydroDiagnostic",
         ),
     ];
 

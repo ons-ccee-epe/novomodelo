@@ -35,6 +35,8 @@
 
 use super::{ValidationContext, schema::ParsedData};
 
+pub use hydro::HydroDiagnostic;
+
 mod block_bounds;
 mod bus_deficit_overrides;
 mod constraints;
