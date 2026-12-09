@@ -1,3 +1,3 @@
 Valid case: 1 buses, 0 hydros, 0 thermals, 0 lines
-Validation: 0 errors, 1 warnings in <CASE>
-warning: initial_conditions.json: the case reads its boundary conditions from the deprecated 'initial_conditions.json'; 'boundary_conditions.json' replaces them: move each plant's initial and post-study values into it, and any post-study calendar to `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'
+Validação: 0 erros, 1 aviso em <CASE>
+aviso: initial_conditions.json: the case reads its boundary conditions from the deprecated 'initial_conditions.json'; 'boundary_conditions.json' replaces them: move each plant's initial and post-study values into it, and any post-study calendar to `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'

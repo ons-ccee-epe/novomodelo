@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
-use crate::i18n::{NumberText, ProgressText, SummaryText};
+use crate::i18n::{ErrorText, NumberText, ProgressText, SummaryText};
 
 struct Case {
     name: &'static str,
@@ -294,6 +294,30 @@ fn simulation_cases() -> Vec<Case> {
     ]
 }
 
+fn error_cases() -> Vec<Case> {
+    vec![
+        constant!(ERROR_LABEL),
+        constant!(WARNING_LABEL),
+        constant!(VALIDATE_HINT),
+        constant!(IO_HINT),
+        constant!(SOLVER_HINT),
+        constant!(INTERNAL_HINT),
+        constant!(REPORT_HINT),
+        constant!(PEER_FAILURE_MESSAGE),
+        constant!(PEER_FAILURE_CONTEXT),
+        method!(io_error("system/hydros.json", "not found")),
+        method!(backend_error("unknown communication backend 'foobar'")),
+        method!(checkpoint_write_prefix(2)),
+        method!(lp_infeasible(12, 3, 47)),
+        method!(wire_version_mismatch(3, 4)),
+        method!(sim_lp_infeasible(5, 3, "primal infeasible")),
+        method!(sim_solver_error(10, 7, "numerical difficulties")),
+        method!(validation_header(1, 2, "/case/dir")),
+        method!(validate_serialize_error("boom")),
+        method!(case_dir_not_found("/case/dir")),
+    ]
+}
+
 fn summary_cases() -> Vec<Case> {
     [
         execution_cases(),
@@ -346,18 +370,21 @@ fn collapse_whitespace(text: &str) -> String {
 
 #[test]
 fn pt_br_differs_from_en() {
-    for trait_name in COVERED_TRAITS {
-        for case in cases_for(trait_name) {
-            if IDENTICAL_ALLOWED.iter().any(|(name, _)| *name == case.name) {
-                continue;
-            }
-            assert_ne!(
-                collapse_whitespace(&case.en),
-                collapse_whitespace(&case.pt),
-                "{} ({trait_name}): the Portuguese text equals the English text",
-                case.name
-            );
+    // ErrorText joins COVERED_TRAITS once its command messages are translated.
+    let covered = COVERED_TRAITS
+        .iter()
+        .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
+    let core_errors = error_cases().into_iter().map(|case| ("ErrorText", case));
+    for (trait_name, case) in covered.chain(core_errors) {
+        if IDENTICAL_ALLOWED.iter().any(|(name, _)| *name == case.name) {
+            continue;
         }
+        assert_ne!(
+            collapse_whitespace(&case.en),
+            collapse_whitespace(&case.pt),
+            "{} ({trait_name}): the Portuguese text equals the English text",
+            case.name
+        );
     }
 }
 
@@ -386,6 +413,17 @@ fn pt_br_leak_cases_cover_every_item() {
             );
         }
     }
+}
+
+#[test]
+fn pt_br_typed_renders_keep_verbatim_values() {
+    let wire = PtBr.wire_version_mismatch(3, 4);
+    assert!(wire.contains("encoded=3"), "{wire}");
+    assert!(wire.contains("expected=4"), "{wire}");
+    let infeasible = PtBr.sim_lp_infeasible(5, 3, "primal infeasible");
+    assert!(infeasible.contains("primal infeasible"), "{infeasible}");
+    let solver = PtBr.sim_solver_error(10, 7, "numerical difficulties");
+    assert!(solver.contains("numerical difficulties"), "{solver}");
 }
 
 #[test]

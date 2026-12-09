@@ -2,10 +2,10 @@
 
 
 # case: one-warning-with-entity
-Validation: 0 errors, 1 warnings in /case/dir
-warning: system/buses.json (bus_01): bus is unreferenced
+Validação: 0 erros, 1 aviso em /case/dir
+aviso: system/buses.json (bus_01): bus is unreferenced
 
 # case: two-warnings-without-entity
-Validation: 0 errors, 2 warnings in /case/dir
-warning: system/thermals.json: thermal has zero capacity
-warning: system/hydros.json: hydro has no downstream
+Validação: 0 erros, 2 avisos em /case/dir
+aviso: system/thermals.json: thermal has zero capacity
+aviso: system/hydros.json: hydro has no downstream

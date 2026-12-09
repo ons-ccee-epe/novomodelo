@@ -1,2 +1,2 @@
-error: I/O error in /nonexistent/novomodelo-golden-case: case directory not found: /nonexistent/novomodelo-golden-case
-  -> check that the path exists and you have read/write permissions
+erro: erro de E/S em /nonexistent/novomodelo-golden-case: diretório do caso não encontrado: /nonexistent/novomodelo-golden-case
+  -> verifique se o caminho existe e se há permissão de leitura e escrita

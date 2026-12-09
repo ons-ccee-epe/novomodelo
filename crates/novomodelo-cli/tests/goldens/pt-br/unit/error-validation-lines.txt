@@ -1,6 +1,6 @@
 # case: not-rendered
-error: hydro cascade contains a cycle
-  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+erro: hydro cascade contains a cycle
+  -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
 
 # case: already-rendered
 

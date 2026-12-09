@@ -635,34 +635,40 @@ impl SummaryText for PtBr {
 }
 
 impl ErrorText for PtBr {
-    const ERROR_LABEL: &'static str = En::ERROR_LABEL;
-    const WARNING_LABEL: &'static str = En::WARNING_LABEL;
-    const VALIDATE_HINT: &'static str = En::VALIDATE_HINT;
-    const IO_HINT: &'static str = En::IO_HINT;
-    const SOLVER_HINT: &'static str = En::SOLVER_HINT;
-    const INTERNAL_HINT: &'static str = En::INTERNAL_HINT;
-    const REPORT_HINT: &'static str = En::REPORT_HINT;
-    const PEER_FAILURE_MESSAGE: &'static str = En::PEER_FAILURE_MESSAGE;
-    const PEER_FAILURE_CONTEXT: &'static str = En::PEER_FAILURE_CONTEXT;
+    const ERROR_LABEL: &'static str = "erro:";
+    const WARNING_LABEL: &'static str = "aviso:";
+    const VALIDATE_HINT: &'static str =
+        "execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo";
+    const IO_HINT: &'static str =
+        "verifique se o caminho existe e se há permissão de leitura e escrita";
+    const SOLVER_HINT: &'static str = "verifique os limites das restrições (usinas hidrelétricas podem ter armazenamento mínimo e máximo conflitantes)";
+    const INTERNAL_HINT: &'static str = "isto pode indicar um problema de software ou do ambiente";
+    const REPORT_HINT: &'static str =
+        "relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues";
+    const PEER_FAILURE_MESSAGE: &'static str = "o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia";
+    const PEER_FAILURE_CONTEXT: &'static str = "processo 0";
 
     fn io_error(&self, context: impl Display, source: impl Display) -> String {
-        En.io_error(context, source)
+        format!("erro de E/S em {context}: {source}")
     }
 
     fn backend_error(&self, err: impl Display) -> String {
-        En.backend_error(err)
+        format!("erro do backend de comunicação: {err}")
     }
 
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {
-        En.checkpoint_write_prefix(iteration)
+        format!("gravação do checkpoint na iteração {iteration}")
     }
 
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
-        En.lp_infeasible(stage, iteration, scenario)
+        format!("PL inviável no estágio {stage}, iteração {iteration}, cenário {scenario}")
     }
 
     fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String {
-        En.wire_version_mismatch(encoded, expected)
+        format!(
+            "versão do formato de transmissão incompatível: encoded={encoded}, expected={expected}; \
+             reinicie todos os processos com o mesmo binário"
+        )
     }
 
     fn sim_lp_infeasible(
@@ -671,7 +677,7 @@ impl ErrorText for PtBr {
         stage_id: u32,
         solver_message: impl Display,
     ) -> String {
-        En.sim_lp_infeasible(scenario_id, stage_id, solver_message)
+        format!("PL inviável no cenário {scenario_id}, estágio {stage_id}: {solver_message}")
     }
 
     fn sim_solver_error(
@@ -680,19 +686,21 @@ impl ErrorText for PtBr {
         stage_id: u32,
         solver_message: impl Display,
     ) -> String {
-        En.sim_solver_error(scenario_id, stage_id, solver_message)
+        format!("erro do solver no cenário {scenario_id}, estágio {stage_id}: {solver_message}")
     }
 
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String {
-        En.validation_header(errors, warnings, path)
+        let error_word = plural(errors, "erro", "erros");
+        let warning_word = plural(warnings, "aviso", "avisos");
+        format!("Validação: {errors} {error_word}, {warnings} {warning_word} em {path}")
     }
 
     fn validate_serialize_error(&self, err: impl Display) -> String {
-        En.validate_serialize_error(err)
+        format!("falha ao serializar a saída do comando validate: {err}")
     }
 
     fn case_dir_not_found(&self, path: impl Display) -> String {
-        En.case_dir_not_found(path)
+        format!("diretório do caso não encontrado: {path}")
     }
 
     fn schema_generation_failed(&self, err: impl Display) -> String {
