@@ -16,6 +16,7 @@ mod i18n_checks;
 mod progress;
 mod summary;
 mod templates;
+mod tracing_fields;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,6 +34,7 @@ use commands::{
     version,
 };
 use error::{CliError, ExitCode};
+use tracing_fields::LibraryFields;
 
 /// Color output mode for stdout and stderr (no environment variable override).
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -109,6 +111,7 @@ fn main() {
                 .with_writer(std::io::stderr)
                 .with_target(false)
                 .without_time()
+                .fmt_fields(LibraryFields)
                 .with_filter(env_filter)
                 // The rank is set after this install, so the predicate must run per
                 // event; a statically cached callsite interest would outlive the flag.
