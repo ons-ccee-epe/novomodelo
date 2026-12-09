@@ -1,13 +1,13 @@
  [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m
  [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m[38;5;214m⚡[0m  [1;38;5;253mNOVOMODELO v<VERSION>[0m
- [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m   [38;5;245mPower systems in Rust[0m
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m   [38;5;245mSistemas elétricos em Rust[0m
 
 [1mExecução[0m
   Solver:       <SOLVER>
   Backend:      local
   Host:         <ERASED>
   Threads:      1 thread rayon
-Loading case: <CASE>
+Carregando o caso: <CASE>
 [1mPreparação[0m
   Carga de dados:       <DURATION>
   Ajuste estocástico:   <DURATION>
@@ -36,5 +36,5 @@ Treinamento 2/2 iter  ZINF: #.#####e#  ZSUP: #.#####e#  gap: #.#####%  fwd: #ms 
   Divisão do tempo:    Forward  <ERASED>
                        Backward <ERASED>
                        Serial   <ERASED>
-Writing training outputs...
+Gravando os arquivos de saída do treinamento...
 [1mSaída gravada em[0m [2m<OUT>[0m/ [2m(#.#s)[0m

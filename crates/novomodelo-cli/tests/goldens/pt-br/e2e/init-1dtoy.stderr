@@ -1,21 +1,21 @@
  ╺━━━━━━━━━╻●
  ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
- ╺━━━━━━━━━╻●   Power systems in Rust
+ ╺━━━━━━━━━╻●   Sistemas elétricos em Rust
 
-Created <CASE> case directory from template '1dtoy':
+Diretório do caso <CASE> criado a partir do modelo de caso '1dtoy':
 
-  ✔ config.json  Algorithm configuration: training (forward passes, stopping rules) and simulation settings
-  ✔ boundary_conditions.json  Boundary conditions: initial reservoir storage of each hydro plant at the start of the planning horizon
-  ✔ penalties.json  Global penalty costs for constraint violations (deficit, excess, spillage, storage bounds, etc.)
-  ✔ stages.json  Planning horizon definition: policy graph type, discount rate, stage dates, time blocks, and scenario counts
-  ✔ system/buses.json  Electrical bus definitions with deficit cost segments
-  ✔ system/hydros.json  Hydro plant definitions: reservoir bounds, outflow limits, turbine model, and generation limits
-  ✔ system/hydro_production_models.json  Per-(hydro, stage) production-model configuration carrying the productivity coefficient
-  ✔ system/lines.json  Transmission line definitions (empty in this single-bus example)
-  ✔ system/thermals.json  Thermal plant definitions with piecewise cost segments and generation bounds
-  ✔ scenarios/inflow_seasonal_stats.parquet  Seasonal PAR(p) statistics for hydro inflow scenario generation (mean, std, lag correlations)
-  ✔ scenarios/load_seasonal_stats.parquet  Seasonal PAR(p) statistics for electrical load scenario generation (mean, std, lag correlations)
+  ✔ config.json  Configuração do algoritmo: treinamento (simulações forward, critérios de parada) e configurações da simulação
+  ✔ boundary_conditions.json  Condições de contorno: armazenamento inicial do reservatório de cada usina hidrelétrica no início do horizonte de estudo
+  ✔ penalties.json  Custos globais de penalidade por violação de restrições (déficit, excesso, vertimento, limites de armazenamento etc.)
+  ✔ stages.json  Definição do horizonte de estudo: tipo de grafo da política, taxa de desconto, datas dos estágios, patamares de carga e número de cenários
+  ✔ system/buses.json  Definições dos barramentos elétricos com segmentos de custo de déficit
+  ✔ system/hydros.json  Definições das usinas hidrelétricas: limites do reservatório, limites de vazão defluente, modelo da turbina e limites de geração
+  ✔ system/hydro_production_models.json  Configuração do modelo de produção por (UHE, estágio), com o coeficiente de produtibilidade
+  ✔ system/lines.json  Definições das linhas de transmissão (vazias neste exemplo de barramento único)
+  ✔ system/thermals.json  Definições das usinas termelétricas com custo por partes (segmentos) e limites de geração
+  ✔ scenarios/inflow_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHE (média, desvio padrão, correlações por defasagem)
+  ✔ scenarios/load_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de carga elétrica (média, desvio padrão, correlações por defasagem)
 
-Next steps:
+Próximos passos:
   -> novomodelo validate <CASE>
   -> novomodelo run <CASE> --output <CASE>/results

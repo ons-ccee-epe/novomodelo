@@ -1,13 +1,13 @@
  ╺━━━━━━━━━╻●
  ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
- ╺━━━━━━━━━╻●   Power systems in Rust
+ ╺━━━━━━━━━╻●   Sistemas elétricos em Rust
 
 Execução
   Solver:       <SOLVER>
   Backend:      local
   Host:         <ERASED>
   Threads:      1 thread rayon
-Loading case: <CASE>
+Carregando o caso: <CASE>
 Preparação
   Carga de dados:       <DURATION>
   Ajuste estocástico:   <DURATION>
@@ -162,7 +162,7 @@ Treinamento concluído em <DURATION> (128 iterações, iteration_limit)
   Divisão do tempo:    Forward  <ERASED>
                        Backward <ERASED>
                        Serial   <ERASED>
-Writing training outputs...
+Gravando os arquivos de saída do treinamento...
 Saída gravada em <OUT>/ (#.#s)
 Simulação   iniciando... (100 cenários em 1 processo × 1 thread)
 Simulação   1/100 cenários  PL média: #.#ms  [##:##:## < ##:##:##]
@@ -272,5 +272,5 @@ Simulação concluída em <DURATION> (100 cenários)
   Média/cenário:       #.###s
   Divisão do tempo:    Solver <ERASED>
                        Outros <ERASED>
-Writing simulation outputs...
+Gravando os arquivos de saída da simulação...
 Saída gravada em <OUT>/ (#.#s)

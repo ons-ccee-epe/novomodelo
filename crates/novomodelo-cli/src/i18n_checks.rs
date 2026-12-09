@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
-use crate::i18n::{ErrorText, NumberText, ProgressText, SummaryText};
+use crate::i18n::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 
 struct Case {
     name: &'static str,
@@ -32,7 +32,13 @@ macro_rules! method {
     };
 }
 
-const COVERED_TRAITS: &[&str] = &["NumberText", "ProgressText", "SummaryText", "ErrorText"];
+const COVERED_TRAITS: &[&str] = &[
+    "NumberText",
+    "ProgressText",
+    "SummaryText",
+    "ErrorText",
+    "CommandText",
+];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ("num_sci", "both locales share the numeric format"),
@@ -110,6 +116,22 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     (
         "BWD_LABEL",
         "\"bwd\" abbreviates \"backward\", kept verbatim by the glossary",
+    ),
+    (
+        "VERSION_SOLVER_LABEL",
+        "\"solver\" is kept verbatim by the glossary",
+    ),
+    (
+        "VERSION_CODECS_LABEL",
+        "\"codecs\" is spelled the same in Portuguese",
+    ),
+    (
+        "version_solver",
+        "the solver label plus a verbatim solver name and version",
+    ),
+    (
+        "version_codecs",
+        "the codecs label plus a verbatim codec list",
     ),
 ];
 
@@ -382,6 +404,52 @@ fn error_cases() -> Vec<Case> {
     ]
 }
 
+fn command_cases() -> Vec<Case> {
+    vec![
+        method!(validate_valid_case(1, 2, 3, 4)),
+        method!(validate_boundary_priced("2031-12-01")),
+        constant!(BANNER_TAGLINE),
+        constant!(VERSION_SOLVER_LABEL),
+        constant!(VERSION_COMM_LABEL),
+        constant!(VERSION_CODECS_LABEL),
+        constant!(VERSION_ARCH_LABEL),
+        constant!(VERSION_BUILD_LABEL),
+        method!(version_solver("CLP", "1.17.9")),
+        method!(version_comm("local")),
+        method!(version_codecs("zstd, snappy")),
+        method!(version_arch("x86_64", "linux")),
+        method!(version_build("debug")),
+        method!(schema_exported(19, "schemas")),
+        constant!(INIT_1DTOY_DESCRIPTION),
+        constant!(INIT_1DTOY_CONFIG_DESCRIPTION),
+        constant!(INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION),
+        constant!(INIT_1DTOY_PENALTIES_DESCRIPTION),
+        constant!(INIT_1DTOY_STAGES_DESCRIPTION),
+        constant!(INIT_1DTOY_BUSES_DESCRIPTION),
+        constant!(INIT_1DTOY_HYDROS_DESCRIPTION),
+        constant!(INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION),
+        constant!(INIT_1DTOY_LINES_DESCRIPTION),
+        constant!(INIT_1DTOY_THERMALS_DESCRIPTION),
+        constant!(INIT_1DTOY_INFLOW_STATS_DESCRIPTION),
+        constant!(INIT_1DTOY_LOAD_STATS_DESCRIPTION),
+        constant!(INIT_NEXT_STEPS),
+        method!(init_created("case", "1dtoy")),
+        constant!(RUN_NOTHING_TO_DO),
+        constant!(WRITING_TRAINING_OUTPUTS),
+        constant!(WRITING_SIMULATION_OUTPUTS),
+        method!(training_failed_partial_outputs(3, "out", "policy")),
+        constant!(POLICY_LOADING_WARM_START),
+        constant!(POLICY_LOADING_RESUME),
+        constant!(POLICY_LOADING_SIMULATION_ONLY),
+        method!(policy_warm_start_loaded(12)),
+        method!(policy_resume_already_complete(10, 10)),
+        method!(policy_resume_loaded(12, 5)),
+        constant!(EXPORTING_STOCHASTIC_ARTIFACTS),
+        method!(loading_case("/case")),
+        method!(boundary_inflow_lag_depth(3)),
+    ]
+}
+
 fn summary_cases() -> Vec<Case> {
     [
         execution_cases(),
@@ -404,6 +472,7 @@ fn cases_for(trait_name: &str) -> Vec<Case> {
         "ProgressText" => Some(progress_cases()),
         "SummaryText" => Some(summary_cases()),
         "ErrorText" => Some(error_cases()),
+        "CommandText" => Some(command_cases()),
         _ => None,
     }
     .expect("every covered trait has a case helper")
@@ -473,6 +542,25 @@ fn pt_br_leak_cases_cover_every_item() {
             assert!(
                 seen_across_traits.insert(name),
                 "{name} has a case in more than one trait"
+            );
+        }
+    }
+}
+
+#[test]
+fn pt_br_delegates_only_number_formatting() {
+    let source = include_str!("i18n/pt_br.rs");
+    let mut in_number_text = false;
+    for (index, line) in source.lines().enumerate() {
+        if line == "impl NumberText for PtBr {" {
+            in_number_text = true;
+        } else if line == "}" {
+            in_number_text = false;
+        } else if !in_number_text {
+            assert!(
+                !line.contains("En.") && !line.contains("En::"),
+                "pt_br.rs:{}: delegation to En outside `impl NumberText for PtBr`",
+                index + 1
             );
         }
     }
