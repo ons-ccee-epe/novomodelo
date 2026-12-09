@@ -4,10 +4,11 @@
 use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, Diagnostic, DimensionalDiagnostic,
-    HydroDiagnostic, ProductivityResolutionDiagnostic, PumpingDiagnostic, ReferentialDiagnostic,
+    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic, Diagnostic,
+    DimensionalDiagnostic, HydroDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
+    ProductivityResolutionDiagnostic, PumpingDiagnostic, ReferentialDiagnostic,
     ScalarParametersDiagnostic, SchemaDiagnostic, SeasonDiagnostic, StagesDiagnostic,
-    StructuralDiagnostic, ThermalDiagnostic,
+    StructuralDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
@@ -2515,6 +2516,309 @@ impl PtBr {
             }
         }
     }
+
+    fn post_study_calendar(d: &PostStudyCalendarDiagnostic) -> String {
+        match d {
+            PostStudyCalendarDiagnostic::StageSpanNotPositive {
+                start_date,
+                duration_hours,
+            } => format!(
+                "o estágio pós-estudo que começa em {start_date} tem duration_hours \
+                 {duration_hours}, valor que arredonda para um intervalo não positivo de dias \
+                 inteiros; declare uma duração de pelo menos um dia."
+            ),
+            PostStudyCalendarDiagnostic::FirstStageNotAtStudyEnd {
+                first_start,
+                study_end,
+            } => format!(
+                "o primeiro estágio pós-estudo começa em {first_start}, mas o horizonte de estudo \
+                 termina em {study_end}; o calendário pós-estudo deve começar exatamente no fim \
+                 do horizonte de estudo."
+            ),
+            PostStudyCalendarDiagnostic::CalendarWithoutStudyStages { legacy_format } => {
+                let declaration = if *legacy_format {
+                    "post_study_stages.json está declarado"
+                } else {
+                    "stages.json declara um calendário pós-estudo"
+                };
+                format!(
+                    "{declaration}, mas o estudo não tem estágios do estudo para ancorar o \
+                     calendário pós-estudo."
+                )
+            }
+            PostStudyCalendarDiagnostic::StagesNotContiguous {
+                start_date,
+                end_date,
+                next_start_date,
+            } => format!(
+                "os estágios pós-estudo não são contíguos em datas: o estágio que começa em \
+                 {start_date} termina em {end_date}, mas o próximo estágio começa em \
+                 {next_start_date}; cada estágio deve terminar exatamente onde o próximo começa."
+            ),
+        }
+    }
+
+    fn post_study_format(d: &PostStudyFormatDiagnostic) -> String {
+        match d {
+            PostStudyFormatDiagnostic::TravelTimeArcWithoutWaterCalendar => "o caso declara um \
+                 arco com tempo de viagem sem um calendário da água, de modo que o calendário \
+                 térmico é completado para cobrir o tempo de viagem; esse comportamento \
+                 alternativo está obsoleto e 'boundary_conditions.json' o recusa: ao converter o \
+                 caso, declare `post_study_water_stages` em 'stages.json' (o calendário térmico \
+                 estendido com cópias do seu último estágio dá os mesmos resultados)"
+                .to_owned(),
+            PostStudyFormatDiagnostic::ThermalPairIncomplete { present, missing } => format!(
+                "post_study_stages.json declara `{present}` sem `{missing}`; `thermal_stages` e \
+                 `thermal_bounds` devem ser declarados juntos (uma lista vazia conta como \
+                 declarada)."
+            ),
+            PostStudyFormatDiagnostic::CalendarsWithLegacyFileSet => "stages.json declara uma \
+                 lista post_study_*, mas o caso lê suas condições de contorno do conjunto de \
+                 arquivos obsoleto initial_conditions.json, que a ignora; mova as condições de \
+                 contorno para boundary_conditions.json ou remova a lista."
+                .to_owned(),
+            PostStudyFormatDiagnostic::ThermalCalendarUnused { file, key } => format!(
+                "{file} declara `{key}`, mas nenhuma usina termelétrica tem antecipação de \
+                 despacho; a chave não tem efeito sem uma usina termelétrica com antecipação de \
+                 despacho."
+            ),
+            PostStudyFormatDiagnostic::WaterCalendarMissing {
+                file,
+                key,
+                hydro_id,
+            } => format!(
+                "{file} omite `{key}`, mas a usina hidrelétrica {hydro_id} declara um arco com \
+                 tempo de viagem; declare um calendário da água que cubra o seu \
+                 travel_time_hours."
+            ),
+            PostStudyFormatDiagnostic::WaterCalendarUnused { file, key } => format!(
+                "{file} declara `{key}`, mas nenhuma usina hidrelétrica declara um arco com tempo \
+                 de viagem; a chave não tem efeito sem um arco com tempo de viagem."
+            ),
+            PostStudyFormatDiagnostic::WaterCalendarShort {
+                key,
+                declared_hours,
+                hydro_id,
+                travel_time_hours,
+            } => format!(
+                "`{key}` cobre {declared_hours} h, mas a usina hidrelétrica {hydro_id} declara um \
+                 arco com tempo de viagem de {travel_time_hours} h; estenda o calendário da água \
+                 para pelo menos {travel_time_hours} h."
+            ),
+        }
+    }
+
+    fn travel_time(d: &TravelTimeDiagnostic) -> String {
+        match d {
+            TravelTimeDiagnostic::NotFiniteOrNegative {
+                hydro_id,
+                travel_time_hours,
+            } => format!(
+                "Hydro {hydro_id}: travel_time_hours deve ser finito e >= 0.0, mas o valor \
+                 recebido é {travel_time_hours}"
+            ),
+            TravelTimeDiagnostic::ZeroTreatedAsUndeclared { hydro_id } => format!(
+                "Hydro {hydro_id}: travel_time_hours == 0.0 é tratado como não declarado \
+                 (transferência instantânea); nenhum arco entre estágios é criado"
+            ),
+            TravelTimeDiagnostic::Negligible {
+                hydro_id,
+                travel_time_hours,
+                max_ratio,
+                threshold,
+            } => format!(
+                "Hydro {hydro_id}: travel_time_hours ({travel_time_hours}) é desprezível em \
+                 relação à duração de todos os estágios do estudo (máx t_v/h_t = {max_ratio:.4} \
+                 < {threshold}); considere não declarar esse arco"
+            ),
+            TravelTimeDiagnostic::BeyondHorizon {
+                hydro_id,
+                travel_time_hours,
+                stage,
+            } => format!(
+                "Hydro {hydro_id}: travel_time_hours ({travel_time_hours}) excede o horizonte de \
+                 estudo restante a partir do estágio {stage}; o arco é economicamente inerte do \
+                 estágio {stage} em diante"
+            ),
+            TravelTimeDiagnostic::DefluencesUncovered {
+                hydro_id,
+                travel_time_hours,
+                study_start,
+                covered_hours,
+            } => format!(
+                "Hydro {hydro_id}: o arco declarado (travel_time_hours={travel_time_hours}) exige \
+                 janelas de past_defluences que cubram (0, {travel_time_hours}] horas antes do \
+                 início do estudo {study_start}; a cobertura alcança apenas {covered_hours} {}, \
+                 deixando ({covered_hours}, {travel_time_hours}] sem cobertura — forneça janelas \
+                 contíguas de liberação pré-estudo que terminem em {study_start} e recuem \
+                 {travel_time_hours} horas",
+                plural(*covered_hours, "hora", "horas")
+            ),
+            TravelTimeDiagnostic::DefluenceFutureDated {
+                hydro_id,
+                window_start,
+                window_end,
+                study_start,
+            } => format!(
+                "Hydro {hydro_id}: a janela de past_defluences [{window_start}, {window_end}) \
+                 termina após o início do estudo {study_start}; uma janela de defluência deve ser \
+                 inteiramente pré-estudo"
+            ),
+            TravelTimeDiagnostic::HeterogeneousConfluence {
+                downstream_id,
+                arcs,
+            } => {
+                let arc_desc = arcs
+                    .iter()
+                    .map(|(id, t)| format!("usina hidrelétrica {id} (travel_time_hours={t})"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "Hydro {downstream_id}: a confluência cronológica com tempos de viagem \
+                     heterogêneos não é suportada na v1 — {} arcos declarados alimentam essa \
+                     usina de jusante com travel_time_hours diferentes ({arc_desc}); alinhe os \
+                     travel_time_hours dos arcos ou mantenha todos os estágios do estudo no modo \
+                     paralelo",
+                    arcs.len()
+                )
+            }
+            TravelTimeDiagnostic::DownstreamNotOperating {
+                downstream_id,
+                hydro_id,
+                travel_time_hours,
+                anchor_stage,
+                window_end_stage,
+            } => format!(
+                "Hydro {downstream_id}: o arco declarado da usina hidrelétrica {hydro_id} \
+                 (travel_time_hours={travel_time_hours}) libera água no estágio {anchor_stage} \
+                 (janela de chegada [estágio {anchor_stage}, estágio {window_end_stage}]) \
+                 enquanto a usina hidrelétrica {downstream_id} ainda não entrou em operação \
+                 (Operating) nesse estágio (PreFilling/Filling, ou antes de entry_stage_id); um \
+                 curto-circuito no mesmo estágio não consegue levar uma entrega atrasada a uma \
+                 linha de balanço inexistente"
+            ),
+        }
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per constraints diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn constraints(d: &ConstraintsDiagnostic) -> String {
+        match d {
+            ConstraintsDiagnostic::BlockReferenceOutOfRange {
+                constraint_name,
+                term,
+                block,
+                stage_id,
+                num_blocks,
+            } => format!(
+                "Constraint \"{constraint_name}\": o termo de expressão `{term}` referencia o \
+                 patamar {block}, que não existe no estágio {stage_id} (K = {num_blocks})"
+            ),
+            ConstraintsDiagnostic::EvaporationBlockPastStageLevel {
+                constraint_name,
+                term,
+                stage_id,
+                block,
+                num_blocks,
+            } => format!(
+                "Constraint \"{constraint_name}\": a referência de evaporação por patamar \
+                 `{term}` no estágio {stage_id} nomeia o patamar {block}, além da evaporação no \
+                 nível do estágio, que exige o modo de patamares cronológicos (o estágio \
+                 {stage_id} é paralelo, com {num_blocks} {}); use o patamar 0 ou nenhum patamar",
+                plural(*num_blocks, "patamar", "patamares")
+            ),
+            ConstraintsDiagnostic::EvaporationReferenceAmbiguous {
+                constraint_name,
+                term,
+                stage_id,
+                num_blocks,
+                example,
+            } => format!(
+                "Constraint \"{constraint_name}\": a referência `{term}` no nível do estágio, no \
+                 estágio cronológico {stage_id}, é ambígua — a evaporação é por patamar nesse \
+                 estágio (K = {num_blocks}); nomeie um patamar, por exemplo `{example}`"
+            ),
+            ConstraintsDiagnostic::StorageReferenceInterior {
+                constraint_name,
+                term,
+                stage_id,
+                num_blocks,
+            } => format!(
+                "Constraint \"{constraint_name}\": a referência de armazenamento por patamar \
+                 `{term}` no estágio {stage_id} resolve para uma fronteira interior, o que exige \
+                 o modo de patamares cronológicos (o estágio {stage_id} é paralelo, com \
+                 {num_blocks} {})",
+                plural(*num_blocks, "patamar", "patamares")
+            ),
+            ConstraintsDiagnostic::CeilingProductivityMismatch {
+                constraint_name,
+                ceiling_tag,
+                productivity_tag,
+                hydro_id,
+                matching_tag,
+            } => format!(
+                "Constraint \"{constraint_name}\": combina {ceiling_tag}({hydro_id}) com \
+                 {productivity_tag}({hydro_id}) para a usina hidrelétrica {hydro_id}; os dois \
+                 diferem em escopo ou avaliador e não se cancelariam. O coeficiente \
+                 correspondente a {ceiling_tag} é {matching_tag}."
+            ),
+            ConstraintsDiagnostic::MixedEnergyUnits {
+                constraint_name,
+                mwh_tags,
+                raw_tags,
+            } => format!(
+                "Constraint \"{constraint_name}\": mistura tags em MWh ({}) com tags brutas de \
+                 produtibilidade ({}); as duas unidades diferem por um fator de 10^6/3600. Use \
+                 uma única família em toda a restrição.",
+                mwh_tags.join(", "),
+                raw_tags.join(", "),
+            ),
+            ConstraintsDiagnostic::StageVolumeNonAmountTerm {
+                constraint_name,
+                term,
+                introduced_by,
+            } => {
+                let origin = if introduced_by.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (de @{})", introduced_by.join(", @"))
+                };
+                format!(
+                    "Constraint \"{constraint_name}\": `{term}`{origin} não pode aparecer junto \
+                     de um termo de volume do estágio; uma restrição assim aceita apenas volumes \
+                     do estágio, hydro_storage e hydro_storage_* ou hydro_useful_volume_* sem \
+                     argumento de patamar"
+                )
+            }
+            ConstraintsDiagnostic::StageVolumePerBlockParameter {
+                constraint_name,
+                parameter_name,
+            } => format!(
+                "Constraint \"{constraint_name}\": o parâmetro `@{parameter_name}` é \
+                 per_stage_block; uma restrição com um termo de volume do estágio não aceita \
+                 coeficiente nem limite que varie por patamar"
+            ),
+            ConstraintsDiagnostic::StageVolumeBlockDataRead {
+                constraint_name,
+                read,
+            } => format!(
+                "Constraint \"{constraint_name}\": `{read}` não pode aparecer junto de um termo \
+                 de volume do estágio; uma restrição assim não lê hydro_availability nem \
+                 bus_load_value sem argumento de patamar"
+            ),
+            ConstraintsDiagnostic::StageVolumeBlockBoundRow {
+                constraint_name,
+                stage_id,
+                block_id,
+            } => format!(
+                "Constraint \"{constraint_name}\": a linha de limites em stage_id={stage_id} tem \
+                 block_id={block_id}; uma restrição com um termo de volume do estágio aceita uma \
+                 linha por estágio com block_id nulo"
+            ),
+        }
+    }
 }
 
 #[cfg_attr(
@@ -2581,10 +2885,10 @@ impl DiagnosticText for PtBr {
             Diagnostic::Correlation(d) => d.to_string(),
             Diagnostic::Sobol(d) => d.to_string(),
             Diagnostic::InflowSeeding(d) => d.to_string(),
-            Diagnostic::PostStudyCalendar(d) => d.to_string(),
-            Diagnostic::PostStudyFormat(d) => d.to_string(),
-            Diagnostic::TravelTime(d) => d.to_string(),
-            Diagnostic::Constraints(d) => d.to_string(),
+            Diagnostic::PostStudyCalendar(d) => Self::post_study_calendar(d),
+            Diagnostic::PostStudyFormat(d) => Self::post_study_format(d),
+            Diagnostic::TravelTime(d) => Self::travel_time(d),
+            Diagnostic::Constraints(d) => Self::constraints(d),
         }
     }
 

@@ -14,7 +14,9 @@ use assert_cmd::prelude::*;
 use novomodelo_core::EntityId;
 use novomodelo_io::InflowSeasonalStatsRow;
 use novomodelo_io::output::write_inflow_seasonal_stats;
-use novomodelo_io::validation::diagnostic::{Diagnostic, HydroDiagnostic, StructuralDiagnostic};
+use novomodelo_io::validation::diagnostic::{
+    Diagnostic, HydroDiagnostic, PostStudyFormatDiagnostic, StructuralDiagnostic,
+};
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use parquet::arrow::ArrowWriter;
@@ -2439,7 +2441,6 @@ fn validate_help_lists_the_output_flag() {
         .stdout(predicate::str::contains("<DIR>"));
 }
 
-const PADDED_WATER_CALENDAR_WARNING: &str = "padded to cover the travel time";
 const LEGACY_BOUNDARY_FILE_SET_WARNING: &str = "'boundary_conditions.json' replaces them";
 
 fn deprecation_lines(output: &std::process::Output, warning: &str) -> Vec<String> {
@@ -2470,7 +2471,10 @@ fn validate_warns_once_on_arc_deck_without_post_study_file() {
         .unwrap();
 
     assert!(output.status.success(), "{output:?}");
-    let lines = deprecation_lines(&output, PADDED_WATER_CALENDAR_WARNING);
+    let padded_water_calendar_warning = T.diagnostic(&Diagnostic::PostStudyFormat(
+        PostStudyFormatDiagnostic::TravelTimeArcWithoutWaterCalendar,
+    ));
+    let lines = deprecation_lines(&output, &padded_water_calendar_warning);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("post_study_water_stages"), "{lines:?}");
     let file_set_warning = T.diagnostic(&Diagnostic::Structural(

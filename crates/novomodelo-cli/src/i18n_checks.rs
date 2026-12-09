@@ -61,6 +61,10 @@ const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
     "pumping",
     "block_bounds",
     "bus_deficit_overrides",
+    "post_study_calendar",
+    "post_study_format",
+    "travel_time",
+    "constraints",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[

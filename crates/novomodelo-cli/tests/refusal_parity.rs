@@ -73,7 +73,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "InvalidValue",
         },
-        fragment: "travel_time_hours must be finite and >= 0.0",
+        fragment: by_locale(
+            "travel_time_hours must be finite and >= 0.0",
+            "travel_time_hours deve ser finito e >= 0.0",
+        ),
     },
     ParityRow {
         name: "travel_time_release_before_downstream_entry",
@@ -82,7 +85,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "has not reached Operating status there",
+        fragment: by_locale(
+            "has not reached Operating status there",
+            "ainda não entrou em operação (Operating) nesse estágio",
+        ),
     },
     ParityRow {
         name: "pumping_station_active_after_endpoint_exit",
@@ -130,7 +136,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "cannot appear beside a stage-volume term",
+            "não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_with_a_per_block_parameter",
@@ -139,7 +148,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "takes no coefficient or bound that varies by block",
+        fragment: by_locale(
+            "takes no coefficient or bound that varies by block",
+            "não aceita coeficiente nem limite que varie por patamar",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_with_a_block_bounds_row",
@@ -148,7 +160,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "takes one row per stage with a null block_id",
+        fragment: by_locale(
+            "takes one row per stage with a null block_id",
+            "aceita uma linha por estágio com block_id nulo",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_reading_hydro_availability",
@@ -157,7 +172,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "`hydro_availability(0)` cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "`hydro_availability(0)` cannot appear beside a stage-volume term",
+            "`hydro_availability(0)` não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "stage_volume_constraint_reading_a_bus_load_without_a_block",
@@ -166,7 +184,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "`bus_load_value(0)` cannot appear beside a stage-volume term",
+        fragment: by_locale(
+            "`bus_load_value(0)` cannot appear beside a stage-volume term",
+            "`bus_load_value(0)` não pode aparecer junto de um termo de volume do estágio",
+        ),
     },
     ParityRow {
         name: "input_parquet_with_a_misspelled_column",
@@ -551,8 +572,12 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "declares a post_study_* list, but the case reads its boundary data from \
-                   the deprecated",
+        fragment: by_locale(
+            "declares a post_study_* list, but the case reads its boundary data from the \
+             deprecated",
+            "declara uma lista post_study_*, mas o caso lê suas condições de contorno do \
+             conjunto de arquivos obsoleto",
+        ),
     },
     ParityRow {
         name: "boundary_conditions_unknown_field",
