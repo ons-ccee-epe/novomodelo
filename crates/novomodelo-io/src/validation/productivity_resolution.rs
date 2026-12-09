@@ -18,6 +18,7 @@
 //! parser already rejects `productivity_mw_per_m3s` for FPHA.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use novomodelo_core::{EntityId, entities::HydroGenerationModel, temporal::Stage};
 
@@ -26,7 +27,94 @@ use crate::{
     validation::{ValidationContext, rules},
 };
 
+use super::rules::ValidationRule;
 use super::schema::ParsedData;
+
+/// A finding of the productivity-resolution layer; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProductivityResolutionDiagnostic {
+    /// Both sources supply a productivity for the same `(hydro, stage)`.
+    SuppliedTwice {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id.
+        stage_id: i32,
+        /// Value read from `system/hydro_energy_productivity.parquet`.
+        parquet_value: f64,
+        /// Value read from `system/hydro_production_models.json`.
+        json_value: f64,
+    },
+    /// Neither source supplies a productivity for the `(hydro, stage)`.
+    NotSupplied {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Stage id.
+        stage_id: i32,
+    },
+}
+
+impl ProductivityResolutionDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::SuppliedTwice { .. } => &rules::PRODUCTIVITY_SUPPLIED_TWICE,
+            Self::NotSupplied { .. } => &rules::PRODUCTIVITY_MISSING,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "SuppliedTwice",
+                Self::SuppliedTwice {
+                    hydro_id: 3,
+                    stage_id: 5,
+                    parquet_value: 0.9,
+                    json_value: 1.1,
+                },
+            ),
+            (
+                "NotSupplied",
+                Self::NotSupplied {
+                    hydro_id: 3,
+                    stage_id: 5,
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for ProductivityResolutionDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SuppliedTwice {
+                hydro_id,
+                stage_id,
+                parquet_value,
+                json_value,
+            } => write!(
+                f,
+                "conflict for (hydro_id={hydro_id}, stage_id={stage_id}): \
+                 value {parquet_value} from system/hydro_energy_productivity.parquet \
+                 conflicts with value {json_value} from \
+                 system/hydro_production_models.json; \
+                 supply the value from exactly one source",
+            ),
+            Self::NotSupplied { hydro_id, stage_id } => write!(
+                f,
+                "no productivity_mw_per_m3s available for \
+                 (hydro_id={hydro_id}, stage_id={stage_id}): not supplied by \
+                 system/hydro_production_models.json and not present in \
+                 system/hydro_energy_productivity.parquet",
+            ),
+        }
+    }
+}
 
 /// Validate that every non-FPHA (hydro, stage) pair has exactly one source
 /// of `equivalent_productivity_mw_per_m3s`.
@@ -58,32 +146,25 @@ pub(crate) fn validate_productivity_resolution(data: &ParsedData, ctx: &mut Vali
 
             match (parquet_value, json_value) {
                 (Some(p), Some(j)) => {
-                    ctx.emit(
-                        &rules::PRODUCTIVITY_SUPPLIED_TWICE,
+                    ctx.record(
                         "system/hydro_energy_productivity.parquet",
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
-                        format!(
-                            "conflict for (hydro_id={}, stage_id={}): \
-                             value {} from system/hydro_energy_productivity.parquet \
-                             conflicts with value {} from \
-                             system/hydro_production_models.json; \
-                             supply the value from exactly one source",
-                            hydro.id.0, stage.id, p, j,
-                        ),
+                        ProductivityResolutionDiagnostic::SuppliedTwice {
+                            hydro_id: hydro.id.0,
+                            stage_id: stage.id,
+                            parquet_value: p,
+                            json_value: j,
+                        },
                     );
                 }
                 (None, None) => {
-                    ctx.emit(
-                        &rules::PRODUCTIVITY_MISSING,
+                    ctx.record(
                         "system/hydro_production_models.json",
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
-                        format!(
-                            "no productivity_mw_per_m3s available for \
-                             (hydro_id={}, stage_id={}): not supplied by \
-                             system/hydro_production_models.json and not present in \
-                             system/hydro_energy_productivity.parquet",
-                            hydro.id.0, stage.id,
-                        ),
+                        ProductivityResolutionDiagnostic::NotSupplied {
+                            hydro_id: hydro.id.0,
+                            stage_id: stage.id,
+                        },
                     );
                 }
                 (Some(_), None) | (None, Some(_)) => {}
@@ -139,7 +220,7 @@ mod tests {
         temporal::Stage,
     };
 
-    use super::validate_productivity_resolution;
+    use super::{ProductivityResolutionDiagnostic, validate_productivity_resolution};
     use crate::{
         extensions::{
             HydroEnergyProductivityRow, ProductionModelConfig, SelectionMode, StageRange,
@@ -388,5 +469,49 @@ mod tests {
             kinds.contains(&ErrorKind::DimensionMismatch),
             "expected a DimensionMismatch for the gap"
         );
+    }
+
+    #[test]
+    fn productivity_resolution_display_matches_the_pre_migration_text() {
+        use ProductivityResolutionDiagnostic::{NotSupplied, SuppliedTwice};
+
+        let table: [(ProductivityResolutionDiagnostic, &str, &str); 2] = [
+            (
+                SuppliedTwice {
+                    hydro_id: 3,
+                    stage_id: 5,
+                    parquet_value: 0.9,
+                    json_value: 1.1,
+                },
+                "productivity_resolution.1",
+                "conflict for (hydro_id=3, stage_id=5): \
+                 value 0.9 from system/hydro_energy_productivity.parquet \
+                 conflicts with value 1.1 from \
+                 system/hydro_production_models.json; \
+                 supply the value from exactly one source",
+            ),
+            (
+                NotSupplied {
+                    hydro_id: 3,
+                    stage_id: 5,
+                },
+                "productivity_resolution.2",
+                "no productivity_mw_per_m3s available for \
+                 (hydro_id=3, stage_id=5): not supplied by \
+                 system/hydro_production_models.json and not present in \
+                 system/hydro_energy_productivity.parquet",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in ProductivityResolutionDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

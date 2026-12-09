@@ -9,6 +9,10 @@ use std::fmt;
 
 use super::rules::ValidationRule;
 
+pub use super::dimensional::DimensionalDiagnostic;
+pub use super::productivity_resolution::ProductivityResolutionDiagnostic;
+pub use super::scalar_parameters::ScalarParametersDiagnostic;
+pub use super::schema::SchemaDiagnostic;
 pub use super::structural::StructuralDiagnostic;
 
 /// A validation finding.
@@ -16,6 +20,14 @@ pub use super::structural::StructuralDiagnostic;
 pub enum Diagnostic {
     /// Layer 1: presence of case files.
     Structural(StructuralDiagnostic),
+    /// Layer 2: schema conformance of case files.
+    Schema(SchemaDiagnostic),
+    /// Layer 4: dimensional consistency.
+    Dimensional(DimensionalDiagnostic),
+    /// Layer 6: productivity resolution.
+    ProductivityResolution(ProductivityResolutionDiagnostic),
+    /// Scalar-parameter cross-validation.
+    ScalarParameters(ScalarParametersDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -31,6 +43,10 @@ impl Diagnostic {
     pub fn rule(&self) -> &'static ValidationRule {
         match self {
             Self::Structural(diagnostic) => diagnostic.rule(),
+            Self::Schema(diagnostic) => diagnostic.rule(),
+            Self::Dimensional(diagnostic) => diagnostic.rule(),
+            Self::ProductivityResolution(diagnostic) => diagnostic.rule(),
+            Self::ScalarParameters(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -39,13 +55,26 @@ impl Diagnostic {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn samples() -> Vec<(String, Self)> {
-        [("structural", StructuralDiagnostic::samples())]
-            .into_iter()
-            .flat_map(|(family, samples)| {
-                samples
-                    .into_iter()
-                    .map(move |(variant, sample)| (format!("{family}.{variant}"), sample.into()))
-            })
+        fn named<D: Into<Diagnostic>>(
+            family: &str,
+            samples: Vec<(&'static str, D)>,
+        ) -> impl Iterator<Item = (String, Diagnostic)> {
+            samples
+                .into_iter()
+                .map(move |(variant, sample)| (format!("{family}.{variant}"), sample.into()))
+        }
+
+        named("structural", StructuralDiagnostic::samples())
+            .chain(named("schema", SchemaDiagnostic::samples()))
+            .chain(named("dimensional", DimensionalDiagnostic::samples()))
+            .chain(named(
+                "productivity_resolution",
+                ProductivityResolutionDiagnostic::samples(),
+            ))
+            .chain(named(
+                "scalar_parameters",
+                ScalarParametersDiagnostic::samples(),
+            ))
             .collect()
     }
 }
@@ -54,6 +83,10 @@ impl fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Structural(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Schema(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Dimensional(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::ProductivityResolution(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::ScalarParameters(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -65,6 +98,30 @@ impl From<StructuralDiagnostic> for Diagnostic {
     }
 }
 
+impl From<SchemaDiagnostic> for Diagnostic {
+    fn from(diagnostic: SchemaDiagnostic) -> Self {
+        Self::Schema(diagnostic)
+    }
+}
+
+impl From<DimensionalDiagnostic> for Diagnostic {
+    fn from(diagnostic: DimensionalDiagnostic) -> Self {
+        Self::Dimensional(diagnostic)
+    }
+}
+
+impl From<ProductivityResolutionDiagnostic> for Diagnostic {
+    fn from(diagnostic: ProductivityResolutionDiagnostic) -> Self {
+        Self::ProductivityResolution(diagnostic)
+    }
+}
+
+impl From<ScalarParametersDiagnostic> for Diagnostic {
+    fn from(diagnostic: ScalarParametersDiagnostic) -> Self {
+        Self::ScalarParameters(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -72,11 +129,29 @@ mod tests {
     use super::*;
 
     /// `(family, family source, family enum)`, one row per family enum.
-    const FAMILY_SOURCES: &[(&str, &str, &str)] = &[(
-        "structural",
-        include_str!("structural.rs"),
-        "StructuralDiagnostic",
-    )];
+    const FAMILY_SOURCES: &[(&str, &str, &str)] = &[
+        (
+            "structural",
+            include_str!("structural.rs"),
+            "StructuralDiagnostic",
+        ),
+        ("schema", include_str!("schema.rs"), "SchemaDiagnostic"),
+        (
+            "dimensional",
+            include_str!("dimensional.rs"),
+            "DimensionalDiagnostic",
+        ),
+        (
+            "productivity_resolution",
+            include_str!("productivity_resolution.rs"),
+            "ProductivityResolutionDiagnostic",
+        ),
+        (
+            "scalar_parameters",
+            include_str!("scalar_parameters.rs"),
+            "ScalarParametersDiagnostic",
+        ),
+    ];
 
     fn variant_names(source: &str, enum_name: &str) -> BTreeSet<String> {
         let header = format!("pub enum {enum_name} {{");

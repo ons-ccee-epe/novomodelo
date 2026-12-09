@@ -11,10 +11,124 @@
 //! list in a single pass.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use novomodelo_core::{ComputedParameter, EntityId, Hydro, ParameterKind, ScalarParameter};
 
+use super::rules::ValidationRule;
 use super::{ValidationContext, rules};
+
+// ── ScalarParametersDiagnostic ────────────────────────────────────────────────
+
+/// A finding of the scalar-parameter cross-validation; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScalarParametersDiagnostic {
+    /// A computed parameter names a hydro that does not exist.
+    UndeclaredHydro {
+        /// Parameter name.
+        parameter: String,
+        /// The id the parameter references.
+        hydro_id: i32,
+    },
+    /// A per-stage parameter's value count differs from the study stage count.
+    StageCountMismatch {
+        /// Parameter name.
+        parameter: String,
+        /// Number of values the parameter holds.
+        actual: usize,
+        /// Number of study stages.
+        expected: usize,
+    },
+    /// Two parameters share an id.
+    DuplicateId {
+        /// The repeated id.
+        id: i32,
+        /// Name of the later parameter.
+        name: String,
+    },
+    /// Two parameters share a name.
+    DuplicateName {
+        /// The repeated name.
+        name: String,
+    },
+}
+
+impl ScalarParametersDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::UndeclaredHydro { .. } => &rules::SCALAR_PARAMETER_UNDECLARED_HYDRO,
+            Self::StageCountMismatch { .. } => &rules::SCALAR_PARAMETER_STAGE_COUNT,
+            Self::DuplicateId { .. } | Self::DuplicateName { .. } => {
+                &rules::SCALAR_PARAMETER_DUPLICATE
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "UndeclaredHydro",
+                Self::UndeclaredHydro {
+                    parameter: "eta".to_owned(),
+                    hydro_id: 99,
+                },
+            ),
+            (
+                "StageCountMismatch",
+                Self::StageCountMismatch {
+                    parameter: "eta".to_owned(),
+                    actual: 2,
+                    expected: 3,
+                },
+            ),
+            (
+                "DuplicateId",
+                Self::DuplicateId {
+                    id: 7,
+                    name: "eta".to_owned(),
+                },
+            ),
+            (
+                "DuplicateName",
+                Self::DuplicateName {
+                    name: "eta".to_owned(),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for ScalarParametersDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UndeclaredHydro {
+                parameter,
+                hydro_id,
+            } => write!(
+                f,
+                "parameter '{parameter}' references non-existent hydro id {hydro_id}"
+            ),
+            Self::StageCountMismatch {
+                parameter,
+                actual,
+                expected,
+            } => write!(
+                f,
+                "parameter '{parameter}' has {actual} values but expected {expected} (n_stages)"
+            ),
+            Self::DuplicateId { id, name } => {
+                write!(f, "duplicate parameter id {id} (name: '{name}')")
+            }
+            Self::DuplicateName { name } => write!(f, "duplicate parameter name '{name}'"),
+        }
+    }
+}
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
@@ -48,14 +162,13 @@ fn check_computed_hydro_references(
         if let ParameterKind::Computed { computed_spec: c } = param.kind {
             let hid = hydro_id_of(c);
             if !hydro_ids.contains(&hid) {
-                ctx.emit(
-                    &rules::SCALAR_PARAMETER_UNDECLARED_HYDRO,
+                ctx.record(
                     "constraints/generic_parameters.json",
                     Some(format!("{}.computed_spec.hydro_id", param.name)),
-                    format!(
-                        "parameter '{}' references non-existent hydro id {}",
-                        param.name, hid.0
-                    ),
+                    ScalarParametersDiagnostic::UndeclaredHydro {
+                        parameter: param.name.clone(),
+                        hydro_id: hid.0,
+                    },
                 );
             }
         }
@@ -71,14 +184,14 @@ fn check_per_stage_lengths(
         if let ParameterKind::PerStage { ref values } = param.kind {
             let actual = values.len();
             if actual != n_stages {
-                ctx.emit(
-                    &rules::SCALAR_PARAMETER_STAGE_COUNT,
+                ctx.record(
                     "constraints/generic_parameters.json",
                     Some(param.name.as_str()),
-                    format!(
-                        "parameter '{}' has {} values but expected {} (n_stages)",
-                        param.name, actual, n_stages
-                    ),
+                    ScalarParametersDiagnostic::StageCountMismatch {
+                        parameter: param.name.clone(),
+                        actual,
+                        expected: n_stages,
+                    },
                 );
             }
         }
@@ -91,23 +204,23 @@ fn check_global_uniqueness(parameters: &[ScalarParameter], ctx: &mut ValidationC
 
     for param in parameters {
         if !seen_ids.insert(param.id) {
-            ctx.emit(
-                &rules::SCALAR_PARAMETER_DUPLICATE,
+            ctx.record(
                 "constraints/generic_parameters.json",
                 Some(format!("id={}", param.id.0)),
-                format!(
-                    "duplicate parameter id {} (name: '{}')",
-                    param.id.0, param.name
-                ),
+                ScalarParametersDiagnostic::DuplicateId {
+                    id: param.id.0,
+                    name: param.name.clone(),
+                },
             );
         }
 
         if !seen_names.insert(param.name.as_str()) {
-            ctx.emit(
-                &rules::SCALAR_PARAMETER_DUPLICATE,
+            ctx.record(
                 "constraints/generic_parameters.json",
                 Some(param.name.as_str()),
-                format!("duplicate parameter name '{}'", param.name),
+                ScalarParametersDiagnostic::DuplicateName {
+                    name: param.name.clone(),
+                },
             );
         }
     }
@@ -450,5 +563,58 @@ mod tests {
              got: {:?}",
             ctx.errors().iter().map(|e| e.message()).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn scalar_parameters_display_matches_the_pre_migration_text() {
+        use ScalarParametersDiagnostic::{
+            DuplicateId, DuplicateName, StageCountMismatch, UndeclaredHydro,
+        };
+
+        let table: [(ScalarParametersDiagnostic, &str, &str); 4] = [
+            (
+                UndeclaredHydro {
+                    parameter: "eta".to_owned(),
+                    hydro_id: 99,
+                },
+                "scalar_parameters.A",
+                "parameter 'eta' references non-existent hydro id 99",
+            ),
+            (
+                StageCountMismatch {
+                    parameter: "eta".to_owned(),
+                    actual: 2,
+                    expected: 3,
+                },
+                "scalar_parameters.B",
+                "parameter 'eta' has 2 values but expected 3 (n_stages)",
+            ),
+            (
+                DuplicateId {
+                    id: 7,
+                    name: "eta".to_owned(),
+                },
+                "scalar_parameters.C",
+                "duplicate parameter id 7 (name: 'eta')",
+            ),
+            (
+                DuplicateName {
+                    name: "eta".to_owned(),
+                },
+                "scalar_parameters.C",
+                "duplicate parameter name 'eta'",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in ScalarParametersDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

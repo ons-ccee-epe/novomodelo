@@ -10,6 +10,7 @@
 //! when any parse or schema error is encountered.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 use novomodelo_core::{
@@ -65,10 +66,105 @@ use crate::{
         load_thermals, parse_buses, parse_hydros,
     },
     validation::{
-        ValidationContext, rules,
+        ValidationContext,
+        rules::{self, ValidationRule},
         structural::{BoundaryInputSource, FileManifest, InputFile},
     },
 };
+
+// ── SchemaDiagnostic ──────────────────────────────────────────────────────────
+
+/// A finding of the schema layer; the variants carry the values its message is built from,
+/// and the `Display` text is the English rendering. The text a parser, the operating
+/// system or a deserializer produced is carried verbatim and stays in English.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaDiagnostic {
+    /// A case file could not be read.
+    FileUnreadable {
+        /// The operating system's message.
+        os_message: String,
+    },
+    /// A case file could not be parsed.
+    FileUnparsable {
+        /// The parser's message.
+        parser_message: String,
+    },
+    /// A case file parsed but a field does not conform to its schema.
+    FileNonconforming {
+        /// Dot-separated field path within the file.
+        field: String,
+        /// The parser's description of the violation.
+        parser_message: String,
+    },
+    /// A case file breaks a semantic constraint reported by a parser.
+    FileConstraintViolated {
+        /// The parser's full description of the constraint.
+        detail: String,
+    },
+}
+
+impl SchemaDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::FileUnreadable { .. } => &rules::SCHEMA_FILE_UNREADABLE,
+            Self::FileUnparsable { .. } => &rules::SCHEMA_FILE_UNPARSABLE,
+            Self::FileNonconforming { .. } | Self::FileConstraintViolated { .. } => {
+                &rules::SCHEMA_FILE_NONCONFORMING
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "FileUnreadable",
+                Self::FileUnreadable {
+                    os_message: "Permission denied (os error 13)".to_owned(),
+                },
+            ),
+            (
+                "FileUnparsable",
+                Self::FileUnparsable {
+                    parser_message: "unexpected token".to_owned(),
+                },
+            ),
+            (
+                "FileNonconforming",
+                Self::FileNonconforming {
+                    field: "hydros[3].bus_id".to_owned(),
+                    parser_message: "duplicate id".to_owned(),
+                },
+            ),
+            (
+                "FileConstraintViolated",
+                Self::FileConstraintViolated {
+                    detail: "constraint violation: cascade has a cycle".to_owned(),
+                },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for SchemaDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileUnreadable { os_message } => f.write_str(os_message),
+            Self::FileUnparsable { parser_message } => {
+                write!(f, "parse error: {parser_message}")
+            }
+            Self::FileNonconforming {
+                field,
+                parser_message,
+            } => write!(f, "field {field}: {parser_message}"),
+            Self::FileConstraintViolated { detail } => f.write_str(detail),
+        }
+    }
+}
 
 // ── ParsedData ────────────────────────────────────────────────────────────────
 
@@ -249,38 +345,43 @@ pub(crate) struct ParsedData {
 fn map_load_error(err: &LoadError, relative_path: &str, ctx: &mut ValidationContext) {
     match err {
         LoadError::IoError { source, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_UNREADABLE,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                source.to_string(),
+                SchemaDiagnostic::FileUnreadable {
+                    os_message: source.to_string(),
+                },
             );
         }
         LoadError::ParseError { message, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_UNPARSABLE,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                format!("parse error: {message}"),
+                SchemaDiagnostic::FileUnparsable {
+                    parser_message: message.clone(),
+                },
             );
         }
         LoadError::SchemaError { field, message, .. } => {
-            ctx.emit(
-                &rules::SCHEMA_FILE_NONCONFORMING,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                format!("field {field}: {message}"),
+                SchemaDiagnostic::FileNonconforming {
+                    field: field.clone(),
+                    parser_message: message.clone(),
+                },
             );
         }
         LoadError::ConstraintError { .. } => {
             // Layer-2 parsers should not produce this variant; map conservatively.
             // Unlike the arms above, it does not embed `relative_path`, so its full
             // Display is safe (no path duplication).
-            ctx.emit(
-                &rules::SCHEMA_FILE_NONCONFORMING,
+            ctx.record(
                 relative_path,
                 None::<&str>,
-                err.to_string(),
+                SchemaDiagnostic::FileConstraintViolated {
+                    detail: err.to_string(),
+                },
             );
         }
     }
@@ -1225,6 +1326,86 @@ mod tests {
                 .file
                 .to_string_lossy()
                 .contains("system/buses.json")
+        );
+    }
+
+    #[test]
+    fn schema_display_matches_the_pre_migration_text() {
+        use SchemaDiagnostic::{
+            FileConstraintViolated, FileNonconforming, FileUnparsable, FileUnreadable,
+        };
+
+        let table: [(SchemaDiagnostic, &str, &str); 4] = [
+            (
+                FileUnreadable {
+                    os_message: "Permission denied (os error 13)".to_owned(),
+                },
+                "schema.1",
+                "Permission denied (os error 13)",
+            ),
+            (
+                FileUnparsable {
+                    parser_message: "unexpected token".to_owned(),
+                },
+                "schema.2",
+                "parse error: unexpected token",
+            ),
+            (
+                FileNonconforming {
+                    field: "hydros[3].bus_id".to_owned(),
+                    parser_message: "duplicate id".to_owned(),
+                },
+                "schema.3",
+                "field hydros[3].bus_id: duplicate id",
+            ),
+            (
+                FileConstraintViolated {
+                    detail: "constraint violation: cascade has a cycle".to_owned(),
+                },
+                "schema.3",
+                "constraint violation: cascade has a cycle",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in SchemaDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
+
+        let errors = [
+            LoadError::io(
+                "system/hydros.json",
+                std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
+            ),
+            LoadError::parse("stages.json", "unexpected token"),
+            LoadError::SchemaError {
+                path: std::path::PathBuf::from("system/buses.json"),
+                field: "id".to_string(),
+                message: "duplicate id".to_string(),
+            },
+            LoadError::ConstraintError {
+                description: "cascade has a cycle".to_string(),
+            },
+        ];
+        let mut ctx = ValidationContext::new();
+        for err in &errors {
+            map_load_error(err, "case.json", &mut ctx);
+        }
+        let messages: Vec<String> = ctx.errors().iter().map(|e| e.message()).collect();
+        assert_eq!(
+            messages,
+            [
+                "not found",
+                "parse error: unexpected token",
+                "field id: duplicate id",
+                "constraint violation: cascade has a cycle",
+            ]
         );
     }
 
