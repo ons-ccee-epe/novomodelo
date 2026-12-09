@@ -658,6 +658,27 @@ impl ErrorText for En {
     fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String {
         format!("serialization error for schema {filename}: {source}")
     }
+
+    const INIT_TEMPLATE_ARG_MISSING: &'static str =
+        "template argument missing despite clap contract";
+    const INIT_DIRECTORY_ARG_MISSING: &'static str =
+        "directory argument missing despite clap contract";
+
+    fn init_unknown_template(&self, name: impl Display, available: impl Display) -> String {
+        format!("unknown template '{name}'. Available templates: {available}")
+    }
+
+    fn init_directory_not_empty(&self, path: impl Display) -> String {
+        format!("directory '{path}' already exists and is not empty")
+    }
+
+    fn init_directory_not_empty_context(&self, path: impl Display) -> String {
+        format!("use --force to overwrite existing files in '{path}'")
+    }
+
+    fn init_creating_directory(&self, path: impl Display) -> String {
+        format!("creating directory '{path}'")
+    }
 }
 
 impl CommandText for En {
@@ -705,5 +726,27 @@ impl CommandText for En {
 
     fn schema_exported(&self, count: usize, output_dir: impl Display) -> String {
         format!("Exported {count} schema files to {output_dir}")
+    }
+
+    const INIT_1DTOY_DESCRIPTION: &'static str = "Single-bus hydrothermal system with one hydro plant and two thermals over a 4-stage finite horizon";
+    const INIT_1DTOY_CONFIG_DESCRIPTION: &'static str = "Algorithm configuration: training (forward passes, stopping rules) and simulation settings";
+    const INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION: &'static str = "Boundary conditions: initial reservoir storage of each hydro plant at the start of the planning horizon";
+    const INIT_1DTOY_PENALTIES_DESCRIPTION: &'static str = "Global penalty costs for constraint violations (deficit, excess, spillage, storage bounds, etc.)";
+    const INIT_1DTOY_STAGES_DESCRIPTION: &'static str = "Planning horizon definition: policy graph type, discount rate, stage dates, time blocks, and scenario counts";
+    const INIT_1DTOY_BUSES_DESCRIPTION: &'static str =
+        "Electrical bus definitions with deficit cost segments";
+    const INIT_1DTOY_HYDROS_DESCRIPTION: &'static str = "Hydro plant definitions: reservoir bounds, outflow limits, turbine model, and generation limits";
+    const INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION: &'static str =
+        "Per-(hydro, stage) production-model configuration carrying the productivity coefficient";
+    const INIT_1DTOY_LINES_DESCRIPTION: &'static str =
+        "Transmission line definitions (empty in this single-bus example)";
+    const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str =
+        "Thermal plant definitions with piecewise cost segments and generation bounds";
+    const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str = "Seasonal PAR(p) statistics for hydro inflow scenario generation (mean, std, lag correlations)";
+    const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str = "Seasonal PAR(p) statistics for electrical load scenario generation (mean, std, lag correlations)";
+    const INIT_NEXT_STEPS: &'static str = "Next steps:";
+
+    fn init_created(&self, directory: impl Display, template: impl Display) -> String {
+        format!("Created {directory} case directory from template '{template}':")
     }
 }

@@ -493,6 +493,25 @@ impl ErrorText for PtBr {
     fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String {
         En.schema_serialization_error(filename, source)
     }
+
+    const INIT_TEMPLATE_ARG_MISSING: &'static str = En::INIT_TEMPLATE_ARG_MISSING;
+    const INIT_DIRECTORY_ARG_MISSING: &'static str = En::INIT_DIRECTORY_ARG_MISSING;
+
+    fn init_unknown_template(&self, name: impl Display, available: impl Display) -> String {
+        En.init_unknown_template(name, available)
+    }
+
+    fn init_directory_not_empty(&self, path: impl Display) -> String {
+        En.init_directory_not_empty(path)
+    }
+
+    fn init_directory_not_empty_context(&self, path: impl Display) -> String {
+        En.init_directory_not_empty_context(path)
+    }
+
+    fn init_creating_directory(&self, path: impl Display) -> String {
+        En.init_creating_directory(path)
+    }
 }
 
 impl CommandText for PtBr {
@@ -540,5 +559,26 @@ impl CommandText for PtBr {
 
     fn schema_exported(&self, count: usize, output_dir: impl Display) -> String {
         En.schema_exported(count, output_dir)
+    }
+
+    const INIT_1DTOY_DESCRIPTION: &'static str = En::INIT_1DTOY_DESCRIPTION;
+    const INIT_1DTOY_CONFIG_DESCRIPTION: &'static str = En::INIT_1DTOY_CONFIG_DESCRIPTION;
+    const INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION: &'static str =
+        En::INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION;
+    const INIT_1DTOY_PENALTIES_DESCRIPTION: &'static str = En::INIT_1DTOY_PENALTIES_DESCRIPTION;
+    const INIT_1DTOY_STAGES_DESCRIPTION: &'static str = En::INIT_1DTOY_STAGES_DESCRIPTION;
+    const INIT_1DTOY_BUSES_DESCRIPTION: &'static str = En::INIT_1DTOY_BUSES_DESCRIPTION;
+    const INIT_1DTOY_HYDROS_DESCRIPTION: &'static str = En::INIT_1DTOY_HYDROS_DESCRIPTION;
+    const INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION: &'static str =
+        En::INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION;
+    const INIT_1DTOY_LINES_DESCRIPTION: &'static str = En::INIT_1DTOY_LINES_DESCRIPTION;
+    const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str = En::INIT_1DTOY_THERMALS_DESCRIPTION;
+    const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str =
+        En::INIT_1DTOY_INFLOW_STATS_DESCRIPTION;
+    const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str = En::INIT_1DTOY_LOAD_STATS_DESCRIPTION;
+    const INIT_NEXT_STEPS: &'static str = En::INIT_NEXT_STEPS;
+
+    fn init_created(&self, directory: impl Display, template: impl Display) -> String {
+        En.init_created(directory, template)
     }
 }

@@ -12,6 +12,8 @@
 //! at the workspace root, enforced by
 //! `test_1dtoy_embedded_files_match_canonical_source` below.
 
+use crate::i18n::{Active as T, CommandText};
+
 /// A single file belonging to a template.
 #[derive(Clone, Copy)]
 pub(crate) struct TemplateFile {
@@ -32,7 +34,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
     TemplateFile {
         relative_path: "config.json",
         content: include_bytes!(concat!(env!("OUT_DIR"), "/templates/1dtoy/config.json")),
-        description: "Algorithm configuration: training (forward passes, stopping rules) and simulation settings",
+        description: T::INIT_1DTOY_CONFIG_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "boundary_conditions.json",
@@ -40,17 +42,17 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/boundary_conditions.json"
         )),
-        description: "Boundary conditions: initial reservoir storage of each hydro plant at the start of the planning horizon",
+        description: T::INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "penalties.json",
         content: include_bytes!(concat!(env!("OUT_DIR"), "/templates/1dtoy/penalties.json")),
-        description: "Global penalty costs for constraint violations (deficit, excess, spillage, storage bounds, etc.)",
+        description: T::INIT_1DTOY_PENALTIES_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "stages.json",
         content: include_bytes!(concat!(env!("OUT_DIR"), "/templates/1dtoy/stages.json")),
-        description: "Planning horizon definition: policy graph type, discount rate, stage dates, time blocks, and scenario counts",
+        description: T::INIT_1DTOY_STAGES_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "system/buses.json",
@@ -58,7 +60,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/system/buses.json"
         )),
-        description: "Electrical bus definitions with deficit cost segments",
+        description: T::INIT_1DTOY_BUSES_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "system/hydros.json",
@@ -66,7 +68,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/system/hydros.json"
         )),
-        description: "Hydro plant definitions: reservoir bounds, outflow limits, turbine model, and generation limits",
+        description: T::INIT_1DTOY_HYDROS_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "system/hydro_production_models.json",
@@ -74,7 +76,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/system/hydro_production_models.json"
         )),
-        description: "Per-(hydro, stage) production-model configuration carrying the productivity coefficient",
+        description: T::INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "system/lines.json",
@@ -82,7 +84,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/system/lines.json"
         )),
-        description: "Transmission line definitions (empty in this single-bus example)",
+        description: T::INIT_1DTOY_LINES_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "system/thermals.json",
@@ -90,7 +92,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/system/thermals.json"
         )),
-        description: "Thermal plant definitions with piecewise cost segments and generation bounds",
+        description: T::INIT_1DTOY_THERMALS_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "scenarios/inflow_seasonal_stats.parquet",
@@ -98,7 +100,7 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/scenarios/inflow_seasonal_stats.parquet"
         )),
-        description: "Seasonal PAR(p) statistics for hydro inflow scenario generation (mean, std, lag correlations)",
+        description: T::INIT_1DTOY_INFLOW_STATS_DESCRIPTION,
     },
     TemplateFile {
         relative_path: "scenarios/load_seasonal_stats.parquet",
@@ -106,13 +108,13 @@ static DTOY1_FILES: &[TemplateFile] = &[
             env!("OUT_DIR"),
             "/templates/1dtoy/scenarios/load_seasonal_stats.parquet"
         )),
-        description: "Seasonal PAR(p) statistics for electrical load scenario generation (mean, std, lag correlations)",
+        description: T::INIT_1DTOY_LOAD_STATS_DESCRIPTION,
     },
 ];
 
 static DTOY1_TEMPLATE: Template = Template {
     name: "1dtoy",
-    description: "Single-bus hydrothermal system with one hydro plant and two thermals over a 4-stage finite horizon",
+    description: T::INIT_1DTOY_DESCRIPTION,
     files: DTOY1_FILES,
 };
 

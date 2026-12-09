@@ -271,6 +271,13 @@ pub trait ErrorText {
     fn case_dir_not_found(&self, path: impl Display) -> String;
     fn schema_generation_failed(&self, err: impl Display) -> String;
     fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String;
+
+    const INIT_TEMPLATE_ARG_MISSING: &'static str;
+    const INIT_DIRECTORY_ARG_MISSING: &'static str;
+    fn init_unknown_template(&self, name: impl Display, available: impl Display) -> String;
+    fn init_directory_not_empty(&self, path: impl Display) -> String;
+    fn init_directory_not_empty_context(&self, path: impl Display) -> String;
+    fn init_creating_directory(&self, path: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.
@@ -298,6 +305,21 @@ pub trait CommandText {
     fn version_build(&self, profile: impl Display) -> String;
 
     fn schema_exported(&self, count: usize, output_dir: impl Display) -> String;
+
+    const INIT_1DTOY_DESCRIPTION: &'static str;
+    const INIT_1DTOY_CONFIG_DESCRIPTION: &'static str;
+    const INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION: &'static str;
+    const INIT_1DTOY_PENALTIES_DESCRIPTION: &'static str;
+    const INIT_1DTOY_STAGES_DESCRIPTION: &'static str;
+    const INIT_1DTOY_BUSES_DESCRIPTION: &'static str;
+    const INIT_1DTOY_HYDROS_DESCRIPTION: &'static str;
+    const INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION: &'static str;
+    const INIT_1DTOY_LINES_DESCRIPTION: &'static str;
+    const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str;
+    const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str;
+    const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str;
+    const INIT_NEXT_STEPS: &'static str;
+    fn init_created(&self, directory: impl Display, template: impl Display) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]
