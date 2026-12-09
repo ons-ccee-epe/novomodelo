@@ -1023,8 +1023,8 @@ pub(crate) fn build_study_setup(
     // Resolve the boundary-derived state requirements once; carried onto the
     // construction config below so both the layout and the boundary-load reject
     // see them. Mirrors the CLI run path.
-    let boundary_requirements = resolve_boundary_state_requirements(case_dir, &config)
-        .map_err(|e| setup_phase_error(e, None))?;
+    let boundary_requirements = resolve_boundary_state_requirements(case_dir, &config, &system)
+        .map_err(boundary_phase_error)?;
 
     let seed = config
         .training
@@ -1226,6 +1226,12 @@ pub(crate) fn apply_training_policy_mode(
         );
         let report = recon.cuts.report();
         log_diagnostic(DiagnosticLevel::Info, &report.summary_line());
+        if let Some(line) = report.dropped_source_line() {
+            log_diagnostic(
+                DiagnosticLevel::Info,
+                &format!("boundary reconciliation: {line}"),
+            );
+        }
         for line in report.par_order_difference_lines() {
             log_diagnostic(DiagnosticLevel::Info, &line);
         }

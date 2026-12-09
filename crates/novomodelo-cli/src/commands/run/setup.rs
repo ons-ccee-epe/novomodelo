@@ -114,7 +114,8 @@ fn load_case_and_config(
 
     // Resolved once on rank 0 and carried on the broadcast config, so the state
     // layout and the boundary-load reject see identical requirements on every rank.
-    let boundary_requirements = resolve_boundary_state_requirements(&args.case_dir, &config)?;
+    let boundary_requirements =
+        resolve_boundary_state_requirements(&args.case_dir, &config, &system)?;
     if !quiet && let Some(d) = boundary_requirements.inflow_lag_depth() {
         let _ = out.write_line(&format!("Boundary policy: inflow-lag depth {d}"));
     }

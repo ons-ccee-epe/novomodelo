@@ -461,8 +461,8 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
     let training_source = config
         .training_scenario_source(&config_path)
         .map_err(ValidateFailure::ConfigLoad)?;
-    let requirements =
-        resolve_boundary_state_requirements(case_dir, config).map_err(at(PrepPhase::Boundary))?;
+    let requirements = resolve_boundary_state_requirements(case_dir, config, &system)
+        .map_err(at(PrepPhase::Boundary))?;
     let prepared = prepare_stochastic(
         system,
         case_dir,

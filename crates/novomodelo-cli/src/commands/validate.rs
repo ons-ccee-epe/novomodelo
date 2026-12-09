@@ -373,6 +373,13 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         ));
         let reconciliation = boundary.cuts.report();
         let _ = stdout.write_line(&reconciliation.summary_line());
+        if let Some(line) = reconciliation.dropped_source_line() {
+            let _ = stdout.write_line(
+                &style(format!("boundary reconciliation: {line}"))
+                    .yellow()
+                    .to_string(),
+            );
+        }
         for line in reconciliation.par_order_difference_lines() {
             let _ = stdout.write_line(&line);
         }
