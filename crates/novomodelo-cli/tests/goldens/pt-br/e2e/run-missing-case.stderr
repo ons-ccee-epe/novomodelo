@@ -1,2 +1,2 @@
-erro: erro de E/S em /nonexistent/novomodelo-golden-case: case directory does not exist
+erro: erro de E/S em /nonexistent/novomodelo-golden-case: diretório do caso não existe
   -> verifique se o caminho existe e se há permissão de leitura e escrita

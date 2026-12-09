@@ -32,7 +32,7 @@ macro_rules! method {
     };
 }
 
-const COVERED_TRAITS: &[&str] = &["NumberText", "ProgressText", "SummaryText"];
+const COVERED_TRAITS: &[&str] = &["NumberText", "ProgressText", "SummaryText", "ErrorText"];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ("num_sci", "both locales share the numeric format"),
@@ -315,6 +315,70 @@ fn error_cases() -> Vec<Case> {
         method!(validation_header(1, 2, "/case/dir")),
         method!(validate_serialize_error("boom")),
         method!(case_dir_not_found("/case/dir")),
+        method!(schema_generation_failed("boom")),
+        method!(schema_serialization_error("hydro.schema.json", "bad value")),
+        constant!(INIT_TEMPLATE_ARG_MISSING),
+        constant!(INIT_DIRECTORY_ARG_MISSING),
+        method!(init_unknown_template("bogus", "1dtoy, other")),
+        method!(init_directory_not_empty("case")),
+        method!(init_directory_not_empty_context("case")),
+        method!(init_creating_directory("case")),
+        constant!(ROOT_CONFIG_MISSING),
+        method!(rank_panicked(3)),
+        method!(rank_prefix(3)),
+        method!(solver_stats_counter_overflow("lp_solves", 1u64 << 53)),
+        method!(training_failed_trace(7, "solver failed")),
+        constant!(BOUNDARY_POLICY_MISSING),
+        method!(boundary_reconciliation_write_failed("disk full")),
+        method!(solver_init_failed("CLP", "no license")),
+        method!(post_training_barrier_error("peer lost")),
+        method!(training_stats_allreduce_error("peer lost")),
+        method!(signal_handler_registration_failed("denied")),
+        method!(signal_reraise_failed(15, "bad signal")),
+        method!(post_write_reconcile_error("peer lost")),
+        constant!(SIMULATION_DRAIN_PANICKED),
+        constant!(SIMULATION_PEER_FAILED),
+        constant!(SIMULATION_PATH_CONTEXT),
+        constant!(SIMULATION_SOLVER_STATS_CONTEXT),
+        method!(simulation_pool_init_failed("CLP", "no license")),
+        method!(simulation_write_error("disk full")),
+        method!(simulation_reconcile_error("peer lost")),
+        method!(post_simulation_barrier_error("peer lost")),
+        method!(simulation_cost_aggregation_error("peer lost")),
+        method!(simulation_metadata_count_allreduce_error("peer lost")),
+        method!(simulation_metadata_time_allreduce_error("peer lost")),
+        method!(length_exchange_error("simulation path", "peer lost")),
+        method!(simulation_path_gather_error("peer lost")),
+        method!(simulation_solver_stats_allreduce_error("peer lost")),
+        method!(simulation_solver_stats_gather_error("peer lost")),
+        constant!(CASE_DIR_DOES_NOT_EXIST),
+        constant!(RAYON_ZERO_THREADS),
+        constant!(RAYON_POOL_INIT_FAILED),
+        constant!(STOCHASTIC_CONTEXT_MISSING_ON_ROOT),
+        constant!(HYDRO_MODELS_MISSING_ON_ROOT),
+        constant!(PRE_TRAINING_EXPORT_FAILED),
+        constant!(ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN),
+        Case {
+            name: "RANK_CHECKED_ARTIFACTS",
+            en: En::RANK_CHECKED_ARTIFACTS.join("|"),
+            pt: PtBr::RANK_CHECKED_ARTIFACTS.join("|"),
+        },
+        method!(non_root_hydro_preprocessing_error("bad table")),
+        method!(rank_fingerprint_exchange_failed("peer lost")),
+        method!(rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb)),
+        method!(pre_training_export_reconcile_error("peer lost")),
+        method!(post_export_barrier_error("peer lost")),
+        method!(hydro_model_summary_write_failed("disk full")),
+        method!(provenance_report_write_failed("disk full")),
+        method!(scaling_report_write_failed("disk full")),
+        method!(stochastic_export_failed("bad table")),
+        constant!(BROADCAST_ROOT_FAILED),
+        constant!(BROADCAST_ROOT_VALUE_LOST),
+        method!(broadcast_serialization_error("overflow")),
+        method!(broadcast_length_error("peer lost")),
+        method!(broadcast_length_conversion_error("overflow")),
+        method!(broadcast_data_error("peer lost")),
+        method!(broadcast_deserialization_error("truncated")),
     ]
 }
 
@@ -339,6 +403,7 @@ fn cases_for(trait_name: &str) -> Vec<Case> {
         "NumberText" => Some(number_cases()),
         "ProgressText" => Some(progress_cases()),
         "SummaryText" => Some(summary_cases()),
+        "ErrorText" => Some(error_cases()),
         _ => None,
     }
     .expect("every covered trait has a case helper")
@@ -370,12 +435,10 @@ fn collapse_whitespace(text: &str) -> String {
 
 #[test]
 fn pt_br_differs_from_en() {
-    // ErrorText joins COVERED_TRAITS once its command messages are translated.
     let covered = COVERED_TRAITS
         .iter()
         .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
-    let core_errors = error_cases().into_iter().map(|case| ("ErrorText", case));
-    for (trait_name, case) in covered.chain(core_errors) {
+    for (trait_name, case) in covered {
         if IDENTICAL_ALLOWED.iter().any(|(name, _)| *name == case.name) {
             continue;
         }
@@ -424,6 +487,16 @@ fn pt_br_typed_renders_keep_verbatim_values() {
     assert!(infeasible.contains("primal infeasible"), "{infeasible}");
     let solver = PtBr.sim_solver_error(10, 7, "numerical difficulties");
     assert!(solver.contains("numerical difficulties"), "{solver}");
+}
+
+#[test]
+fn pt_br_rank_checked_artifacts_are_each_translated() {
+    for (en, pt) in En::RANK_CHECKED_ARTIFACTS
+        .iter()
+        .zip(PtBr::RANK_CHECKED_ARTIFACTS)
+    {
+        assert_ne!(*en, pt, "{en}: the Portuguese name equals the English name");
+    }
 }
 
 #[test]

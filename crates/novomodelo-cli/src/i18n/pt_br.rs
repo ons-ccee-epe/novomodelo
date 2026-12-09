@@ -704,196 +704,226 @@ impl ErrorText for PtBr {
     }
 
     fn schema_generation_failed(&self, err: impl Display) -> String {
-        En.schema_generation_failed(err)
+        format!("falha ao gerar o esquema: {err}")
     }
 
     fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String {
-        En.schema_serialization_error(filename, source)
+        format!("erro de serialização do esquema {filename}: {source}")
     }
 
-    const INIT_TEMPLATE_ARG_MISSING: &'static str = En::INIT_TEMPLATE_ARG_MISSING;
-    const INIT_DIRECTORY_ARG_MISSING: &'static str = En::INIT_DIRECTORY_ARG_MISSING;
+    const INIT_TEMPLATE_ARG_MISSING: &'static str =
+        "argumento do modelo de caso ausente apesar do contrato do clap";
+    const INIT_DIRECTORY_ARG_MISSING: &'static str =
+        "argumento do diretório ausente apesar do contrato do clap";
 
     fn init_unknown_template(&self, name: impl Display, available: impl Display) -> String {
-        En.init_unknown_template(name, available)
+        format!("modelo de caso desconhecido '{name}'. Modelos de caso disponíveis: {available}")
     }
 
     fn init_directory_not_empty(&self, path: impl Display) -> String {
-        En.init_directory_not_empty(path)
+        format!("o diretório '{path}' já existe e não está vazio")
     }
 
     fn init_directory_not_empty_context(&self, path: impl Display) -> String {
-        En.init_directory_not_empty_context(path)
+        format!("use --force para sobrescrever os arquivos existentes em '{path}'")
     }
 
     fn init_creating_directory(&self, path: impl Display) -> String {
-        En.init_creating_directory(path)
+        format!("criação do diretório '{path}'")
     }
 
-    const ROOT_CONFIG_MISSING: &'static str = En::ROOT_CONFIG_MISSING;
+    const ROOT_CONFIG_MISSING: &'static str =
+        "root_config era None no processo 0 \u{2014} invariante interna violada";
 
     fn rank_panicked(&self, rank: usize) -> String {
-        En.rank_panicked(rank)
+        format!("processo {rank}: entrou em pânico; abortando a execução MPI")
     }
 
     fn rank_prefix(&self, rank: usize) -> String {
-        En.rank_prefix(rank)
+        format!("processo {rank}:")
     }
 
     fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String {
-        En.solver_stats_counter_overflow(label, value)
+        format!(
+            "o contador de estatísticas do solver '{label}' = {value} \
+             excede 2^53 (limite de precisão inteira de f64). O empacotamento do \
+             allreduce(Sum) do MPI perderia precisão. \
+             Reduza o número de iterações ou divida a execução."
+        )
     }
 
     fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
-        En.training_failed_trace(iterations, error)
+        let iteration_word = plural(iterations, "iteração", "iterações");
+        format!("treinamento falhou após {iterations} {iteration_word}: {error}")
     }
 
-    const BOUNDARY_POLICY_MISSING: &'static str = En::BOUNDARY_POLICY_MISSING;
+    const BOUNDARY_POLICY_MISSING: &'static str = "o processo 0 não tem policy.boundary embora boundary_requirements indique presença \u{2014} invariante interna violada";
 
     fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
-        En.boundary_reconciliation_write_failed(err)
+        format!("falha ao gravar a reconciliação da fronteira: {err}")
     }
 
     fn solver_init_failed(&self, solver: impl Display, err: impl Display) -> String {
-        En.solver_init_failed(solver, err)
+        format!("falha ao inicializar {solver}: {err}")
     }
 
     fn post_training_barrier_error(&self, err: impl Display) -> String {
-        En.post_training_barrier_error(err)
+        format!("erro na barreira pós-treinamento: {err}")
     }
 
     fn training_stats_allreduce_error(&self, err: impl Display) -> String {
-        En.training_stats_allreduce_error(err)
+        format!("erro no allreduce das estatísticas do solver do treinamento: {err}")
     }
 
     fn signal_handler_registration_failed(&self, err: impl Display) -> String {
-        En.signal_handler_registration_failed(err)
+        format!("falha ao registrar o tratador de sinais: {err}")
     }
 
     fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String {
-        En.signal_reraise_failed(signal, err)
+        format!("falha ao reemitir o sinal {signal}: {err}")
     }
 
     fn post_write_reconcile_error(&self, err: impl Display) -> String {
-        En.post_write_reconcile_error(err)
+        format!("erro de reconciliação pós-gravação: {err}")
     }
 
-    const SIMULATION_DRAIN_PANICKED: &'static str = En::SIMULATION_DRAIN_PANICKED;
-    const SIMULATION_PEER_FAILED: &'static str = En::SIMULATION_PEER_FAILED;
-    const SIMULATION_PATH_CONTEXT: &'static str = En::SIMULATION_PATH_CONTEXT;
-    const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = En::SIMULATION_SOLVER_STATS_CONTEXT;
+    const SIMULATION_DRAIN_PANICKED: &'static str =
+        "a thread de drenagem da simulação entrou em pânico";
+    const SIMULATION_PEER_FAILED: &'static str =
+        "um processo par falhou na simulação; falha em todos os processos em sincronia";
+    const SIMULATION_PATH_CONTEXT: &'static str = "caminho da simulação";
+    const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = "estatísticas do solver da simulação";
 
     fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
-        En.simulation_pool_init_failed(solver, err)
+        format!("falha ao inicializar {solver} para o conjunto da simulação: {err}")
     }
 
     fn simulation_write_error(&self, err: impl Display) -> String {
-        En.simulation_write_error(err)
+        format!("erro de gravação da simulação: {err}")
     }
 
     fn simulation_reconcile_error(&self, err: impl Display) -> String {
-        En.simulation_reconcile_error(err)
+        format!("erro de reconciliação do resultado da simulação: {err}")
     }
 
     fn post_simulation_barrier_error(&self, err: impl Display) -> String {
-        En.post_simulation_barrier_error(err)
+        format!("erro na barreira pós-simulação: {err}")
     }
 
     fn simulation_cost_aggregation_error(&self, err: impl Display) -> String {
-        En.simulation_cost_aggregation_error(err)
+        format!("erro de agregação de custos da simulação: {err}")
     }
 
     fn simulation_metadata_count_allreduce_error(&self, err: impl Display) -> String {
-        En.simulation_metadata_count_allreduce_error(err)
+        format!("erro no allreduce das contagens dos metadados da simulação: {err}")
     }
 
     fn simulation_metadata_time_allreduce_error(&self, err: impl Display) -> String {
-        En.simulation_metadata_time_allreduce_error(err)
+        format!("erro no allreduce dos tempos dos metadados da simulação: {err}")
     }
 
     fn length_exchange_error(&self, context: impl Display, err: impl Display) -> String {
-        En.length_exchange_error(context, err)
+        format!("erro na troca de comprimentos ({context}): {err}")
     }
 
     fn simulation_path_gather_error(&self, err: impl Display) -> String {
-        En.simulation_path_gather_error(err)
+        format!("erro no gather do caminho da simulação: {err}")
     }
 
     fn simulation_solver_stats_allreduce_error(&self, err: impl Display) -> String {
-        En.simulation_solver_stats_allreduce_error(err)
+        format!("erro no allreduce das estatísticas do solver da simulação: {err}")
     }
 
     fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String {
-        En.simulation_solver_stats_gather_error(err)
+        format!("erro no gather das estatísticas do solver da simulação: {err}")
     }
 
-    const CASE_DIR_DOES_NOT_EXIST: &'static str = En::CASE_DIR_DOES_NOT_EXIST;
-    const RAYON_ZERO_THREADS: &'static str = En::RAYON_ZERO_THREADS;
-    const RAYON_POOL_INIT_FAILED: &'static str = En::RAYON_POOL_INIT_FAILED;
-    const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str = En::STOCHASTIC_CONTEXT_MISSING_ON_ROOT;
-    const HYDRO_MODELS_MISSING_ON_ROOT: &'static str = En::HYDRO_MODELS_MISSING_ON_ROOT;
-    const PRE_TRAINING_EXPORT_FAILED: &'static str = En::PRE_TRAINING_EXPORT_FAILED;
+    const CASE_DIR_DOES_NOT_EXIST: &'static str = "diretório do caso não existe";
+    const RAYON_ZERO_THREADS: &'static str =
+        "o rayon reportou zero threads ativas \u{2014} estado inesperado";
+    const RAYON_POOL_INIT_FAILED: &'static str =
+        "falha ao inicializar o conjunto global de threads do rayon; usando o conjunto existente";
+    const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str =
+        "contexto estocástico ausente no processo 0 após o carregamento bem-sucedido";
+    const HYDRO_MODELS_MISSING_ON_ROOT: &'static str =
+        "modelos de UHE ausentes no processo 0 após o carregamento bem-sucedido";
+    const PRE_TRAINING_EXPORT_FAILED: &'static str = "a exportação pré-treinamento do processo 0 falhou; falha em todos os processos em sincronia";
     const ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN: &'static str =
-        En::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN;
-    const RANK_CHECKED_ARTIFACTS: [&'static str; 8] = En::RANK_CHECKED_ARTIFACTS;
+        "o processo 0 resolveu um caminho de estimação, mas nenhuma origem de correlação";
+    const RANK_CHECKED_ARTIFACTS: [&'static str; 8] = [
+        "árvore de aberturas",
+        "modelo PAR",
+        "conjunto de modelos de UHE",
+        "modelo de carga",
+        "modelo de fonte não despachável",
+        "biblioteca histórica de vazões de treinamento",
+        "biblioteca histórica de vazões de simulação",
+        "conjunto de modelos de PL dos estágios",
+    ];
 
     fn non_root_hydro_preprocessing_error(&self, err: impl Display) -> String {
-        En.non_root_hydro_preprocessing_error(err)
+        format!("erro de pré-processamento dos modelos de UHE em processo não raiz: {err}")
     }
 
     fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String {
-        En.rank_fingerprint_exchange_failed(err)
+        format!("falha na troca de impressões digitais (fingerprints) entre processos: {err}")
     }
 
     fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String {
-        En.rank_fingerprint_mismatch(what, min, max)
+        format!(
+            "o artefato '{what}' difere entre os processos MPI: impressões digitais \
+             (fingerprints) de {min:#018x} a {max:#018x}; \
+             todos os processos devem construir o mesmo artefato a partir das mesmas entradas"
+        )
     }
 
     fn pre_training_export_reconcile_error(&self, err: impl Display) -> String {
-        En.pre_training_export_reconcile_error(err)
+        format!("erro de reconciliação da exportação pré-treinamento: {err}")
     }
 
     fn post_export_barrier_error(&self, err: impl Display) -> String {
-        En.post_export_barrier_error(err)
+        format!("erro na barreira pós-exportação: {err}")
     }
 
     fn hydro_model_summary_write_failed(&self, err: impl Display) -> String {
-        En.hydro_model_summary_write_failed(err)
+        format!("falha ao gravar o resumo dos modelos de UHE: {err}")
     }
 
     fn provenance_report_write_failed(&self, err: impl Display) -> String {
-        En.provenance_report_write_failed(err)
+        format!("falha ao gravar o relatório de proveniência: {err}")
     }
 
     fn scaling_report_write_failed(&self, err: impl Display) -> String {
-        En.scaling_report_write_failed(err)
+        format!("falha ao gravar o relatório de escalonamento: {err}")
     }
 
     fn stochastic_export_failed(&self, msg: impl Display) -> String {
-        En.stochastic_export_failed(msg)
+        format!("falha na exportação estocástica ({msg})")
     }
 
-    const BROADCAST_ROOT_FAILED: &'static str = En::BROADCAST_ROOT_FAILED;
-    const BROADCAST_ROOT_VALUE_LOST: &'static str = En::BROADCAST_ROOT_VALUE_LOST;
+    const BROADCAST_ROOT_FAILED: &'static str =
+        "o processo 0 sinalizou falha na difusão (broadcast) com comprimento 0";
+    const BROADCAST_ROOT_VALUE_LOST: &'static str =
+        "broadcast_value: o valor do processo raiz desapareceu após a serialização";
 
     fn broadcast_serialization_error(&self, err: impl Display) -> String {
-        En.broadcast_serialization_error(err)
+        format!("erro de serialização: {err}")
     }
 
     fn broadcast_length_error(&self, err: impl Display) -> String {
-        En.broadcast_length_error(err)
+        format!("erro de difusão (broadcast) do comprimento: {err}")
     }
 
     fn broadcast_length_conversion_error(&self, err: impl Display) -> String {
-        En.broadcast_length_conversion_error(err)
+        format!("erro de difusão (broadcast) na conversão do comprimento: {err}")
     }
 
     fn broadcast_data_error(&self, err: impl Display) -> String {
-        En.broadcast_data_error(err)
+        format!("erro de difusão (broadcast) dos dados: {err}")
     }
 
     fn broadcast_deserialization_error(&self, err: impl Display) -> String {
-        En.broadcast_deserialization_error(err)
+        format!("erro de desserialização: {err}")
     }
 }
 
