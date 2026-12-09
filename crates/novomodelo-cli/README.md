@@ -67,6 +67,34 @@ schedulers by inspecting the process exit code. `CliError` also carries the
 - **`novomodelo validate --json`** prints a single JSON object to stdout — stdout is
   reserved for machine-readable output.
 
+## Portuguese (pt-BR) build
+
+```bash
+cargo build -p novomodelo-cli --release --features pt-br
+```
+
+The resulting binary prints progress, summaries, run messages, `init`, `validate`,
+`schema` and `version` text, and CLI error messages in Brazilian Portuguese.
+
+Nothing else changes. Files written to disk, `validate --json` stdout, and the
+case files `init` generates are identical to the English build. There is no
+runtime language switch: the language is fixed when the binary is compiled.
+Published release binaries are English.
+
+The test suite does not support `--features pt-br` together with `--features mpi`.
+Two MPI-gated tests in `tests/cli_run.rs` match English error text that the
+Portuguese build translates, so they fail under that combination.
+
+### Text that stays in English
+
+- Library diagnostics, errors and warnings, including validation reports.
+- Tracing level labels and field names.
+- Solver, serde and operating-system messages.
+- Rust panic messages.
+- `--help` text and command-line parse errors.
+- Identifiers: command and flag names, file and directory paths, JSON keys and
+  values, rule IDs, and `termination_reason` values.
+
 ## `novomodelo init`
 
 Scaffolds a new case directory from a built-in template. This is the recommended
