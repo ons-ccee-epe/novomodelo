@@ -55,6 +55,8 @@ const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
     "scalar_parameters",
     "referential",
     "hydro",
+    "stages",
+    "season",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[

@@ -5,7 +5,8 @@ use std::fmt::Display;
 
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, DimensionalDiagnostic, HydroDiagnostic, ProductivityResolutionDiagnostic,
-    ReferentialDiagnostic, ScalarParametersDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+    ReferentialDiagnostic, ScalarParametersDiagnostic, SchemaDiagnostic, SeasonDiagnostic,
+    StagesDiagnostic, StructuralDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
@@ -1679,6 +1680,237 @@ impl PtBr {
             ),
         }
     }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per stages diagnostic variant, so a new variant fails to compile here"
+    )]
+    fn stages(d: &StagesDiagnostic) -> String {
+        match d {
+            StagesDiagnostic::TransitionSourceNotAStage { source_id } => format!(
+                "source_id {source_id} da transição não se refere a um id de estágio válido"
+            ),
+            StagesDiagnostic::TransitionTargetNotAStage { target_id } => format!(
+                "target_id {target_id} da transição não se refere a um id de estágio válido"
+            ),
+            StagesDiagnostic::TransitionProbabilitySum {
+                source_id,
+                total,
+                tolerance,
+            } => format!(
+                "as probabilidades de saída das transições do estágio {source_id} somam \
+                 {total:.8} (esperado 1.0 ±{tolerance}); a probabilidade deve somar 1.0"
+            ),
+            StagesDiagnostic::CyclicGraphDiscountRate {
+                annual_discount_rate,
+            } => format!(
+                "um grafo da política cíclico exige annual_discount_rate > 0.0 para a \
+                 convergência, mas o valor recebido é {annual_discount_rate}"
+            ),
+            StagesDiagnostic::InflowLagsDisabledUnderArModel { ar_order } => format!(
+                "as defasagens de afluência estão desativadas em todos os estágios do estudo \
+                 (state_variables.inflow_lags = false) apesar de um modelo de afluência PAR(p>0) \
+                 (ordem do modelo AR {ar_order}), de modo que as dimensões de defasagem de \
+                 afluência são omitidas do estado de cada estágio. Esta é uma configuração \
+                 válida para a interoperabilidade com solvers externos; fora desse caso, \
+                 provavelmente é um erro de configuração"
+            ),
+            StagesDiagnostic::NodeStageNotDeclared {
+                node_id,
+                stage_id,
+                study_stage_ids,
+            } => format!(
+                "o nó {node_id} referencia o stage_id {stage_id}, que não é um estágio do \
+                 estudo declarado; ids de estágio do estudo declarados: {study_stage_ids:?}"
+            ),
+            StagesDiagnostic::NodeIdDuplicate { node_id } => {
+                format!("o id de nó {node_id} do grafo da política está duplicado")
+            }
+            StagesDiagnostic::TransitionSourceNotANode { source_id } => {
+                format!("source_id {source_id} da transição não se refere a um nó declarado")
+            }
+            StagesDiagnostic::TransitionTargetNotANode { target_id } => {
+                format!("target_id {target_id} da transição não se refere a um nó declarado")
+            }
+            StagesDiagnostic::NodeScenarioIdMissing { node_id, stage_id } => format!(
+                "o nó {node_id} no estágio {stage_id} tem uma classe externa que ocupa posição, \
+                 mas não declara scenario_id; scenario_id é obrigatório nesse estágio"
+            ),
+            StagesDiagnostic::NodeScenarioIdUnexpected {
+                node_id,
+                stage_id,
+                scenario_id,
+            } => format!(
+                "o nó {node_id} no estágio {stage_id} declara scenario_id {scenario_id}, mas \
+                 seu estágio não tem classe externa que ocupe posição; scenario_id não tem \
+                 sentido nesse estágio"
+            ),
+            StagesDiagnostic::NodeScenarioIdOutOfRange {
+                node_id,
+                scenario_id,
+                class_name,
+                stage_id,
+                scenario_count,
+            } => format!(
+                "scenario_id {scenario_id} do nó {node_id} está fora do intervalo para a \
+                 classe externa '{class_name}' no estágio {stage_id}: deve estar em \
+                 [0, {scenario_count})"
+            ),
+            StagesDiagnostic::StageWithoutNode { stage_id } => format!(
+                "o estágio do estudo {stage_id} não tem nó no grafo da política; todo estágio \
+                 deve ter pelo menos um nó"
+            ),
+            StagesDiagnostic::EdgeSkipsStage {
+                source_id,
+                source_stage_id,
+                target_id,
+                target_stage_id,
+            } => format!(
+                "a transição do nó {source_id} (estágio {source_stage_id}) para o nó \
+                 {target_id} (estágio {target_stage_id}) não avança exatamente um estágio; \
+                 toda aresta deve ir de t -> t+1"
+            ),
+            StagesDiagnostic::NodeGraphCycle => "os nós do grafo da política contêm um ciclo; \
+                 o grafo de nós deve ser acíclico"
+                .to_owned(),
+            StagesDiagnostic::NodeUnreachable { node_id, stage_id } => format!(
+                "o nó {node_id} (estágio {stage_id}) não é alcançável a partir do estágio raiz"
+            ),
+            StagesDiagnostic::NodeMidHorizonLeaf { node_id, stage_id } => format!(
+                "o nó {node_id} no estágio {stage_id} não tem sucessores, mas não está no \
+                 estágio final (folha no meio do horizonte); um nó sem sucessores deve ser \
+                 terminal"
+            ),
+            StagesDiagnostic::RecombinableSubtrees { stage_id } => format!(
+                "o estágio {stage_id} tem vários nós com subárvores estruturalmente idênticas \
+                 (mesma forma e mesmos ponteiros de realização); sem recombinação, isso treina \
+                 cadeias independentes com menos cortes em cada uma"
+            ),
+            StagesDiagnostic::NumOpeningsMissing { stage_id } => format!(
+                "o estágio {stage_id} tem aberturas geradas, mas não declara num_openings; \
+                 num_openings é obrigatório nesse estágio"
+            ),
+            StagesDiagnostic::NumOpeningsUnexpected { stage_id } => format!(
+                "o estágio {stage_id} tem apenas aberturas externas, mas declara num_openings; \
+                 num_openings não tem sentido nesse estágio"
+            ),
+            StagesDiagnostic::EdgeDiscountOverrideUnderNodes {
+                source_id,
+                target_id,
+            } => format!(
+                "a transição {source_id} -> {target_id} declara annual_discount_rate_override \
+                 em um grafo de nós; declare-o em stages[].annual_discount_rate_override"
+            ),
+            StagesDiagnostic::FileOpeningsWithNodeGraph => "openings = {source: file} fornece \
+                 uma árvore de aberturas do usuário, o que conflita com um grafo da política \
+                 nodes[] declarado (nodes[] declara o conjunto de aberturas); declare um ou \
+                 outro"
+                .to_owned(),
+            StagesDiagnostic::FileOpeningsWithEnumeratedForwards => "openings = {source: file} \
+                 fornece uma árvore de aberturas backward gerada, que não é consumida sob a \
+                 seleção forward enumerada; use a seleção amostrada"
+                .to_owned(),
+            StagesDiagnostic::SamplingMethodInert { stage_id } => format!(
+                "estágio {stage_id}: sampling_method é ignorado aqui (inerte sob aberturas \
+                 externas, mal definido em um estágio com vários nós)"
+            ),
+            StagesDiagnostic::StageWithoutBlocks { stage_id } => format!(
+                "o estágio {stage_id} não declara patamares; todo estágio do estudo deve \
+                 declarar pelo menos um patamar"
+            ),
+            StagesDiagnostic::BlockDurationInvalid {
+                stage_id,
+                block_index,
+                duration_hours,
+            } => format!(
+                "o patamar {block_index} do estágio {stage_id} tem duration_hours \
+                 {duration_hours}, que deve ser finito e > 0.0"
+            ),
+        }
+    }
+
+    fn season(d: &SeasonDiagnostic) -> String {
+        match d {
+            SeasonDiagnostic::StageSeasonUndefined {
+                stage_id,
+                season_id,
+                valid_season_ids,
+            } => format!(
+                "o estágio {stage_id} tem season_id {season_id}, que não está definido em \
+                 season_definitions; os ids de período sazonal válidos são {valid_season_ids:?}"
+            ),
+            SeasonDiagnostic::SeasonDurationSpread {
+                season_id,
+                stage_days,
+                offenders,
+                multi_resolution,
+                tolerance_days,
+            } => {
+                let mut details: Vec<String> = stage_days
+                    .iter()
+                    .map(|(stage_id, days)| format!("estágio {stage_id} ({days}d)"))
+                    .collect();
+                details.sort_unstable();
+                let details = details.join(", ");
+                let offenders = match offenders.as_slice() {
+                    [only] => format!("o estágio {only} não atende a nenhuma das duas condições"),
+                    many => format!(
+                        "os estágios {} não atendem a nenhuma das duas condições",
+                        many.iter()
+                            .map(i32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                let level_note = if *multi_resolution {
+                    " (season_definitions combina vários níveis de resolução; verifique se o \
+                     season_id declarado de cada estágio corresponde ao nível pretendido)"
+                } else {
+                    ""
+                };
+                let days_word = plural(*tolerance_days, "dia", "dias");
+                format!(
+                    "os estágios que compartilham o season_id {season_id} têm durações \
+                     incompatíveis: {details}; cada estágio deve abranger todo o seu período \
+                     sazonal (com tolerância de {tolerance_days} {days_word}) ou ser uma fração \
+                     que o sobrepõe e é pelo menos {tolerance_days} {days_word} mais curta; \
+                     {offenders}{level_note}"
+                )
+            }
+            SeasonDiagnostic::HistoryFinerThanSeason {
+                hydro_id,
+                observation_count,
+                season_id,
+                year,
+            } => format!(
+                "a usina hidrelétrica {hydro_id} tem {observation_count} {} para o período \
+                 sazonal {season_id} do ano {year} em inflow_history.parquet; elas serão \
+                 agregadas à resolução do período sazonal durante a estimação do modelo PAR",
+                plural(*observation_count, "observação", "observações")
+            ),
+            SeasonDiagnostic::HistoryCoarserThanSeason {
+                hydro_id,
+                season_id,
+                year,
+            } => format!(
+                "a usina hidrelétrica {hydro_id} não tem observações para o período sazonal \
+                 {season_id} do ano {year} em inflow_history.parquet, o que sugere uma \
+                 resolução de observação mais grossa que a do período sazonal; observações \
+                 mais grossas que o período sazonal não podem ser desagregadas e não são \
+                 suportadas"
+            ),
+            SeasonDiagnostic::SeasonWithoutObservations { season_id, label } => format!(
+                "o período sazonal {season_id} ('{label}') não tem observações de afluência em \
+                 inflow_history.parquet; a estimação do modelo PAR para esse período sazonal \
+                 ficará sem dados, a menos que todos os estágios usem cenários External"
+            ),
+            SeasonDiagnostic::SeasonUnreferenced { season_id } => format!(
+                "o período sazonal {season_id} está definido em season_definitions, mas não é \
+                 referenciado por nenhum estágio; esse período sazonal não terá parâmetros do \
+                 modelo PAR"
+            ),
+        }
+    }
 }
 
 #[cfg_attr(
@@ -1735,8 +1967,8 @@ impl DiagnosticText for PtBr {
             Diagnostic::ScalarParameters(d) => Self::scalar_parameters(d),
             Diagnostic::Referential(d) => Self::referential(d),
             Diagnostic::Hydro(d) => Self::hydro(d),
-            Diagnostic::Stages(d) => d.to_string(),
-            Diagnostic::Season(d) => d.to_string(),
+            Diagnostic::Stages(d) => Self::stages(d),
+            Diagnostic::Season(d) => Self::season(d),
             Diagnostic::Thermal(d) => d.to_string(),
             Diagnostic::Pumping(d) => d.to_string(),
             Diagnostic::BlockBounds(d) => d.to_string(),
