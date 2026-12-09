@@ -3684,18 +3684,18 @@ limitations under the License.
 ## Apache License 2.0
 
 Used by:
-- novomodelo 0.23.1
-- novomodelo-cli 0.23.1
-- novomodelo-comm 0.23.1
-- novomodelo-core 0.23.1
-- novomodelo-emt 0.23.1
-- novomodelo-flow 0.23.1
-- novomodelo-io 0.23.1
-- novomodelo-sddp 0.23.1
-- novomodelo-solver 0.23.1
-- novomodelo-stochastic 0.23.1
-- novomodelo-tui 0.23.1
-- novomodelo-uc 0.23.1
+- novomodelo 0.23.2
+- novomodelo-cli 0.23.2
+- novomodelo-comm 0.23.2
+- novomodelo-core 0.23.2
+- novomodelo-emt 0.23.2
+- novomodelo-flow 0.23.2
+- novomodelo-io 0.23.2
+- novomodelo-sddp 0.23.2
+- novomodelo-solver 0.23.2
+- novomodelo-stochastic 0.23.2
+- novomodelo-tui 0.23.2
+- novomodelo-uc 0.23.2
 - android_system_properties 0.1.6
 - dhat 0.3.3
 - dyn-clone 1.0.20
@@ -3704,7 +3704,7 @@ Used by:
 - itoa 1.0.18
 - libc 0.2.189
 - miniz_oxide 0.8.9
-- pin-project-lite 0.2.17
+- pin-project-lite 0.2.19
 - portable-atomic 1.15.0
 - proc-macro2 1.0.107
 - quote 1.0.47
@@ -3719,7 +3719,7 @@ Used by:
 - serde_core 1.0.229
 - serde_derive 1.0.229
 - serde_derive_internals 0.30.0
-- serde_json 1.0.151
+- serde_json 1.0.157
 - syn 2.0.119
 - syn 3.0.6
 - thiserror-impl 2.0.21

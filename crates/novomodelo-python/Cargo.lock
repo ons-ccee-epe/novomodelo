@@ -736,7 +736,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "novomodelo-comm"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "gethostname",
  "thiserror",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-core"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "chrono",
  "schemars",
@@ -753,7 +753,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-io"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "arrow",
  "chrono",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-python"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "arrow",
  "chrono",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-sddp"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "cc",
  "chrono",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-solver"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "cc",
  "cmake",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "novomodelo-stochastic"
-version = "0.23.1"
+version = "0.23.2"
 dependencies = [
  "chrono",
  "novomodelo-core",
@@ -907,9 +907,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1247,9 +1247,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
