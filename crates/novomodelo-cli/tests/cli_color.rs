@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::golden::{Class, Rule, assert_golden, erase, normalize};
+use common::i18n::{Active as T, ProgressText, SummaryText};
 
 const CONFIG_JSON: &str = r#"{
     "training": {
@@ -107,28 +108,28 @@ fn golden_run_color_always() {
             ),
             placeholder: "<SOLVER>",
         },
-        erase("  Host:      ", Class::Eol),
-        erase("  Load:            ", Class::Duration),
-        erase("  Stochastic fit:  ", Class::Duration),
-        erase("  Production fit:  ", Class::Duration),
-        erase("  Evaporation fit: ", Class::Duration),
-        erase("  Broadcast:       ", Class::Duration),
-        erase("  LB: ", Class::Sci),
-        erase("  UB: ", Class::Sci),
-        erase("  gap: ", Class::Fixed),
-        erase("  fwd: ", Class::Int),
-        erase(" / bwd: ", Class::Int),
+        erase(T::EXECUTION_HOST_LABEL, Class::Eol),
+        erase(T::SETUP_LOAD_LABEL, Class::Duration),
+        erase(T::SETUP_STOCHASTIC_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_PRODUCTION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_EVAPORATION_FIT_LABEL, Class::Duration),
+        erase(T::SETUP_BROADCAST_LABEL, Class::Duration),
+        erase(T::LB_LABEL, Class::Sci),
+        erase(T::UB_LABEL, Class::Sci),
+        erase(T::GAP_LABEL, Class::Fixed),
+        erase(T::FWD_LABEL, Class::Int),
+        erase(T::BWD_LABEL, Class::Int),
         erase("  [", Class::Hms),
         erase(" < ", Class::Hms),
-        erase("Training complete in ", Class::Duration),
-        erase("  Lower bound:  ", Class::Sci),
-        erase("  Upper bound:  ", Class::Sci),
+        erase(T::TRAINING_COMPLETE_PREFIX, Class::Duration),
+        erase(T::TRAINING_LOWER_BOUND_LABEL, Class::Sci),
+        erase(T::TRAINING_UPPER_BOUND_LABEL, Class::Sci),
         erase(" +/- ", Class::Sci),
-        erase("  Gap:          ", Class::Fixed),
-        erase("  Avg iter:     ", Class::Int),
-        erase("  Time split:   Forward  ", Class::Eol),
-        erase("                Backward ", Class::Eol),
-        erase("                Serial   ", Class::Eol),
+        erase(T::TRAINING_GAP_LABEL, Class::Fixed),
+        erase(T::TRAINING_AVG_ITER_LABEL, Class::Int),
+        erase(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX, Class::Eol),
+        erase(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX, Class::Eol),
         erase("/ \x1b[2m(", Class::Fixed),
     ];
     let stdout = String::from_utf8(output.stdout).unwrap();

@@ -9,6 +9,7 @@ use std::process::Command;
 mod common;
 
 use common::golden::{Class, Rule, assert_golden, compare, erase, normalize};
+use common::i18n::{Active as T, CommandText, ErrorText, SummaryText};
 
 fn novomodelo() -> Command {
     // `cargo_bin!` honors custom build directories via CARGO_BIN_EXE_novomodelo, unlike
@@ -60,7 +61,9 @@ fn run_threads_positive_is_accepted_by_clap() {
         .args(["run", "--threads", "2", "/nonexistent/path"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("I/O error"));
+        .stderr(predicate::str::contains(
+            T.io_error("/nonexistent/path", T::CASE_DIR_DOES_NOT_EXIST),
+        ));
 }
 
 #[test]
@@ -87,7 +90,11 @@ fn version_exits_0_and_stdout_contains_novomodelo_prefix() {
 
 #[test]
 fn version_stdout_contains_active_solver() {
-    let expected = format!("solver: {}", novomodelo_solver::active_solver_name());
+    let expected = format!(
+        "{}{}",
+        T::VERSION_SOLVER_LABEL,
+        novomodelo_solver::active_solver_name()
+    );
     novomodelo()
         .arg("version")
         .assert()
@@ -97,7 +104,7 @@ fn version_stdout_contains_active_solver() {
 
 #[test]
 fn version_stdout_lists_the_input_parquet_codecs() {
-    let codecs = format!("codecs: {}", novomodelo_io::INPUT_PARQUET_CODECS.join(", "));
+    let codecs = T.version_codecs(novomodelo_io::INPUT_PARQUET_CODECS.join(", "));
     novomodelo()
         .arg("version")
         .assert()
@@ -112,7 +119,9 @@ fn run_nonexistent_path_exits_2_with_io_error() {
         .assert()
         .failure()
         .code(2)
-        .stderr(predicate::str::contains("I/O error"));
+        .stderr(predicate::str::contains(
+            T.io_error("/nonexistent/path", T::CASE_DIR_DOES_NOT_EXIST),
+        ));
 }
 
 #[test]
@@ -136,11 +145,6 @@ fn golden_version() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
-    let comm = if cfg!(feature = "mpi") {
-        "comm:   mpi"
-    } else {
-        "comm:   local"
-    };
     let rules = [
         Rule::Substitute {
             expected: env!("CARGO_PKG_VERSION").to_owned(),
@@ -155,14 +159,22 @@ fn golden_version() {
             placeholder: "<SOLVER>",
         },
         Rule::Substitute {
-            expected: comm.to_owned(),
+            expected: format!(
+                "{}{}",
+                T::VERSION_COMM_LABEL,
+                if cfg!(feature = "mpi") {
+                    "mpi"
+                } else {
+                    "local"
+                }
+            ),
             placeholder: "<COMM>",
         },
         Rule::Substitute {
             expected: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
             placeholder: "<ARCH>",
         },
-        erase("build:  ", Class::Eol),
+        erase(T::VERSION_BUILD_LABEL, Class::Eol),
     ];
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_golden("e2e/version.stdout", &normalize(&stdout, &rules));
@@ -197,7 +209,7 @@ fn golden_run_missing_case() {
             ),
             placeholder: "<SOLVER>",
         },
-        erase("  Host:      ", Class::Eol),
+        erase(T::EXECUTION_HOST_LABEL, Class::Eol),
     ];
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_golden("e2e/run-missing-case.stdout", &normalize(&stdout, &rules));

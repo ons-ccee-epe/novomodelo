@@ -20,6 +20,7 @@ use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use tempfile::TempDir;
 
 mod common;
+use common::i18n::{Active as T, CommandText, ProgressText, SummaryText};
 use common::{case_dir, copy_dir_recursive, novomodelo, write_file};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -202,13 +203,10 @@ fn wait_for_line(
 }
 
 fn is_progress_line(line: &str) -> bool {
-    let mut tokens = line.split_whitespace();
-    tokens.next() == Some("Training")
-        && tokens
-            .next()
-            .and_then(|t| t.split_once('/'))
-            .is_some_and(|(k, n)| k.parse::<u64>().is_ok() && n.parse::<u64>().is_ok())
-        && tokens.next() == Some("iter")
+    line.split_whitespace()
+        .find_map(|token| token.split_once('/'))
+        .and_then(|(k, n)| Some((k.parse::<u64>().ok()?, n.parse::<u64>().ok()?)))
+        .is_some_and(|(k, n)| line.starts_with(&T.training_log_prefix(k, n)))
 }
 
 /// `kill` exits 0 on an exited but unreaped child, so liveness is checked first.
@@ -340,7 +338,7 @@ fn repeated_sigterm_stays_graceful_through_the_final_writes() {
     wait_for_line(
         &mut child,
         &stdout,
-        |line| line == "Writing training outputs...",
+        |line| line == T::WRITING_TRAINING_OUTPUTS,
         deadline,
     );
     send(&mut child, "TERM");
@@ -381,7 +379,7 @@ fn sigterm_during_the_simulation_terminates_by_the_signal() {
     wait_for_line(
         &mut child,
         &stdout,
-        |line| line.starts_with("Simulation starting..."),
+        |line| line == T.simulation_log_starting(2000, 1, 1),
         deadline,
     );
     send(&mut child, "TERM");
@@ -401,7 +399,7 @@ fn sigterm_during_the_training_writes_never_completes_the_simulation() {
     wait_for_line(
         &mut child,
         &stdout,
-        |line| line == "Writing training outputs...",
+        |line| line == T::WRITING_TRAINING_OUTPUTS,
         deadline,
     );
     send(&mut child, "TERM");
@@ -436,14 +434,16 @@ fn signal_coincident_with_the_iteration_limit_exits_5_with_complete_training() {
     wait_for_line(
         &mut child,
         &stdout,
-        |line| line.starts_with("Training   2/3 iter"),
+        |line| line.starts_with(&T.training_log_prefix(2, 3)),
         deadline,
     );
     send(&mut child, "TERM");
     let status = wait_until(&mut child, deadline);
     let timings: Vec<String> = remaining_lines(&stdout, deadline)
         .into_iter()
-        .filter(|line| line.starts_with("Training   3/3") || line.contains("Output written to"))
+        .filter(|line| {
+            line.starts_with(&T.training_log_prefix(3, 3)) || line.contains(T::OUTPUT_WRITTEN_LABEL)
+        })
         .collect();
     println!("{timings:#?}");
 
@@ -578,7 +578,7 @@ mod mpi {
         wait_for_line(
             &mut child,
             &stdout,
-            |line| line == "Writing training outputs...",
+            |line| line == T::WRITING_TRAINING_OUTPUTS,
             deadline,
         );
         signal_pids(&ranks, "TERM");
