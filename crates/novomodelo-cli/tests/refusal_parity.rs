@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod common;
+use common::i18n::{Active as T, ErrorText};
 use common::{case_dir, copy_dir_recursive, novomodelo, restamp_policy_version};
 
 enum Outcome {
@@ -46,7 +47,7 @@ impl Outcome {
 
     fn marker(&self) -> Option<&'static str> {
         match self {
-            Outcome::Warning => Some("warning:"),
+            Outcome::Warning => Some(T::WARNING_LABEL),
             Outcome::BracketedRefusal { .. } | Outcome::PlainRefusal => None,
         }
     }
@@ -1159,7 +1160,7 @@ fn parity_violations(
         violations.push(format!("run exited {:?}, expected {expected}", run.code));
     }
     for (command, observed) in [("validate", validate), ("run", run)] {
-        if observed.text.contains("report this at") {
+        if observed.text.contains(T::REPORT_HINT) {
             violations.push(format!("{command} printed bug-report text"));
         }
     }
@@ -1177,8 +1178,7 @@ fn parity_violations(
         )),
         _ => {}
     }
-    if run.text.contains("run `novomodelo validate")
-        && (validate.code != Some(1) || validate_tail.is_none())
+    if run.text.contains(T::VALIDATE_HINT) && (validate.code != Some(1) || validate_tail.is_none())
     {
         violations.push(
             "run printed the validate hint but validate does not reproduce the refusal".into(),
@@ -1270,7 +1270,10 @@ fn parity_check_flags_a_refusal_validate_does_not_reproduce() {
     );
 }
 
-const HINT: &str = "  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report\n";
+fn hint_line() -> String {
+    format!("  -> {}\n", T::VALIDATE_HINT)
+}
+
 const BRACKETED_FRAGMENT: &str = "travel_time_hours must be finite";
 const PLAIN_FRAGMENT: &str = "V2.1: seasonless historical stage";
 const WARNING_FRAGMENT: &str = "stored basis is stale";
@@ -1311,7 +1314,8 @@ fn parity_check_holds_for_each_outcome_shape() {
             1,
             &format!(
                 "Loading case: /case\n\
-                 error: constraint violation: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n{HINT}"
+                 error: constraint violation: [InvalidValue] system/hydros.json (Hydro 0): Hydro 0: travel_time_hours must be finite and >= 0.0, got -1\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1329,7 +1333,8 @@ fn parity_check_holds_for_each_outcome_shape() {
             1,
             &format!(
                 "Loading case: /case\n\
-                 error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 3\n{HINT}"
+                 error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 3\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1340,10 +1345,19 @@ fn parity_check_holds_for_each_outcome_shape() {
         WARNING_FRAGMENT,
         (
             0,
-            "Validation: 0 errors, 1 warnings in /case\n\
-             warning: policy/manifest.bin (basis 2): stored basis is stale\n",
+            &format!(
+                "Validation: 0 errors, 1 warnings in /case\n\
+                 {} policy/manifest.bin (basis 2): stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
         ),
-        (0, "Loading case: /case\nwarning: stored basis is stale\n"),
+        (
+            0,
+            &format!(
+                "Loading case: /case\n{} stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
+        ),
     );
     assert!(warning.is_empty(), "warning: {warning:?}");
 }
@@ -1362,7 +1376,8 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         (
             1,
             &format!(
-                "error: constraint violation: Hydro 0: travel_time_hours must be finite\n{HINT}"
+                "error: constraint violation: Hydro 0: travel_time_hours must be finite\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1383,7 +1398,8 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         (
             1,
             &format!(
-                "error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 4\n{HINT}"
+                "error: stochastic error: insufficient data: V2.1: seasonless historical stages for hydro 4\n{}",
+                hint_line()
             ),
         ),
     );
@@ -1399,9 +1415,12 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
         WARNING_FRAGMENT,
         (
             0,
-            "warning: policy/manifest.bin (basis 2): stored basis is stale\n",
+            &format!(
+                "{} policy/manifest.bin (basis 2): stored basis is stale\n",
+                T::WARNING_LABEL
+            ),
         ),
-        (1, "warning: stored basis is stale\n"),
+        (1, &format!("{} stored basis is stale\n", T::WARNING_LABEL)),
     );
     assert!(
         warning_run_fails.iter().any(|v| v.contains("run exited")),
@@ -1415,7 +1434,7 @@ fn parity_check_flags_each_outcome_shape_mismatch() {
             0,
             "Validation: 0 errors, 0 warnings in /case\nnote: stored basis is stale\n",
         ),
-        (0, "warning: stored basis is stale\n"),
+        (0, &format!("{} stored basis is stale\n", T::WARNING_LABEL)),
     );
     assert!(
         warning_absent_from_validate

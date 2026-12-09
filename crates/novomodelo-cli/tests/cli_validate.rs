@@ -23,6 +23,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::golden::{Rule, assert_golden, assert_neutral, normalize};
+use common::i18n::{Active as T, CommandText, ErrorText, ProgressText};
 use common::{
     PENALTIES_JSON, copy_dir_recursive, snapshot_files, write_supplied_opening_tree_case,
 };
@@ -119,7 +120,7 @@ fn valid_case_stdout_contains_buses_count() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("buses,"));
+        .stdout(predicate::str::contains(T.validate_valid_case(1, 0, 0, 0)));
 }
 
 #[test]
@@ -144,7 +145,7 @@ fn missing_buses_json_stdout_contains_error() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("error"));
+        .stdout(predicate::str::contains(T::ERROR_LABEL));
 }
 
 #[test]
@@ -316,9 +317,9 @@ fn validate_failure_report_in_stdout_not_stderr() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("error"))
+        .stdout(predicate::str::contains(T::ERROR_LABEL))
         .stderr(predicate::str::contains("buses.json").not())
-        .stderr(predicate::str::contains("run `novomodelo validate`").not());
+        .stderr(predicate::str::contains(T::VALIDATE_HINT).not());
 }
 
 /// The offending path must surface exactly once: the relative prefix and the
@@ -930,7 +931,7 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
     let run_stdout = String::from_utf8_lossy(&run.stdout);
     let run_stderr = String::from_utf8_lossy(&run.stderr);
     assert!(
-        run_stdout.contains("Training"),
+        run_stdout.contains(&T.training_log_starting(2)),
         "run did not reach training: {run_stdout}{run_stderr}"
     );
     for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
@@ -964,10 +965,13 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
         .success();
 
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
-    let warning = "warning: constraints/hydro_bounds.parquet: A minimum outflow has no effect \
+    let warning = format!(
+        "{} constraints/hydro_bounds.parquet: A minimum outflow has no effect \
         before a hydro enters operation or starts filling, or after it leaves operation, at 1 \
-        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)";
-    assert_eq!(stdout.matches(warning).count(), 1, "stdout: {stdout}");
+        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)",
+        T::WARNING_LABEL
+    );
+    assert_eq!(stdout.matches(&warning).count(), 1, "stdout: {stdout}");
 }
 
 #[test]
@@ -1504,7 +1508,7 @@ fn boundary_report_summary_prints_and_exits_0() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let date_pos = stdout.find("boundary policy priced at 2024-03-01");
+    let date_pos = stdout.find(&T.validate_boundary_priced("2024-03-01"));
     let summary_pos = stdout.find("boundary reconciliation:");
     assert!(
         date_pos.is_some() && summary_pos.is_some() && date_pos < summary_pos,
@@ -1689,7 +1693,7 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "boundary path must never warn: stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
@@ -1738,7 +1742,7 @@ fn boundary_superset_source_under_strict_exits_nonzero_and_names_the_family() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "boundary path must never warn: stdout={stdout:?} stderr={stderr:?}"
     );
     assert_eq!(
@@ -1937,9 +1941,7 @@ fn validate_refuses_a_warm_start_policy_written_by_other_software() {
         .failure()
         .code(1)
         .stderr(predicate::str::contains("written by another-program"))
-        .stderr(predicate::str::contains(
-            "run `novomodelo validate <CASE_DIR>`",
-        ));
+        .stderr(predicate::str::contains(T::VALIDATE_HINT));
 
     let before = snapshot_files(&dir.path().join("output/policy"));
     let (output, value) = validate_json(dir.path());
