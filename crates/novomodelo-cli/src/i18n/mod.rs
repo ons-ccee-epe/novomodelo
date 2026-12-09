@@ -2,6 +2,8 @@
 //! Both locales always compile so a missing catalog item fails the build; the `pt-br` feature
 //! selects which one the [`Active`] re-export names.
 
+use std::fmt::Display;
+
 pub mod en;
 pub mod pt_br;
 
@@ -9,6 +11,101 @@ pub mod pt_br;
 pub trait NumberText {
     /// Scientific notation with six significant digits.
     fn num_sci(&self, v: f64) -> String;
+
+    /// Fixed-point notation with `decimals` digits after the decimal separator.
+    fn num_fixed(&self, v: f64, decimals: usize) -> String;
+}
+
+/// Text of the run summary blocks.
+pub trait SummaryText {
+    const EXECUTION_HEADER: &'static str;
+    const EXECUTION_SOLVER_LABEL: &'static str;
+    const EXECUTION_BACKEND_LABEL: &'static str;
+    const EXECUTION_HOST_LABEL: &'static str;
+    const EXECUTION_THREADS_LABEL: &'static str;
+    const EXECUTION_LAYOUT_LABEL: &'static str;
+    const EXECUTION_SLURM_LABEL: &'static str;
+    const EXECUTION_BACKEND_LOCAL: &'static str;
+    fn execution_solver(&self, name: impl Display, version: Option<impl Display>) -> String;
+    fn execution_backend(&self, detail: impl Display) -> String;
+    fn execution_mpi(&self, runtime: Option<(impl Display, impl Display)>) -> String;
+    fn execution_host(&self, host: impl Display) -> String;
+    fn execution_threads(&self, n_threads: usize) -> String;
+    fn execution_threads_per_rank(
+        &self,
+        thread_level: Option<impl Display>,
+        n_threads: usize,
+    ) -> String;
+    fn execution_layout_single_host(&self, world_size: usize, host: impl Display) -> String;
+    fn execution_layout_multi_host(&self, world_size: usize, num_hosts: usize) -> String;
+    fn execution_host_ranks(
+        &self,
+        hostname: impl Display,
+        ranks: impl Display,
+        count: usize,
+    ) -> String;
+    fn execution_slurm(
+        &self,
+        job_id: impl Display,
+        node_list: Option<impl Display>,
+        cpus_per_task: Option<u32>,
+    ) -> String;
+
+    const HYDRO_MODELS_HEADER: &'static str;
+    const HYDRO_PRODUCTION_LABEL: &'static str;
+    const HYDRO_EVAPORATION_LABEL: &'static str;
+    /// Plane-source qualifiers belong to the model provenance section, not here.
+    fn hydro_production(&self, n_constant: usize, n_fpha: usize, total_planes: usize) -> String;
+    /// Reference-volume source qualifiers belong to the model provenance section, not here.
+    fn hydro_evaporation(&self, n_linearized: usize, n_without: usize) -> String;
+
+    const SETUP_HEADER: &'static str;
+    const SETUP_LOAD_LABEL: &'static str;
+    const SETUP_STOCHASTIC_FIT_LABEL: &'static str;
+    const SETUP_PRODUCTION_FIT_LABEL: &'static str;
+    const SETUP_EVAPORATION_FIT_LABEL: &'static str;
+    const SETUP_BROADCAST_LABEL: &'static str;
+    fn setup_load(&self, duration: impl Display) -> String;
+    fn setup_stochastic_fit(&self, duration: impl Display) -> String;
+    fn setup_production_fit(&self, duration: impl Display) -> String;
+    fn setup_evaporation_fit(&self, duration: impl Display) -> String;
+    fn setup_broadcast(&self, duration: impl Display) -> String;
+
+    const PROVENANCE_HEADER: &'static str;
+    const PROVENANCE_ESTIMATION_PATH_LABEL: &'static str;
+    const PROVENANCE_SEASONAL_STATS_LABEL: &'static str;
+    const PROVENANCE_AR_COEFFICIENTS_LABEL: &'static str;
+    const PROVENANCE_CORRELATION_LABEL: &'static str;
+    const PROVENANCE_OPENING_TREE_LABEL: &'static str;
+    fn provenance_estimation_path(&self, path: impl Display) -> String;
+    fn provenance_seasonal_stats(&self, source: impl Display) -> String;
+    /// The AR method and order are appended only when both are known.
+    fn provenance_ar_coefficients(
+        &self,
+        source: impl Display,
+        method: Option<impl Display>,
+        max_order: Option<usize>,
+    ) -> String;
+    fn provenance_correlation(&self, source: impl Display) -> String;
+    fn provenance_opening_tree(&self, source: impl Display) -> String;
+
+    const BOUNDARY_HEADER: &'static str;
+    const BOUNDARY_CUTS_LOADED_LABEL: &'static str;
+    const BOUNDARY_SOURCE_LABEL: &'static str;
+    const BOUNDARY_RECONCILIATION_LABEL: &'static str;
+    const BOUNDARY_DIMENSION_ONLY: &'static str;
+    fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String;
+    fn boundary_source(&self, path: impl Display) -> String;
+    fn boundary_reconciliation(&self, detail: impl Display) -> String;
+    /// Wording is independent of the line `validate` prints for dropped source slots.
+    fn boundary_tally(
+        &self,
+        copied: usize,
+        fanned_out: usize,
+        filled_from_storage: usize,
+        defaulted_to_zero: usize,
+        dropped: usize,
+    ) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

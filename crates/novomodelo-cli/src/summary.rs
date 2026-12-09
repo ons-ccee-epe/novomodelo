@@ -17,13 +17,13 @@ use std::path::Path;
 
 use novomodelo_sddp::{BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport};
 
-use crate::i18n::{Active as T, NumberText};
+use crate::i18n::{Active as T, NumberText, SummaryText};
 
 fn hydro_model_summary_lines(summary: &HydroModelSummary) -> Vec<String> {
     vec![
-        console::style("Hydro models").bold().to_string(),
-        format!("  Production:    {}", format_production_line(summary)),
-        format!("  Evaporation:   {}", format_evaporation_line(summary)),
+        console::style(T::HYDRO_MODELS_HEADER).bold().to_string(),
+        T.hydro_production(summary.n_constant, summary.n_fpha, summary.total_planes),
+        T.hydro_evaporation(summary.n_evaporation, summary.n_no_evaporation),
     ]
 }
 
@@ -125,129 +125,61 @@ fn execution_topology_lines(
 ) -> Vec<String> {
     use novomodelo_comm::BackendKind;
 
-    let thread_word = if n_threads == 1 {
-        "rayon thread"
-    } else {
-        "rayon threads"
-    };
-
-    let mut lines = vec![console::style("Execution").bold().to_string()];
-
-    let solver_line = match solver_version {
-        Some(v) => format!("{solver_name} {v}"),
-        None => solver_name.to_string(),
-    };
-    lines.push(format!("  Solver:    {solver_line}"));
+    let mut lines = vec![console::style(T::EXECUTION_HEADER).bold().to_string()];
+    lines.push(T.execution_solver(solver_name, solver_version));
 
     match topology.backend {
         BackendKind::Local => {
-            lines.push("  Backend:   local".to_string());
-            lines.push(format!("  Host:      {}", topology.leader_hostname()));
-            lines.push(format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push(T.execution_backend(T::EXECUTION_BACKEND_LOCAL));
+            lines.push(T.execution_host(topology.leader_hostname()));
+            lines.push(T.execution_threads(n_threads));
         }
         BackendKind::Mpi => {
-            let backend_detail = if let Some(ref mpi) = topology.mpi {
-                format!("MPI ({}, {})", mpi.library_version, mpi.standard_version)
-            } else {
-                "MPI".to_string()
-            };
-            lines.push(format!("  Backend:   {backend_detail}"));
+            let runtime = topology
+                .mpi
+                .as_ref()
+                .map(|mpi| (&mpi.library_version, &mpi.standard_version));
+            lines.push(T.execution_backend(T.execution_mpi(runtime)));
 
-            let thread_line = if let Some(ref mpi) = topology.mpi {
-                format!("{}, {n_threads} {thread_word} per rank", mpi.thread_level)
-            } else {
-                format!("{n_threads} {thread_word} per rank")
-            };
-            lines.push(format!("  Threads:   {thread_line}"));
+            let thread_level = topology.mpi.as_ref().map(|mpi| &mpi.thread_level);
+            lines.push(T.execution_threads_per_rank(thread_level, n_threads));
 
             let world_size = topology.world_size;
-            let rank_word = if world_size == 1 { "rank" } else { "ranks" };
             let num_hosts = topology.num_hosts();
             if num_hosts <= 1 {
-                lines.push(format!(
-                    "  Layout:    {world_size} {rank_word} on {}",
-                    topology.leader_hostname()
-                ));
+                lines.push(T.execution_layout_single_host(world_size, topology.leader_hostname()));
             } else {
-                lines.push(format!(
-                    "  Layout:    {world_size} {rank_word} across {num_hosts} nodes"
-                ));
+                lines.push(T.execution_layout_multi_host(world_size, num_hosts));
                 for host in &topology.hosts {
-                    let count = host.ranks.len();
-                    let rank_count_word = if count == 1 { "rank" } else { "ranks" };
                     let range = format_id_ranges(&host.ranks);
-                    lines.push(format!(
-                        "    {}: ranks {range}  ({count} {rank_count_word})",
-                        host.hostname
-                    ));
+                    lines.push(T.execution_host_ranks(&host.hostname, range, host.ranks.len()));
                 }
             }
 
             if let Some(ref slurm) = topology.slurm {
-                let mut slurm_parts: Vec<String> = vec![format!("job {}", slurm.job_id)];
-                if let Some(ref node_list) = slurm.node_list {
-                    slurm_parts.push(format!("nodes {node_list}"));
-                }
-                if let Some(cpus) = slurm.cpus_per_task {
-                    slurm_parts.push(format!("{cpus} CPUs/task"));
-                }
-                lines.push(format!("  SLURM:     {}", slurm_parts.join(", ")));
+                lines.push(T.execution_slurm(
+                    &slurm.job_id,
+                    slurm.node_list.as_ref(),
+                    slurm.cpus_per_task,
+                ));
             }
         }
         BackendKind::Auto => {
-            lines.push(format!("  Backend:   {:?}", topology.backend));
-            lines.push(format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push(T.execution_backend(format!("{:?}", topology.backend)));
+            lines.push(T.execution_threads(n_threads));
         }
     }
     lines
 }
 
-/// Plane-source qualifiers (precomputed vs. computed from geometry) belong to
-/// the model provenance section, not here.
-fn format_production_line(summary: &HydroModelSummary) -> String {
-    match (summary.n_constant, summary.n_fpha) {
-        (0, 0) => "0 hydros".to_string(),
-        (n_const, 0) => format!("{n_const} constant"),
-        (0, n_fpha) => format!("{n_fpha} FPHA ({} planes)", summary.total_planes),
-        (n_const, n_fpha) => format!(
-            "{n_fpha} FPHA ({} planes), {n_const} constant",
-            summary.total_planes
-        ),
-    }
-}
-
-/// Reference-volume source qualifiers (user-supplied vs. midpoint) belong to
-/// the model provenance section.
-fn format_evaporation_line(summary: &HydroModelSummary) -> String {
-    format!(
-        "{} linearized, {} without",
-        summary.n_evaporation, summary.n_no_evaporation,
-    )
-}
-
 fn setup_summary_lines(timings: &SetupTimings) -> Vec<String> {
     vec![
-        console::style("Setup").bold().to_string(),
-        format!(
-            "  Load:            {}",
-            format_split_duration(timings.load_seconds)
-        ),
-        format!(
-            "  Stochastic fit:  {}",
-            format_split_duration(timings.stochastic_fit_seconds)
-        ),
-        format!(
-            "  Production fit:  {}",
-            format_split_duration(timings.production_fit_seconds)
-        ),
-        format!(
-            "  Evaporation fit: {}",
-            format_split_duration(timings.evaporation_fit_seconds)
-        ),
-        format!(
-            "  Broadcast:       {}",
-            format_split_duration(timings.broadcast_seconds)
-        ),
+        console::style(T::SETUP_HEADER).bold().to_string(),
+        T.setup_load(format_split_duration(timings.load_seconds)),
+        T.setup_stochastic_fit(format_split_duration(timings.stochastic_fit_seconds)),
+        T.setup_production_fit(format_split_duration(timings.production_fit_seconds)),
+        T.setup_evaporation_fit(format_split_duration(timings.evaporation_fit_seconds)),
+        T.setup_broadcast(format_split_duration(timings.broadcast_seconds)),
     ]
 }
 
@@ -258,27 +190,19 @@ pub fn print_setup_summary(out: &Term, timings: &SetupTimings) {
     }
 }
 
-/// Returns `" (method, max order N)"` when AR method is known, or an empty
-/// string when AR is `NotApplicable`.
-fn provenance_ar_detail(report: &ModelProvenanceReport) -> String {
-    match (&report.inflow.ar_method, report.inflow.ar_max_order) {
-        (Some(method), Some(max_order)) => format!(" ({method}, max order {max_order})"),
-        _ => String::new(),
-    }
-}
-
 fn provenance_summary_lines(report: &ModelProvenanceReport) -> Vec<String> {
-    let ar_detail = provenance_ar_detail(report);
+    let inflow = &report.inflow;
     vec![
-        console::style("Model provenance").bold().to_string(),
-        format!("  Estimation path: {}", report.inflow.estimation_path),
-        format!("  Seasonal stats:  {}", report.inflow.seasonal_stats_source),
-        format!(
-            "  AR coefficients: {}{}",
-            report.inflow.ar_coefficients_source, ar_detail
+        console::style(T::PROVENANCE_HEADER).bold().to_string(),
+        T.provenance_estimation_path(&inflow.estimation_path),
+        T.provenance_seasonal_stats(&inflow.seasonal_stats_source),
+        T.provenance_ar_coefficients(
+            &inflow.ar_coefficients_source,
+            inflow.ar_method.as_ref(),
+            inflow.ar_max_order,
         ),
-        format!("  Correlation:     {}", report.inflow.correlation_source),
-        format!("  Opening tree:    {}", report.inflow.opening_tree_source),
+        T.provenance_correlation(&inflow.correlation_source),
+        T.provenance_opening_tree(&inflow.opening_tree_source),
     ]
 }
 
@@ -294,16 +218,15 @@ pub fn print_provenance_summary(out: &Term, report: &ModelProvenanceReport) {
 /// [`BoundaryReconciliationReport::tally_totals`].
 fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> String {
     if !report.reconciled {
-        return "dimension-only load (entity manifest absent)".to_string();
+        return T::BOUNDARY_DIMENSION_ONLY.to_string();
     }
     let totals = report.tally_totals();
-    format!(
-        "{} copied, {} fanned out, {} filled from storage, {} defaulted to 0.0, {} dropped",
+    T.boundary_tally(
         totals.copy,
         totals.fan_out,
         totals.filled_from_storage,
         totals.default_zero,
-        totals.dropped_source
+        totals.dropped_source,
     )
 }
 
@@ -314,13 +237,10 @@ fn boundary_summary_lines(
     report: &BoundaryReconciliationReport,
 ) -> Vec<String> {
     let mut lines = vec![
-        console::style("Boundary policy").bold().to_string(),
-        format!("  Cuts loaded:    {loaded} (priced at {boundary_date})"),
-        format!("  Source:         {}", path.display()),
-        format!(
-            "  Reconciliation: {}",
-            format_boundary_reconciliation_row(report)
-        ),
+        console::style(T::BOUNDARY_HEADER).bold().to_string(),
+        T.boundary_cuts_loaded(loaded, boundary_date),
+        T.boundary_source(path.display()),
+        T.boundary_reconciliation(format_boundary_reconciliation_row(report)),
     ];
     lines.extend(
         report
@@ -526,7 +446,7 @@ fn format_split_duration(seconds: f64) -> String {
         let ms = (seconds * 1000.0).round() as u64;
         format!("{ms}ms")
     } else if seconds < 60.0 {
-        format!("{seconds:.1}s")
+        format!("{}s", T.num_fixed(seconds, 1))
     } else if seconds < 3600.0 {
         let total = seconds.round() as u64;
         format!("{}m {}s", total / 60, total % 60)
@@ -829,7 +749,7 @@ mod tests {
 
     use console::Term;
 
-    use crate::i18n::NumberText;
+    use crate::i18n::{NumberText, SummaryText};
 
     use super::{
         SimulationSummary, TrainingSummary, format_duration, format_split_duration,
@@ -2863,27 +2783,58 @@ mod tests {
         raw
     }
 
+    const SAMPLE_FLOATS: [f64; 12] = [
+        0.0,
+        -0.0,
+        1.0,
+        -2.5,
+        1e-5,
+        1e10,
+        2.06161e7,
+        5e-324,
+        f64::MAX,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ];
+
     #[test]
     fn num_sci_matches_the_base_summary_formatter() {
-        for v in [
-            0.0,
-            -0.0,
-            1.0,
-            -2.5,
-            1e-5,
-            1e10,
-            2.06161e7,
-            5e-324,
-            f64::MAX,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
+        for v in SAMPLE_FLOATS {
             assert_eq!(
                 crate::i18n::en::En.num_sci(v),
                 base_fmt_sci(v),
                 "value {v:e}"
             );
+        }
+    }
+
+    #[test]
+    fn num_fixed_matches_format_precision() {
+        for v in SAMPLE_FLOATS {
+            for d in 0..=6 {
+                assert_eq!(
+                    crate::i18n::en::En.num_fixed(v, d),
+                    format!("{v:.d$}"),
+                    "value {v:e}, decimals {d}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn en_execution_slurm_line_lists_only_the_present_parts() {
+        use crate::i18n::en::En;
+
+        let cases = [
+            (None, None, "job 7"),
+            (Some("n[1-2]"), None, "job 7, nodes n[1-2]"),
+            (None, Some(4), "job 7, 4 CPUs/task"),
+            (Some("n[1-2]"), Some(4), "job 7, nodes n[1-2], 4 CPUs/task"),
+        ];
+        for (node_list, cpus_per_task, expected) in cases {
+            let line = En.execution_slurm("7", node_list, cpus_per_task);
+            assert_eq!(line.strip_prefix(En::EXECUTION_SLURM_LABEL), Some(expected));
         }
     }
 }
