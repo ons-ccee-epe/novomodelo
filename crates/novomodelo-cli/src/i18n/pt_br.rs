@@ -948,9 +948,9 @@ impl CommandText for PtBr {
 
     const BANNER_TAGLINE: &'static str = "Sistemas elétricos em Rust";
 
-    const VERSION_SOLVER_LABEL: &'static str = "solver:       ";
+    const VERSION_SOLVER_LABEL: &'static str = "solver:      ";
     const VERSION_COMM_LABEL: &'static str = "comunicação: ";
-    const VERSION_CODECS_LABEL: &'static str = "codecs:       ";
+    const VERSION_CODECS_LABEL: &'static str = "codecs:      ";
     const VERSION_ARCH_LABEL: &'static str = "arquitetura: ";
     const VERSION_BUILD_LABEL: &'static str = "compilação:  ";
 

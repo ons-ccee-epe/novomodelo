@@ -1,7 +1,7 @@
 # case: current-build
 novomodelo   v<VERSION>
-solver:       <SOLVER>
+solver:      <SOLVER>
 <COMM>
-codecs:       zstd, snappy, gzip, lz4
+codecs:      zstd, snappy, gzip, lz4
 arquitetura: <ARCH>
 compilação:  <BUILD>

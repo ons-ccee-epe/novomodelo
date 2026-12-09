@@ -604,6 +604,32 @@ fn progress_bar_labels_align_in_both_locales() {
 }
 
 #[test]
+fn version_labels_align_in_both_locales() {
+    for labels in [
+        [
+            En::VERSION_SOLVER_LABEL,
+            En::VERSION_COMM_LABEL,
+            En::VERSION_CODECS_LABEL,
+            En::VERSION_ARCH_LABEL,
+            En::VERSION_BUILD_LABEL,
+        ],
+        [
+            PtBr::VERSION_SOLVER_LABEL,
+            PtBr::VERSION_COMM_LABEL,
+            PtBr::VERSION_CODECS_LABEL,
+            PtBr::VERSION_ARCH_LABEL,
+            PtBr::VERSION_BUILD_LABEL,
+        ],
+    ] {
+        let widths = labels.map(|label| label.chars().count());
+        assert!(
+            widths.iter().all(|&w| w == widths[0]),
+            "version labels {labels:?} have widths {widths:?}"
+        );
+    }
+}
+
+#[test]
 fn pt_br_text_is_precomposed() {
     let source = include_str!("i18n/pt_br.rs");
     assert!(
