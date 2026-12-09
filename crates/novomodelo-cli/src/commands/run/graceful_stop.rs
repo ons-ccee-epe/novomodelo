@@ -141,7 +141,7 @@ pub(super) fn agree_post_write<C: Communicator>(
     let level = i32::try_from(local_level).map_err(|e| reconcile_error(&e))?;
     let mut agreed = [0_i32; 2];
     comm.allreduce(&[local_failure_code, level], &mut agreed, ReduceOp::Max)
-        .map_err(|e| reconcile_error(&e))?;
+        .map_err(|e| reconcile_error(&T.comm_error(&e)))?;
     Ok(PostWriteAgreement {
         failure_code: agreed[0],
         level: usize::try_from(agreed[1]).map_err(|e| reconcile_error(&e))?,

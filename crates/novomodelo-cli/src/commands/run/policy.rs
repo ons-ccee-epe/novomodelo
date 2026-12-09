@@ -116,7 +116,7 @@ pub(super) fn apply_training_policy(
                 &reconciled.record(),
             )
             .map_err(|e| CliError::Internal {
-                message: T.boundary_reconciliation_write_failed(e),
+                message: T.boundary_reconciliation_write_failed(T.output_error(&e)),
             })?;
             if !ctx.quiet {
                 print_boundary_summary(

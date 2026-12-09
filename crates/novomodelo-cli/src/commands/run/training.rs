@@ -122,7 +122,7 @@ pub(super) fn run_training_phase(
         .sum();
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: T.post_training_barrier_error(e),
+        message: T.post_training_barrier_error(T.comm_error(&e)),
     })?;
 
     // Per-rank fold; the allreduce(Sum) below reassembles each phase once
@@ -153,7 +153,7 @@ pub(super) fn run_training_phase(
     ctx.comm
         .allreduce(&send_stats, &mut recv_stats, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: T.training_stats_allreduce_error(e),
+            message: T.training_stats_allreduce_error(T.comm_error(&e)),
         })?;
     let phase_timing = sum_phase_timing_ms(&training_output.convergence_records);
 

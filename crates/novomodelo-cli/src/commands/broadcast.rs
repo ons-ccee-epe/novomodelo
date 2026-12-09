@@ -425,7 +425,7 @@ where
     let mut len_buf = [raw_len as u64];
     comm.broadcast(&mut len_buf, 0)
         .map_err(|e| CliError::Internal {
-            message: T.broadcast_length_error(e),
+            message: T.broadcast_length_error(T.comm_error(&e)),
         })?;
 
     let len = usize::try_from(len_buf[0]).map_err(|e| CliError::Internal {
@@ -440,7 +440,7 @@ where
     let mut bytes = if is_root { serialized } else { vec![0u8; len] };
     comm.broadcast(&mut bytes, 0)
         .map_err(|e| CliError::Internal {
-            message: T.broadcast_data_error(e),
+            message: T.broadcast_data_error(T.comm_error(&e)),
         })?;
 
     if is_root {

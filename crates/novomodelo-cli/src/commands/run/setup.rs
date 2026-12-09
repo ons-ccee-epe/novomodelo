@@ -371,7 +371,7 @@ pub(super) fn broadcast_and_build_setup(
         // Deviation-points opt-in is `false` regardless of the run-level export
         // flag: non-root ranks never reach the write site (only rank 0 writes).
         prepare_hydro_models(&system, &args.case_dir, false).map_err(|e| CliError::Internal {
-            message: T.non_root_hydro_preprocessing_error(e),
+            message: T.non_root_hydro_preprocessing_error(T.sddp_error(&e)),
         })?
     };
 
@@ -445,7 +445,7 @@ fn refuse_rank_disagreement<C: Communicator, const N: usize>(
     fingerprints: [u64; N],
 ) -> Result<(), CliError> {
     let ranges = min_max_across_ranks(comm, &fingerprints).map_err(|e| CliError::Internal {
-        message: T.rank_fingerprint_exchange_failed(e),
+        message: T.rank_fingerprint_exchange_failed(T.comm_error(&e)),
     })?;
     let Some(first) = ranges.iter().position(|(min, max)| min != max) else {
         return Ok(());
@@ -578,7 +578,7 @@ pub(super) fn run_pre_training(
     let mut reconcile_scratch = [0_i32];
     let global_ok = reconcile_global_ok(export_result.is_ok(), &ctx.comm, &mut reconcile_scratch)
         .map_err(|e| CliError::Internal {
-        message: T.pre_training_export_reconcile_error(e),
+        message: T.pre_training_export_reconcile_error(T.comm_error(&e)),
     })?;
     export_result?;
     if !global_ok {
@@ -588,7 +588,7 @@ pub(super) fn run_pre_training(
     }
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: T.post_export_barrier_error(e),
+        message: T.post_export_barrier_error(T.comm_error(&e)),
     })?;
 
     Ok(())
@@ -629,7 +629,7 @@ fn run_root_exports(
     let hydro_models_path = ctx.output_dir.join("training/hydro_models.json");
     write_hydro_model_summary(&hydro_models_path, &hydro_summary).map_err(|e| {
         CliError::Internal {
-            message: T.hydro_model_summary_write_failed(e),
+            message: T.hydro_model_summary_write_failed(T.output_error(&e)),
         }
     })?;
 
@@ -661,7 +661,7 @@ fn run_root_exports(
         }
         let provenance_path = ctx.output_dir.join("training/model_provenance.json");
         write_provenance_report(&provenance_path, &provenance).map_err(|e| CliError::Internal {
-            message: T.provenance_report_write_failed(e),
+            message: T.provenance_report_write_failed(T.output_error(&e)),
         })?;
     }
 
@@ -692,7 +692,7 @@ fn run_root_exports(
     let scaling_path = ctx.output_dir.join("training/scaling_report.json");
     write_scaling_report(&scaling_path, &setup.inputs.stage_data.scaling_report).map_err(|e| {
         CliError::Internal {
-            message: T.scaling_report_write_failed(e),
+            message: T.scaling_report_write_failed(T.output_error(&e)),
         }
     })?;
 
@@ -1489,7 +1489,7 @@ mod tests {
             fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]),
         )
         .expect_err("a failed exchange must refuse");
-        let expected = T.rank_fingerprint_exchange_failed(refused("allreduce"));
+        let expected = T.rank_fingerprint_exchange_failed(T.comm_error(&refused("allreduce")));
         assert!(
             matches!(&err, CliError::Internal { message } if *message == expected),
             "got {err:?}"

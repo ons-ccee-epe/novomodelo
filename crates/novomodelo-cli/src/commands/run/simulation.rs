@@ -81,7 +81,7 @@ pub(super) fn run_simulation_phase(
         for scenario_result in result_rx {
             let payload = ScenarioWritePayload::from(scenario_result);
             if let Err(e) = sim_writer.write_scenario(payload) {
-                tracing::error!("{}", T.simulation_write_error(e));
+                tracing::error!("{}", T.simulation_write_error(T.output_error(&e)));
                 failed += 1;
             }
         }
@@ -118,7 +118,7 @@ pub(super) fn run_simulation_phase(
     let global_ok =
         reconcile_global_ok(local_ok, &ctx.comm, &mut reconcile_scratch).map_err(|e| {
             CliError::Internal {
-                message: T.simulation_reconcile_error(e),
+                message: T.simulation_reconcile_error(T.comm_error(&e)),
             }
         })?;
 
@@ -146,7 +146,7 @@ pub(super) fn run_simulation_phase(
     let mut merged_sim_output = merge_simulation_metadata(&ctx.comm, &local_sim_output)?;
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: T.post_simulation_barrier_error(e),
+        message: T.post_simulation_barrier_error(T.comm_error(&e)),
     })?;
 
     let (global_agg, global_scenario_stats) =
@@ -163,7 +163,7 @@ pub(super) fn run_simulation_phase(
     let (cost_summary, gathered_scenario_costs) =
         aggregate_simulation(&sim_run_result.costs, sim_config, &ctx.comm, weighting).map_err(
             |e| CliError::Internal {
-                message: T.simulation_cost_aggregation_error(e),
+                message: T.simulation_cost_aggregation_error(T.simulation_error(&e)),
             },
         )?;
 
@@ -312,7 +312,7 @@ fn merge_simulation_metadata<C: Communicator>(
     let mut merged_counts = [0u32; 3];
     comm.allreduce(&send_counts, &mut merged_counts, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: T.simulation_metadata_count_allreduce_error(e),
+            message: T.simulation_metadata_count_allreduce_error(T.comm_error(&e)),
         })?;
 
     // Max, not Sum: wall-clock is the slowest rank's time, not the total.
@@ -320,7 +320,7 @@ fn merge_simulation_metadata<C: Communicator>(
     let mut merged_time = [0u64; 1];
     comm.allreduce(&send_time, &mut merged_time, ReduceOp::Max)
         .map_err(|e| CliError::Internal {
-            message: T.simulation_metadata_time_allreduce_error(e),
+            message: T.simulation_metadata_time_allreduce_error(T.comm_error(&e)),
         })?;
 
     Ok(SimulationOutput {
@@ -348,7 +348,7 @@ fn exchange_gather_plan<C: Communicator>(
     let len_displs: Vec<usize> = (0..n_ranks).collect();
     comm.allgatherv(&send_len, &mut all_lens, &len_counts, &len_displs)
         .map_err(|e| CliError::Internal {
-            message: T.length_exchange_error(context, e),
+            message: T.length_exchange_error(context, T.comm_error(&e)),
         })?;
 
     let recv_counts: Vec<usize> = all_lens.iter().map(|&l| l as usize).collect();
@@ -383,7 +383,7 @@ fn aggregate_simulation_paths<C: Communicator>(
     let mut all_buf = vec![0i32; total];
     comm.allgatherv(&local_buf, &mut all_buf, &recv_counts, &recv_displs)
         .map_err(|e| CliError::Internal {
-            message: T.simulation_path_gather_error(e),
+            message: T.simulation_path_gather_error(T.comm_error(&e)),
         })?;
 
     Ok(all_buf
@@ -411,7 +411,7 @@ fn aggregate_simulation_solver_stats<C: Communicator>(
     let mut recv_scalars = [0.0_f64; SOLVER_STATS_DELTA_SCALAR_FIELDS];
     comm.allreduce(&send_scalars, &mut recv_scalars, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: T.simulation_solver_stats_allreduce_error(e),
+            message: T.simulation_solver_stats_allreduce_error(T.comm_error(&e)),
         })?;
     let global_agg = unpack_delta_scalars(&recv_scalars);
 
@@ -428,7 +428,7 @@ fn aggregate_simulation_solver_stats<C: Communicator>(
     let mut all_buf = vec![0.0_f64; total_floats];
     comm.allgatherv(&local_buf, &mut all_buf, &recv_counts, &recv_displs)
         .map_err(|e| CliError::Internal {
-            message: T.simulation_solver_stats_gather_error(e),
+            message: T.simulation_solver_stats_gather_error(T.comm_error(&e)),
         })?;
 
     let mut global_scenario_stats = unpack_scenario_stats(&all_buf);

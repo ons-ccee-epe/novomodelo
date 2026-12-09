@@ -301,7 +301,7 @@ fn train_then_simulate<C: Communicator>(
         if ctx.is_root {
             tracing::error!(
                 "{}",
-                T.training_failed_trace(training.result.iterations, &training_error)
+                T.training_failed_trace(training.result.iterations, T.sddp_error(&training_error))
             );
             if let Some(policy_dir) = policy_dir.filter(|_| !ctx.quiet) {
                 let _ = ctx.stderr.write_line(&T.training_failed_partial_outputs(
