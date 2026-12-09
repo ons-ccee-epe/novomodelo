@@ -16,7 +16,10 @@ use novomodelo_io::validation::diagnostic::{
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
-use novomodelo_io::{LoadError, OutputError};
+use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
+use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_stochastic::StochasticError;
 
 use super::en::En;
 use super::{
@@ -737,37 +740,215 @@ impl ErrorText for PtBr {
         }
     }
 
+    fn sddp_error(&self, err: &SddpError) -> String {
+        match err {
+            SddpError::Solver(source) => format!("erro do solver: {source}"),
+            SddpError::Communication(source) => {
+                format!("erro de comunicação: {}", self.comm_error(source))
+            }
+            SddpError::Stochastic(source) => {
+                format!("erro estocástico: {}", self.stochastic_error(source))
+            }
+            SddpError::Io(source) => format!("erro de E/S: {}", self.load_error(source)),
+            SddpError::Validation(message) => {
+                format!("erro de validação da configuração: {message}")
+            }
+            SddpError::LpIndexOverflow {
+                stage_id,
+                dimension,
+                value,
+            } => {
+                let dimension = match *dimension {
+                    "row index" => "índice de linha",
+                    "nonzero count" => "contagem de não nulos",
+                    other => other,
+                };
+                format!(
+                    "{dimension} {value} do PL do estágio {stage_id} excede o limite de índices \
+                     i32 do solver"
+                )
+            }
+            SddpError::Infeasible {
+                stage,
+                iteration,
+                scenario,
+            } => format!(
+                "subproblema inviável no estágio {stage}, iteração {iteration}, cenário {scenario}"
+            ),
+            SddpError::NonFiniteGenericConstraint {
+                constraint_id,
+                location,
+                value,
+                stage,
+                block,
+                iteration,
+                scenario,
+            } => format!(
+                "restrição genérica {constraint_id}: {} resulta no valor não finito {value} no \
+                 estágio {stage}, patamar {block}, iteração {iteration}, cenário {scenario}",
+                Self::generic_constraint_location(location)
+            ),
+            SddpError::UnresolvedGenericCapacity {
+                constraint_id,
+                hydro_id,
+                stage,
+                block,
+            } => format!(
+                "a restrição genérica {constraint_id} lê a capacidade da usina hidrelétrica \
+                 {hydro_id}, que não tem valor de preparação no estágio {stage}, patamar {block}"
+            ),
+            SddpError::Simulation(source) => {
+                format!("erro de simulação: {}", self.simulation_error(source))
+            }
+            SddpError::BasisShapeMismatch {
+                num_row,
+                total_basic,
+                col_basic,
+                row_basic,
+            } => format!(
+                "a base armazenada foi capturada para um PL de formato diferente: \
+                 num_row={num_row}, mas total_basic={total_basic} (col_basic={col_basic}, \
+                 row_basic={row_basic}); um déficit na contagem de variáveis básicas é \
+                 inalcançável para uma base armazenada compatível com a contagem de colunas e a \
+                 contagem de linhas base deste PL"
+            ),
+            SddpError::WireVersionMismatch { encoded, expected } => format!(
+                "versão do formato de transmissão incompatível: encoded={encoded}, \
+                 expected={expected}; reinicie todos os processos com o mesmo binário"
+            ),
+            SddpError::PolicySoftwareMismatch {
+                policy_software,
+                policy_version,
+            } => format!(
+                "a política foi gravada por {}, mas este é o {SOFTWARE_NAME} {SOFTWARE_VERSION}; \
+                 uma política só carrega no software e na versão que a gravaram: execute \
+                 novamente o programa que a produziu com {SOFTWARE_NAME} {SOFTWARE_VERSION}; para \
+                 uma política de fronteira convertida, converta-a novamente",
+                Self::policy_writer(policy_software.as_deref(), policy_version)
+            ),
+            SddpError::CheckpointWrite { iteration, source } => format!(
+                "a gravação do checkpoint na iteração {iteration} falhou: {}",
+                self.output_error(source)
+            ),
+        }
+    }
+
+    fn simulation_error(&self, err: &SimulationError) -> String {
+        match err {
+            SimulationError::LpInfeasible {
+                scenario_id,
+                stage_id,
+                solver_message,
+            } => format!(
+                "PL inviável no cenário {scenario_id}, estágio {stage_id}: {solver_message}"
+            ),
+            SimulationError::SolverError {
+                scenario_id,
+                stage_id,
+                solver_message,
+            } => format!(
+                "erro do solver no cenário {scenario_id}, estágio {stage_id}: {solver_message}"
+            ),
+            SimulationError::NonFiniteGenericConstraint {
+                scenario_id,
+                stage_id,
+                block,
+                constraint_id,
+                location,
+                value,
+            } => format!(
+                "restrição genérica {constraint_id}: {} resulta no valor não finito {value} no \
+                 cenário {scenario_id}, estágio {stage_id}, patamar {block}",
+                Self::generic_constraint_location(location)
+            ),
+            SimulationError::Communication(source) => format!(
+                "falha na troca coletiva entre processos durante a agregação da simulação: {}",
+                self.comm_error(source)
+            ),
+            SimulationError::ChannelClosed => {
+                "o canal de saída da simulação foi fechado inesperadamente".to_string()
+            }
+            SimulationError::Stochastic(source) => {
+                format!("erro estocástico: {}", self.stochastic_error(source))
+            }
+            SimulationError::InvalidConfiguration(message) => {
+                format!("configuração de simulação inválida: {message}")
+            }
+        }
+    }
+
+    fn stochastic_error(&self, err: &StochasticError) -> String {
+        match err {
+            StochasticError::InvalidParParameters {
+                hydro_id,
+                stage_id,
+                reason,
+            } => format!(
+                "parâmetros PAR inválidos para a usina hidrelétrica {hydro_id} no estágio \
+                 {stage_id}: {reason}"
+            ),
+            StochasticError::InvalidCorrelation {
+                profile_name,
+                reason,
+            } => format!("perfil de correlação '{profile_name}' inválido: {reason}"),
+            StochasticError::InsufficientData { context } => {
+                format!("dados insuficientes: {context}")
+            }
+            StochasticError::UnsupportedNoiseMethod {
+                method,
+                stage_id,
+                reason,
+            } => {
+                format!("método de ruído '{method}' não suportado no estágio {stage_id}: {reason}")
+            }
+            StochasticError::DimensionExceedsCapacity {
+                dim,
+                max_dim,
+                method,
+            } => format!(
+                "a dimensão de ruído {dim} excede a dimensão máxima suportada {max_dim} para \
+                 {method}"
+            ),
+            StochasticError::MissingScenarioSource { scheme, reason } => {
+                format!("origem de cenários ausente para o esquema '{scheme}': {reason}")
+            }
+        }
+    }
+
+    fn policy_load_error(&self, err: &FullFcfLoadError) -> String {
+        match err {
+            FullFcfLoadError::MissingPolicyDirectory { kind, path } => {
+                let requirement = match kind {
+                    FullFcfLoadKind::WarmStart => {
+                        "Não é possível usar a partida a quente (warm-start) sem uma política \
+                         anterior."
+                    }
+                    FullFcfLoadKind::Resume => "Não é possível retomar sem um checkpoint anterior.",
+                    FullFcfLoadKind::SimulationOnly => {
+                        "Não é possível executar o modo somente simulação sem uma política \
+                         treinada."
+                    }
+                };
+                format!(
+                    "Diretório da política não encontrado: {}. {requirement}",
+                    path.display()
+                )
+            }
+            FullFcfLoadError::Read { source } => format!(
+                "falha ao ler o checkpoint da política: {}",
+                self.output_error(source)
+            ),
+            FullFcfLoadError::Refused(source)
+            | FullFcfLoadError::FcfConstruction { source, .. } => self.sddp_error(source),
+        }
+    }
+
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {
         format!("gravação do checkpoint na iteração {iteration}")
     }
 
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
         format!("PL inviável no estágio {stage}, iteração {iteration}, cenário {scenario}")
-    }
-
-    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String {
-        format!(
-            "versão do formato de transmissão incompatível: encoded={encoded}, expected={expected}; \
-             reinicie todos os processos com o mesmo binário"
-        )
-    }
-
-    fn sim_lp_infeasible(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String {
-        format!("PL inviável no cenário {scenario_id}, estágio {stage_id}: {solver_message}")
-    }
-
-    fn sim_solver_error(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String {
-        format!("erro do solver no cenário {scenario_id}, estágio {stage_id}: {solver_message}")
     }
 
     fn load_error(&self, err: &LoadError) -> String {
@@ -1069,6 +1250,26 @@ impl ErrorText for PtBr {
     )
 )]
 impl PtBr {
+    fn generic_constraint_location(location: &str) -> &str {
+        match location {
+            "the lower bound" => "o limite inferior",
+            "the upper bound" => "o limite superior",
+            "the active_when condition" => "a condição active_when",
+            other => other,
+        }
+    }
+
+    fn policy_writer(software: Option<&str>, version: &str) -> String {
+        match (software.filter(|name| !name.is_empty()), version) {
+            (Some(name), "") => format!("{name}, que não registrou versão"),
+            (Some(name), version) => format!("{name} {version}"),
+            (None, "") => "um software que não registrou nome nem versão".to_string(),
+            (None, version) => {
+                format!("um software que não registrou nome, versão {version}")
+            }
+        }
+    }
+
     fn structural(d: &StructuralDiagnostic) -> String {
         match d {
             StructuralDiagnostic::RemovedFilePresent { file } => {

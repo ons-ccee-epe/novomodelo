@@ -320,24 +320,14 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => T.comm_error(&comm_err),
             Validation(msg) => msg,
-            WireVersionMismatch { encoded, expected } => T.wire_version_mismatch(encoded, expected),
-            Simulation(SimulationError::LpInfeasible {
-                scenario_id,
-                stage_id,
-                solver_message,
-            }) => T.sim_lp_infeasible(scenario_id, stage_id, solver_message),
-            Simulation(SimulationError::SolverError {
-                scenario_id,
-                stage_id,
-                solver_message,
-            }) => T.sim_solver_error(scenario_id, stage_id, solver_message),
-            Simulation(sim) => sim.to_string(),
+            Simulation(sim) => T.simulation_error(&sim),
             other @ (Stochastic(_)
             | BasisShapeMismatch { .. }
+            | WireVersionMismatch { .. }
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
             | NonFiniteGenericConstraint { .. }
-            | UnresolvedGenericCapacity { .. }) => other.to_string(),
+            | UnresolvedGenericCapacity { .. }) => T.sddp_error(&other),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -360,7 +350,7 @@ impl From<FullFcfLoadError> for CliError {
                 return Self::from(source);
             }
             other @ (FullFcfLoadError::MissingPolicyDirectory { .. }
-            | FullFcfLoadError::Read { .. }) => other.to_string(),
+            | FullFcfLoadError::Read { .. }) => T.policy_load_error(&other),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -829,6 +819,7 @@ mod tests {
             context: "hydro 7 has only 2 observations".to_string(),
         };
         let sddp_err = Stochastic(stoch_err);
+        let text = T.sddp_error(&sddp_err);
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -838,8 +829,9 @@ mod tests {
         let CliError::Validation { report, .. } = cli_err else {
             unreachable!("checked above")
         };
+        assert_eq!(report, text);
         assert!(
-            report.contains("stochastic error: insufficient data: hydro 7 has only 2 observations"),
+            report.contains("hydro 7 has only 2 observations"),
             "{report}"
         );
     }
@@ -1105,6 +1097,7 @@ mod tests {
             stage_id: 3,
             solver_message: "primal infeasible".to_string(),
         };
+        let text = T.simulation_error(&sim_err);
         let cli_err = CliError::from(sim_err);
         assert!(
             matches!(cli_err, CliError::Solver { .. }),
@@ -1114,7 +1107,7 @@ mod tests {
         let CliError::Solver { message } = cli_err else {
             unreachable!("checked above")
         };
-        assert_eq!(message, T.sim_lp_infeasible(5, 3, "primal infeasible"));
+        assert_eq!(message, text);
     }
 
     #[test]
@@ -1189,33 +1182,6 @@ mod tests {
     }
 
     #[test]
-    fn en_typed_renders_equal_library_display() {
-        let wire = WireVersionMismatch {
-            encoded: 3,
-            expected: 4,
-        };
-        assert_eq!(En.wire_version_mismatch(3, 4), wire.to_string());
-        let infeasible = LpInfeasible {
-            scenario_id: 5,
-            stage_id: 3,
-            solver_message: "primal infeasible".to_string(),
-        };
-        assert_eq!(
-            En.sim_lp_infeasible(5, 3, "primal infeasible"),
-            infeasible.to_string()
-        );
-        let solver = SolverError {
-            scenario_id: 10,
-            stage_id: 7,
-            solver_message: "numerical difficulties".to_string(),
-        };
-        assert_eq!(
-            En.sim_solver_error(10, 7, "numerical difficulties"),
-            solver.to_string()
-        );
-    }
-
-    #[test]
     fn cli_error_renders_typed_errors_through_active() {
         fn message(err: CliError) -> String {
             match err {
@@ -1243,10 +1209,9 @@ mod tests {
             stage_id: 7,
             solver_message: "numerical difficulties".to_string(),
         };
-        let wire_text = T.wire_version_mismatch(3, 4);
-        let infeasible_text = T.sim_lp_infeasible(5, 3, "primal infeasible");
-        let solver_text = T.sim_solver_error(10, 7, "numerical difficulties");
-        assert_eq!(message(CliError::from(wire())), wire_text);
+        let infeasible_text = T.simulation_error(&infeasible());
+        let solver_text = T.simulation_error(&solver());
+        assert_eq!(message(CliError::from(wire())), T.sddp_error(&wire()));
         assert_eq!(
             message(CliError::from(Simulation(infeasible()))),
             infeasible_text

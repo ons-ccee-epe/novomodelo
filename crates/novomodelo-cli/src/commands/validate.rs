@@ -29,7 +29,8 @@ use console::{Term, style};
 use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
-    PolicyLoadSummary, ValidateFailure, ValidateRequest, validate_study,
+    PhaseFailure, PolicyLoadFailure, PolicyLoadSummary, ValidateFailure, ValidateRequest,
+    prep_phase_metadata, validate_study,
 };
 use novomodelo_sddp::{BoundaryReconciliation, BoundaryReconciliationReport, ErrorClass};
 use serde::Serialize;
@@ -208,6 +209,29 @@ fn load_failure_texts(err: &LoadError) -> (String, String) {
     (T.load_error(err), err.to_string())
 }
 
+/// The human report of a failed preparation phase, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn phase_failure_texts(failure: &PhaseFailure) -> (String, String) {
+    let file = prep_phase_metadata(failure.phase, &failure.error).1;
+    (
+        format!("{file}: {}", T.sddp_error(&failure.error)),
+        failure.report(),
+    )
+}
+
+/// The human report of a refused policy load, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn policy_load_failure_texts(failure: &PolicyLoadFailure) -> (String, String) {
+    (
+        format!(
+            "{}: {}",
+            failure.policy_dir.display(),
+            T.policy_load_error(&failure.error)
+        ),
+        failure.report(),
+    )
+}
+
 /// Render a pre-solver failure (human, or the `--json` error object).
 /// `stdout_sink` is `None` under `--json`, where the error object replaces the
 /// human report.
@@ -340,13 +364,13 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
             });
         }
         Err(ValidateFailure::Phase(failure)) => {
-            let report = failure.report();
+            let (report, json_message) = phase_failure_texts(&failure);
             render_failure(
                 stdout_sink,
                 args.json,
                 failure.kind(),
                 &report,
-                &report,
+                &json_message,
                 &args.case_dir,
             )?;
             return Err(failure_cli_error(
@@ -356,13 +380,13 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
             ));
         }
         Err(ValidateFailure::PolicyLoad(failure)) => {
-            let report = failure.report();
+            let (report, json_message) = policy_load_failure_texts(&failure);
             render_failure(
                 stdout_sink,
                 args.json,
                 &failure.kind(),
                 &report,
-                &report,
+                &json_message,
                 &args.case_dir,
             )?;
             return Err(failure_cli_error(
@@ -421,6 +445,8 @@ mod tests {
     };
     use novomodelo_io::validation::referential::EntityLocator;
     use novomodelo_io::{ReportEntry, ValidationEntry, ValidationReport};
+    use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
+    use novomodelo_sddp::validate_phases::PrepPhase;
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
@@ -503,6 +529,42 @@ mod tests {
             serde_json::to_value(ValidateBoundaryOutput::error(err.kind(), &json_message)).unwrap();
         assert_eq!(value["error"]["message"], err.to_string());
         assert_eq!(report, T.load_error(&err));
+    }
+
+    #[test]
+    fn phase_failure_keeps_the_json_message_in_library_text() {
+        let failure = PhaseFailure {
+            phase: PrepPhase::Config,
+            error: SddpError::Validation("unsupported stopping rule".to_string()),
+        };
+
+        let (report, json_message) = phase_failure_texts(&failure);
+
+        assert_eq!(json_message, failure.report());
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(report, failure.report());
+        #[cfg(feature = "pt-br")]
+        assert_ne!(report, failure.report());
+    }
+
+    #[test]
+    fn policy_load_human_report_matches_json_in_english() {
+        let failure = PolicyLoadFailure {
+            load: FullFcfLoadKind::WarmStart,
+            policy_dir: PathBuf::from("output/policy"),
+            error: Box::new(FullFcfLoadError::MissingPolicyDirectory {
+                kind: FullFcfLoadKind::WarmStart,
+                path: PathBuf::from("output/policy"),
+            }),
+        };
+
+        let (report, json_message) = policy_load_failure_texts(&failure);
+
+        assert_eq!(json_message, failure.report());
+        #[cfg(not(feature = "pt-br"))]
+        assert_eq!(report, failure.report());
+        #[cfg(feature = "pt-br")]
+        assert_ne!(report, failure.report());
     }
 
     #[test]

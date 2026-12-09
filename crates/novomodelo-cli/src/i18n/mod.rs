@@ -7,6 +7,9 @@ use std::fmt::Display;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{LoadError, OutputError, ValidationEntry};
+use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
+use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_stochastic::StochasticError;
 
 pub mod en;
 pub mod pt_br;
@@ -263,21 +266,12 @@ pub trait ErrorText {
     fn io_error(&self, context: impl Display, source: impl Display) -> String;
     fn backend_error(&self, err: &BackendError) -> String;
     fn comm_error(&self, err: &CommError) -> String;
+    fn sddp_error(&self, err: &SddpError) -> String;
+    fn simulation_error(&self, err: &SimulationError) -> String;
+    fn stochastic_error(&self, err: &StochasticError) -> String;
+    fn policy_load_error(&self, err: &FullFcfLoadError) -> String;
     fn checkpoint_write_prefix(&self, iteration: u64) -> String;
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
-    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String;
-    fn sim_lp_infeasible(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String;
-    fn sim_solver_error(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String;
     fn load_error(&self, err: &LoadError) -> String;
     fn output_error(&self, err: &OutputError) -> String;
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String;

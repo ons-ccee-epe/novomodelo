@@ -5,6 +5,9 @@ use std::fmt::Display;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::Diagnostic;
 use novomodelo_io::{LoadError, OutputError};
+use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
+use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_stochastic::StochasticError;
 
 use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
 
@@ -638,37 +641,28 @@ impl ErrorText for En {
         err.to_string()
     }
 
+    fn sddp_error(&self, err: &SddpError) -> String {
+        err.to_string()
+    }
+
+    fn simulation_error(&self, err: &SimulationError) -> String {
+        err.to_string()
+    }
+
+    fn stochastic_error(&self, err: &StochasticError) -> String {
+        err.to_string()
+    }
+
+    fn policy_load_error(&self, err: &FullFcfLoadError) -> String {
+        err.to_string()
+    }
+
     fn checkpoint_write_prefix(&self, iteration: u64) -> String {
         format!("checkpoint write at iteration {iteration}")
     }
 
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
         format!("LP infeasible at stage {stage}, iteration {iteration}, scenario {scenario}")
-    }
-
-    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String {
-        format!(
-            "wire format version mismatch: encoded={encoded}, expected={expected}; \
-             restart all ranks with the same binary"
-        )
-    }
-
-    fn sim_lp_infeasible(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String {
-        format!("LP infeasible at scenario {scenario_id}, stage {stage_id}: {solver_message}")
-    }
-
-    fn sim_solver_error(
-        &self,
-        scenario_id: u32,
-        stage_id: u32,
-        solver_message: impl Display,
-    ) -> String {
-        format!("solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}")
     }
 
     fn load_error(&self, err: &LoadError) -> String {

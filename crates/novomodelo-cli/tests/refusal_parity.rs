@@ -322,14 +322,14 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: warm_start_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "resume_policy_from_another_version",
         base_case: "1dtoy",
         mutate: resume_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "resume_without_the_trial_state_history",
@@ -359,14 +359,17 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: simulation_only_policy_from_another_version,
         outcome: Outcome::PlainRefusal,
-        fragment: "policy was written by",
+        fragment: by_locale("policy was written by", "a política foi gravada por"),
     },
     ParityRow {
         name: "warm_start_without_a_policy_directory",
         base_case: "1dtoy",
         mutate: warm_start_without_a_policy_directory,
         outcome: Outcome::PlainRefusal,
-        fragment: "Policy directory not found",
+        fragment: by_locale(
+            "Policy directory not found",
+            "Diretório da política não encontrado",
+        ),
     },
     ParityRow {
         name: "simulation_only_policy_with_unused_stored_bases",

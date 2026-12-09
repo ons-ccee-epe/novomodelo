@@ -8,6 +8,10 @@ use novomodelo_io::validation::diagnostic::{
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{LoadError, OutputError};
+use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
+use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_solver::SolverError;
+use novomodelo_stochastic::StochasticError;
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
@@ -349,11 +353,26 @@ fn error_cases() -> Vec<Case> {
             available: vec!["local".to_string()],
         })),
         method!(comm_error(&CommError::InvalidRoot { root: 4, size: 2 })),
+        method!(sddp_error(&SddpError::WireVersionMismatch {
+            encoded: 3,
+            expected: 4
+        })),
+        method!(simulation_error(&SimulationError::LpInfeasible {
+            scenario_id: 5,
+            stage_id: 3,
+            solver_message: "primal infeasible".to_string(),
+        })),
+        method!(stochastic_error(&StochasticError::InsufficientData {
+            context: "no valid historical windows found".to_string(),
+        })),
+        method!(policy_load_error(
+            &FullFcfLoadError::MissingPolicyDirectory {
+                kind: FullFcfLoadKind::WarmStart,
+                path: "out/policy".into(),
+            }
+        )),
         method!(checkpoint_write_prefix(2)),
         method!(lp_infeasible(12, 3, 47)),
-        method!(wire_version_mismatch(3, 4)),
-        method!(sim_lp_infeasible(5, 3, "primal infeasible")),
-        method!(sim_solver_error(10, 7, "numerical difficulties")),
         method!(load_error(&LoadError::parse(
             "stages.json",
             "unexpected end of input"
@@ -674,13 +693,53 @@ fn pt_br_locators_translate_prose_and_keep_identifiers() {
 
 #[test]
 fn pt_br_typed_renders_keep_verbatim_values() {
-    let wire = PtBr.wire_version_mismatch(3, 4);
+    let wire = PtBr.sddp_error(&SddpError::WireVersionMismatch {
+        encoded: 3,
+        expected: 4,
+    });
     assert!(wire.contains("encoded=3"), "{wire}");
     assert!(wire.contains("expected=4"), "{wire}");
-    let infeasible = PtBr.sim_lp_infeasible(5, 3, "primal infeasible");
+    let infeasible = PtBr.simulation_error(&SimulationError::LpInfeasible {
+        scenario_id: 5,
+        stage_id: 3,
+        solver_message: "primal infeasible".to_string(),
+    });
     assert!(infeasible.contains("primal infeasible"), "{infeasible}");
-    let solver = PtBr.sim_solver_error(10, 7, "numerical difficulties");
+    let solver = PtBr.simulation_error(&SimulationError::SolverError {
+        scenario_id: 10,
+        stage_id: 7,
+        solver_message: "numerical difficulties".to_string(),
+    });
     assert!(solver.contains("numerical difficulties"), "{solver}");
+    let validation = PtBr.sddp_error(&SddpError::Validation("unsupported stopping rule".into()));
+    assert!(
+        validation.contains("unsupported stopping rule"),
+        "{validation}"
+    );
+    let reason = PtBr.stochastic_error(&StochasticError::InvalidParParameters {
+        hydro_id: 12,
+        stage_id: 3,
+        reason: "coefficient matrix is singular".to_string(),
+    });
+    assert!(
+        reason.contains("coefficient matrix is singular"),
+        "{reason}"
+    );
+    let policy = PtBr.sddp_error(&SddpError::PolicySoftwareMismatch {
+        policy_software: Some("legacy-tool".to_string()),
+        policy_version: "0.1.0".to_string(),
+    });
+    assert!(policy.contains("legacy-tool 0.1.0"), "{policy}");
+    let non_finite = PtBr.simulation_error(&SimulationError::NonFiniteGenericConstraint {
+        scenario_id: 2,
+        stage_id: 1,
+        block: 0,
+        constraint_id: 7,
+        location: "the upper bound",
+        value: f64::INFINITY,
+    });
+    assert!(non_finite.contains("o limite superior"), "{non_finite}");
+    assert!(non_finite.contains("inf"), "{non_finite}");
 }
 
 fn load_error_samples() -> Vec<(&'static str, LoadError)> {
@@ -884,6 +943,286 @@ fn pt_br_comm_errors_keep_identifiers_and_inflect_counts() {
     assert!(one_rank.ends_with("apenas 1 processo"), "{one_rank}");
     let many_ranks = PtBr.comm_error(&CommError::InvalidRoot { root: 4, size: 2 });
     assert!(many_ranks.ends_with("apenas 2 processos"), "{many_ranks}");
+}
+
+fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
+    vec![
+        (
+            "SddpError::Solver",
+            SddpError::Solver(SolverError::NumericalDifficulty {
+                message: "numerical difficulties".to_string(),
+            }),
+        ),
+        (
+            "SddpError::Communication",
+            SddpError::Communication(CommError::InvalidRoot { root: 4, size: 2 }),
+        ),
+        (
+            "SddpError::Stochastic",
+            SddpError::Stochastic(StochasticError::InsufficientData {
+                context: "no valid historical windows found".to_string(),
+            }),
+        ),
+        (
+            "SddpError::Io",
+            SddpError::Io(LoadError::parse("stages.json", "unexpected end of input")),
+        ),
+        (
+            "SddpError::Validation",
+            SddpError::Validation("unsupported stopping rule".to_string()),
+        ),
+        (
+            "SddpError::LpIndexOverflow",
+            SddpError::LpIndexOverflow {
+                stage_id: 7,
+                dimension: "row index",
+                value: 2_147_483_648,
+            },
+        ),
+        (
+            "SddpError::Infeasible",
+            SddpError::Infeasible {
+                stage: 5,
+                iteration: 3,
+                scenario: 47,
+            },
+        ),
+        (
+            "SddpError::NonFiniteGenericConstraint",
+            SddpError::NonFiniteGenericConstraint {
+                constraint_id: 7,
+                location: "the upper bound",
+                value: f64::INFINITY,
+                stage: 5,
+                block: 1,
+                iteration: 3,
+                scenario: 47,
+            },
+        ),
+        (
+            "SddpError::UnresolvedGenericCapacity",
+            SddpError::UnresolvedGenericCapacity {
+                constraint_id: 7,
+                hydro_id: 14,
+                stage: 5,
+                block: 1,
+            },
+        ),
+        (
+            "SddpError::Simulation",
+            SddpError::Simulation(SimulationError::ChannelClosed),
+        ),
+        (
+            "SddpError::BasisShapeMismatch",
+            SddpError::BasisShapeMismatch {
+                num_row: 10,
+                total_basic: 9,
+                col_basic: 4,
+                row_basic: 5,
+            },
+        ),
+        (
+            "SddpError::WireVersionMismatch",
+            SddpError::WireVersionMismatch {
+                encoded: 3,
+                expected: 4,
+            },
+        ),
+        (
+            "SddpError::PolicySoftwareMismatch",
+            SddpError::PolicySoftwareMismatch {
+                policy_software: None,
+                policy_version: "0.1.0".to_string(),
+            },
+        ),
+        (
+            "SddpError::CheckpointWrite",
+            SddpError::CheckpointWrite {
+                iteration: 2,
+                source: OutputError::serialization("stage_cuts", "buffer too large"),
+            },
+        ),
+    ]
+}
+
+fn simulation_error_samples() -> Vec<(&'static str, SimulationError)> {
+    vec![
+        (
+            "SimulationError::LpInfeasible",
+            SimulationError::LpInfeasible {
+                scenario_id: 5,
+                stage_id: 3,
+                solver_message: "primal infeasible".to_string(),
+            },
+        ),
+        (
+            "SimulationError::SolverError",
+            SimulationError::SolverError {
+                scenario_id: 10,
+                stage_id: 7,
+                solver_message: "numerical difficulties".to_string(),
+            },
+        ),
+        (
+            "SimulationError::NonFiniteGenericConstraint",
+            SimulationError::NonFiniteGenericConstraint {
+                scenario_id: 2,
+                stage_id: 1,
+                block: 0,
+                constraint_id: 7,
+                location: "the active_when condition",
+                value: f64::NAN,
+            },
+        ),
+        (
+            "SimulationError::Communication",
+            SimulationError::Communication(CommError::InvalidCommunicator),
+        ),
+        (
+            "SimulationError::ChannelClosed",
+            SimulationError::ChannelClosed,
+        ),
+        (
+            "SimulationError::Stochastic",
+            SimulationError::Stochastic(StochasticError::InsufficientData {
+                context: "no valid historical windows found".to_string(),
+            }),
+        ),
+        (
+            "SimulationError::InvalidConfiguration",
+            SimulationError::InvalidConfiguration("zero scenarios".to_string()),
+        ),
+    ]
+}
+
+fn stochastic_error_samples() -> Vec<(&'static str, StochasticError)> {
+    vec![
+        (
+            "StochasticError::InvalidParParameters",
+            StochasticError::InvalidParParameters {
+                hydro_id: 12,
+                stage_id: 3,
+                reason: "coefficient matrix is singular".to_string(),
+            },
+        ),
+        (
+            "StochasticError::InvalidCorrelation",
+            StochasticError::InvalidCorrelation {
+                profile_name: "se_ne_correlation".to_string(),
+                reason: "off-diagonal entry 1.5 is outside [-1.0, 1.0]".to_string(),
+            },
+        ),
+        (
+            "StochasticError::InsufficientData",
+            StochasticError::InsufficientData {
+                context: "no valid historical windows found".to_string(),
+            },
+        ),
+        (
+            "StochasticError::UnsupportedNoiseMethod",
+            StochasticError::UnsupportedNoiseMethod {
+                method: "sobol".to_string(),
+                stage_id: 4,
+                reason: "dimension is too large".to_string(),
+            },
+        ),
+        (
+            "StochasticError::DimensionExceedsCapacity",
+            StochasticError::DimensionExceedsCapacity {
+                dim: 70,
+                max_dim: 64,
+                method: "sobol".to_string(),
+            },
+        ),
+        (
+            "StochasticError::MissingScenarioSource",
+            StochasticError::MissingScenarioSource {
+                scheme: "historical".to_string(),
+                reason: "inflow_history.parquet is absent".to_string(),
+            },
+        ),
+    ]
+}
+
+fn policy_load_error_samples() -> Vec<(&'static str, FullFcfLoadError)> {
+    let missing = |kind| FullFcfLoadError::MissingPolicyDirectory {
+        kind,
+        path: "out/policy".into(),
+    };
+    vec![
+        (
+            "FullFcfLoadError::MissingPolicyDirectory(WarmStart)",
+            missing(FullFcfLoadKind::WarmStart),
+        ),
+        (
+            "FullFcfLoadError::MissingPolicyDirectory(Resume)",
+            missing(FullFcfLoadKind::Resume),
+        ),
+        (
+            "FullFcfLoadError::MissingPolicyDirectory(SimulationOnly)",
+            missing(FullFcfLoadKind::SimulationOnly),
+        ),
+        (
+            "FullFcfLoadError::Read",
+            FullFcfLoadError::Read {
+                source: OutputError::serialization(
+                    "checkpoint_manifest",
+                    "missing file identifier",
+                ),
+            },
+        ),
+        (
+            "FullFcfLoadError::Refused",
+            FullFcfLoadError::Refused(SddpError::PolicySoftwareMismatch {
+                policy_software: None,
+                policy_version: "0.1.0".to_string(),
+            }),
+        ),
+        (
+            "FullFcfLoadError::FcfConstruction",
+            FullFcfLoadError::FcfConstruction {
+                kind: FullFcfLoadKind::Resume,
+                source: SddpError::Validation("state_dimension mismatch".to_string()),
+            },
+        ),
+    ]
+}
+
+#[test]
+fn pt_br_policy_load_errors_differ_from_en() {
+    for (name, err) in policy_load_error_samples() {
+        assert_ne!(
+            collapse_whitespace(&En.policy_load_error(&err)),
+            collapse_whitespace(&PtBr.policy_load_error(&err)),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_sddp_errors_differ_from_en() {
+    let sddp = sddp_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.sddp_error(&err), PtBr.sddp_error(&err)));
+    let simulation = simulation_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.simulation_error(&err), PtBr.simulation_error(&err)));
+    let stochastic = stochastic_error_samples()
+        .into_iter()
+        .map(|(name, err)| (name, En.stochastic_error(&err), PtBr.stochastic_error(&err)));
+    for (name, en, pt) in sddp.chain(simulation).chain(stochastic) {
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
 }
 
 #[test]

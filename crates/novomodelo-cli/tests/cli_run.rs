@@ -20,11 +20,14 @@ use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_io::scenarios::parse_inflow_annual_component;
 use novomodelo_io::{
-    ENTITY_SLOT_DATE_SENTINEL, EntitySlot, OwnedPolicyCutRecord, PolicyCutRecord, StageCutsPayload,
-    StageCutsReadResult, StateFamily, decode_slot_date, deserialize_stage_cuts,
-    serialize_stage_cuts,
+    ENTITY_SLOT_DATE_SENTINEL, EntitySlot, OutputError, OwnedPolicyCutRecord, PolicyCutRecord,
+    SOFTWARE_NAME, StageCutsPayload, StageCutsReadResult, StateFamily, decode_slot_date,
+    deserialize_stage_cuts, serialize_stage_cuts,
 };
+use novomodelo_sddp::SddpError;
+use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
+use novomodelo_stochastic::StochasticError;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
 use tempfile::TempDir;
@@ -1690,7 +1693,12 @@ fn simulation_only_loads_a_policy_with_a_wider_stored_basis_and_warns() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by novomodelo 0.0.1"))
+        .stderr(predicate::str::contains(T.sddp_error(
+            &SddpError::PolicySoftwareMismatch {
+                policy_software: Some(SOFTWARE_NAME.to_string()),
+                policy_version: "0.0.1".to_string(),
+            },
+        )))
         .stderr(predicate::str::contains("stored bases not used").not());
 }
 
@@ -1774,23 +1782,25 @@ fn policy_mode_config(mode: &str) -> String {
     )
 }
 
+fn read_failure_prefix() -> String {
+    let source = || OutputError::serialization("entity", "message");
+    T.policy_load_error(&FullFcfLoadError::Read { source: source() })
+        .strip_suffix(&T.output_error(&source()))
+        .expect("the read-failure render ends with the render of its source")
+        .to_owned()
+}
+
 #[test]
 fn missing_policy_directory_is_reported_for_each_load_kind() {
     let cases = [
-        (
-            policy_mode_config("warm_start"),
-            "Cannot warm-start without a prior policy.",
-        ),
-        (
-            policy_mode_config("resume"),
-            "Cannot resume without a prior checkpoint.",
-        ),
+        (policy_mode_config("warm_start"), FullFcfLoadKind::WarmStart),
+        (policy_mode_config("resume"), FullFcfLoadKind::Resume),
         (
             CONFIG_SIMULATION_ONLY_JSON.to_string(),
-            "Cannot run simulation-only mode without a trained policy.",
+            FullFcfLoadKind::SimulationOnly,
         ),
     ];
-    for (config, sentence) in cases {
+    for (config, kind) in cases {
         let case = TempDir::new().unwrap();
         copy_dir_recursive(&case_dir("1dtoy"), case.path());
         write_file(case.path(), "config.json", &config);
@@ -1806,8 +1816,12 @@ fn missing_policy_directory_is_reported_for_each_load_kind() {
             .assert()
             .failure()
             .code(1)
-            .stderr(predicate::str::contains("Policy directory not found: "))
-            .stderr(predicate::str::contains(sentence))
+            .stderr(predicate::str::contains(T.policy_load_error(
+                &FullFcfLoadError::MissingPolicyDirectory {
+                    kind,
+                    path: output.path().join("./policy"),
+                },
+            )))
             .stderr(predicate::str::contains(T::VALIDATE_HINT))
             .stderr(predicate::str::contains(T::REPORT_HINT).not());
     }
@@ -1848,9 +1862,7 @@ fn unreadable_policy_checkpoint_is_reported_as_a_read_failure() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(
-            "failed to read policy checkpoint: ",
-        ))
+        .stderr(predicate::str::contains(read_failure_prefix()))
         .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
 
@@ -1880,9 +1892,7 @@ fn policy_directory_without_manifest_exits_1() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(
-            "failed to read policy checkpoint: ",
-        ))
+        .stderr(predicate::str::contains(read_failure_prefix()))
         .stderr(predicate::str::contains("manifest.bin"))
         .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
@@ -1945,9 +1955,11 @@ fn stochastic_data_refusal_exits_1_without_a_bug_report_request() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(
-            "stochastic error: insufficient data: no valid historical windows found",
-        ))
+        .stderr(predicate::str::contains(T.sddp_error(
+            &SddpError::Stochastic(StochasticError::InsufficientData {
+                context: "no valid historical windows found".to_string(),
+            }),
+        )))
         .stderr(predicate::str::contains(T::VALIDATE_HINT))
         .stderr(predicate::str::contains(T::REPORT_HINT).not());
 }
@@ -3008,6 +3020,7 @@ mod mpi {
         use std::path::Path;
         use std::process::{Command, ExitStatus};
 
+        use novomodelo_sddp::SimulationError;
         use tempfile::TempDir;
 
         use crate::common::i18n::{Active as T, ErrorText};
@@ -3171,7 +3184,11 @@ mod mpi {
                 if !run.requested.is_empty() {
                     assert!(
                         run.stderr
-                            .contains(&T.sim_lp_infeasible(1000, 0, "LP infeasible")),
+                            .contains(&T.simulation_error(&SimulationError::LpInfeasible {
+                                scenario_id: 1000,
+                                stage_id: 0,
+                                solver_message: "LP infeasible".to_string(),
+                            })),
                         "a rank aborted without its simulation infeasibility diagnostic\n{run}"
                     );
                 }

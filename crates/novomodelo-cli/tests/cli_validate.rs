@@ -12,11 +12,13 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_core::EntityId;
-use novomodelo_io::InflowSeasonalStatsRow;
 use novomodelo_io::output::write_inflow_seasonal_stats;
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, HydroDiagnostic, PostStudyFormatDiagnostic, StructuralDiagnostic,
 };
+use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME};
+use novomodelo_sddp::SddpError;
+use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use parquet::arrow::ArrowWriter;
@@ -32,6 +34,13 @@ use common::{
 };
 
 // ── fixture helpers ───────────────────────────────────────────────────────────
+
+fn policy_mismatch(software: &str, version: &str) -> String {
+    T.sddp_error(&SddpError::PolicySoftwareMismatch {
+        policy_software: Some(software.to_string()),
+        policy_version: version.to_string(),
+    })
+}
 
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
@@ -1856,17 +1865,10 @@ fn warm_start_refuses_a_policy_written_by_another_version() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by novomodelo 0.0.1"))
-        .stderr(predicate::str::contains(format!(
-            "this is novomodelo {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            SOFTWARE_NAME,
+            "0.0.1",
         )))
-        .stderr(predicate::str::contains(
-            "re-run the program that produced it with novomodelo",
-        ))
-        .stderr(predicate::str::contains(
-            "for a converted boundary policy, convert it again",
-        ))
         .stderr(predicate::str::contains("re-export").not());
 }
 
@@ -1886,9 +1888,9 @@ fn warm_start_refuses_a_policy_written_by_other_software() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(format!(
-            "written by another-program {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
         )));
 }
 
@@ -1924,10 +1926,9 @@ fn boundary_policy_written_by_another_version_is_refused_at_run() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by novomodelo 0.0.1"))
-        .stderr(predicate::str::contains(format!(
-            "this is novomodelo {}",
-            env!("CARGO_PKG_VERSION")
+        .stderr(predicate::str::contains(policy_mismatch(
+            SOFTWARE_NAME,
+            "0.0.1",
         )));
 }
 
@@ -1946,7 +1947,10 @@ fn validate_refuses_a_warm_start_policy_written_by_other_software() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by another-program"))
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
+        )))
         .stderr(predicate::str::contains(T::VALIDATE_HINT));
 
     let before = snapshot_files(&dir.path().join("output/policy"));
@@ -2331,7 +2335,10 @@ fn validate_output_flag_checks_the_policy_run_loads_from_that_directory() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("written by another-program"));
+        .stderr(predicate::str::contains(policy_mismatch(
+            "another-program",
+            env!("CARGO_PKG_VERSION"),
+        )));
 
     let output = novomodelo()
         .args([
@@ -2395,7 +2402,12 @@ fn validate_output_flag_never_creates_the_directory() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("Policy directory not found"));
+        .stdout(predicate::str::contains(T.policy_load_error(
+            &FullFcfLoadError::MissingPolicyDirectory {
+                kind: FullFcfLoadKind::WarmStart,
+                path: absent.join("./policy"),
+            },
+        )));
     assert!(!absent.exists());
 }
 
