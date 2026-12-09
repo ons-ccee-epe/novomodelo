@@ -406,8 +406,7 @@ mod tests {
     fn golden_init_summary_lines() {
         let template = templates::find_template("1dtoy").unwrap();
         let lines = init_summary_lines(template, std::path::Path::new("case"));
-        let text = format!("# case: 1dtoy\n{}", lines.join("\n"));
-        let text = format!("{}\n", console::strip_ansi_codes(&text));
+        let text = crate::golden::render_cases(&[("1dtoy", lines)]);
         crate::golden::assert_golden("unit/init-summary-lines.txt", &text);
     }
 }

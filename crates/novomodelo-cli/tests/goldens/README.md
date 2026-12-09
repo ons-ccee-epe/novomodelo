@@ -13,8 +13,9 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
 - `unit/` holds output of a line builder called directly, as `<name>.txt`.
 - `e2e/` holds output of a spawned binary, one `<name>.stdout` and one `<name>.stderr`
   per run, plus a `<name>.manifest` for a file tree the run writes.
-- `assert_golden("e2e/<name>.stdout", &text)` reads `goldens/en/...`;
-  `assert_neutral(...)` reads `goldens/neutral/...`.
+- `assert_golden("e2e/<name>.stdout", &text)` reads `goldens/en/...` in the default build
+  and `goldens/pt-br/...` with `--features pt-br`; `assert_neutral(...)` reads
+  `goldens/neutral/...` in both.
 
 ## Oracles
 
@@ -64,5 +65,5 @@ list passed to `normalize` before the comparison. No rule is a blanket digit pat
 - `Duration` matches exactly `<digits>ms`, `<digits>.<digits>s`, `<digits>m <digits>s` or
   `<digits>h <digits>m`, so a following space, `(` or ANSI escape survives.
 - A text-bearing anchor is the full printed label, indent and padding included
-  (`  Lower bound:  `). It is later replaced by the catalog constant holding that exact
-  value, so translated output keeps matching its anchors.
+  (`  Lower bound:  `), taken from the catalog constant that holds that exact value, so
+  translated output keeps matching its anchors.

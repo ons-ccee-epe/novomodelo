@@ -47,9 +47,9 @@ pub fn print_hydro_model_summary(out: &Term, summary: &HydroModelSummary) {
 /// assert_eq!(format_id_ranges(&[0, 2, 5]),    "0, 2, 5");
 /// assert_eq!(format_id_ranges(&[0, 1, 2, 7, 9, 10, 11]), "0–2, 7, 9–11");
 /// ```
-fn format_id_ranges<T>(ids: &[T]) -> String
+fn format_id_ranges<Id>(ids: &[Id]) -> String
 where
-    T: Copy + PartialEq + Display + Add<Output = T> + From<u8>,
+    Id: Copy + PartialEq + Display + Add<Output = Id> + From<u8>,
 {
     if ids.is_empty() {
         return String::new();
@@ -58,7 +58,7 @@ where
     let mut start = ids[0];
     let mut end = ids[0];
 
-    let format_segment = |start: T, end: T| {
+    let format_segment = |start: Id, end: Id| {
         if end == start {
             format!("{start}")
         } else {
@@ -67,7 +67,7 @@ where
     };
 
     for &r in &ids[1..] {
-        if r == end + T::from(1) {
+        if r == end + Id::from(1) {
             end = r;
         } else {
             segments.push(format_segment(start, end));
