@@ -9,6 +9,7 @@ use console::Term;
 use novomodelo_io::schema::SchemaExportError;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText, ErrorText};
 
 /// Arguments for the `novomodelo schema` subcommand.
 #[derive(Debug, Args)]
@@ -55,10 +56,10 @@ fn execute_export(args: &ExportArgs) -> Result<(), CliError> {
     let count =
         novomodelo_io::schema::export_schemas(&args.output_dir).map_err(|err| match err {
             SchemaExportError::Generation(e) => CliError::Internal {
-                message: format!("schema generation failed: {e}"),
+                message: T.schema_generation_failed(e),
             },
             SchemaExportError::Serialization { filename, source } => CliError::Internal {
-                message: format!("serialization error for schema {filename}: {source}"),
+                message: T.schema_serialization_error(filename, source),
             },
             SchemaExportError::Io { path, source } => CliError::Io {
                 source,
@@ -66,10 +67,25 @@ fn execute_export(args: &ExportArgs) -> Result<(), CliError> {
             },
         })?;
 
-    let _ = Term::stderr().write_line(&format!(
-        "Exported {count} schema files to {}",
-        args.output_dir.display()
-    ));
+    let _ = Term::stderr().write_line(&T.schema_exported(count, args.output_dir.display()));
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
+
+    #[test]
+    fn en_schema_error_messages_match_base_literals() {
+        assert_eq!(
+            En.schema_generation_failed("boom"),
+            "schema generation failed: boom"
+        );
+        assert_eq!(
+            En.schema_serialization_error("hydro.schema.json", "bad value"),
+            "serialization error for schema hydro.schema.json: bad value"
+        );
+    }
 }

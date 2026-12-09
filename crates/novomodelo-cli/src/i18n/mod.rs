@@ -269,6 +269,8 @@ pub trait ErrorText {
     fn validation_header(&self, errors: usize, warnings: usize, path: impl Display) -> String;
     fn validate_serialize_error(&self, err: impl Display) -> String;
     fn case_dir_not_found(&self, path: impl Display) -> String;
+    fn schema_generation_failed(&self, err: impl Display) -> String;
+    fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.
@@ -281,6 +283,21 @@ pub trait CommandText {
         lines: usize,
     ) -> String;
     fn validate_boundary_priced(&self, boundary_date: impl Display) -> String;
+
+    const BANNER_TAGLINE: &'static str;
+
+    const VERSION_SOLVER_LABEL: &'static str;
+    const VERSION_COMM_LABEL: &'static str;
+    const VERSION_CODECS_LABEL: &'static str;
+    const VERSION_ARCH_LABEL: &'static str;
+    const VERSION_BUILD_LABEL: &'static str;
+    fn version_solver(&self, name: impl Display, version: impl Display) -> String;
+    fn version_comm(&self, backend: impl Display) -> String;
+    fn version_codecs(&self, codecs: impl Display) -> String;
+    fn version_arch(&self, arch: impl Display, os: impl Display) -> String;
+    fn version_build(&self, profile: impl Display) -> String;
+
+    fn schema_exported(&self, count: usize, output_dir: impl Display) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

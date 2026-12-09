@@ -485,6 +485,14 @@ impl ErrorText for PtBr {
     fn case_dir_not_found(&self, path: impl Display) -> String {
         En.case_dir_not_found(path)
     }
+
+    fn schema_generation_failed(&self, err: impl Display) -> String {
+        En.schema_generation_failed(err)
+    }
+
+    fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String {
+        En.schema_serialization_error(filename, source)
+    }
 }
 
 impl CommandText for PtBr {
@@ -500,5 +508,37 @@ impl CommandText for PtBr {
 
     fn validate_boundary_priced(&self, boundary_date: impl Display) -> String {
         En.validate_boundary_priced(boundary_date)
+    }
+
+    const BANNER_TAGLINE: &'static str = En::BANNER_TAGLINE;
+
+    const VERSION_SOLVER_LABEL: &'static str = En::VERSION_SOLVER_LABEL;
+    const VERSION_COMM_LABEL: &'static str = En::VERSION_COMM_LABEL;
+    const VERSION_CODECS_LABEL: &'static str = En::VERSION_CODECS_LABEL;
+    const VERSION_ARCH_LABEL: &'static str = En::VERSION_ARCH_LABEL;
+    const VERSION_BUILD_LABEL: &'static str = En::VERSION_BUILD_LABEL;
+
+    fn version_solver(&self, name: impl Display, version: impl Display) -> String {
+        En.version_solver(name, version)
+    }
+
+    fn version_comm(&self, backend: impl Display) -> String {
+        En.version_comm(backend)
+    }
+
+    fn version_codecs(&self, codecs: impl Display) -> String {
+        En.version_codecs(codecs)
+    }
+
+    fn version_arch(&self, arch: impl Display, os: impl Display) -> String {
+        En.version_arch(arch, os)
+    }
+
+    fn version_build(&self, profile: impl Display) -> String {
+        En.version_build(profile)
+    }
+
+    fn schema_exported(&self, count: usize, output_dir: impl Display) -> String {
+        En.schema_exported(count, output_dir)
     }
 }

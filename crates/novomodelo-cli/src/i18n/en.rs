@@ -650,6 +650,14 @@ impl ErrorText for En {
     fn case_dir_not_found(&self, path: impl Display) -> String {
         format!("case directory not found: {path}")
     }
+
+    fn schema_generation_failed(&self, err: impl Display) -> String {
+        format!("schema generation failed: {err}")
+    }
+
+    fn schema_serialization_error(&self, filename: impl Display, source: impl Display) -> String {
+        format!("serialization error for schema {filename}: {source}")
+    }
 }
 
 impl CommandText for En {
@@ -665,5 +673,37 @@ impl CommandText for En {
 
     fn validate_boundary_priced(&self, boundary_date: impl Display) -> String {
         format!("boundary policy priced at {boundary_date}")
+    }
+
+    const BANNER_TAGLINE: &'static str = "Power systems in Rust";
+
+    const VERSION_SOLVER_LABEL: &'static str = "solver: ";
+    const VERSION_COMM_LABEL: &'static str = "comm:   ";
+    const VERSION_CODECS_LABEL: &'static str = "codecs: ";
+    const VERSION_ARCH_LABEL: &'static str = "arch:   ";
+    const VERSION_BUILD_LABEL: &'static str = "build:  ";
+
+    fn version_solver(&self, name: impl Display, version: impl Display) -> String {
+        format!("{}{name} {version}", Self::VERSION_SOLVER_LABEL)
+    }
+
+    fn version_comm(&self, backend: impl Display) -> String {
+        format!("{}{backend}", Self::VERSION_COMM_LABEL)
+    }
+
+    fn version_codecs(&self, codecs: impl Display) -> String {
+        format!("{}{codecs}", Self::VERSION_CODECS_LABEL)
+    }
+
+    fn version_arch(&self, arch: impl Display, os: impl Display) -> String {
+        format!("{}{arch}-{os}", Self::VERSION_ARCH_LABEL)
+    }
+
+    fn version_build(&self, profile: impl Display) -> String {
+        format!("{}{profile}", Self::VERSION_BUILD_LABEL)
+    }
+
+    fn schema_exported(&self, count: usize, output_dir: impl Display) -> String {
+        format!("Exported {count} schema files to {output_dir}")
     }
 }

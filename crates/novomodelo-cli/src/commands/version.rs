@@ -6,6 +6,7 @@
 use novomodelo_io::INPUT_PARQUET_CODECS;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText};
 
 /// Print version, solver, and build information to stdout.
 ///
@@ -23,45 +24,46 @@ pub fn execute() -> Result<(), CliError> {
 
 fn version_lines() -> Vec<String> {
     let version = env!("CARGO_PKG_VERSION");
-    let mut lines = vec![
+    let comm = if cfg!(feature = "mpi") {
+        "mpi"
+    } else {
+        "local"
+    };
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release (lto=thin)"
+    };
+    vec![
         format!("novomodelo   v{version}"),
-        format!(
-            "solver: {} {}",
+        T.version_solver(
             novomodelo_solver::active_solver_name(),
-            novomodelo_solver::active_solver_version()
+            novomodelo_solver::active_solver_version(),
         ),
-    ];
-    if cfg!(feature = "mpi") {
-        lines.push("comm:   mpi".to_string());
-    } else {
-        lines.push("comm:   local".to_string());
-    }
-    lines.push(format!("codecs: {}", INPUT_PARQUET_CODECS.join(", ")));
-    lines.push(format!(
-        "arch:   {}-{}",
-        std::env::consts::ARCH,
-        std::env::consts::OS
-    ));
-    if cfg!(debug_assertions) {
-        lines.push("build:  debug".to_string());
-    } else {
-        lines.push("build:  release (lto=thin)".to_string());
-    }
-    lines
+        T.version_comm(comm),
+        T.version_codecs(INPUT_PARQUET_CODECS.join(", ")),
+        T.version_arch(std::env::consts::ARCH, std::env::consts::OS),
+        T.version_build(build),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::golden::{Rule, normalize};
+    use crate::i18n::{Active as T, CommandText};
 
     #[test]
     fn golden_version_lines() {
-        let comm = if cfg!(feature = "mpi") {
-            "comm:   mpi"
-        } else {
-            "comm:   local"
-        };
+        let comm = format!(
+            "{}{}",
+            T::VERSION_COMM_LABEL,
+            if cfg!(feature = "mpi") {
+                "mpi"
+            } else {
+                "local"
+            }
+        );
         let build = if cfg!(debug_assertions) {
             "debug"
         } else {
@@ -81,7 +83,7 @@ mod tests {
                 placeholder: "<SOLVER>",
             },
             Rule::Substitute {
-                expected: comm.to_owned(),
+                expected: comm,
                 placeholder: "<COMM>",
             },
             Rule::Substitute {
