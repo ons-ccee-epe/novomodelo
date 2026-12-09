@@ -253,6 +253,19 @@ pub trait ErrorText {
     fn backend_error(&self, err: impl Display) -> String;
     fn checkpoint_write_prefix(&self, iteration: u64) -> String;
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String;
+    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String;
+    fn sim_lp_infeasible(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String;
+    fn sim_solver_error(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

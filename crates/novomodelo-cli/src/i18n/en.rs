@@ -613,4 +613,29 @@ impl ErrorText for En {
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
         format!("LP infeasible at stage {stage}, iteration {iteration}, scenario {scenario}")
     }
+
+    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String {
+        format!(
+            "wire format version mismatch: encoded={encoded}, expected={expected}; \
+             restart all ranks with the same binary"
+        )
+    }
+
+    fn sim_lp_infeasible(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String {
+        format!("LP infeasible at scenario {scenario_id}, stage {stage_id}: {solver_message}")
+    }
+
+    fn sim_solver_error(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String {
+        format!("solver error at scenario {scenario_id}, stage {stage_id}: {solver_message}")
+    }
 }

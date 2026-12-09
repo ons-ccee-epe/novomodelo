@@ -451,4 +451,26 @@ impl ErrorText for PtBr {
     fn lp_infeasible(&self, stage: usize, iteration: u64, scenario: usize) -> String {
         En.lp_infeasible(stage, iteration, scenario)
     }
+
+    fn wire_version_mismatch(&self, encoded: u32, expected: u32) -> String {
+        En.wire_version_mismatch(encoded, expected)
+    }
+
+    fn sim_lp_infeasible(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String {
+        En.sim_lp_infeasible(scenario_id, stage_id, solver_message)
+    }
+
+    fn sim_solver_error(
+        &self,
+        scenario_id: u32,
+        stage_id: u32,
+        solver_message: impl Display,
+    ) -> String {
+        En.sim_solver_error(scenario_id, stage_id, solver_message)
+    }
 }

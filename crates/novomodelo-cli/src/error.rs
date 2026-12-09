@@ -320,9 +320,19 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => comm_err.to_string(),
             Validation(msg) => msg,
+            WireVersionMismatch { encoded, expected } => T.wire_version_mismatch(encoded, expected),
+            Simulation(SimulationError::LpInfeasible {
+                scenario_id,
+                stage_id,
+                solver_message,
+            }) => T.sim_lp_infeasible(scenario_id, stage_id, solver_message),
+            Simulation(SimulationError::SolverError {
+                scenario_id,
+                stage_id,
+                solver_message,
+            }) => T.sim_solver_error(scenario_id, stage_id, solver_message),
             Simulation(sim) => sim.to_string(),
             other @ (Stochastic(_)
-            | WireVersionMismatch { .. }
             | BasisShapeMismatch { .. }
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
@@ -1142,5 +1152,73 @@ mod tests {
         let cli_err = CliError::from(err);
         assert!(matches!(cli_err, CliError::Internal { .. }));
         assert_eq!(cli_err.exit_code(), 4);
+    }
+
+    #[test]
+    fn en_typed_renders_equal_library_display() {
+        let wire = WireVersionMismatch {
+            encoded: 3,
+            expected: 4,
+        };
+        assert_eq!(En.wire_version_mismatch(3, 4), wire.to_string());
+        let infeasible = LpInfeasible {
+            scenario_id: 5,
+            stage_id: 3,
+            solver_message: "primal infeasible".to_string(),
+        };
+        assert_eq!(
+            En.sim_lp_infeasible(5, 3, "primal infeasible"),
+            infeasible.to_string()
+        );
+        let solver = SolverError {
+            scenario_id: 10,
+            stage_id: 7,
+            solver_message: "numerical difficulties".to_string(),
+        };
+        assert_eq!(
+            En.sim_solver_error(10, 7, "numerical difficulties"),
+            solver.to_string()
+        );
+    }
+
+    #[test]
+    fn cli_error_renders_typed_errors_through_active() {
+        fn message(err: CliError) -> String {
+            match err {
+                CliError::Validation {
+                    report: message, ..
+                }
+                | CliError::Solver { message }
+                | CliError::Internal { message } => message,
+                other @ CliError::Io { .. } => {
+                    unreachable!("typed library errors never map to CliError::Io: {other:?}")
+                }
+            }
+        }
+        let wire = || WireVersionMismatch {
+            encoded: 3,
+            expected: 4,
+        };
+        let infeasible = || LpInfeasible {
+            scenario_id: 5,
+            stage_id: 3,
+            solver_message: "primal infeasible".to_string(),
+        };
+        let solver = || SolverError {
+            scenario_id: 10,
+            stage_id: 7,
+            solver_message: "numerical difficulties".to_string(),
+        };
+        let wire_text = T.wire_version_mismatch(3, 4);
+        let infeasible_text = T.sim_lp_infeasible(5, 3, "primal infeasible");
+        let solver_text = T.sim_solver_error(10, 7, "numerical difficulties");
+        assert_eq!(message(CliError::from(wire())), wire_text);
+        assert_eq!(
+            message(CliError::from(Simulation(infeasible()))),
+            infeasible_text
+        );
+        assert_eq!(message(CliError::from(Simulation(solver()))), solver_text);
+        assert_eq!(message(CliError::from(infeasible())), infeasible_text);
+        assert_eq!(message(CliError::from(solver())), solver_text);
     }
 }
