@@ -22,6 +22,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Rule, assert_golden, assert_neutral, normalize};
 use common::{
     PENALTIES_JSON, copy_dir_recursive, snapshot_files, write_supplied_opening_tree_case,
 };
@@ -91,6 +92,13 @@ fn make_valid_case(dir: &TempDir) {
     write_file(root, "system/lines.json", LINES_JSON);
     write_file(root, "system/hydros.json", HYDROS_JSON);
     write_file(root, "system/thermals.json", THERMALS_JSON);
+}
+
+fn make_warning_case(dir: &TempDir) {
+    make_valid_case(dir);
+    let mut config: serde_json::Value = serde_json::from_str(CONFIG_JSON).unwrap();
+    config["training"]["cut_selection"] = serde_json::json!({ "max_active_per_stage": 5 });
+    write_file(dir.path(), "config.json", &config.to_string());
 }
 
 #[test]
@@ -198,6 +206,102 @@ fn missing_buses_json_json_mode_emits_parseable_error_object() {
         stderr.trim().is_empty(),
         "stderr must stay empty (already_rendered): got {stderr:?}"
     );
+}
+
+fn run_scrubbed(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = common::novomodelo_scrubbed().args(args).output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn case_mask(case: &Path) -> [Rule; 1] {
+    [Rule::Substitute {
+        expected: case.to_str().unwrap().to_owned(),
+        placeholder: "<CASE>",
+    }]
+}
+
+fn make_missing_buses_case(dir: &TempDir) {
+    make_valid_case(dir);
+    fs::remove_file(dir.path().join("system/buses.json")).unwrap();
+}
+
+#[test]
+fn golden_validate_warnings() {
+    let dir = TempDir::new().unwrap();
+    make_warning_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", case]);
+    assert_eq!(code, Some(0));
+    let rules = case_mask(dir.path());
+    assert_golden("e2e/validate-warnings.stdout", &normalize(&stdout, &rules));
+    assert_golden("e2e/validate-warnings.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_error() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", case]);
+    assert_eq!(code, Some(1));
+    let rules = case_mask(dir.path());
+    assert_golden("e2e/validate-error.stdout", &normalize(&stdout, &rules));
+    assert_golden("e2e/validate-error.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_error_color() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "always", "validate", case]);
+    assert_eq!(code, Some(1));
+    let rules = case_mask(dir.path());
+    assert_golden(
+        "e2e/validate-error-color.stdout",
+        &normalize(&stdout, &rules),
+    );
+    assert_golden("e2e/validate-error-color.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_warnings() {
+    let dir = TempDir::new().unwrap();
+    make_warning_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", "--json", case]);
+    assert_eq!(code, Some(0));
+    assert_neutral("e2e/validate-json-warnings.stdout", &stdout);
+    assert_golden("e2e/validate-json-warnings.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_missing_case() {
+    let (code, stdout, stderr) = run_scrubbed(&[
+        "--color",
+        "never",
+        "validate",
+        "--json",
+        "/nonexistent/novomodelo-golden-case",
+    ]);
+    assert_eq!(code, Some(2));
+    assert_neutral("e2e/validate-json-missing-case.stdout", &stdout);
+    assert_golden("e2e/validate-json-missing-case.stderr", &stderr);
+}
+
+#[test]
+fn golden_validate_json_error() {
+    let dir = TempDir::new().unwrap();
+    make_missing_buses_case(&dir);
+    let case = dir.path().to_str().unwrap();
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", "--json", case]);
+    assert_eq!(code, Some(1));
+    assert_neutral("e2e/validate-json-error.stdout", &stdout);
+    assert_golden("e2e/validate-json-error.stderr", &stderr);
 }
 
 /// stderr must NOT carry the "run `novomodelo validate`" hint — that would point the
@@ -683,11 +787,7 @@ fn validate_rejects_a_removed_selection_method() {
 #[test]
 fn validate_prints_the_budget_below_forward_passes_warning_once() {
     let dir = TempDir::new().unwrap();
-    make_valid_case(&dir);
-
-    let mut config: serde_json::Value = serde_json::from_str(CONFIG_JSON).unwrap();
-    config["training"]["cut_selection"] = serde_json::json!({ "max_active_per_stage": 5 });
-    write_file(dir.path(), "config.json", &config.to_string());
+    make_warning_case(&dir);
     let output = novomodelo()
         .env_remove("RUST_LOG")
         .args(["validate", dir.path().to_str().unwrap()])

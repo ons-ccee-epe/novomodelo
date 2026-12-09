@@ -548,4 +548,46 @@ mod tests {
             "entity-present location must render 'file (entity)', got: {output}"
         );
     }
+
+    #[test]
+    fn golden_validate_report_lines() {
+        let case_dir = Path::new("/case/dir");
+        let warning = |file: &str, entity: Option<&str>, message: &str| ReportEntry {
+            kind: "UnusedEntity".to_string(),
+            file: file.to_string(),
+            entity: entity.map(str::to_string),
+            message: message.to_string(),
+        };
+        let cases = [
+            ("empty", report_lines(&[], case_dir)),
+            (
+                "one-warning-with-entity",
+                report_lines(
+                    &[warning(
+                        "system/buses.json",
+                        Some("bus_01"),
+                        "bus is unreferenced",
+                    )],
+                    case_dir,
+                ),
+            ),
+            (
+                "two-warnings-without-entity",
+                report_lines(
+                    &[
+                        warning("system/thermals.json", None, "thermal has zero capacity"),
+                        warning("system/hydros.json", None, "hydro has no downstream"),
+                    ],
+                    case_dir,
+                ),
+            ),
+        ];
+        let text = cases
+            .iter()
+            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let text = format!("{}\n", console::strip_ansi_codes(&text));
+        crate::golden::assert_golden("unit/validate-report-lines.txt", &text);
+    }
 }

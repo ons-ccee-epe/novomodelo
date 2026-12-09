@@ -443,6 +443,27 @@ mod tests {
     }
 
     #[test]
+    fn golden_error_validation_lines() {
+        let cases = [
+            (
+                "not-rendered",
+                CliError::validation_lines("hydro cascade contains a cycle", false),
+            ),
+            (
+                "already-rendered",
+                CliError::validation_lines("hydro cascade contains a cycle", true),
+            ),
+        ];
+        let text = cases
+            .iter()
+            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let text = format!("{}\n", console::strip_ansi_codes(&text));
+        crate::golden::assert_golden("unit/error-validation-lines.txt", &text);
+    }
+
+    #[test]
     fn io_exit_code_is_2() {
         let err = CliError::Io {
             source: std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),

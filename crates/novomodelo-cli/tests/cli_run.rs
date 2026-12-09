@@ -30,6 +30,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Class, Rule, assert_golden, erase, normalize};
 use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
     snapshot_files, write_file, write_supplied_correlation_case, write_supplied_opening_tree_case,
@@ -1257,6 +1258,28 @@ fn run_ok(args: &[&str]) -> (String, String) {
     )
 }
 
+fn run_ok_scrubbed(args: &[&str]) -> (String, String) {
+    let output = common::novomodelo_scrubbed()
+        .args(args)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    (
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+fn run_scrubbed(args: &[&str]) -> (Option<i32>, String, String) {
+    let output = common::novomodelo_scrubbed().args(args).output().unwrap();
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
 fn assert_ordered(haystack: &str, needle_a: &str, needle_b: &str) {
     let pos_a = haystack
         .find(needle_a)
@@ -1282,7 +1305,7 @@ const EXPECTED_MEAN_COST: f64 = 12_865_159.706_109_203;
 /// Golden LP counts and cost on input-committed `examples/1dtoy` (seed 42, all
 /// `in_sample`). Goldens change only when the case, solver or algorithm changes.
 #[test]
-fn run_produces_deterministic_end_block_and_metadata() {
+fn golden_run_1dtoy() {
     let case = case_dir("1dtoy");
     assert!(
         case.is_dir(),
@@ -1293,11 +1316,15 @@ fn run_produces_deterministic_end_block_and_metadata() {
     let out = TempDir::new().unwrap();
     let out_path = out.path();
 
-    let (run_stdout, _) = run_ok(&[
+    let (run_stdout, run_stderr) = run_ok_scrubbed(&[
+        "--color",
+        "never",
         "run",
         case.to_str().unwrap(),
         "--output",
         out_path.to_str().unwrap(),
+        "--threads",
+        "1",
     ]);
 
     for rel in [
@@ -1384,6 +1411,105 @@ fn run_produces_deterministic_end_block_and_metadata() {
         Some(400),
         "simulation metadata .solve_stats.total_lp_solves must be 400"
     );
+
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: case.to_str().unwrap().to_owned(),
+            placeholder: "<CASE>",
+        },
+        Rule::Substitute {
+            expected: out_path.to_str().unwrap().to_owned(),
+            placeholder: "<OUT>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        erase("  Host:      ", Class::Eol),
+        erase("  Load:            ", Class::Duration),
+        erase("  Stochastic fit:  ", Class::Duration),
+        erase("  Production fit:  ", Class::Duration),
+        erase("  Evaporation fit: ", Class::Duration),
+        erase("  Broadcast:       ", Class::Duration),
+        erase("  LB: ", Class::Sci),
+        erase("  UB: ", Class::Sci),
+        erase("  gap: ", Class::Fixed),
+        erase("  fwd: ", Class::Int),
+        erase(" / bwd: ", Class::Int),
+        erase("  [", Class::Hms),
+        erase(" < ", Class::Hms),
+        erase("Training complete in ", Class::Duration),
+        erase("  Lower bound:  ", Class::Sci),
+        erase("  Upper bound:  ", Class::Sci),
+        erase(" +/- ", Class::Sci),
+        erase("  Gap:          ", Class::Fixed),
+        erase("(started at ", Class::Fixed),
+        erase("  Avg iter:     ", Class::Int),
+        erase("  Time split:   Forward  ", Class::Eol),
+        erase("                Backward ", Class::Eol),
+        erase("                Serial   ", Class::Eol),
+        erase("/ (", Class::Fixed),
+        erase("  LP: ", Class::Fixed),
+        erase("Simulation complete in ", Class::Duration),
+        erase("  Expected cost: ", Class::Sci),
+        erase("(std: ", Class::Sci),
+        erase("  Avg/scenario: ", Class::Fixed),
+        erase("  Time split:   Solver ", Class::Eol),
+        erase("                Other  ", Class::Eol),
+    ];
+    assert_golden("e2e/run-1dtoy.stdout", &normalize(&run_stdout, &rules));
+    assert_golden("e2e/run-1dtoy.stderr", &run_stderr);
+}
+
+#[test]
+fn golden_run_refusal() {
+    let dir = TempDir::new().unwrap();
+    let case = dir.path().join("case");
+    copy_dir_recursive(&case_dir("1dtoy"), &case);
+    fs::remove_file(case.join("system/buses.json")).unwrap();
+    let out = dir.path().join("out");
+
+    let (code, stdout, stderr) = run_scrubbed(&[
+        "--color",
+        "never",
+        "run",
+        case.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+        "--threads",
+        "1",
+    ]);
+
+    assert_eq!(code, Some(1));
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: case.to_str().unwrap().to_owned(),
+            placeholder: "<CASE>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        erase("  Host:      ", Class::Eol),
+    ];
+    assert_golden("e2e/run-refusal.stdout", &normalize(&stdout, &rules));
+    assert_golden("e2e/run-refusal.stderr", &stderr);
 }
 
 // ── Replay simulation selection ───────────────────────────────────────────────

@@ -1,8 +1,14 @@
 //! Smoke tests for the `novomodelo` binary using `assert_cmd`.
 
+#![allow(clippy::unwrap_used)]
+
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
 use std::process::Command;
+
+mod common;
+
+use common::golden::{Class, Rule, assert_golden, compare, erase, normalize};
 
 fn novomodelo() -> Command {
     // `cargo_bin!` honors custom build directories via CARGO_BIN_EXE_novomodelo, unlike
@@ -121,4 +127,248 @@ fn validate_nonexistent_path_exits_2() {
 #[test]
 fn unknown_subcommand_exits_nonzero() {
     novomodelo().arg("unknown-subcommand").assert().failure();
+}
+
+#[test]
+fn golden_version() {
+    let output = common::novomodelo_scrubbed()
+        .args(["--color", "never", "version"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let comm = if cfg!(feature = "mpi") {
+        "comm:   mpi"
+    } else {
+        "comm:   local"
+    };
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        Rule::Substitute {
+            expected: comm.to_owned(),
+            placeholder: "<COMM>",
+        },
+        Rule::Substitute {
+            expected: format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS),
+            placeholder: "<ARCH>",
+        },
+        erase("build:  ", Class::Eol),
+    ];
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/version.stdout", &normalize(&stdout, &rules));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/version.stderr", &stderr);
+}
+
+#[test]
+fn golden_run_missing_case() {
+    let output = common::novomodelo_scrubbed()
+        .args([
+            "--color",
+            "never",
+            "run",
+            "/nonexistent/novomodelo-golden-case",
+            "--threads",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        erase("  Host:      ", Class::Eol),
+    ];
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/run-missing-case.stdout", &normalize(&stdout, &rules));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/run-missing-case.stderr", &stderr);
+}
+
+#[test]
+fn golden_clap_threads_zero() {
+    let output = common::novomodelo_scrubbed()
+        .args([
+            "--color",
+            "never",
+            "run",
+            "--threads",
+            "0",
+            "/nonexistent/novomodelo-golden-case",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/clap-threads-zero.stdout", &stdout);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/clap-threads-zero.stderr", &stderr);
+}
+
+fn assert_help_golden(args: &[&str], name: &str) {
+    let output = common::novomodelo_scrubbed()
+        .args(["--color", "never"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden(&format!("e2e/{name}.stdout"), &stdout);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden(&format!("e2e/{name}.stderr"), &stderr);
+}
+
+#[test]
+fn golden_help() {
+    assert_help_golden(&["--help"], "help");
+}
+
+#[test]
+fn golden_help_init() {
+    assert_help_golden(&["init", "--help"], "help-init");
+}
+
+#[test]
+fn golden_help_run() {
+    assert_help_golden(&["run", "--help"], "help-run");
+}
+
+#[test]
+fn golden_help_validate() {
+    assert_help_golden(&["validate", "--help"], "help-validate");
+}
+
+#[test]
+fn golden_harness_erase_classes() {
+    assert_eq!(
+        normalize(
+            "Lower bound:  2.06161e7",
+            &[erase("Lower bound:  ", Class::Sci)]
+        ),
+        "Lower bound:  #.#####e#"
+    );
+    assert_eq!(
+        normalize("v: -1.5e-3,", &[erase("v: ", Class::Sci)]),
+        "v: -#.#e-#,"
+    );
+    assert_eq!(
+        normalize("Gap: 12.345%", &[erase("Gap: ", Class::Fixed)]),
+        "Gap: #.###%"
+    );
+    assert_eq!(
+        normalize(
+            "gap: -97.18865%\ngap: 72.91002%\n",
+            &[erase("gap: ", Class::Fixed)]
+        ),
+        "gap: #.#####%\ngap: #.#####%\n"
+    );
+    assert_eq!(
+        normalize("LP solves: 5632/400", &[erase("LP solves: ", Class::Int)]),
+        "LP solves: #/400"
+    );
+    assert_eq!(
+        normalize(
+            "Elapsed: 00:01:02 (done)",
+            &[erase("Elapsed: ", Class::Hms)]
+        ),
+        "Elapsed: ##:##:## (done)"
+    );
+    assert_eq!(
+        normalize(
+            "  Host:      node-1.example\nnext",
+            &[erase("  Host:      ", Class::Eol)]
+        ),
+        "  Host:      <ERASED>\nnext"
+    );
+    assert_eq!(
+        normalize("n: 7\nn: 12\n", &[erase("n: ", Class::Int)]),
+        "n: #\nn: #\n"
+    );
+    assert_eq!(
+        normalize("x: 12, y", &[erase(String::from("x: "), Class::Int)]),
+        "x: #, y"
+    );
+}
+
+#[test]
+fn golden_harness_erase_duration() {
+    for shape in ["850ms", "1.2s", "1m 3s", "1h 2m"] {
+        assert_eq!(
+            normalize(&format!("in {shape}"), &[erase("in ", Class::Duration)]),
+            "in <DURATION>",
+            "{shape}"
+        );
+    }
+    assert_eq!(
+        normalize("in 1.2s (5 iterations", &[erase("in ", Class::Duration)]),
+        "in <DURATION> (5 iterations"
+    );
+    assert_eq!(
+        normalize("in 1.2s\x1b[0m (", &[erase("in ", Class::Duration)]),
+        "in <DURATION>\x1b[0m ("
+    );
+}
+
+#[test]
+fn golden_harness_substitute_replaces_every_occurrence() {
+    let rule = Rule::Substitute {
+        expected: "/tmp/case-1".to_owned(),
+        placeholder: "<TMP>",
+    };
+    assert_eq!(
+        normalize("read /tmp/case-1/a, wrote /tmp/case-1/b", &[rule]),
+        "read <TMP>/a, wrote <TMP>/b"
+    );
+}
+
+#[test]
+#[should_panic(expected = "is not followed by a Int token")]
+fn golden_harness_erase_unparseable_panics() {
+    normalize("x: abc", &[erase("x: ", Class::Int)]);
+}
+
+#[test]
+#[should_panic(expected = "Substitute value")]
+fn golden_harness_substitute_missing_panics() {
+    let rule = Rule::Substitute {
+        expected: "0.0.0".to_owned(),
+        placeholder: "<VERSION>",
+    };
+    normalize("no version here", &[rule]);
+}
+
+#[test]
+#[should_panic(expected = "occurs nowhere in the text")]
+fn golden_harness_erase_absent_anchor_panics() {
+    normalize("a: 1", &[erase("b: ", Class::Int)]);
+}
+
+#[test]
+fn golden_harness_compare_reports_first_difference() {
+    assert_eq!(compare("a\nb\nc\nd", "a\nb\nc\nd"), None);
+    assert_eq!(
+        compare("a\nb\nc\nd", "a\nb\nX\nY"),
+        Some((3, Some("c"), Some("X")))
+    );
+    assert_eq!(compare("a\n", "a"), Some((2, Some(""), None)));
 }

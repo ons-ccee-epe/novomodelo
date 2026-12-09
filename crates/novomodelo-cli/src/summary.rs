@@ -2343,4 +2343,416 @@ mod tests {
     fn test_format_id_ranges_of_stage_ids() {
         assert_eq!(format_id_ranges(&[0i32, 1, 2, 5]), "0\u{2013}2, 5");
     }
+
+    use crate::golden::assert_golden;
+
+    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
+        let text = cases
+            .iter()
+            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        format!("{}\n", console::strip_ansi_codes(&text))
+    }
+
+    #[test]
+    fn golden_summary_hydro_model() {
+        let no_hydros = HydroModelSummary {
+            n_constant: 0,
+            n_no_evaporation: 0,
+            ..make_hydro_model_summary_all_constant()
+        };
+        let singular = HydroModelSummary {
+            n_constant: 1,
+            n_fpha: 1,
+            total_planes: 1,
+            n_evaporation: 1,
+            n_no_evaporation: 1,
+            ..make_hydro_model_summary_all_constant()
+        };
+        let cases = [
+            ("no-hydros", hydro_model_summary_lines(&no_hydros)),
+            (
+                "all-constant",
+                hydro_model_summary_lines(&make_hydro_model_summary_all_constant()),
+            ),
+            (
+                "all-fpha",
+                hydro_model_summary_lines(&make_hydro_model_summary_all_fpha()),
+            ),
+            (
+                "mixed",
+                hydro_model_summary_lines(&make_hydro_model_summary_mixed()),
+            ),
+            ("singular", hydro_model_summary_lines(&singular)),
+        ];
+        assert_golden("unit/summary-hydro-model.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_setup() {
+        let all_duration_shapes = SetupTimings {
+            load_seconds: 0.85,
+            stochastic_fit_seconds: 1.2,
+            production_fit_seconds: 63.0,
+            evaporation_fit_seconds: 3_720.0,
+            broadcast_seconds: 0.0,
+        };
+        let cases = [
+            ("typical", setup_summary_lines(&make_setup_timings())),
+            (
+                "all-duration-shapes",
+                setup_summary_lines(&all_duration_shapes),
+            ),
+        ];
+        assert_golden("unit/summary-setup.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_provenance() {
+        let mut user_file = make_provenance_report_full_estimation();
+        user_file.inflow.estimation_path = "user_provided_no_history".to_string();
+        user_file.inflow.seasonal_stats_source = ProvenanceSource::UserFile;
+        user_file.inflow.ar_coefficients_source = ProvenanceSource::UserFile;
+        user_file.inflow.ar_method = None;
+        user_file.inflow.ar_max_order = None;
+        let mut order_unknown = make_provenance_report_full_estimation();
+        order_unknown.inflow.ar_max_order = None;
+        let cases = [
+            (
+                "full-estimation",
+                provenance_summary_lines(&make_provenance_report_full_estimation()),
+            ),
+            (
+                "deterministic",
+                provenance_summary_lines(&make_provenance_report_deterministic()),
+            ),
+            ("user-file", provenance_summary_lines(&user_file)),
+            ("ar-order-unknown", provenance_summary_lines(&order_unknown)),
+        ];
+        assert_golden("unit/summary-provenance.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_boundary() {
+        let path = Path::new("/case/boundary");
+        let par_order_differences = BoundaryReconciliationReport {
+            par_order_differences: vec![
+                ParOrderDifference {
+                    hydro_id: 1,
+                    season: 0,
+                    source_order: 4,
+                    destination_order: 2,
+                },
+                ParOrderDifference {
+                    hydro_id: 3,
+                    season: 1,
+                    source_order: 3,
+                    destination_order: 1,
+                },
+            ],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..make_reconciled_boundary_report()
+        };
+        let cases = [
+            (
+                "reconciled",
+                boundary_summary_lines(
+                    10_000,
+                    NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
+                    path,
+                    &make_reconciled_boundary_report(),
+                ),
+            ),
+            (
+                "par-order-differences",
+                boundary_summary_lines(
+                    10_000,
+                    NaiveDate::from_ymd_opt(2031, 12, 1).unwrap(),
+                    path,
+                    &par_order_differences,
+                ),
+            ),
+            (
+                "dimension-only",
+                boundary_summary_lines(
+                    500,
+                    NaiveDate::from_ymd_opt(2030, 2, 1).unwrap(),
+                    path,
+                    &BoundaryReconciliationReport::default(),
+                ),
+            ),
+        ];
+        assert_golden("unit/summary-boundary.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_policy_rows() {
+        let non_lazy = TrainingSummary {
+            rows_in_lp_total: 0,
+            rows_in_lp_solve_count: 0,
+            rows_in_lp_max: 0,
+            ..make_training_summary()
+        };
+        let boundary_loaded = TrainingSummary {
+            total_rows_active: 10_009,
+            total_rows_generated: 10_009,
+            total_rows_loaded: 10_000,
+            rows_in_lp_total: 0,
+            rows_in_lp_solve_count: 0,
+            rows_in_lp_max: 0,
+            ..make_training_summary()
+        };
+        let lazy_and_boundary_loaded = TrainingSummary {
+            total_rows_active: 10_009,
+            total_rows_generated: 10_009,
+            total_rows_loaded: 10_000,
+            ..make_training_summary()
+        };
+        let single_solve = TrainingSummary {
+            rows_in_lp_total: 7,
+            rows_in_lp_solve_count: 1,
+            rows_in_lp_max: 7,
+            ..make_training_summary()
+        };
+        let zero_stages = TrainingSummary {
+            num_stages: 0,
+            ..make_training_summary()
+        };
+        let cases = [
+            ("lazy", policy_rows_lines(&make_training_summary())),
+            ("non-lazy", policy_rows_lines(&non_lazy)),
+            ("boundary-loaded", policy_rows_lines(&boundary_loaded)),
+            (
+                "lazy-and-boundary-loaded",
+                policy_rows_lines(&lazy_and_boundary_loaded),
+            ),
+            ("lazy-single-solve", policy_rows_lines(&single_solve)),
+            ("lazy-zero-stages", policy_rows_lines(&zero_stages)),
+        ];
+        assert_golden("unit/summary-policy-rows.txt", &render_cases(&cases));
+    }
+
+    fn make_time_split_training_summary(
+        total_time_ms: u64,
+        forward_wall: f64,
+        backward_wall: f64,
+    ) -> TrainingSummary {
+        TrainingSummary {
+            total_time_ms,
+            forward_phase_wall_seconds: Some(forward_wall),
+            backward_phase_wall_seconds: Some(backward_wall),
+            serial_lower_bound_seconds: Some(0.5),
+            serial_cut_selection_seconds: Some(0.5),
+            serial_cut_sync_seconds: Some(0.0),
+            serial_allreduce_seconds: Some(0.0),
+            serial_scheduling_seconds: Some(0.0),
+            ..make_training_summary()
+        }
+    }
+
+    #[test]
+    fn golden_summary_training() {
+        let typical = || TrainingSummary {
+            total_time_ms: 222_000,
+            ..make_training_summary()
+        };
+        let converged = TrainingSummary {
+            iterations: 38,
+            converged: true,
+            converged_at: Some(38),
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let converged_without_iteration = TrainingSummary {
+            converged: true,
+            converged_at: None,
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let bound_stalling = TrainingSummary {
+            reason: "bound_stalling".to_string(),
+            ..typical()
+        };
+        let no_initial_gap = TrainingSummary {
+            initial_gap_percent: None,
+            ..typical()
+        };
+        let zero_iterations = TrainingSummary {
+            iterations: 0,
+            initial_gap_percent: None,
+            total_time_ms: 0,
+            forward_phase_wall_seconds: None,
+            backward_phase_wall_seconds: None,
+            ..typical()
+        };
+        let no_phase_walls = TrainingSummary {
+            forward_phase_wall_seconds: None,
+            backward_phase_wall_seconds: None,
+            ..typical()
+        };
+        let multiple_workers = TrainingSummary {
+            parallelism: 2,
+            ..typical()
+        };
+        let parallelism_zero = TrainingSummary {
+            parallelism: 0,
+            ..typical()
+        };
+        let time_split_serial_only = TrainingSummary {
+            total_forward_solve_seconds: 0.5,
+            forward_wait_seconds: Some(0.05),
+            backward_wait_seconds: None,
+            serial_lower_bound_seconds: Some(0.1),
+            serial_cut_selection_seconds: Some(0.05),
+            ..make_time_split_training_summary(2_500, 0.85, 1.2)
+        };
+        let time_split_minutes = TrainingSummary {
+            parallelism: 2,
+            total_forward_solve_seconds: 100.0,
+            total_backward_solve_seconds: 290.0,
+            forward_wait_seconds: Some(12.0),
+            backward_wait_seconds: Some(0.0),
+            ..make_time_split_training_summary(222_000, 63.0, 150.0)
+        };
+        let time_split_hours = TrainingSummary {
+            parallelism: 4,
+            total_forward_solve_seconds: 12_000.0,
+            total_backward_solve_seconds: 4_000.0,
+            forward_wait_seconds: Some(2.0),
+            backward_wait_seconds: Some(60.0),
+            serial_cut_selection_seconds: Some(0.3),
+            ..make_time_split_training_summary(4_980_000, 3_720.0, 1_259.0)
+        };
+        let time_split_mpi = TrainingSummary {
+            parallelism: 4,
+            total_forward_solve_seconds: 80.0,
+            total_backward_solve_seconds: 40.0,
+            forward_wait_seconds: Some(2.4),
+            backward_wait_seconds: Some(1.2),
+            serial_allreduce_seconds: Some(0.1),
+            serial_cut_sync_seconds: Some(0.2),
+            serial_scheduling_seconds: Some(0.4),
+            ..make_time_split_training_summary(40_000, 24.0, 12.0)
+        };
+        let cases = [
+            ("converged", training_summary_lines(&converged)),
+            (
+                "converged-without-iteration",
+                training_summary_lines(&converged_without_iteration),
+            ),
+            (
+                "not-converged-iteration-limit",
+                training_summary_lines(&typical()),
+            ),
+            (
+                "not-converged-bound-stalling",
+                training_summary_lines(&bound_stalling),
+            ),
+            ("no-initial-gap", training_summary_lines(&no_initial_gap)),
+            ("zero-iterations", training_summary_lines(&zero_iterations)),
+            ("no-phase-walls", training_summary_lines(&no_phase_walls)),
+            (
+                "multiple-workers",
+                training_summary_lines(&multiple_workers),
+            ),
+            (
+                "parallelism-zero",
+                training_summary_lines(&parallelism_zero),
+            ),
+            (
+                "time-split-serial-only",
+                training_summary_lines(&time_split_serial_only),
+            ),
+            (
+                "time-split-minutes",
+                training_summary_lines(&time_split_minutes),
+            ),
+            (
+                "time-split-hours",
+                training_summary_lines(&time_split_hours),
+            ),
+            ("time-split-mpi", training_summary_lines(&time_split_mpi)),
+        ];
+        assert_golden("unit/summary-training.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_simulation() {
+        let sub_second = SimulationSummary {
+            n_scenarios: 2,
+            completed: 2,
+            total_time_ms: 800,
+            mean_cost: Some(1.5e6),
+            std_cost: Some(2.5e5),
+            total_solve_time_seconds: 1.2,
+            ..make_simulation_summary()
+        };
+        let minute_scale = SimulationSummary {
+            total_time_ms: 222_000,
+            total_solve_time_seconds: 300.0,
+            ..make_simulation_summary()
+        };
+        let single_scenario = SimulationSummary {
+            n_scenarios: 1,
+            completed: 1,
+            total_time_ms: 12_300,
+            mean_cost: Some(1.5e6),
+            std_cost: Some(0.0),
+            ..make_simulation_summary()
+        };
+        let with_failures = SimulationSummary {
+            n_scenarios: 200,
+            completed: 198,
+            failed: 2,
+            total_time_ms: 10_000,
+            mean_cost: Some(2.0e6),
+            std_cost: Some(1.0e5),
+            total_lp_solves: 7920,
+            total_first_try: 7850,
+            total_retried: 60,
+            total_solve_time_seconds: 8.5,
+            parallelism: 4,
+            ..make_simulation_summary()
+        };
+        let none_completed = SimulationSummary {
+            n_scenarios: 2,
+            completed: 0,
+            failed: 2,
+            total_time_ms: 1_500,
+            total_solve_time_seconds: 0.0,
+            parallelism: 0,
+            ..make_simulation_summary()
+        };
+        let cases = [
+            ("sub-second", simulation_summary_lines(&sub_second)),
+            ("minute-scale", simulation_summary_lines(&minute_scale)),
+            (
+                "single-scenario",
+                simulation_summary_lines(&single_scenario),
+            ),
+            ("with-failures", simulation_summary_lines(&with_failures)),
+            ("none-completed", simulation_summary_lines(&none_completed)),
+        ];
+        assert_golden("unit/summary-simulation.txt", &render_cases(&cases));
+    }
+
+    #[test]
+    fn golden_summary_output_path() {
+        let cases = [
+            (
+                "absolute-path",
+                vec![output_path_line(Path::new("/tmp/out"), 1.2)],
+            ),
+            (
+                "relative-path-instant",
+                vec![output_path_line(Path::new("results"), 0.0)],
+            ),
+            (
+                "slow-write",
+                vec![output_path_line(Path::new("/case/output"), 125.46)],
+            ),
+        ];
+        assert_golden("unit/summary-output-path.txt", &render_cases(&cases));
+    }
 }

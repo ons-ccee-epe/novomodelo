@@ -44,6 +44,7 @@ mod tests {
     use console::Term;
 
     use super::{print_banner, render_banner_string};
+    use crate::golden::{Rule, assert_golden, normalize};
 
     #[test]
     fn test_render_banner_colored_contains_ansi_escapes() {
@@ -73,6 +74,20 @@ mod tests {
         let banner = render_banner_string(false);
         assert!(banner.contains('\u{2501}'));
         assert!(banner.contains('\u{25cf}'));
+    }
+
+    #[test]
+    fn golden_banner() {
+        let text = format!(
+            "# case: plain\n{}\n# case: colored\n{}",
+            render_banner_string(false),
+            render_banner_string(true)
+        );
+        let rules = [Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        }];
+        assert_golden("unit/banner.txt", &normalize(&text, &rules));
     }
 
     #[test]

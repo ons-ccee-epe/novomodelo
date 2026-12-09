@@ -1,0 +1,29 @@
+Validate a case directory and print a structured diagnostic report
+
+Usage: novomodelo validate [OPTIONS] <CASE_DIR>
+
+Arguments:
+  <CASE_DIR>
+          Path to the case directory to validate
+
+Options:
+      --color <COLOR>
+          Control ANSI color output on stdout and stderr.
+          
+          `always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.
+
+          Possible values:
+          - auto:   Enable color on each of stdout and stderr that is a TTY (default)
+          - always: Always emit ANSI color escapes, even on a stream that is not a TTY
+          - never:  Never emit ANSI color escapes
+          
+          [default: auto]
+
+      --json
+          Emit the boundary reconciliation outcome as a single JSON object to stdout instead of the human-readable report
+
+      --output <DIR>
+          Output directory whose policy a configured warm-start, resume or simulation-only load is checked against (defaults to `<CASE_DIR>/output/`, as for `novomodelo run`)
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -13,6 +13,10 @@ use std::path::Path;
 use std::process::Command;
 use tempfile::TempDir;
 
+mod common;
+
+use common::golden::{Rule, assert_golden, normalize};
+
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
 }
@@ -168,4 +172,25 @@ fn test_schema_export_unwritable_dir_exits_nonzero() {
         ])
         .assert()
         .failure();
+}
+
+#[test]
+fn golden_schema_export() {
+    let tmp = TempDir::new().unwrap();
+    let schemas = tmp.path().join("schemas");
+    let schemas_str = schemas.to_str().unwrap();
+    let output = common::novomodelo_scrubbed()
+        .args(["--color", "never", "schema", "export", "--output-dir"])
+        .arg(schemas_str)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/schema-export.stdout", &stdout);
+    let rules = [Rule::Substitute {
+        expected: schemas_str.to_owned(),
+        placeholder: "<DIR>",
+    }];
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/schema-export.stderr", &normalize(&stderr, &rules));
 }

@@ -137,6 +137,14 @@ fn main() {
 mod varying_external_deck;
 
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "shared with the integration tests; the bin uses a subset"
+)]
+#[path = "../tests/common/golden.rs"]
+mod golden;
+
+#[cfg(test)]
 mod tests {
     use tracing::Level;
 

@@ -9,6 +9,10 @@ use predicates::prelude::*;
 use std::process::Command;
 use tempfile::TempDir;
 
+mod common;
+
+use common::golden::{Rule, assert_golden, assert_neutral, normalize};
+
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
 }
@@ -80,4 +84,62 @@ fn test_init_force_overwrites() {
         ])
         .assert()
         .success();
+}
+
+#[test]
+fn golden_init_list() {
+    let output = common::novomodelo_scrubbed()
+        .args(["--color", "never", "init", "--list"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/init-list.stdout", &stdout);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/init-list.stderr", &stderr);
+}
+
+#[test]
+fn golden_init_1dtoy() {
+    let tmp = TempDir::new().unwrap();
+    let case = tmp.path().join("case");
+    let case_str = case.to_str().unwrap();
+    let output = common::novomodelo_scrubbed()
+        .args(["--color", "never", "init", "--template", "1dtoy", case_str])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/init-1dtoy.stdout", &stdout);
+    let rules = [
+        Rule::Substitute {
+            expected: case_str.to_owned(),
+            placeholder: "<CASE>",
+        },
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+    ];
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/init-1dtoy.stderr", &normalize(&stderr, &rules));
+
+    let pinned_tag = [Rule::Substitute {
+        expected: format!("refs/tags/v{}/", env!("CARGO_PKG_VERSION")),
+        placeholder: "refs/tags/v<VERSION>/",
+    }];
+    for relative in common::snapshot_files(&case).into_keys() {
+        if relative.extension().is_some_and(|ext| ext == "json") {
+            let path = case.join(&relative);
+            let masked = normalize(&fs::read_to_string(&path).unwrap(), &pinned_tag);
+            fs::write(&path, masked).unwrap();
+        }
+    }
+    assert_neutral("e2e/init-1dtoy.manifest", &common::file_manifest(&case));
+}
+
+#[test]
+fn golden_fnv1a64_known_vectors() {
+    assert_eq!(common::fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
+    assert_eq!(common::fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
 }

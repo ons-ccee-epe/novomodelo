@@ -1,0 +1,9 @@
+# case: plain
+ ╺━━━━━━━━━╻●
+ ╺━━━━━━━━━╻●⚡  NOVOMODELO v<VERSION>
+ ╺━━━━━━━━━╻●   Power systems in Rust
+
+# case: colored
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m[38;5;214m⚡[0m  [1;38;5;253mNOVOMODELO v<VERSION>[0m
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m   [38;5;245mPower systems in Rust[0m

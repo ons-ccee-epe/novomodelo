@@ -1,0 +1,40 @@
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m[38;5;214m⚡[0m  [1;38;5;253mNOVOMODELO v<VERSION>[0m
+ [38;5;172m╺━━━━━━━━━╻[0m[38;5;179m●[0m   [38;5;245mPower systems in Rust[0m
+
+[1mExecution[0m
+  Solver:    <SOLVER>
+  Backend:   local
+  Host:      <ERASED>
+  Threads:   1 rayon thread
+Loading case: <CASE>
+[1mSetup[0m
+  Load:            <DURATION>
+  Stochastic fit:  <DURATION>
+  Production fit:  <DURATION>
+  Evaporation fit: <DURATION>
+  Broadcast:       <DURATION>
+[1mHydro models[0m
+  Production:    0 hydros
+  Evaporation:   0 linearized, 0 without
+[1mModel provenance[0m
+  Estimation path: deterministic
+  Seasonal stats:  n/a
+  AR coefficients: n/a
+  Correlation:     n/a
+  Opening tree:    n/a
+Training   starting... (max 2 iterations)
+Training   1/2 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:## < ##:##:##]
+Training   2/2 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd: #ms  [##:##:##]
+[1mTraining complete in <DURATION>[0m (2 iterations, iteration_limit)
+  Lower bound:  #.#####e# $/stage
+  Upper bound:  #.#####e# +/- #.#####e# $/stage
+  Gap:          #.#####%
+  Policy rows:  2 active / 2 generated
+  LP solves:    12 (12 first-try, 0 retried, 0 failed)
+  Avg iter:     #ms
+  Time split:   Forward  <ERASED>
+                Backward <ERASED>
+                Serial   <ERASED>
+Writing training outputs...
+[1mOutput written to[0m [2m<OUT>[0m/ [2m(#.#s)[0m

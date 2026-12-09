@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, dead_code)]
 // Items may be unused in one binary but used in another.
 
+pub mod golden;
 pub mod varying_external_deck;
 
 use std::collections::BTreeMap;
@@ -15,6 +16,28 @@ use std::process::Command;
 /// Spawns the `novomodelo` binary under test.
 pub fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
+}
+
+/// Spawns the binary without the environment that changes its output: the
+/// launcher variables the comm auto-detect reads, `RUST_LOG`, and the `console`
+/// color switches.
+pub fn novomodelo_scrubbed() -> Command {
+    let mut command = novomodelo();
+    for var in [
+        "PMI_RANK",
+        "PMI_SIZE",
+        "OMPI_COMM_WORLD_RANK",
+        "OMPI_COMM_WORLD_SIZE",
+        "MPI_LOCALRANKID",
+        "SLURM_PROCID",
+        "RUST_LOG",
+        "NO_COLOR",
+        "CLICOLOR",
+        "CLICOLOR_FORCE",
+    ] {
+        command.env_remove(var);
+    }
+    command
 }
 
 /// Resolves the MPI launcher: MPICH's `/opt/mpich/bin/mpiexec`, else an
@@ -73,6 +96,33 @@ pub fn snapshot_files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files = BTreeMap::new();
     walk(dir, dir, &mut files);
     files
+}
+
+/// FNV-1a 64-bit hash of `bytes`; unlike `std::hash`, stable across Rust versions.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// One `<relative path>\t<byte length>\t<fnv1a64 as 16 hex digits>\n` line per file
+/// under `dir`, in path order with `/` separators.
+pub fn file_manifest(dir: &Path) -> String {
+    use std::fmt::Write;
+
+    snapshot_files(dir)
+        .iter()
+        .fold(String::new(), |mut manifest, (path, bytes)| {
+            let relative: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+            let _ = writeln!(
+                manifest,
+                "{}\t{}\t{:016x}",
+                relative.join("/"),
+                bytes.len(),
+                fnv1a64(bytes)
+            );
+            manifest
+        })
 }
 
 /// Recursively copies `src` into `dst` without following symlinks.

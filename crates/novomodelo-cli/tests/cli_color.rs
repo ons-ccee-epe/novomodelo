@@ -7,6 +7,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Class, Rule, assert_golden, erase, normalize};
 
 const CONFIG_JSON: &str = r#"{
     "training": {
@@ -62,12 +63,12 @@ fn make_valid_case(dir: &TempDir) {
 }
 
 #[test]
-fn color_always_flag_forces_ansi_in_banner() {
+fn golden_run_color_always() {
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
     let out = TempDir::new().unwrap();
 
-    common::novomodelo()
+    let output = common::novomodelo_scrubbed()
         .args([
             "run",
             "--color",
@@ -75,11 +76,65 @@ fn color_always_flag_forces_ansi_in_banner() {
             dir.path().to_str().unwrap(),
             "--output",
             out.path().to_str().unwrap(),
+            "--threads",
+            "1",
         ])
         .assert()
         .success()
         // `--color always` forces the escape on a piped (non-TTY) stdout.
-        .stdout(predicate::str::contains("\x1b[38;5;172m"));
+        .stdout(predicate::str::contains("\x1b[38;5;172m"))
+        .get_output()
+        .clone();
+
+    let rules = [
+        Rule::Substitute {
+            expected: env!("CARGO_PKG_VERSION").to_owned(),
+            placeholder: "<VERSION>",
+        },
+        Rule::Substitute {
+            expected: dir.path().to_str().unwrap().to_owned(),
+            placeholder: "<CASE>",
+        },
+        Rule::Substitute {
+            expected: out.path().to_str().unwrap().to_owned(),
+            placeholder: "<OUT>",
+        },
+        Rule::Substitute {
+            expected: format!(
+                "{} {}",
+                novomodelo_solver::active_solver_name(),
+                novomodelo_solver::active_solver_version()
+            ),
+            placeholder: "<SOLVER>",
+        },
+        erase("  Host:      ", Class::Eol),
+        erase("  Load:            ", Class::Duration),
+        erase("  Stochastic fit:  ", Class::Duration),
+        erase("  Production fit:  ", Class::Duration),
+        erase("  Evaporation fit: ", Class::Duration),
+        erase("  Broadcast:       ", Class::Duration),
+        erase("  LB: ", Class::Sci),
+        erase("  UB: ", Class::Sci),
+        erase("  gap: ", Class::Fixed),
+        erase("  fwd: ", Class::Int),
+        erase(" / bwd: ", Class::Int),
+        erase("  [", Class::Hms),
+        erase(" < ", Class::Hms),
+        erase("Training complete in ", Class::Duration),
+        erase("  Lower bound:  ", Class::Sci),
+        erase("  Upper bound:  ", Class::Sci),
+        erase(" +/- ", Class::Sci),
+        erase("  Gap:          ", Class::Fixed),
+        erase("  Avg iter:     ", Class::Int),
+        erase("  Time split:   Forward  ", Class::Eol),
+        erase("                Backward ", Class::Eol),
+        erase("                Serial   ", Class::Eol),
+        erase("/ \x1b[2m(", Class::Fixed),
+    ];
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_golden("e2e/run-color-always.stdout", &normalize(&stdout, &rules));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_golden("e2e/run-color-always.stderr", &stderr);
 }
 
 /// `--quiet` suppresses the `indicatif` progress bar, whose cursor-movement

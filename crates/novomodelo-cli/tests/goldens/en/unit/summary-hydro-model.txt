@@ -1,0 +1,24 @@
+# case: no-hydros
+Hydro models
+  Production:    0 hydros
+  Evaporation:   0 linearized, 0 without
+
+# case: all-constant
+Hydro models
+  Production:    4 constant
+  Evaporation:   0 linearized, 4 without
+
+# case: all-fpha
+Hydro models
+  Production:    165 FPHA (825 planes)
+  Evaporation:   162 linearized, 3 without
+
+# case: mixed
+Hydro models
+  Production:    2 FPHA (10 planes), 2 constant
+  Evaporation:   3 linearized, 1 without
+
+# case: singular
+Hydro models
+  Production:    1 FPHA (1 planes), 1 constant
+  Evaporation:   1 linearized, 1 without
