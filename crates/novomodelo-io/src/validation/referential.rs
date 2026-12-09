@@ -23,13 +23,14 @@ use crate::constraints::scenario::{DataAtom, ScenarioLayer};
 
 /// A finding of the referential layer; the variants carry the values its message is built
 /// from, and the `Display` text is the English rendering. A `location` is the locator of the
-/// referring row or entity, recorded verbatim as the finding's entity.
+/// referring row, entity, term or data read; its English text is recorded as the finding's
+/// entity.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReferentialDiagnostic {
     /// A field references an entity id that no registry declares.
     UndeclaredEntity {
         /// Locator of the referring row or entity.
-        location: String,
+        location: EntityLocator,
         /// Entity type the field references.
         target_entity: &'static str,
         /// The id that does not resolve.
@@ -91,7 +92,7 @@ pub enum ReferentialDiagnostic {
     /// A generic-constraint term or data read references an entity the case does not declare.
     UndeclaredTermEntity {
         /// Locator of the referring term or data read.
-        location: String,
+        location: EntityLocator,
         /// Entity type the term references.
         entity: &'static str,
         /// The id that does not resolve.
@@ -117,6 +118,73 @@ pub enum ReferentialDiagnostic {
         /// The contract id that does not resolve.
         contract_id: i32,
     },
+}
+
+/// Where a dangling reference was found: the referring row, entity, term or data read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityLocator {
+    /// An indexed row of an input table.
+    Row {
+        /// Row type the index counts in.
+        row_type: &'static str,
+        /// Zero-based row index.
+        index: usize,
+    },
+    /// An entity named by its type and id.
+    Entity {
+        /// Entity type.
+        entity_type: &'static str,
+        /// Entity id.
+        id: i32,
+    },
+    /// A unit group of a hydro.
+    UnitGroup {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Unit group id, unique within the hydro.
+        unit_group_id: i32,
+    },
+    /// An entry of the correlation entity list.
+    CorrelationEntity {
+        /// Entity type as written in the correlation entry.
+        entity_type: &'static str,
+        /// Entity id.
+        id: i32,
+    },
+    /// A plant entry of the boundary conditions.
+    BoundaryPlant {
+        /// Collection the entry sits in.
+        collection: &'static str,
+        /// Key field that names the plant.
+        key: &'static str,
+        /// Plant id.
+        id: i32,
+    },
+    /// A term of a generic constraint.
+    ConstraintTerm {
+        /// Constraint id.
+        constraint_id: i32,
+        /// Zero-based term index.
+        term_index: usize,
+    },
+    /// A scenario data read of a generic constraint, or one that no constraint reaches.
+    DataRead {
+        /// Constraint id; `None` when no constraint reaches the read.
+        constraint_id: Option<i32>,
+        /// The data the read names.
+        kind: DataReadKind,
+        /// Id of the entity the read names.
+        id: i32,
+    },
+}
+
+/// The scenario data a generic constraint reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DataReadKind {
+    /// The load value of a bus.
+    BusLoadValue,
+    /// The availability of a hydro.
+    HydroAvailability,
 }
 
 impl ReferentialDiagnostic {
@@ -154,7 +222,10 @@ impl ReferentialDiagnostic {
             (
                 "UndeclaredEntity",
                 Self::UndeclaredEntity {
-                    location: "Line 5".to_owned(),
+                    location: EntityLocator::Entity {
+                        entity_type: "Line",
+                        id: 5,
+                    },
                     target_entity: "Bus",
                     id: 99,
                     field: "source_bus_id",
@@ -211,7 +282,10 @@ impl ReferentialDiagnostic {
             (
                 "UndeclaredTermEntity",
                 Self::UndeclaredTermEntity {
-                    location: "GenericConstraint 7 term[2]".to_owned(),
+                    location: EntityLocator::ConstraintTerm {
+                        constraint_id: 7,
+                        term_index: 2,
+                    },
                     entity: "Hydro",
                     id: 99,
                 },
@@ -312,6 +386,50 @@ impl fmt::Display for ReferentialDiagnostic {
     }
 }
 
+impl fmt::Display for EntityLocator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Row { row_type, index } => write!(f, "{row_type}[{index}]"),
+            Self::Entity { entity_type, id } => write!(f, "{entity_type} {id}"),
+            Self::UnitGroup {
+                hydro_id,
+                unit_group_id,
+            } => write!(f, "Hydro {hydro_id} unit group {unit_group_id}"),
+            Self::CorrelationEntity { entity_type, id } => {
+                write!(f, "CorrelationEntity({entity_type}, {id})")
+            }
+            Self::BoundaryPlant {
+                collection,
+                key,
+                id,
+            } => write!(f, "{collection}[{key}={id}]"),
+            Self::ConstraintTerm {
+                constraint_id,
+                term_index,
+            } => write!(f, "GenericConstraint {constraint_id} term[{term_index}]"),
+            Self::DataRead {
+                constraint_id: Some(constraint_id),
+                kind,
+                id,
+            } => write!(f, "GenericConstraint {constraint_id} {kind}({id})"),
+            Self::DataRead {
+                constraint_id: None,
+                kind,
+                id,
+            } => write!(f, "{kind}({id})"),
+        }
+    }
+}
+
+impl fmt::Display for DataReadKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::BusLoadValue => "data term bus_load_value",
+            Self::HydroAvailability => "hydro_availability",
+        })
+    }
+}
+
 // ── validate_referential_integrity ───────────────────────────────────────────
 
 /// Performs Layer 3 referential integrity validation on the parsed data.
@@ -392,8 +510,8 @@ struct LookupSets {
 // The single owner of the `ReferentialDiagnostic::UndeclaredEntity` findings
 // (see the module doc). A row-type descriptor names the source file, the
 // referenced entity type, and the field; `emit_dangling_ref` (indexed rows)
-// and `emit_dangling_ref_at` (a caller-supplied location, e.g. an already-built
-// `entity_str`) are the only two call sites that record it. A block whose
+// and `emit_dangling_ref_at` (a caller-supplied `EntityLocator`) are the only
+// two call sites that record it. A block whose
 // location or message does not fit this shape (a nested per-plant lookup, an
 // extra clause, a runtime-dispatched field) stays open-coded.
 
@@ -406,30 +524,34 @@ struct DanglingRefDescriptor {
 }
 
 /// Emits one `InvalidReference` finding for an indexed row: location
-/// `"<row_label>[<row_index>]"`.
+/// `EntityLocator::Row { row_type: row_label, index: row_index }`.
 fn emit_dangling_ref(
     descriptor: &DanglingRefDescriptor,
-    row_label: &str,
+    row_label: &'static str,
     row_index: usize,
     id: i32,
     ctx: &mut ValidationContext,
 ) {
-    emit_dangling_ref_at(descriptor, &format!("{row_label}[{row_index}]"), id, ctx);
+    let location = EntityLocator::Row {
+        row_type: row_label,
+        index: row_index,
+    };
+    emit_dangling_ref_at(descriptor, location, id, ctx);
 }
 
 /// Emits one `InvalidReference` finding at a caller-supplied `location`
-/// (an indexed row label, or an entity-named location such as `"Line 5"`).
+/// (an indexed row, or an entity-named locator such as `Line 5`).
 fn emit_dangling_ref_at(
     descriptor: &DanglingRefDescriptor,
-    location: &str,
+    location: EntityLocator,
     id: i32,
     ctx: &mut ValidationContext,
 ) {
     ctx.record(
         descriptor.file,
-        Some(location),
+        Some(location.to_string()),
         ReferentialDiagnostic::UndeclaredEntity {
-            location: location.to_owned(),
+            location,
             target_entity: descriptor.target_entity,
             id,
             field: descriptor.field,
@@ -659,14 +781,17 @@ const CONTRACT_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
 /// Line -> bus references (`source_bus_id`, `target_bus_id`).
 fn check_line_references(data: &ParsedData, ctx: &mut ValidationContext, bus_ids: &HashSet<i32>) {
     for line in &data.lines {
-        let entity_str = format!("Line {}", line.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "Line",
+            id: line.id.0,
+        };
 
         if !bus_ids.contains(&line.source_bus_id.0) {
-            emit_dangling_ref_at(&LINE_SOURCE_BUS, &entity_str, line.source_bus_id.0, ctx);
+            emit_dangling_ref_at(&LINE_SOURCE_BUS, location, line.source_bus_id.0, ctx);
         }
 
         if !bus_ids.contains(&line.target_bus_id.0) {
-            emit_dangling_ref_at(&LINE_TARGET_BUS, &entity_str, line.target_bus_id.0, ctx);
+            emit_dangling_ref_at(&LINE_TARGET_BUS, location, line.target_bus_id.0, ctx);
         }
     }
 }
@@ -679,12 +804,15 @@ fn check_hydro_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro.id.0,
+        };
 
         if let Some(downstream_id) = hydro.downstream_id
             && !hydro_ids.contains(&downstream_id.0)
         {
-            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, &entity_str, downstream_id.0, ctx);
+            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, location, downstream_id.0, ctx);
         }
 
         if let Some(ref diversion) = hydro.diversion
@@ -692,7 +820,7 @@ fn check_hydro_references(
         {
             emit_dangling_ref_at(
                 &HYDRO_DIVERSION_DOWNSTREAM_HYDRO,
-                &entity_str,
+                location,
                 diversion.downstream_id.0,
                 ctx,
             );
@@ -702,7 +830,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_OUTFLOW_INFLUENCE,
-                    &entity_str,
+                    location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -713,7 +841,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE,
-                    &entity_str,
+                    location,
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -722,8 +850,11 @@ fn check_hydro_references(
 
         for group in &hydro.unit_groups {
             if !bus_ids.contains(&group.bus_id.0) {
-                let group_str = format!("{entity_str} unit group {}", group.id.0);
-                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, &group_str, group.bus_id.0, ctx);
+                let group_location = EntityLocator::UnitGroup {
+                    hydro_id: hydro.id.0,
+                    unit_group_id: group.id.0,
+                };
+                emit_dangling_ref_at(&HYDRO_UNIT_GROUP_BUS, group_location, group.bus_id.0, ctx);
             }
         }
     }
@@ -736,10 +867,13 @@ fn check_thermal_references(
     bus_ids: &HashSet<i32>,
 ) {
     for thermal in &data.thermals {
-        let entity_str = format!("Thermal {}", thermal.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "Thermal",
+            id: thermal.id.0,
+        };
 
         if !bus_ids.contains(&thermal.bus_id.0) {
-            emit_dangling_ref_at(&THERMAL_BUS, &entity_str, thermal.bus_id.0, ctx);
+            emit_dangling_ref_at(&THERMAL_BUS, location, thermal.bus_id.0, ctx);
         }
     }
 }
@@ -752,10 +886,13 @@ fn check_ncs_references(
     ncs_ids: &HashSet<i32>,
 ) {
     for ncs in &data.non_controllable_sources {
-        let entity_str = format!("NonControllableSource {}", ncs.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "NonControllableSource",
+            id: ncs.id.0,
+        };
 
         if !bus_ids.contains(&ncs.bus_id.0) {
-            emit_dangling_ref_at(&NCS_BUS, &entity_str, ncs.bus_id.0, ctx);
+            emit_dangling_ref_at(&NCS_BUS, location, ncs.bus_id.0, ctx);
         }
     }
 
@@ -774,16 +911,19 @@ fn check_pumping_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for station in &data.pumping_stations {
-        let entity_str = format!("PumpingStation {}", station.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "PumpingStation",
+            id: station.id.0,
+        };
 
         if !bus_ids.contains(&station.bus_id.0) {
-            emit_dangling_ref_at(&PUMPING_BUS, &entity_str, station.bus_id.0, ctx);
+            emit_dangling_ref_at(&PUMPING_BUS, location, station.bus_id.0, ctx);
         }
 
         if !hydro_ids.contains(&station.source_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_SOURCE_HYDRO,
-                &entity_str,
+                location,
                 station.source_hydro_id.0,
                 ctx,
             );
@@ -792,7 +932,7 @@ fn check_pumping_references(
         if !hydro_ids.contains(&station.destination_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_DESTINATION_HYDRO,
-                &entity_str,
+                location,
                 station.destination_hydro_id.0,
                 ctx,
             );
@@ -807,10 +947,13 @@ fn check_contract_references(
     bus_ids: &HashSet<i32>,
 ) {
     for contract in &data.energy_contracts {
-        let entity_str = format!("EnergyContract {}", contract.id.0);
+        let location = EntityLocator::Entity {
+            entity_type: "EnergyContract",
+            id: contract.id.0,
+        };
 
         if !bus_ids.contains(&contract.bus_id.0) {
-            emit_dangling_ref_at(&CONTRACT_BUS, &entity_str, contract.bus_id.0, ctx);
+            emit_dangling_ref_at(&CONTRACT_BUS, location, contract.bus_id.0, ctx);
         }
     }
 }
@@ -954,14 +1097,16 @@ fn check_scenario_references(
                         }
                     };
                     if !valid {
-                        let entity_str =
-                            format!("CorrelationEntity({type_label}, {})", entity.id.0);
+                        let location = EntityLocator::CorrelationEntity {
+                            entity_type: type_label,
+                            id: entity.id.0,
+                        };
                         let descriptor = DanglingRefDescriptor {
                             file: "scenarios/correlation.json",
                             target_entity: registry_label,
                             field: "id",
                         };
-                        emit_dangling_ref_at(&descriptor, &entity_str, entity.id.0, ctx);
+                        emit_dangling_ref_at(&descriptor, location, entity.id.0, ctx);
                     }
                 }
             }
@@ -1131,7 +1276,11 @@ fn check_boundary_plant_references(
     for id in undeclared_hydros {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_HYDRO,
-            &format!("hydros[hydro_id={id}]"),
+            EntityLocator::BoundaryPlant {
+                collection: "hydros",
+                key: "hydro_id",
+                id,
+            },
             id,
             ctx,
         );
@@ -1153,7 +1302,11 @@ fn check_boundary_plant_references(
     for id in undeclared_thermals {
         emit_dangling_ref_at(
             &BOUNDARY_PLANT_THERMAL,
-            &format!("thermals[thermal_id={id}]"),
+            EntityLocator::BoundaryPlant {
+                collection: "thermals",
+                key: "thermal_id",
+                id,
+            },
             id,
             ctx,
         );
@@ -1292,19 +1445,21 @@ fn check_generic_constraint_expression_references(
 ) {
     let file = "constraints/generic_constraints.json";
     for constraint in &data.generic_constraints {
-        let gc_label = format!("GenericConstraint {}", constraint.id.0);
         for (term_idx, term) in constraint.expression.terms.iter().enumerate() {
             let Some(fault) = validate_variable_ref_entity(&term.variable, ids) else {
                 continue;
             };
-            let label = format!("{gc_label} term[{term_idx}]");
+            let location = EntityLocator::ConstraintTerm {
+                constraint_id: constraint.id.0,
+                term_index: term_idx,
+            };
             match fault {
                 TermFault::Undeclared(entity, id) => {
-                    emit_undeclared_term_entity(ctx, file, &label, entity, id);
+                    emit_undeclared_term_entity(ctx, file, location, entity, id);
                 }
                 TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.record(
                     file,
-                    Some(&label),
+                    Some(location.to_string()),
                     ReferentialDiagnostic::BusWithoutUnitGroup {
                         constraint_id: constraint.id.0,
                         term_index: term_idx,
@@ -1314,7 +1469,7 @@ fn check_generic_constraint_expression_references(
                 ),
                 TermFault::UndeclaredContract(contract_id) => ctx.record(
                     file,
-                    Some(&label),
+                    Some(location.to_string()),
                     ReferentialDiagnostic::UndeclaredStubContract {
                         constraint_id: constraint.id.0,
                         term_index: term_idx,
@@ -1342,41 +1497,47 @@ fn check_generic_scenario_references(
         .iter()
         .map(|&(param, DataAtom::BusLoadValue { bus_id, .. })| (param, bus_id.0))
         .filter(|(_, id)| !ids.bus.contains(id))
-        .map(|(param, id)| (param, ("Bus", id, "data term bus_load_value")));
+        .map(|(param, id)| (param, ("Bus", id, DataReadKind::BusLoadValue)));
     let capacity_reads = scenario
         .availability_atoms
         .iter()
         .map(|&(param, atom)| (param, atom.hydro_id.0))
         .filter(|(_, id)| !ids.hydro.contains(id))
-        .map(|(param, id)| (param, ("Hydro", id, "hydro_availability")));
-    let undeclared: BTreeMap<EntityId, (&str, i32, &str)> =
+        .map(|(param, id)| (param, ("Hydro", id, DataReadKind::HydroAvailability)));
+    let undeclared: BTreeMap<EntityId, (&str, i32, DataReadKind)> =
         bus_reads.chain(capacity_reads).collect();
-    let mut unread: BTreeSet<(&str, i32, &str)> = undeclared.values().copied().collect();
-    let mut emit = |label: String, entity: &'static str, id: i32| {
+    let mut unread: BTreeSet<(&str, i32, DataReadKind)> = undeclared.values().copied().collect();
+    let mut emit = |location: EntityLocator, entity: &'static str, id: i32| {
         emit_undeclared_term_entity(
             ctx,
             "constraints/generic_constraints.json",
-            &label,
+            location,
             entity,
             id,
         );
     };
     for constraint in &data.generic_constraints {
-        let reads: BTreeSet<(&str, i32, &str)> = generic_reads(constraint, scenario)
+        let reads: BTreeSet<(&str, i32, DataReadKind)> = generic_reads(constraint, scenario)
             .iter()
             .filter_map(|param| undeclared.get(param).copied())
             .collect();
-        for (entity, id, term) in reads {
-            unread.remove(&(entity, id, term));
-            emit(
-                format!("GenericConstraint {} {term}({id})", constraint.id.0),
-                entity,
+        for (entity, id, kind) in reads {
+            unread.remove(&(entity, id, kind));
+            let location = EntityLocator::DataRead {
+                constraint_id: Some(constraint.id.0),
+                kind,
                 id,
-            );
+            };
+            emit(location, entity, id);
         }
     }
-    for (entity, id, term) in unread {
-        emit(format!("{term}({id})"), entity, id);
+    for (entity, id, kind) in unread {
+        let location = EntityLocator::DataRead {
+            constraint_id: None,
+            kind,
+            id,
+        };
+        emit(location, entity, id);
     }
 }
 
@@ -1563,15 +1724,15 @@ fn check_ncs_bounds_and_factors(
 fn emit_undeclared_term_entity(
     ctx: &mut ValidationContext,
     file: &'static str,
-    label: &str,
+    location: EntityLocator,
     entity: &'static str,
     id: i32,
 ) {
     ctx.record(
         file,
-        Some(label),
+        Some(location.to_string()),
         ReferentialDiagnostic::UndeclaredTermEntity {
-            location: label.to_owned(),
+            location,
             entity,
             id,
         },
@@ -4536,7 +4697,10 @@ mod tests {
         let table: [(ReferentialDiagnostic, &str, &str); 14] = [
             (
                 UndeclaredEntity {
-                    location: "Line 5".to_owned(),
+                    location: EntityLocator::Entity {
+                        entity_type: "Line",
+                        id: 5,
+                    },
                     target_entity: "Bus",
                     id: 99,
                     field: "source_bus_id",
@@ -4546,7 +4710,10 @@ mod tests {
             ),
             (
                 UndeclaredEntity {
-                    location: "HydroBoundsRow[3]".to_owned(),
+                    location: EntityLocator::Row {
+                        row_type: "HydroBoundsRow",
+                        index: 3,
+                    },
                     target_entity: "Hydro",
                     id: 42,
                     field: "hydro_id",
@@ -4556,7 +4723,10 @@ mod tests {
             ),
             (
                 UndeclaredEntity {
-                    location: "Hydro 5 unit group 2".to_owned(),
+                    location: EntityLocator::UnitGroup {
+                        hydro_id: 5,
+                        unit_group_id: 2,
+                    },
                     target_entity: "Bus",
                     id: 8,
                     field: "bus_id",
@@ -4626,7 +4796,10 @@ mod tests {
             ),
             (
                 UndeclaredTermEntity {
-                    location: "GenericConstraint 7 term[2]".to_owned(),
+                    location: EntityLocator::ConstraintTerm {
+                        constraint_id: 7,
+                        term_index: 2,
+                    },
                     entity: "Hydro",
                     id: 99,
                 },
@@ -4635,7 +4808,11 @@ mod tests {
             ),
             (
                 UndeclaredTermEntity {
-                    location: "GenericConstraint 8 data term bus_load_value(97)".to_owned(),
+                    location: EntityLocator::DataRead {
+                        constraint_id: Some(8),
+                        kind: DataReadKind::BusLoadValue,
+                        id: 97,
+                    },
                     entity: "Bus",
                     id: 97,
                 },
@@ -4675,6 +4852,106 @@ mod tests {
                 table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
                 "sample {name} has no row in the oracle table"
             );
+        }
+    }
+
+    #[test]
+    fn entity_locator_display_matches_the_pre_migration_text() {
+        let table: [(EntityLocator, &str); 12] = [
+            (
+                EntityLocator::Row {
+                    row_type: "HydroBoundsRow",
+                    index: 3,
+                },
+                "HydroBoundsRow[3]",
+            ),
+            (
+                EntityLocator::Entity {
+                    entity_type: "Line",
+                    id: 5,
+                },
+                "Line 5",
+            ),
+            (
+                EntityLocator::Entity {
+                    entity_type: "NonControllableSource",
+                    id: 4,
+                },
+                "NonControllableSource 4",
+            ),
+            (
+                EntityLocator::UnitGroup {
+                    hydro_id: 5,
+                    unit_group_id: 2,
+                },
+                "Hydro 5 unit group 2",
+            ),
+            (
+                EntityLocator::CorrelationEntity {
+                    entity_type: "inflow",
+                    id: 3,
+                },
+                "CorrelationEntity(inflow, 3)",
+            ),
+            (
+                EntityLocator::BoundaryPlant {
+                    collection: "hydros",
+                    key: "hydro_id",
+                    id: 7,
+                },
+                "hydros[hydro_id=7]",
+            ),
+            (
+                EntityLocator::BoundaryPlant {
+                    collection: "thermals",
+                    key: "thermal_id",
+                    id: 9,
+                },
+                "thermals[thermal_id=9]",
+            ),
+            (
+                EntityLocator::ConstraintTerm {
+                    constraint_id: 7,
+                    term_index: 2,
+                },
+                "GenericConstraint 7 term[2]",
+            ),
+            (
+                EntityLocator::DataRead {
+                    constraint_id: Some(8),
+                    kind: DataReadKind::BusLoadValue,
+                    id: 97,
+                },
+                "GenericConstraint 8 data term bus_load_value(97)",
+            ),
+            (
+                EntityLocator::DataRead {
+                    constraint_id: Some(1),
+                    kind: DataReadKind::HydroAvailability,
+                    id: 98,
+                },
+                "GenericConstraint 1 hydro_availability(98)",
+            ),
+            (
+                EntityLocator::DataRead {
+                    constraint_id: None,
+                    kind: DataReadKind::BusLoadValue,
+                    id: 97,
+                },
+                "data term bus_load_value(97)",
+            ),
+            (
+                EntityLocator::DataRead {
+                    constraint_id: None,
+                    kind: DataReadKind::HydroAvailability,
+                    id: 5,
+                },
+                "hydro_availability(5)",
+            ),
+        ];
+
+        for (locator, text) in table {
+            assert_eq!(locator.to_string(), text, "{locator:?}");
         }
     }
 }
