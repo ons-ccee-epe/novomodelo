@@ -1,0 +1,32 @@
+Scaffold a new case directory from an embedded template
+
+Usage: novomodelo init [OPTIONS] [DIRECTORY]
+
+Arguments:
+  [DIRECTORY]
+          Target directory where template files will be written
+
+Options:
+      --color <COLOR>
+          Control ANSI color output on stdout and stderr.
+          
+          `always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.
+
+          Possible values:
+          - auto:   Enable color on each of stdout and stderr that is a TTY (default)
+          - always: Always emit ANSI color escapes, even on a stream that is not a TTY
+          - never:  Never emit ANSI color escapes
+          
+          [default: auto]
+
+      --template <NAME>
+          Template name to scaffold (e.g. `1dtoy`)
+
+      --list
+          List all available templates and exit
+
+      --force
+          Overwrite existing files in the target directory
+
+  -h, --help
+          Print help (see a summary with '-h')

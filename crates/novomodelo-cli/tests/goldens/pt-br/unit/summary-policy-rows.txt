@@ -1,0 +1,21 @@
+# case: lazy
+  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
+  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
+
+# case: non-lazy
+  Policy rows:  480 active / 1200 generated
+
+# case: boundary-loaded
+  Policy rows:  10009 active / 10009 generated (9 this run + 10000 loaded boundary)
+
+# case: lazy-and-boundary-loaded
+  Policy rows:  10009 active / 10009 generated (9 this run + 10000 loaded boundary)  (mean 250.2 active/stage)
+  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)
+
+# case: lazy-single-solve
+  Policy rows:  480 active / 1200 generated  (mean 12.0 active/stage)
+  Rows in LP/solve:  mean 7.0, max 7  (over 1 solves)
+
+# case: lazy-zero-stages
+  Policy rows:  480 active / 1200 generated
+  Rows in LP/solve:  mean 12.0, max 18  (over 120 solves)

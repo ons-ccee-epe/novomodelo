@@ -1,0 +1,44 @@
+# case: local-1-thread
+Execution
+  Solver:    CLP 1.17.9
+  Backend:   local
+  Host:      node-a
+  Threads:   1 rayon thread
+
+# case: local-4-threads
+Execution
+  Solver:    CLP
+  Backend:   local
+  Host:      node-a
+  Threads:   4 rayon threads
+
+# case: mpi-1-rank-1-host
+Execution
+  Solver:    CLP 1.17.9
+  Backend:   MPI (Open MPI v4.1.6, MPI 4.0)
+  Threads:   Funneled, 1 rayon thread per rank
+  Layout:    1 rank on node-a
+  SLURM:     job 4242
+
+# case: mpi-4-ranks-2-hosts-slurm
+Execution
+  Solver:    CLP 1.17.9
+  Backend:   MPI (MPICH 4.2.1, MPI 4.1)
+  Threads:   Funneled, 8 rayon threads per rank
+  Layout:    4 ranks across 2 nodes
+    node-a: ranks 0–2  (3 ranks)
+    node-b: ranks 3  (1 rank)
+  SLURM:     job 123456, nodes node-[a-b], 8 CPUs/task
+
+# case: mpi-without-metadata
+Execution
+  Solver:    CLP 1.17.9
+  Backend:   MPI
+  Threads:   2 rayon threads per rank
+  Layout:    2 ranks on node-a
+
+# case: auto-backend
+Execution
+  Solver:    CLP
+  Backend:   Auto
+  Threads:   2 rayon threads

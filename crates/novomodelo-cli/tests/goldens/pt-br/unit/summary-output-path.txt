@@ -1,0 +1,8 @@
+# case: absolute-path
+Output written to /tmp/out/ (1.2s)
+
+# case: relative-path-instant
+Output written to results/ (0.0s)
+
+# case: slow-write
+Output written to /case/output/ (125.5s)

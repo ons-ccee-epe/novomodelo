@@ -1,0 +1,8 @@
+# case: one-error-no-warnings
+Validation: 1 errors, 0 warnings in /case/dir
+error: thermal 'T1' has negative capacity
+
+# case: two-errors-three-warnings
+Validation: 2 errors, 3 warnings in /case/dir
+error: bus 'B1' has no deficit segments
+error: hydro 'H1' references unknown bus 'B9'

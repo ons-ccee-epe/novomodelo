@@ -1,0 +1,41 @@
+# case: sub-second
+Simulation complete in 0.8s (2 scenarios)
+  Completed: 2  Failed: 0
+  Expected cost: 1.50000e6 +/- 3.46482e5 (std: 2.50000e5)
+  LP solves:    4000 (3950 first-try, 40 retried, 10 failed)
+  Avg/scenario: 0.400s
+  Time split:   Solver 600ms (75%)
+                Other  200ms (25%)
+
+# case: minute-scale
+Simulation complete in 3m 42s (100 scenarios)
+  Completed: 100  Failed: 0
+  LP solves:    4000 (3950 first-try, 40 retried, 10 failed)
+  Avg/scenario: 2.220s
+  Time split:   Solver 2m 30s (68%)
+                Other  1m 12s (32%)
+
+# case: single-scenario
+Simulation complete in 12.3s (1 scenarios)
+  Completed: 1  Failed: 0
+  Expected cost: 1.50000e6 +/- 0.00000e0 (std: 0.00000e0)
+  LP solves:    4000 (3950 first-try, 40 retried, 10 failed)
+  Avg/scenario: 12.300s
+  Time split:   Solver 2.1s (17%)
+                Other  10.2s (83%)
+
+# case: with-failures
+Simulation complete in 10.0s (200 scenarios)
+  Completed: 198  Failed: 2
+  Expected cost: 2.00000e6 +/- 1.38593e4 (std: 1.00000e5)
+  LP solves:    7920 (7850 first-try, 60 retried, 10 failed)
+  Avg/scenario: 0.051s
+  Time split:   Solver 2.1s (21%)
+                Other  7.9s (79%)
+
+# case: none-completed
+Simulation complete in 1.5s (2 scenarios)
+  Completed: 0  Failed: 2
+  LP solves:    4000 (3950 first-try, 40 retried, 10 failed)
+  Time split:   Solver 0ms (0%)
+                Other  1.5s (100%)

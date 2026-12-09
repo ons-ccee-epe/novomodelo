@@ -8,7 +8,11 @@ use std::borrow::Cow;
 use std::fs;
 use std::path::PathBuf;
 
-const LOCALE_DIR: &str = "en";
+const LOCALE_DIR: &str = if cfg!(feature = "pt-br") {
+    "pt-br"
+} else {
+    "en"
+};
 const NEUTRAL_DIR: &str = "neutral";
 
 /// Shape of the token a [`Rule::Erase`] anchor is followed by.
