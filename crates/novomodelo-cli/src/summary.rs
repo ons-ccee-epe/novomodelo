@@ -110,6 +110,17 @@ pub fn print_execution_topology(
     solver_name: &str,
     solver_version: Option<&str>,
 ) {
+    for line in execution_topology_lines(topology, n_threads, solver_name, solver_version) {
+        let _ = out.write_line(&line);
+    }
+}
+
+fn execution_topology_lines(
+    topology: &ExecutionTopology,
+    n_threads: usize,
+    solver_name: &str,
+    solver_version: Option<&str>,
+) -> Vec<String> {
     use novomodelo_comm::BackendKind;
 
     let thread_word = if n_threads == 1 {
@@ -118,19 +129,19 @@ pub fn print_execution_topology(
         "rayon threads"
     };
 
-    let _ = out.write_line(&console::style("Execution").bold().to_string());
+    let mut lines = vec![console::style("Execution").bold().to_string()];
 
     let solver_line = match solver_version {
         Some(v) => format!("{solver_name} {v}"),
         None => solver_name.to_string(),
     };
-    let _ = out.write_line(&format!("  Solver:    {solver_line}"));
+    lines.push(format!("  Solver:    {solver_line}"));
 
     match topology.backend {
         BackendKind::Local => {
-            let _ = out.write_line("  Backend:   local");
-            let _ = out.write_line(&format!("  Host:      {}", topology.leader_hostname()));
-            let _ = out.write_line(&format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push("  Backend:   local".to_string());
+            lines.push(format!("  Host:      {}", topology.leader_hostname()));
+            lines.push(format!("  Threads:   {n_threads} {thread_word}"));
         }
         BackendKind::Mpi => {
             let backend_detail = if let Some(ref mpi) = topology.mpi {
@@ -138,32 +149,32 @@ pub fn print_execution_topology(
             } else {
                 "MPI".to_string()
             };
-            let _ = out.write_line(&format!("  Backend:   {backend_detail}"));
+            lines.push(format!("  Backend:   {backend_detail}"));
 
             let thread_line = if let Some(ref mpi) = topology.mpi {
                 format!("{}, {n_threads} {thread_word} per rank", mpi.thread_level)
             } else {
                 format!("{n_threads} {thread_word} per rank")
             };
-            let _ = out.write_line(&format!("  Threads:   {thread_line}"));
+            lines.push(format!("  Threads:   {thread_line}"));
 
             let world_size = topology.world_size;
             let rank_word = if world_size == 1 { "rank" } else { "ranks" };
             let num_hosts = topology.num_hosts();
             if num_hosts <= 1 {
-                let _ = out.write_line(&format!(
+                lines.push(format!(
                     "  Layout:    {world_size} {rank_word} on {}",
                     topology.leader_hostname()
                 ));
             } else {
-                let _ = out.write_line(&format!(
+                lines.push(format!(
                     "  Layout:    {world_size} {rank_word} across {num_hosts} nodes"
                 ));
                 for host in &topology.hosts {
                     let count = host.ranks.len();
                     let rank_count_word = if count == 1 { "rank" } else { "ranks" };
                     let range = format_id_ranges(&host.ranks);
-                    let _ = out.write_line(&format!(
+                    lines.push(format!(
                         "    {}: ranks {range}  ({count} {rank_count_word})",
                         host.hostname
                     ));
@@ -178,14 +189,15 @@ pub fn print_execution_topology(
                 if let Some(cpus) = slurm.cpus_per_task {
                     slurm_parts.push(format!("{cpus} CPUs/task"));
                 }
-                let _ = out.write_line(&format!("  SLURM:     {}", slurm_parts.join(", ")));
+                lines.push(format!("  SLURM:     {}", slurm_parts.join(", ")));
             }
         }
         BackendKind::Auto => {
-            let _ = out.write_line(&format!("  Backend:   {:?}", topology.backend));
-            let _ = out.write_line(&format!("  Threads:   {n_threads} {thread_word}"));
+            lines.push(format!("  Backend:   {:?}", topology.backend));
+            lines.push(format!("  Threads:   {n_threads} {thread_word}"));
         }
     }
+    lines
 }
 
 /// Plane-source qualifiers (precomputed vs. computed from geometry) belong to
@@ -2754,5 +2766,93 @@ mod tests {
             ),
         ];
         assert_golden("unit/summary-output-path.txt", &render_cases(&cases));
+    }
+
+    use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo, MpiRuntimeInfo, SlurmJobInfo};
+
+    use super::execution_topology_lines;
+
+    fn make_topology(
+        backend: BackendKind,
+        hosts: &[(&str, &[usize])],
+        mpi: Option<MpiRuntimeInfo>,
+        slurm: Option<SlurmJobInfo>,
+    ) -> ExecutionTopology {
+        ExecutionTopology {
+            backend,
+            world_size: hosts.iter().map(|(_, ranks)| ranks.len()).sum(),
+            hosts: hosts
+                .iter()
+                .map(|&(hostname, ranks)| HostInfo {
+                    hostname: hostname.to_string(),
+                    ranks: ranks.to_vec(),
+                })
+                .collect(),
+            mpi,
+            slurm,
+        }
+    }
+
+    fn make_mpi_runtime(library: &str, standard: &str) -> MpiRuntimeInfo {
+        MpiRuntimeInfo {
+            library_version: library.to_string(),
+            standard_version: standard.to_string(),
+            thread_level: "Funneled".to_string(),
+        }
+    }
+
+    #[test]
+    fn golden_execution_topology() {
+        let version = Some("1.17.9");
+        let local = make_topology(BackendKind::Local, &[("node-a", &[0])], None, None);
+        let mpi_single = make_topology(
+            BackendKind::Mpi,
+            &[("node-a", &[0])],
+            Some(make_mpi_runtime("Open MPI v4.1.6", "MPI 4.0")),
+            Some(SlurmJobInfo {
+                job_id: "4242".to_string(),
+                node_list: None,
+                cpus_per_task: None,
+            }),
+        );
+        let mpi_slurm = make_topology(
+            BackendKind::Mpi,
+            &[("node-a", &[0, 1, 2]), ("node-b", &[3])],
+            Some(make_mpi_runtime("MPICH 4.2.1", "MPI 4.1")),
+            Some(SlurmJobInfo {
+                job_id: "123456".to_string(),
+                node_list: Some("node-[a-b]".to_string()),
+                cpus_per_task: Some(8),
+            }),
+        );
+        let mpi_bare = make_topology(BackendKind::Mpi, &[("node-a", &[0, 1])], None, None);
+        let auto = make_topology(BackendKind::Auto, &[("node-a", &[0])], None, None);
+        let cases = [
+            (
+                "local-1-thread",
+                execution_topology_lines(&local, 1, "CLP", version),
+            ),
+            (
+                "local-4-threads",
+                execution_topology_lines(&local, 4, "CLP", None),
+            ),
+            (
+                "mpi-1-rank-1-host",
+                execution_topology_lines(&mpi_single, 1, "CLP", version),
+            ),
+            (
+                "mpi-4-ranks-2-hosts-slurm",
+                execution_topology_lines(&mpi_slurm, 8, "CLP", version),
+            ),
+            (
+                "mpi-without-metadata",
+                execution_topology_lines(&mpi_bare, 2, "CLP", version),
+            ),
+            (
+                "auto-backend",
+                execution_topology_lines(&auto, 2, "CLP", None),
+            ),
+        ];
+        assert_golden("unit/execution-topology.txt", &render_cases(&cases));
     }
 }
