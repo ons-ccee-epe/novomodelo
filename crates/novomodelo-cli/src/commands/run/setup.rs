@@ -735,7 +735,7 @@ mod tests {
     use crate::commands::run::{CommBackendArg, RunArgs};
     use crate::error::CliError;
     use crate::i18n::en::En;
-    use crate::i18n::{CommandText, ErrorText};
+    use crate::i18n::{Active as T, CommandText, ErrorText};
 
     const RANK_CHECKED_ARTIFACTS: [&str; En::RANK_CHECKED_ARTIFACTS.len()] =
         En::RANK_CHECKED_ARTIFACTS;
@@ -1398,9 +1398,11 @@ mod tests {
 
     #[test]
     fn refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ() {
-        let expected = "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
-                        0x00000000000000bb); every rank must build the same PAR model from the \
-                        same inputs";
+        let expected = T.rank_fingerprint_mismatch(
+            RANK_CHECKED_ARTIFACTS[1],
+            0x0000_0000_0000_00aa,
+            0x0000_0000_0000_00bb,
+        );
         for (local, peer) in [
             (0x0000_0000_0000_00aa, 0x0000_0000_0000_00bb),
             (0x0000_0000_0000_00bb, 0x0000_0000_0000_00aa),
@@ -1409,7 +1411,7 @@ mod tests {
             assert_refuses_with(
                 fingerprints_starting_with(&[tree, local]),
                 fingerprints_starting_with(&[tree, peer]),
-                expected,
+                &expected,
             );
         }
     }
@@ -1419,16 +1421,20 @@ mod tests {
         assert_refuses_with(
             fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
             fingerprints_starting_with(&[0x0000_0000_0000_0002, 0x0000_0000_0000_00bb]),
-            "opening tree differs across MPI ranks (fingerprints 0x0000000000000001 to \
-             0x0000000000000002); every rank must build the same opening tree from the \
-             same inputs",
+            &T.rank_fingerprint_mismatch(
+                RANK_CHECKED_ARTIFACTS[0],
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0002,
+            ),
         );
         assert_refuses_with(
             fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00aa]),
             fingerprints_starting_with(&[0x0000_0000_0000_0001, 0x0000_0000_0000_00bb]),
-            "PAR model differs across MPI ranks (fingerprints 0x00000000000000aa to \
-             0x00000000000000bb); every rank must build the same PAR model from the \
-             same inputs",
+            &T.rank_fingerprint_mismatch(
+                RANK_CHECKED_ARTIFACTS[1],
+                0x0000_0000_0000_00aa,
+                0x0000_0000_0000_00bb,
+            ),
         );
     }
 
@@ -1441,9 +1447,11 @@ mod tests {
         assert_refuses_with(
             local,
             peer,
-            "hydro model set differs across MPI ranks (fingerprints 0x0000000000000100 to \
-             0x0000000000000200); every rank must build the same hydro model set from the same \
-             inputs",
+            &T.rank_fingerprint_mismatch(
+                RANK_CHECKED_ARTIFACTS[HYDRO_MODEL_SET],
+                0x0000_0000_0000_0100,
+                0x0000_0000_0000_0200,
+            ),
         );
     }
 
@@ -1455,9 +1463,11 @@ mod tests {
         assert_refuses_with(
             local,
             peer,
-            "stage LP template set differs across MPI ranks (fingerprints 0x0000000000000100 to \
-             0x0000000000000200); every rank must build the same stage LP template set from the \
-             same inputs",
+            &T.rank_fingerprint_mismatch(
+                RANK_CHECKED_ARTIFACTS[RANK_CHECKED_ARTIFACTS.len() - 1],
+                0x0000_0000_0000_0100,
+                0x0000_0000_0000_0200,
+            ),
         );
     }
 
@@ -1479,12 +1489,9 @@ mod tests {
             fingerprints_starting_with(&[0x0000_0000_0000_0011, 0x0000_0000_0000_00aa]),
         )
         .expect_err("a failed exchange must refuse");
+        let expected = T.rank_fingerprint_exchange_failed(refused("allreduce"));
         assert!(
-            matches!(
-                &err,
-                CliError::Internal { message }
-                    if message.starts_with("rank fingerprint exchange failed: ")
-            ),
+            matches!(&err, CliError::Internal { message } if *message == expected),
             "got {err:?}"
         );
     }

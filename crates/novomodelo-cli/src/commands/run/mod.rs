@@ -430,7 +430,7 @@ mod tests {
     use super::setup::resolve_thread_count;
     use super::{RunOutcome, check_stats_overflow, host_layouts};
     use crate::i18n::en::En;
-    use crate::i18n::{CommandText, ErrorText};
+    use crate::i18n::{Active as T, CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
     use novomodelo_sddp::{SolverStatsDelta, delta_to_stats_row};
 
@@ -596,7 +596,7 @@ mod tests {
             let err = check_stats_overflow(&delta).unwrap_err();
             let msg = err.to_string();
             assert!(
-                msg.contains("exceeds 2^53"),
+                msg.contains(&T.solver_stats_counter_overflow(field, over_limit)),
                 "field '{field}': message was: {msg}"
             );
             assert!(

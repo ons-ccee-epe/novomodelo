@@ -466,8 +466,8 @@ mod tests {
     use crate::commands::run::training::run_training_phase;
     use crate::commands::run::{CommBackendArg, RunArgs, RunContext};
     use crate::error::CliError;
-    use crate::i18n::ErrorText;
     use crate::i18n::en::En;
+    use crate::i18n::{Active as T, ErrorText};
     use crate::progress::RenderMode;
 
     #[derive(Default)]
@@ -608,7 +608,7 @@ mod tests {
 
         match outcome {
             Err(CliError::Internal { message }) => assert!(
-                message.contains("a peer rank failed simulation"),
+                message.contains(T::SIMULATION_PEER_FAILED),
                 "expected the peer-failure lockstep error, got: {message}"
             ),
             other => panic!("expected the peer-failure lockstep error, got {other:?}"),

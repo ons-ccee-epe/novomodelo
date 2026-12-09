@@ -474,8 +474,9 @@ mod tests {
         let path = PathBuf::from("/case/dir");
         let output = report_lines(&make_report().warnings, &path).join("\n");
         assert!(
-            output.contains("warning:"),
-            "expected 'warning:' in output, got: {output}"
+            output.contains(T::WARNING_LABEL),
+            "expected {:?} in output, got: {output}",
+            T::WARNING_LABEL
         );
     }
 
@@ -494,7 +495,7 @@ mod tests {
         let path = PathBuf::from("/case/dir");
         let output = report_lines(&make_report().warnings, &path).join("\n");
         assert!(
-            output.contains("0 errors") && output.contains("1 warnings"),
+            output.contains(&T.validation_header(0, 1, path.display())),
             "expected summary header with counts, got: {output}"
         );
     }

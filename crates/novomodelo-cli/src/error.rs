@@ -436,7 +436,7 @@ mod tests {
             "expected the report in the rendered lines, got: {joined}"
         );
         assert!(
-            joined.contains("run `novomodelo validate <CASE_DIR>`"),
+            joined.contains(T::VALIDATE_HINT),
             "expected the validate hint in the rendered lines, got: {joined}"
         );
     }
@@ -983,7 +983,10 @@ mod tests {
         };
         assert_eq!(
             context,
-            "checkpoint write at iteration 2: /proc/novomodelo-unwritable-policy.staging"
+            format!(
+                "{}: /proc/novomodelo-unwritable-policy.staging",
+                T.checkpoint_write_prefix(2)
+            )
         );
 
         let refusal = OutputError::ForeignEntry {
@@ -1004,7 +1007,7 @@ mod tests {
         };
         assert_eq!(
             report,
-            format!("checkpoint write at iteration 2: {display}")
+            format!("{}: {display}", T.checkpoint_write_prefix(2))
         );
     }
 
@@ -1069,10 +1072,7 @@ mod tests {
         let CliError::Solver { message } = cli_err else {
             unreachable!("checked above")
         };
-        assert_eq!(
-            message,
-            "LP infeasible at scenario 5, stage 3: primal infeasible"
-        );
+        assert_eq!(message, T.sim_lp_infeasible(5, 3, "primal infeasible"));
     }
 
     #[test]
