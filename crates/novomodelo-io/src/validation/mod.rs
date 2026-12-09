@@ -130,6 +130,17 @@ impl ValidationEntry {
     pub fn diagnostic(&self) -> &Diagnostic {
         &self.diagnostic
     }
+
+    /// The finding as one `[Kind] file (entity): text` line.
+    #[must_use]
+    pub fn line(&self, text: impl std::fmt::Display) -> String {
+        let file = self.file.display();
+        if let Some(entity) = &self.entity {
+            format!("[{:?}] {file} ({entity}): {text}", self.kind)
+        } else {
+            format!("[{:?}] {file}: {text}", self.kind)
+        }
+    }
 }
 
 // ── ValidationContext ─────────────────────────────────────────────────────────
@@ -225,7 +236,8 @@ impl ValidationContext {
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
     /// were collected.  The `description` field contains all error messages
-    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`.
+    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`, and
+    /// `entries` carries the error findings themselves.
     ///
     /// # Examples
     ///
@@ -246,25 +258,23 @@ impl ValidationContext {
     /// assert!(ctx.into_result().is_ok());
     /// ```
     pub fn into_result(self) -> Result<(), LoadError> {
-        let error_messages: Vec<String> = self
+        let entries: Vec<ValidationEntry> = self
             .entries
-            .iter()
+            .into_iter()
             .filter(|e| e.severity == Severity::Error)
-            .map(|e| {
-                let file = e.file.display();
-                if let Some(entity) = &e.entity {
-                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.diagnostic)
-                } else {
-                    format!("[{:?}] {file}: {}", e.kind, e.diagnostic)
-                }
-            })
             .collect();
 
-        if error_messages.is_empty() {
+        if entries.is_empty() {
             return Ok(());
         }
+        let description = entries
+            .iter()
+            .map(|e| e.line(e.message()))
+            .collect::<Vec<_>>()
+            .join("\n");
         Err(LoadError::ConstraintError {
-            description: error_messages.join("\n"),
+            description,
+            entries,
         })
     }
 }
@@ -434,5 +444,51 @@ mod tests {
             description.contains("required file 'system/buses.json' not found"),
             "description should contain second error, got: {description}"
         );
+    }
+
+    #[test]
+    fn constraint_error_carries_the_error_entries() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        ctx.record(
+            "system/buses.json",
+            None::<&str>,
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/buses.json",
+            },
+        );
+        let LoadError::ConstraintError {
+            description,
+            entries,
+        } = ctx.into_result().unwrap_err()
+        else {
+            unreachable!("into_result fails only with a ConstraintError");
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            description,
+            "[FileNotFound] system/hydros.json (hydro_042): required file \
+             'system/hydros.json' not found in case directory\n\
+             [FileNotFound] system/buses.json: required file 'system/buses.json' not found in \
+             case directory"
+        );
+        for (entry, line) in entries.iter().zip(description.lines()) {
+            assert_eq!(entry.line(entry.message()), line);
+        }
     }
 }

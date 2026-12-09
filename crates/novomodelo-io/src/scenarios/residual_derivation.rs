@@ -119,6 +119,7 @@ pub fn populate_derived_residual_ratios(
                              derive residual_std_ratio",
                             model.stage_id
                         ),
+                        entries: Vec::new(),
                     });
                 }
                 None => {}
@@ -139,6 +140,7 @@ pub fn populate_derived_residual_ratios(
         }
         .ok_or_else(|| LoadError::ConstraintError {
             description: format!("residual_std_ratio closure is singular for hydro_id={hydro_id}"),
+            entries: Vec::new(),
         })?;
 
         if let Some(season) = derived.iter().position(|r| !r.is_finite()) {
@@ -148,6 +150,7 @@ pub fn populate_derived_residual_ratios(
                      season={season}: the coefficients imply a non-stationary process \
                      (implied residual variance 1 - sum(psi*rho) is negative)"
                 ),
+                entries: Vec::new(),
             });
         }
 
@@ -490,7 +493,7 @@ mod tests {
 
         let err = populate_derived_residual_ratios(&mut models, &stage_to_season, 1).unwrap_err();
         match err {
-            LoadError::ConstraintError { description } => {
+            LoadError::ConstraintError { description, .. } => {
                 assert!(
                     description.contains("non-finite") && description.contains("hydro_id=9"),
                     "error should name the failure class and the hydro, got: {description}"
@@ -515,7 +518,7 @@ mod tests {
 
         let err = populate_derived_residual_ratios(&mut models, &stage_to_season, 1).unwrap_err();
         match err {
-            LoadError::ConstraintError { description } => {
+            LoadError::ConstraintError { description, .. } => {
                 assert!(
                     description.contains("hydro_id=7"),
                     "error should name the hydro, got: {description}"

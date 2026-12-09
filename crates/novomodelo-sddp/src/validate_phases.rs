@@ -235,6 +235,7 @@ fn policy_load_warning(load: FullFcfLoadKind, policy_dir: &Path, message: &str) 
         file: policy_dir.display().to_string(),
         entity: None,
         message: message.to_owned(),
+        diagnostic: None,
     }
 }
 
@@ -314,6 +315,7 @@ fn inflow_residual_warnings(
         file: file.to_owned(),
         entity: None,
         message,
+        diagnostic: None,
     };
     let key = format!(
         "modeling.inflow_residual.distribution = \"{}\"",

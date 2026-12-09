@@ -54,7 +54,7 @@ fn load_case_rejects_scalar_parameter_with_missing_hydro_reference() {
 
     let err = load_case(dir.path()).expect_err("dangling hydro_id must be rejected");
     match err {
-        LoadError::ConstraintError { description } => {
+        LoadError::ConstraintError { description, .. } => {
             assert!(
                 description.contains("rho_eq_missing"),
                 "error must name the offending parameter; got: {description}"
@@ -80,7 +80,7 @@ fn load_case_rejects_per_stage_length_mismatch() {
 
     let err = load_case(dir.path()).expect_err("per_stage length mismatch must be rejected");
     match err {
-        LoadError::ConstraintError { description } => {
+        LoadError::ConstraintError { description, .. } => {
             assert!(
                 description.contains("wrong_length"),
                 "error must name the offending parameter; got: {description}"
@@ -108,7 +108,7 @@ fn load_case_rejects_duplicate_parameter_id() {
 
     let err = load_case(dir.path()).expect_err("duplicate parameter id must be rejected");
     match err {
-        LoadError::ConstraintError { description } => {
+        LoadError::ConstraintError { description, .. } => {
             assert!(
                 description.contains("duplicate"),
                 "error must mention duplicate; got: {description}"

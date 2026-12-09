@@ -339,6 +339,7 @@ mod tests {
     fn display_io_variant_contains_io_and_underlying_message() {
         let inner = LoadError::ConstraintError {
             description: "hydro cascade contains a cycle".to_string(),
+            entries: Vec::new(),
         };
         let err = SddpError::Io(inner);
         let msg = err.to_string();
@@ -543,6 +544,7 @@ mod tests {
             }),
             SddpError::Io(LoadError::ConstraintError {
                 description: "cycle".to_string(),
+                entries: Vec::new(),
             }),
             SddpError::Validation("bad config".to_string()),
             SddpError::Infeasible {
@@ -576,6 +578,7 @@ mod tests {
             }),
             SddpError::Io(LoadError::ConstraintError {
                 description: "test".to_string(),
+                entries: Vec::new(),
             }),
             SddpError::Validation("test validation".to_string()),
             SddpError::Infeasible {
@@ -673,6 +676,7 @@ mod tests {
             (
                 SddpError::Io(LoadError::ConstraintError {
                     description: "cycle".to_string(),
+                    entries: Vec::new(),
                 }),
                 ErrorClass::InvalidInput,
             ),

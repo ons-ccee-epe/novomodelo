@@ -110,7 +110,7 @@ fn test_load_case_rejects_conflict() {
     write_productivity_parquet(&dir, &[(1, Some(0), Some(1.1))]);
 
     let err = load_case(dir.path()).expect_err("expected conflict to be rejected");
-    let LoadError::ConstraintError { description } = err else {
+    let LoadError::ConstraintError { description, .. } = err else {
         panic!("expected LoadError::ConstraintError, got {err}");
     };
     assert!(
@@ -140,7 +140,7 @@ fn test_load_case_rejects_gap() {
     .unwrap();
 
     let err = load_case(dir.path()).expect_err("expected coverage gap to be rejected");
-    let LoadError::ConstraintError { description } = err else {
+    let LoadError::ConstraintError { description, .. } = err else {
         panic!("expected LoadError::ConstraintError, got {err}");
     };
     assert!(

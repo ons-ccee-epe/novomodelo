@@ -268,7 +268,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                         context: path.display().to_string(),
                     });
                 }
-                LoadError::ConstraintError { description } => {
+                LoadError::ConstraintError { description, .. } => {
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
                         format_constraint_description(term, &description, 0, &args.case_dir);
@@ -406,6 +406,7 @@ mod tests {
                 file: "system/thermals.json".to_string(),
                 entity: None,
                 message: "thermal has zero capacity".to_string(),
+                diagnostic: None,
             }],
         }
     }
@@ -569,6 +570,7 @@ mod tests {
                 file: "system/buses.json".to_string(),
                 entity: Some("bus_01".to_string()),
                 message: "bus is unreferenced".to_string(),
+                diagnostic: None,
             }],
         };
         let output = report_lines(&report.warnings, &PathBuf::from("/case/dir")).join("\n");
@@ -586,6 +588,7 @@ mod tests {
             file: file.to_string(),
             entity: entity.map(str::to_string),
             message: message.to_string(),
+            diagnostic: None,
         };
         let cases = [
             ("empty", report_lines(&[], case_dir)),

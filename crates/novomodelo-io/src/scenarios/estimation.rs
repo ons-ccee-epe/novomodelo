@@ -375,6 +375,7 @@ fn run_partial_estimation(
                           but system.inflow_models() is empty; \
                           no user stats available for partial estimation"
                 .to_string(),
+            entries: Vec::new(),
         }));
     }
 
@@ -685,6 +686,7 @@ fn validate_partial_estimation_coverage(
                      all hydros with estimated AR must have user-provided stats",
                 ids = ids.join(", ")
             ),
+            entries: Vec::new(),
         }));
     }
 

@@ -657,6 +657,7 @@ mod tests {
     fn from_load_error_constraint_maps_to_validation() {
         let load_err = LoadError::ConstraintError {
             description: "hydro cascade contains a cycle".to_string(),
+            entries: Vec::new(),
         };
         let cli_err = CliError::from(load_err);
         assert!(
@@ -825,6 +826,7 @@ mod tests {
             }),
             Io(LoadError::ConstraintError {
                 description: "cycle".to_string(),
+                entries: Vec::new(),
             }),
             PolicySoftwareMismatch {
                 policy_software: None,

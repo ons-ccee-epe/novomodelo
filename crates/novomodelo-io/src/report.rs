@@ -41,6 +41,7 @@ use serde::Serialize;
 
 use crate::LoadError;
 use crate::validation::ValidationContext;
+use crate::validation::diagnostic::Diagnostic;
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -55,6 +56,9 @@ pub struct ReportEntry {
     pub entity: Option<String>,
     /// Human-readable description of the problem.
     pub message: String,
+    /// The typed finding behind `message`; `None` for warnings not built from validation.
+    #[serde(skip)]
+    pub diagnostic: Option<Diagnostic>,
 }
 
 // ── ValidationReport ─────────────────────────────────────────────────────────
@@ -160,6 +164,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
+            diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
 
@@ -171,6 +176,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
+            diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
 
@@ -297,5 +303,27 @@ mod tests {
         assert_eq!(report.error_count, 1);
 
         assert!(ctx.into_result().is_err());
+    }
+
+    #[test]
+    fn report_json_omits_the_typed_diagnostic() {
+        let mut ctx = ValidationContext::new();
+        ctx.record(
+            "system/thermals.json",
+            Some("T1"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+        let report = generate_report(&ctx);
+        assert!(report.warnings[0].diagnostic.is_some());
+
+        let json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        let entry = json["warnings"][0].as_object().unwrap();
+        let mut keys: Vec<&str> = entry.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["entity", "file", "kind", "message"]);
     }
 }

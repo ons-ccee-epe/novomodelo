@@ -82,7 +82,7 @@ const THERMAL_PAIR_MESSAGE: &str =
     "`thermal_stages` and `thermal_bounds` must be declared together";
 
 fn sole_error_entry<T>(name: &str, result: Result<T, LoadError>) -> String {
-    let Err(LoadError::ConstraintError { description }) = result else {
+    let Err(LoadError::ConstraintError { description, .. }) = result else {
         panic!("{name}: expected a validation error");
     };
     let [entry] = description.lines().collect::<Vec<_>>()[..] else {
@@ -229,7 +229,7 @@ fn incomplete_thermal_pair_names_the_missing_key_as_entity() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         write_file(dir.path(), "post_study_stages.json", json);
-        let Err(LoadError::ConstraintError { description }) = validate_case(dir.path()) else {
+        let Err(LoadError::ConstraintError { description, .. }) = validate_case(dir.path()) else {
             panic!("{json}: expected a validation error");
         };
         assert!(

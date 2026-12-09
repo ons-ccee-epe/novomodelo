@@ -1384,6 +1384,7 @@ mod tests {
             },
             LoadError::ConstraintError {
                 description: "cascade has a cycle".to_string(),
+                entries: Vec::new(),
             },
         ];
         let mut ctx = ValidationContext::new();

@@ -372,7 +372,7 @@ mod tests {
 
     fn constraint_error(dir: &TempDir) -> String {
         match load_case_with_artifacts(dir.path()) {
-            Err(LoadError::ConstraintError { description }) => description,
+            Err(LoadError::ConstraintError { description, .. }) => description,
             other => panic!("expected a constraint error, got {other:?}"),
         }
     }

@@ -7,6 +7,8 @@
 use std::io::Error;
 use std::path::{Path, PathBuf};
 
+use crate::validation::ValidationEntry;
+
 /// Errors that can occur during case loading.
 ///
 /// Variants are ordered by the pipeline phase in which they typically occur:
@@ -61,6 +63,9 @@ pub enum LoadError {
     ConstraintError {
         /// Human-readable description of the violated constraint.
         description: String,
+        /// The validation findings behind `description`; empty when the error does not
+        /// come from validation.
+        entries: Vec<ValidationEntry>,
     },
 }
 
@@ -179,6 +184,7 @@ mod tests {
     fn test_load_error_is_std_error() {
         let err = LoadError::ConstraintError {
             description: "hydro cascade contains a cycle".to_string(),
+            entries: Vec::new(),
         };
         let dyn_err: &dyn std::error::Error = &err;
         assert!(dyn_err.source().is_none());
@@ -208,6 +214,7 @@ mod tests {
         assert_eq!(
             LoadError::ConstraintError {
                 description: "x".to_string(),
+                entries: Vec::new(),
             }
             .kind(),
             "ConstraintError"
