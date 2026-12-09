@@ -4,7 +4,7 @@
 use std::fmt::Display;
 
 use super::en::En;
-use super::{NumberText, SummaryText};
+use super::{NumberText, ProgressText, SummaryText};
 
 /// The Brazilian Portuguese locale.
 #[cfg_attr(
@@ -23,6 +23,85 @@ impl NumberText for PtBr {
 
     fn num_fixed(&self, v: f64, decimals: usize) -> String {
         En.num_fixed(v, decimals)
+    }
+}
+
+impl ProgressText for PtBr {
+    const TRAINING_TEMPLATE: &'static str = En::TRAINING_TEMPLATE;
+    const SIMULATION_TEMPLATE: &'static str = En::SIMULATION_TEMPLATE;
+    const LB_LABEL: &'static str = En::LB_LABEL;
+    const UB_LABEL: &'static str = En::UB_LABEL;
+    const GAP_LABEL: &'static str = En::GAP_LABEL;
+    const FWD_LABEL: &'static str = En::FWD_LABEL;
+    const BWD_LABEL: &'static str = En::BWD_LABEL;
+    const LP_AVG_LABEL: &'static str = En::LP_AVG_LABEL;
+    const TRAINING_BAR_STARTING: &'static str = En::TRAINING_BAR_STARTING;
+    const BAR_DONE: &'static str = En::BAR_DONE;
+
+    fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String {
+        En.simulation_bar_starting(ranks, threads_per_rank)
+    }
+
+    fn iteration_status(
+        &self,
+        lower_bound: f64,
+        upper_bound: f64,
+        gap_percent: f64,
+        forward_ms: u64,
+        backward_ms: u64,
+    ) -> String {
+        En.iteration_status(
+            lower_bound,
+            upper_bound,
+            gap_percent,
+            forward_ms,
+            backward_ms,
+        )
+    }
+
+    fn training_bar_finished(&self, final_lower_bound: f64, final_upper_bound: f64) -> String {
+        En.training_bar_finished(final_lower_bound, final_upper_bound)
+    }
+
+    fn lp_avg(&self, avg_ms: f64) -> String {
+        En.lp_avg(avg_ms)
+    }
+
+    fn training_log_starting(&self, max_iterations: u64) -> String {
+        En.training_log_starting(max_iterations)
+    }
+
+    fn simulation_log_starting(
+        &self,
+        n_scenarios: u32,
+        ranks: u32,
+        threads_per_rank: u32,
+    ) -> String {
+        En.simulation_log_starting(n_scenarios, ranks, threads_per_rank)
+    }
+
+    fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String {
+        En.training_log_prefix(iteration, max_iterations)
+    }
+
+    fn training_log_line(
+        &self,
+        iteration: u64,
+        max_iterations: u64,
+        status: impl Display,
+        time_cell: impl Display,
+    ) -> String {
+        En.training_log_line(iteration, max_iterations, status, time_cell)
+    }
+
+    fn simulation_log_line(
+        &self,
+        scenarios_complete: u32,
+        scenarios_total: u32,
+        avg_lp: impl Display,
+        time_cell: impl Display,
+    ) -> String {
+        En.simulation_log_line(scenarios_complete, scenarios_total, avg_lp, time_cell)
     }
 }
 

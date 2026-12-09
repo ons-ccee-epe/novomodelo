@@ -30,12 +30,7 @@ use console::Term;
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
 use novomodelo_core::TrainingEvent;
 
-use crate::i18n::{Active as T, NumberText};
-
-const TRAINING_TEMPLATE: &str =
-    "Training   {bar:40} {pos}/{len} iter  {msg}  [{elapsed_precise} < {eta_precise}]";
-const SIMULATION_TEMPLATE: &str =
-    "Simulation {bar:40} {pos}/{len} scenarios  {msg}  [{elapsed_precise} < {eta_precise}]";
+use crate::i18n::{Active as T, ProgressText};
 
 /// Format a millisecond count as `HH:MM:SS`.
 ///
@@ -83,7 +78,7 @@ fn fmt_time_cell(elapsed_ms: u64, eta_ms: Option<u64>) -> String {
 #[allow(clippy::cast_precision_loss)]
 fn fmt_avg_lp_time(total_ms: f64, count: u64) -> String {
     if count > 0 {
-        format!("LP: {:.1}ms avg", total_ms / count as f64)
+        T.lp_avg(total_ms / count as f64)
     } else {
         String::new()
     }
@@ -276,10 +271,10 @@ impl BarRenderer {
         match *event {
             TrainingEvent::TrainingStarted { .. } => {
                 let bar = self.training_bar.get_or_insert_with(|| {
-                    create_bar(self.max_iterations, self.term_width, TRAINING_TEMPLATE)
+                    create_bar(self.max_iterations, self.term_width, T::TRAINING_TEMPLATE)
                 });
                 bar.set_position(0);
-                bar.set_message("starting...");
+                bar.set_message(T::TRAINING_BAR_STARTING);
             }
             TrainingEvent::SimulationStarted {
                 n_scenarios,
@@ -288,12 +283,14 @@ impl BarRenderer {
                 ..
             } => {
                 let bar = self.simulation_bar.get_or_insert_with(|| {
-                    create_bar(u64::from(n_scenarios), self.term_width, SIMULATION_TEMPLATE)
+                    create_bar(
+                        u64::from(n_scenarios),
+                        self.term_width,
+                        T::SIMULATION_TEMPLATE,
+                    )
                 });
                 bar.set_position(0);
-                bar.set_message(format!(
-                    "starting... ({ranks} ranks × {threads_per_rank} threads)"
-                ));
+                bar.set_message(T.simulation_bar_starting(ranks, threads_per_rank));
             }
             TrainingEvent::IterationSummary {
                 iteration,
@@ -305,14 +302,16 @@ impl BarRenderer {
                 ..
             } => {
                 let bar = self.training_bar.get_or_insert_with(|| {
-                    create_bar(self.max_iterations, self.term_width, TRAINING_TEMPLATE)
+                    create_bar(self.max_iterations, self.term_width, T::TRAINING_TEMPLATE)
                 });
                 let gap_pct = gap * 100.0;
                 bar.set_position(iteration);
-                bar.set_message(format!(
-                    "LB: {}  UB: {}  gap: {gap_pct:.5}%  fwd: {forward_ms}ms / bwd: {backward_ms}ms",
-                    T.num_sci(lower_bound),
-                    T.num_sci(upper_bound)
+                bar.set_message(T.iteration_status(
+                    lower_bound,
+                    upper_bound,
+                    gap_pct,
+                    forward_ms,
+                    backward_ms,
                 ));
             }
             TrainingEvent::TrainingFinished {
@@ -323,11 +322,7 @@ impl BarRenderer {
             } => {
                 if let Some(bar) = self.training_bar.take() {
                     bar.set_position(iterations);
-                    bar.finish_with_message(format!(
-                        "LB: {}  UB: {}  done",
-                        T.num_sci(final_lb),
-                        T.num_sci(final_ub)
-                    ));
+                    bar.finish_with_message(T.training_bar_finished(final_lb, final_ub));
                     // Force a newline after the finished bar so the summary
                     // printed by the main thread starts on a fresh line.
                     let _ = Term::stderr().write_line("");
@@ -344,7 +339,7 @@ impl BarRenderer {
                     create_bar(
                         u64::from(scenarios_total),
                         self.term_width,
-                        SIMULATION_TEMPLATE,
+                        T::SIMULATION_TEMPLATE,
                     )
                 });
                 bar.set_position(u64::from(scenarios_complete));
@@ -355,7 +350,7 @@ impl BarRenderer {
             TrainingEvent::SimulationFinished { scenarios, .. } => {
                 if let Some(bar) = self.simulation_bar.take() {
                     bar.set_position(u64::from(scenarios));
-                    bar.finish_with_message("done");
+                    bar.finish_with_message(T::BAR_DONE);
                     let _ = Term::stderr().write_line("");
                 }
             }
@@ -428,10 +423,9 @@ impl LineRenderer {
     fn handle(&mut self, event: &TrainingEvent) {
         match *event {
             TrainingEvent::TrainingStarted { .. } => {
-                let _ = self.out.write_line(&format!(
-                    "Training   starting... (max {} iterations)",
-                    self.max_iterations
-                ));
+                let _ = self
+                    .out
+                    .write_line(&T.training_log_starting(self.max_iterations));
             }
             TrainingEvent::SimulationStarted {
                 n_scenarios,
@@ -439,8 +433,10 @@ impl LineRenderer {
                 threads_per_rank,
                 ..
             } => {
-                let _ = self.out.write_line(&format!(
-                    "Simulation starting... ({n_scenarios} scenarios across {ranks} ranks × {threads_per_rank} threads)"
+                let _ = self.out.write_line(&T.simulation_log_starting(
+                    n_scenarios,
+                    ranks,
+                    threads_per_rank,
                 ));
             }
             TrainingEvent::IterationSummary {
@@ -458,11 +454,13 @@ impl LineRenderer {
                     wall_time_ms,
                     eta_millis(wall_time_ms, iteration, self.max_iterations),
                 );
-                let _ = self.out.write_line(&format!(
-                    "Training   {iteration}/{max} iter  LB: {lb}  UB: {ub}  gap: {gap_pct:.5}%  fwd: {forward_ms}ms / bwd: {backward_ms}ms  {time_cell}",
-                    max = self.max_iterations,
-                    lb = T.num_sci(lower_bound),
-                    ub = T.num_sci(upper_bound),
+                let status =
+                    T.iteration_status(lower_bound, upper_bound, gap_pct, forward_ms, backward_ms);
+                let _ = self.out.write_line(&T.training_log_line(
+                    iteration,
+                    self.max_iterations,
+                    status,
+                    time_cell,
                 ));
             }
             TrainingEvent::SimulationProgress {
@@ -484,8 +482,11 @@ impl LineRenderer {
                         u64::from(scenarios_total),
                     ),
                 );
-                let _ = self.out.write_line(&format!(
-                    "Simulation {scenarios_complete}/{scenarios_total} scenarios  {avg_lp}  {time_cell}"
+                let _ = self.out.write_line(&T.simulation_log_line(
+                    scenarios_complete,
+                    scenarios_total,
+                    avg_lp,
+                    time_cell,
                 ));
             }
             TrainingEvent::TrainingFinished { .. }
@@ -509,9 +510,15 @@ impl LineRenderer {
 mod tests {
     use std::sync::mpsc;
 
+    use indicatif::ProgressStyle;
     use novomodelo_core::{TrainingEvent, WelfordAccumulator};
 
-    use super::{RenderMode, eta_millis, fmt_hms, fmt_time_cell, run_progress_thread};
+    use super::{
+        RenderMode, eta_millis, fmt_avg_lp_time, fmt_hms, fmt_time_cell, run_progress_thread,
+    };
+    use crate::i18n::ProgressText;
+    use crate::i18n::en::En;
+    use crate::i18n::pt_br::PtBr;
 
     #[test]
     fn fmt_hms_pads_hours_minutes_seconds() {
@@ -554,6 +561,75 @@ mod tests {
     #[test]
     fn fmt_time_cell_shows_elapsed_only_when_eta_absent() {
         assert_eq!(fmt_time_cell(61_500, None), "[00:01:01]");
+    }
+
+    #[test]
+    fn progress_templates_parse_for_both_locales() {
+        for template in [
+            <En as ProgressText>::TRAINING_TEMPLATE,
+            <En as ProgressText>::SIMULATION_TEMPLATE,
+            <PtBr as ProgressText>::TRAINING_TEMPLATE,
+            <PtBr as ProgressText>::SIMULATION_TEMPLATE,
+        ] {
+            assert!(ProgressStyle::with_template(template).is_ok(), "{template}");
+        }
+    }
+
+    #[test]
+    fn en_progress_templates_match_base_literals() {
+        assert_eq!(
+            En::TRAINING_TEMPLATE,
+            "Training   {bar:40} {pos}/{len} iter  {msg}  [{elapsed_precise} < {eta_precise}]"
+        );
+        assert_eq!(
+            En::SIMULATION_TEMPLATE,
+            "Simulation {bar:40} {pos}/{len} scenarios  {msg}  [{elapsed_precise} < {eta_precise}]"
+        );
+    }
+
+    #[test]
+    fn en_progress_bar_messages_match_base_literals() {
+        assert_eq!(En::TRAINING_BAR_STARTING, "starting...");
+        assert_eq!(
+            En.simulation_bar_starting(4, 8),
+            "starting... (4 ranks × 8 threads)"
+        );
+        assert_eq!(
+            En.iteration_status(1.5e7, 2.5e7, 9.0, 80, 100),
+            "LB: 1.50000e7  UB: 2.50000e7  gap: 9.00000%  fwd: 80ms / bwd: 100ms"
+        );
+        assert_eq!(
+            En.training_bar_finished(105.0, 106.0),
+            "LB: 1.05000e2  UB: 1.06000e2  done"
+        );
+        assert_eq!(fmt_avg_lp_time(7.0, 5), "LP: 1.4ms avg");
+        assert_eq!(fmt_avg_lp_time(0.0, 0), "");
+        assert_eq!(En::BAR_DONE, "done");
+    }
+
+    #[test]
+    fn en_progress_log_lines_match_base_literals() {
+        assert_eq!(
+            En.training_log_starting(128),
+            "Training   starting... (max 128 iterations)"
+        );
+        assert_eq!(
+            En.simulation_log_starting(100, 1, 1),
+            "Simulation starting... (100 scenarios across 1 ranks × 1 threads)"
+        );
+        assert_eq!(
+            En.training_log_line(
+                2,
+                128,
+                En.iteration_status(1.5e7, 2.5e7, 9.0, 80, 100),
+                fmt_time_cell(1_000, Some(126_000))
+            ),
+            "Training   2/128 iter  LB: 1.50000e7  UB: 2.50000e7  gap: 9.00000%  fwd: 80ms / bwd: 100ms  [00:00:01 < 00:02:06]"
+        );
+        assert_eq!(
+            En.simulation_log_line(1, 100, fmt_avg_lp_time(7.0, 5), fmt_time_cell(1_000, None)),
+            "Simulation 1/100 scenarios  LP: 1.4ms avg  [00:00:01]"
+        );
     }
 
     #[allow(clippy::cast_precision_loss)]

@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use super::{NumberText, SummaryText};
+use super::{NumberText, ProgressText, SummaryText};
 
 /// The English locale.
 #[cfg_attr(
@@ -21,6 +21,105 @@ impl NumberText for En {
 
     fn num_fixed(&self, v: f64, decimals: usize) -> String {
         format!("{v:.decimals$}")
+    }
+}
+
+impl ProgressText for En {
+    const TRAINING_TEMPLATE: &'static str =
+        "Training   {bar:40} {pos}/{len} iter  {msg}  [{elapsed_precise} < {eta_precise}]";
+    const SIMULATION_TEMPLATE: &'static str =
+        "Simulation {bar:40} {pos}/{len} scenarios  {msg}  [{elapsed_precise} < {eta_precise}]";
+    const LB_LABEL: &'static str = "LB: ";
+    const UB_LABEL: &'static str = "UB: ";
+    const GAP_LABEL: &'static str = "gap: ";
+    const FWD_LABEL: &'static str = "fwd: ";
+    const BWD_LABEL: &'static str = "bwd: ";
+    const LP_AVG_LABEL: &'static str = "LP: ";
+    const TRAINING_BAR_STARTING: &'static str = "starting...";
+    const BAR_DONE: &'static str = "done";
+
+    fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String {
+        format!("starting... ({ranks} ranks \u{d7} {threads_per_rank} threads)")
+    }
+
+    fn iteration_status(
+        &self,
+        lower_bound: f64,
+        upper_bound: f64,
+        gap_percent: f64,
+        forward_ms: u64,
+        backward_ms: u64,
+    ) -> String {
+        format!(
+            "{}{}  {}{}  {}{}%  {}{forward_ms}ms / {}{backward_ms}ms",
+            Self::LB_LABEL,
+            self.num_sci(lower_bound),
+            Self::UB_LABEL,
+            self.num_sci(upper_bound),
+            Self::GAP_LABEL,
+            self.num_fixed(gap_percent, 5),
+            Self::FWD_LABEL,
+            Self::BWD_LABEL
+        )
+    }
+
+    fn training_bar_finished(&self, final_lower_bound: f64, final_upper_bound: f64) -> String {
+        format!(
+            "{}{}  {}{}  {}",
+            Self::LB_LABEL,
+            self.num_sci(final_lower_bound),
+            Self::UB_LABEL,
+            self.num_sci(final_upper_bound),
+            Self::BAR_DONE
+        )
+    }
+
+    fn lp_avg(&self, avg_ms: f64) -> String {
+        format!("{}{}ms avg", Self::LP_AVG_LABEL, self.num_fixed(avg_ms, 1))
+    }
+
+    fn training_log_starting(&self, max_iterations: u64) -> String {
+        format!("Training   starting... (max {max_iterations} iterations)")
+    }
+
+    fn simulation_log_starting(
+        &self,
+        n_scenarios: u32,
+        ranks: u32,
+        threads_per_rank: u32,
+    ) -> String {
+        format!(
+            "Simulation starting... ({n_scenarios} scenarios across {ranks} ranks \u{d7} {threads_per_rank} threads)"
+        )
+    }
+
+    fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String {
+        format!("Training   {iteration}/{max_iterations} iter")
+    }
+
+    fn training_log_line(
+        &self,
+        iteration: u64,
+        max_iterations: u64,
+        status: impl Display,
+        time_cell: impl Display,
+    ) -> String {
+        format!(
+            "{}  {status}  {time_cell}",
+            self.training_log_prefix(iteration, max_iterations)
+        )
+    }
+
+    fn simulation_log_line(
+        &self,
+        scenarios_complete: u32,
+        scenarios_total: u32,
+        avg_lp: impl Display,
+        time_cell: impl Display,
+    ) -> String {
+        format!(
+            "Simulation {scenarios_complete}/{scenarios_total} scenarios  {avg_lp}  {time_cell}"
+        )
     }
 }
 

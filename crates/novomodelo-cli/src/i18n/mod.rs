@@ -16,6 +16,55 @@ pub trait NumberText {
     fn num_fixed(&self, v: f64, decimals: usize) -> String;
 }
 
+/// Text of the progress bars and the log-mode progress lines.
+pub trait ProgressText {
+    const TRAINING_TEMPLATE: &'static str;
+    const SIMULATION_TEMPLATE: &'static str;
+    const LB_LABEL: &'static str;
+    const UB_LABEL: &'static str;
+    const GAP_LABEL: &'static str;
+    const FWD_LABEL: &'static str;
+    const BWD_LABEL: &'static str;
+    const LP_AVG_LABEL: &'static str;
+    const TRAINING_BAR_STARTING: &'static str;
+    const BAR_DONE: &'static str;
+    fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String;
+    /// Shared by the bar message and the log-mode line, so the two modes cannot drift.
+    fn iteration_status(
+        &self,
+        lower_bound: f64,
+        upper_bound: f64,
+        gap_percent: f64,
+        forward_ms: u64,
+        backward_ms: u64,
+    ) -> String;
+    fn training_bar_finished(&self, final_lower_bound: f64, final_upper_bound: f64) -> String;
+    /// Shared by the bar message and the log-mode line.
+    fn lp_avg(&self, avg_ms: f64) -> String;
+    fn training_log_starting(&self, max_iterations: u64) -> String;
+    fn simulation_log_starting(
+        &self,
+        n_scenarios: u32,
+        ranks: u32,
+        threads_per_rank: u32,
+    ) -> String;
+    fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String;
+    fn training_log_line(
+        &self,
+        iteration: u64,
+        max_iterations: u64,
+        status: impl Display,
+        time_cell: impl Display,
+    ) -> String;
+    fn simulation_log_line(
+        &self,
+        scenarios_complete: u32,
+        scenarios_total: u32,
+        avg_lp: impl Display,
+        time_cell: impl Display,
+    ) -> String;
+}
+
 /// Text of the run summary blocks.
 pub trait SummaryText {
     const EXECUTION_HEADER: &'static str;
