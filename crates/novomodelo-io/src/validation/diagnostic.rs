@@ -14,7 +14,7 @@ pub use super::productivity_resolution::ProductivityResolutionDiagnostic;
 pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
-pub use super::semantic::HydroDiagnostic;
+pub use super::semantic::{HydroDiagnostic, SeasonDiagnostic, StagesDiagnostic};
 pub use super::structural::StructuralDiagnostic;
 
 /// A validation finding.
@@ -34,6 +34,10 @@ pub enum Diagnostic {
     Referential(ReferentialDiagnostic),
     /// Layer 5a: hydro semantics.
     Hydro(HydroDiagnostic),
+    /// Layer 5b: stage-structure semantics.
+    Stages(StagesDiagnostic),
+    /// Layer 5b: season semantics.
+    Season(SeasonDiagnostic),
     /// A finding not yet typed, carrying its English text.
     Legacy {
         /// The rule the finding reports.
@@ -55,6 +59,8 @@ impl Diagnostic {
             Self::ScalarParameters(diagnostic) => diagnostic.rule(),
             Self::Referential(diagnostic) => diagnostic.rule(),
             Self::Hydro(diagnostic) => diagnostic.rule(),
+            Self::Stages(diagnostic) => diagnostic.rule(),
+            Self::Season(diagnostic) => diagnostic.rule(),
             Self::Legacy { rule, .. } => rule,
         }
     }
@@ -85,6 +91,8 @@ impl Diagnostic {
             ))
             .chain(named("referential", ReferentialDiagnostic::samples()))
             .chain(named("hydro", HydroDiagnostic::samples()))
+            .chain(named("stages", StagesDiagnostic::samples()))
+            .chain(named("season", SeasonDiagnostic::samples()))
             .collect()
     }
 }
@@ -99,6 +107,8 @@ impl fmt::Display for Diagnostic {
             Self::ScalarParameters(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Referential(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Hydro(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Stages(diagnostic) => fmt::Display::fmt(diagnostic, f),
+            Self::Season(diagnostic) => fmt::Display::fmt(diagnostic, f),
             Self::Legacy { message, .. } => f.write_str(message),
         }
     }
@@ -146,6 +156,18 @@ impl From<HydroDiagnostic> for Diagnostic {
     }
 }
 
+impl From<StagesDiagnostic> for Diagnostic {
+    fn from(diagnostic: StagesDiagnostic) -> Self {
+        Self::Stages(diagnostic)
+    }
+}
+
+impl From<SeasonDiagnostic> for Diagnostic {
+    fn from(diagnostic: SeasonDiagnostic) -> Self {
+        Self::Season(diagnostic)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -184,6 +206,16 @@ mod tests {
             "hydro",
             include_str!("semantic/hydro.rs"),
             "HydroDiagnostic",
+        ),
+        (
+            "stages",
+            include_str!("semantic/stages.rs"),
+            "StagesDiagnostic",
+        ),
+        (
+            "season",
+            include_str!("semantic/season.rs"),
+            "SeasonDiagnostic",
         ),
     ];
 

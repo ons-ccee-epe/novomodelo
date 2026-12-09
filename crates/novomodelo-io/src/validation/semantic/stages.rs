@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::Path;
 
 use novomodelo_core::scenario::{SamplingScheme, ScenarioSource};
@@ -10,8 +11,527 @@ use novomodelo_core::temporal::{Node, PolicyGraphType, Transition};
 use crate::StageIdResolver;
 use crate::config::{ForwardPassesResolution, Openings};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 use super::PROB_TOLERANCE;
+
+// ── StagesDiagnostic ──────────────────────────────────────────────────────────
+
+/// A finding of the stage-structure semantic checks; the variants carry the values its
+/// message is built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StagesDiagnostic {
+    /// A transition's `source_id` is not a stage id.
+    TransitionSourceNotAStage {
+        /// `source_id` of the transition.
+        source_id: i32,
+    },
+    /// A transition's `target_id` is not a stage id.
+    TransitionTargetNotAStage {
+        /// `target_id` of the transition.
+        target_id: i32,
+    },
+    /// The outgoing transition probabilities of a stage do not sum to one.
+    TransitionProbabilitySum {
+        /// Stage the transitions leave.
+        source_id: i32,
+        /// Sum of the outgoing probabilities.
+        total: f64,
+        /// Tolerance the sum is checked against.
+        tolerance: f64,
+    },
+    /// A cyclic policy graph declares a non-positive annual discount rate.
+    CyclicGraphDiscountRate {
+        /// `annual_discount_rate`.
+        annual_discount_rate: f64,
+    },
+    /// Inflow lags are disabled on every study stage despite an autoregressive inflow model.
+    InflowLagsDisabledUnderArModel {
+        /// Autoregressive order of the inflow model.
+        ar_order: i32,
+    },
+    /// A policy-graph node sits at a stage that is not a declared study stage.
+    NodeStageNotDeclared {
+        /// Node id.
+        node_id: i32,
+        /// `stage_id` of the node.
+        stage_id: i32,
+        /// Declared study stage ids.
+        study_stage_ids: Vec<i32>,
+    },
+    /// Two policy-graph nodes share an id.
+    NodeIdDuplicate {
+        /// The repeated node id.
+        node_id: i32,
+    },
+    /// A transition's `source_id` is not a declared node.
+    TransitionSourceNotANode {
+        /// `source_id` of the transition.
+        source_id: i32,
+    },
+    /// A transition's `target_id` is not a declared node.
+    TransitionTargetNotANode {
+        /// `target_id` of the transition.
+        target_id: i32,
+    },
+    /// A node at a stage with a slot-occupying external class declares no `scenario_id`.
+    NodeScenarioIdMissing {
+        /// Node id.
+        node_id: i32,
+        /// `stage_id` of the node.
+        stage_id: i32,
+    },
+    /// A node at a stage without a slot-occupying external class declares a `scenario_id`.
+    NodeScenarioIdUnexpected {
+        /// Node id.
+        node_id: i32,
+        /// `stage_id` of the node.
+        stage_id: i32,
+        /// `scenario_id` of the node.
+        scenario_id: i32,
+    },
+    /// A node's `scenario_id` is not a column of an external class at its stage.
+    NodeScenarioIdOutOfRange {
+        /// Node id.
+        node_id: i32,
+        /// `scenario_id` of the node.
+        scenario_id: i32,
+        /// External class the pointer is checked against.
+        class_name: &'static str,
+        /// `stage_id` of the node.
+        stage_id: i32,
+        /// Number of columns the class carries at the stage.
+        scenario_count: usize,
+    },
+    /// A study stage carries no policy-graph node.
+    StageWithoutNode {
+        /// Study stage id.
+        stage_id: i32,
+    },
+    /// A transition does not advance exactly one stage.
+    EdgeSkipsStage {
+        /// Source node id.
+        source_id: i32,
+        /// Stage of the source node.
+        source_stage_id: i32,
+        /// Target node id.
+        target_id: i32,
+        /// Stage of the target node.
+        target_stage_id: i32,
+    },
+    /// The policy-graph nodes contain a cycle.
+    NodeGraphCycle,
+    /// A node cannot be reached from the root stage.
+    NodeUnreachable {
+        /// Node id.
+        node_id: i32,
+        /// `stage_id` of the node.
+        stage_id: i32,
+    },
+    /// A node before the final stage has no successor.
+    NodeMidHorizonLeaf {
+        /// Node id.
+        node_id: i32,
+        /// `stage_id` of the node.
+        stage_id: i32,
+    },
+    /// A stage carries several nodes with structurally identical subtrees.
+    RecombinableSubtrees {
+        /// Study stage id.
+        stage_id: i32,
+    },
+    /// A stage with generated openings declares no `num_openings`.
+    NumOpeningsMissing {
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A stage with only external openings declares `num_openings`.
+    NumOpeningsUnexpected {
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A transition declares `annual_discount_rate_override` under a node graph.
+    EdgeDiscountOverrideUnderNodes {
+        /// `source_id` of the transition.
+        source_id: i32,
+        /// `target_id` of the transition.
+        target_id: i32,
+    },
+    /// File-sourced openings are declared together with a `nodes[]` policy graph.
+    FileOpeningsWithNodeGraph,
+    /// File-sourced openings are declared under enumerated forward selection.
+    FileOpeningsWithEnumeratedForwards,
+    /// `sampling_method` is inert at a stage.
+    SamplingMethodInert {
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A study stage declares no blocks.
+    StageWithoutBlocks {
+        /// Stage id.
+        stage_id: i32,
+    },
+    /// A block's `duration_hours` is not finite and positive.
+    BlockDurationInvalid {
+        /// Stage id.
+        stage_id: i32,
+        /// Block index.
+        block_index: usize,
+        /// `duration_hours` of the block.
+        duration_hours: f64,
+    },
+}
+
+impl StagesDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::TransitionSourceNotAStage { .. } | Self::TransitionTargetNotAStage { .. } => {
+                &rules::SEMANTIC_TRANSITION_ENDPOINT_NOT_A_STAGE
+            }
+            Self::TransitionProbabilitySum { .. } => &rules::SEMANTIC_TRANSITION_PROBABILITY_SUM,
+            Self::CyclicGraphDiscountRate { .. } => &rules::SEMANTIC_CYCLIC_GRAPH_DISCOUNT_RATE,
+            Self::InflowLagsDisabledUnderArModel { .. } => {
+                &rules::SEMANTIC_INFLOW_LAGS_DISABLED_UNDER_AR_MODEL
+            }
+            Self::NodeStageNotDeclared { .. }
+            | Self::TransitionSourceNotANode { .. }
+            | Self::TransitionTargetNotANode { .. }
+            | Self::StageWithoutNode { .. }
+            | Self::NodeUnreachable { .. }
+            | Self::NodeMidHorizonLeaf { .. } => &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+            Self::NodeIdDuplicate { .. } => &rules::SEMANTIC_NODE_ID_DUPLICATE,
+            Self::NodeScenarioIdMissing { .. } | Self::NodeScenarioIdUnexpected { .. } => {
+                &rules::SEMANTIC_NODE_SCENARIO_ID_DECLARATION
+            }
+            Self::NodeScenarioIdOutOfRange { .. } => &rules::SEMANTIC_NODE_SCENARIO_ID_RANGE,
+            Self::EdgeSkipsStage { .. } => &rules::SEMANTIC_NODE_EDGE_SKIPS_STAGE,
+            Self::NodeGraphCycle => &rules::SEMANTIC_NODE_GRAPH_CYCLE,
+            Self::RecombinableSubtrees { .. } => &rules::SEMANTIC_NODE_RECOMBINABLE_SUBTREES,
+            Self::NumOpeningsMissing { .. } | Self::NumOpeningsUnexpected { .. } => {
+                &rules::SEMANTIC_NUM_OPENINGS_DECLARATION
+            }
+            Self::EdgeDiscountOverrideUnderNodes { .. } => {
+                &rules::SEMANTIC_EDGE_DISCOUNT_OVERRIDE_UNDER_NODES
+            }
+            Self::FileOpeningsWithNodeGraph | Self::FileOpeningsWithEnumeratedForwards => {
+                &rules::SEMANTIC_FILE_OPENINGS_CONFLICT
+            }
+            Self::SamplingMethodInert { .. } => &rules::SEMANTIC_SAMPLING_METHOD_INERT,
+            Self::StageWithoutBlocks { .. } | Self::BlockDurationInvalid { .. } => {
+                &rules::SEMANTIC_STAGE_BLOCKS
+            }
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "TransitionSourceNotAStage",
+                Self::TransitionSourceNotAStage { source_id: 7 },
+            ),
+            (
+                "TransitionTargetNotAStage",
+                Self::TransitionTargetNotAStage { target_id: 8 },
+            ),
+            (
+                "TransitionProbabilitySum",
+                Self::TransitionProbabilitySum {
+                    source_id: 1,
+                    total: 0.9,
+                    tolerance: 1e-6,
+                },
+            ),
+            (
+                "CyclicGraphDiscountRate",
+                Self::CyclicGraphDiscountRate {
+                    annual_discount_rate: 0.0,
+                },
+            ),
+            (
+                "InflowLagsDisabledUnderArModel",
+                Self::InflowLagsDisabledUnderArModel { ar_order: 2 },
+            ),
+            (
+                "NodeStageNotDeclared",
+                Self::NodeStageNotDeclared {
+                    node_id: 4,
+                    stage_id: 9,
+                    study_stage_ids: vec![0, 1, 2],
+                },
+            ),
+            ("NodeIdDuplicate", Self::NodeIdDuplicate { node_id: 3 }),
+            (
+                "TransitionSourceNotANode",
+                Self::TransitionSourceNotANode { source_id: 7 },
+            ),
+            (
+                "TransitionTargetNotANode",
+                Self::TransitionTargetNotANode { target_id: 8 },
+            ),
+            (
+                "NodeScenarioIdMissing",
+                Self::NodeScenarioIdMissing {
+                    node_id: 2,
+                    stage_id: 1,
+                },
+            ),
+            (
+                "NodeScenarioIdUnexpected",
+                Self::NodeScenarioIdUnexpected {
+                    node_id: 2,
+                    stage_id: 1,
+                    scenario_id: 5,
+                },
+            ),
+            (
+                "NodeScenarioIdOutOfRange",
+                Self::NodeScenarioIdOutOfRange {
+                    node_id: 2,
+                    scenario_id: 5,
+                    class_name: "inflow",
+                    stage_id: 1,
+                    scenario_count: 3,
+                },
+            ),
+            ("StageWithoutNode", Self::StageWithoutNode { stage_id: 2 }),
+            (
+                "EdgeSkipsStage",
+                Self::EdgeSkipsStage {
+                    source_id: 10,
+                    source_stage_id: 0,
+                    target_id: 12,
+                    target_stage_id: 2,
+                },
+            ),
+            ("NodeGraphCycle", Self::NodeGraphCycle),
+            (
+                "NodeUnreachable",
+                Self::NodeUnreachable {
+                    node_id: 6,
+                    stage_id: 2,
+                },
+            ),
+            (
+                "NodeMidHorizonLeaf",
+                Self::NodeMidHorizonLeaf {
+                    node_id: 6,
+                    stage_id: 1,
+                },
+            ),
+            (
+                "RecombinableSubtrees",
+                Self::RecombinableSubtrees { stage_id: 2 },
+            ),
+            (
+                "NumOpeningsMissing",
+                Self::NumOpeningsMissing { stage_id: 1 },
+            ),
+            (
+                "NumOpeningsUnexpected",
+                Self::NumOpeningsUnexpected { stage_id: 1 },
+            ),
+            (
+                "EdgeDiscountOverrideUnderNodes",
+                Self::EdgeDiscountOverrideUnderNodes {
+                    source_id: 1,
+                    target_id: 2,
+                },
+            ),
+            ("FileOpeningsWithNodeGraph", Self::FileOpeningsWithNodeGraph),
+            (
+                "FileOpeningsWithEnumeratedForwards",
+                Self::FileOpeningsWithEnumeratedForwards,
+            ),
+            (
+                "SamplingMethodInert",
+                Self::SamplingMethodInert { stage_id: 1 },
+            ),
+            (
+                "StageWithoutBlocks",
+                Self::StageWithoutBlocks { stage_id: 3 },
+            ),
+            (
+                "BlockDurationInvalid",
+                Self::BlockDurationInvalid {
+                    stage_id: 3,
+                    block_index: 1,
+                    duration_hours: -2.5,
+                },
+            ),
+        ]
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+impl fmt::Display for StagesDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TransitionSourceNotAStage { source_id } => write!(
+                f,
+                "transition source_id {source_id} does not refer to a valid stage ID"
+            ),
+            Self::TransitionTargetNotAStage { target_id } => write!(
+                f,
+                "transition target_id {target_id} does not refer to a valid stage ID"
+            ),
+            Self::TransitionProbabilitySum {
+                source_id,
+                total,
+                tolerance,
+            } => write!(
+                f,
+                "outgoing transition probabilities from stage {source_id} sum to {total:.8} \
+                 (expected 1.0 ±{tolerance}); probability must sum to 1.0"
+            ),
+            Self::CyclicGraphDiscountRate {
+                annual_discount_rate,
+            } => write!(
+                f,
+                "cyclic policy graph requires annual_discount_rate > 0.0 for convergence, \
+                 got {annual_discount_rate}"
+            ),
+            Self::InflowLagsDisabledUnderArModel { ar_order } => write!(
+                f,
+                "inflow lags are disabled on all study stages (state_variables.inflow_lags = false) \
+                 despite a PAR(p>0) inflow model (AR order {ar_order}), so the inflow-lag dimensions \
+                 are omitted from the per-stage state. This is a valid configuration for external-solver \
+                 interoperability; otherwise it is likely a misconfiguration"
+            ),
+            Self::NodeStageNotDeclared {
+                node_id,
+                stage_id,
+                study_stage_ids,
+            } => write!(
+                f,
+                "node {node_id} references stage_id {stage_id} which is not a declared study stage; \
+                 declared study stage ids: {study_stage_ids:?}"
+            ),
+            Self::NodeIdDuplicate { node_id } => {
+                write!(f, "duplicate policy-graph node id {node_id}")
+            }
+            Self::TransitionSourceNotANode { source_id } => write!(
+                f,
+                "transition source_id {source_id} does not refer to a declared node"
+            ),
+            Self::TransitionTargetNotANode { target_id } => write!(
+                f,
+                "transition target_id {target_id} does not refer to a declared node"
+            ),
+            Self::NodeScenarioIdMissing { node_id, stage_id } => write!(
+                f,
+                "node {node_id} at stage {stage_id} carries a slot-occupying external class but has no \
+                 scenario_id; scenario_id is required there"
+            ),
+            Self::NodeScenarioIdUnexpected {
+                node_id,
+                stage_id,
+                scenario_id,
+            } => write!(
+                f,
+                "node {node_id} at stage {stage_id} declares scenario_id {scenario_id} but its stage carries no \
+                 slot-occupying external class; scenario_id is meaningless there"
+            ),
+            Self::NodeScenarioIdOutOfRange {
+                node_id,
+                scenario_id,
+                class_name,
+                stage_id,
+                scenario_count,
+            } => write!(
+                f,
+                "node {node_id} scenario_id {scenario_id} is out of range for external class \
+                 '{class_name}' at stage {stage_id}: must be in [0, {scenario_count})"
+            ),
+            Self::StageWithoutNode { stage_id } => write!(
+                f,
+                "study stage {stage_id} has no policy-graph node; every stage must carry at least \
+                 one node"
+            ),
+            Self::EdgeSkipsStage {
+                source_id,
+                source_stage_id,
+                target_id,
+                target_stage_id,
+            } => write!(
+                f,
+                "transition from node {source_id} (stage {source_stage_id}) to node {target_id} (stage {target_stage_id}) does not advance \
+                 exactly one stage; every edge must go t -> t+1"
+            ),
+            Self::NodeGraphCycle => {
+                f.write_str("policy-graph nodes contain a cycle; the node graph must be acyclic")
+            }
+            Self::NodeUnreachable { node_id, stage_id } => write!(
+                f,
+                "node {node_id} (stage {stage_id}) is unreachable from the root stage"
+            ),
+            Self::NodeMidHorizonLeaf { node_id, stage_id } => write!(
+                f,
+                "node {node_id} at stage {stage_id} has no successors but is not at the final stage \
+                 (mid-horizon leaf); a node without successors must be terminal"
+            ),
+            Self::RecombinableSubtrees { stage_id } => write!(
+                f,
+                "stage {stage_id} carries multiple nodes with structurally identical \
+                 subtrees (same shape and realization pointers); without recombination \
+                 this trains independent chains with fewer cuts each"
+            ),
+            Self::NumOpeningsMissing { stage_id } => write!(
+                f,
+                "stage {stage_id} carries generated openings but declares no num_openings; \
+                 num_openings is required there"
+            ),
+            Self::NumOpeningsUnexpected { stage_id } => write!(
+                f,
+                "stage {stage_id} carries only external openings but declares num_openings; \
+                 num_openings is meaningless there"
+            ),
+            Self::EdgeDiscountOverrideUnderNodes {
+                source_id,
+                target_id,
+            } => write!(
+                f,
+                "transition {source_id} -> {target_id} declares annual_discount_rate_override under a node graph; \
+                 declare it on stages[].annual_discount_rate_override instead"
+            ),
+            Self::FileOpeningsWithNodeGraph => f.write_str(
+                "openings = {source: file} supplies a user opening tree, which conflicts with a \
+                 declared nodes[] policy graph (nodes[] declares the opening set); declare one or the \
+                 other",
+            ),
+            Self::FileOpeningsWithEnumeratedForwards => f.write_str(
+                "openings = {source: file} supplies a generated backward opening tree, which is not \
+                 consumed under enumerated forward selection; use sampled selection",
+            ),
+            Self::SamplingMethodInert { stage_id } => write!(
+                f,
+                "stage {stage_id}: sampling_method is ignored here (inert under external \
+                 openings, ill-defined at a multi-node stage)"
+            ),
+            Self::StageWithoutBlocks { stage_id } => write!(
+                f,
+                "stage {stage_id} declares no blocks; every study stage must declare at least one \
+                 block"
+            ),
+            Self::BlockDurationInvalid {
+                stage_id,
+                block_index,
+                duration_hours,
+            } => write!(
+                f,
+                "stage {stage_id} block {block_index} has duration_hours {duration_hours}, which must be finite and > 0.0"
+            ),
+        }
+    }
+}
 
 /// Validates policy graph transitions, outgoing transition
 /// probabilities, and the cyclic-graph discount rate.
@@ -28,25 +548,21 @@ pub(super) fn check_stage_structure(data: &ParsedData, ctx: &mut ValidationConte
     if graph.nodes.is_empty() {
         for transition in &graph.transitions {
             if !stage_ids.contains(&transition.source_id) {
-                ctx.emit(
-                    &rules::SEMANTIC_TRANSITION_ENDPOINT_NOT_A_STAGE,
+                ctx.record(
                     "stages.json",
                     None::<&str>,
-                    format!(
-                        "transition source_id {} does not refer to a valid stage ID",
-                        transition.source_id
-                    ),
+                    StagesDiagnostic::TransitionSourceNotAStage {
+                        source_id: transition.source_id,
+                    },
                 );
             }
             if !stage_ids.contains(&transition.target_id) {
-                ctx.emit(
-                    &rules::SEMANTIC_TRANSITION_ENDPOINT_NOT_A_STAGE,
+                ctx.record(
                     "stages.json",
                     None::<&str>,
-                    format!(
-                        "transition target_id {} does not refer to a valid stage ID",
-                        transition.target_id
-                    ),
+                    StagesDiagnostic::TransitionTargetNotAStage {
+                        target_id: transition.target_id,
+                    },
                 );
             }
         }
@@ -61,28 +577,25 @@ pub(super) fn check_stage_structure(data: &ParsedData, ctx: &mut ValidationConte
     for source_id in sorted_sources {
         let total = prob_sums[&source_id];
         if (total - 1.0).abs() > PROB_TOLERANCE {
-            ctx.emit(
-                &rules::SEMANTIC_TRANSITION_PROBABILITY_SUM,
+            ctx.record(
                 "stages.json",
                 None::<&str>,
-                format!(
-                    "outgoing transition probabilities from stage {source_id} sum to {total:.8} \
-                     (expected 1.0 ±{PROB_TOLERANCE}); probability must sum to 1.0"
-                ),
+                StagesDiagnostic::TransitionProbabilitySum {
+                    source_id,
+                    total,
+                    tolerance: PROB_TOLERANCE,
+                },
             );
         }
     }
 
     if graph.graph_type == PolicyGraphType::Cyclic && graph.annual_discount_rate <= 0.0 {
-        ctx.emit(
-            &rules::SEMANTIC_CYCLIC_GRAPH_DISCOUNT_RATE,
+        ctx.record(
             "stages.json",
             None::<&str>,
-            format!(
-                "cyclic policy graph requires annual_discount_rate > 0.0 for convergence, \
-                 got {}",
-                graph.annual_discount_rate
-            ),
+            StagesDiagnostic::CyclicGraphDiscountRate {
+                annual_discount_rate: graph.annual_discount_rate,
+            },
         );
     }
 }
@@ -113,16 +626,12 @@ pub(super) fn check_inflow_lags_vs_par_order(data: &ParsedData, ctx: &mut Valida
         return;
     }
 
-    ctx.emit(
-        &rules::SEMANTIC_INFLOW_LAGS_DISABLED_UNDER_AR_MODEL,
+    ctx.record(
         "stages.json",
         None::<&str>,
-        format!(
-            "inflow lags are disabled on all study stages (state_variables.inflow_lags = false) \
-             despite a PAR(p>0) inflow model (AR order {max_order}), so the inflow-lag dimensions \
-             are omitted from the per-stage state. This is a valid configuration for external-solver \
-             interoperability; otherwise it is likely a misconfiguration"
-        ),
+        StagesDiagnostic::InflowLagsDisabledUnderArModel {
+            ar_order: max_order,
+        },
     );
 }
 
@@ -153,15 +662,14 @@ pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
         .map(|n| {
             let idx = resolver.resolve(n.stage_id);
             if idx.is_none() {
-                ctx.emit(
-                    &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+                ctx.record(
                     "stages.json",
                     Some(format!("node {}", n.id)),
-                    format!(
-                        "node {} references stage_id {} which is not a declared study stage; \
-                         declared study stage ids: {study_ids:?}",
-                        n.id, n.stage_id
-                    ),
+                    StagesDiagnostic::NodeStageNotDeclared {
+                        node_id: n.id,
+                        stage_id: n.stage_id,
+                        study_stage_ids: study_ids.clone(),
+                    },
                 );
             }
             idx
@@ -173,11 +681,10 @@ pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
     for (pos, n) in nodes.iter().enumerate() {
         if id_to_pos.insert(n.id, pos).is_some() {
             dup = true;
-            ctx.emit(
-                &rules::SEMANTIC_NODE_ID_DUPLICATE,
+            ctx.record(
                 "stages.json",
                 Some(format!("node {}", n.id)),
-                format!("duplicate policy-graph node id {}", n.id),
+                StagesDiagnostic::NodeIdDuplicate { node_id: n.id },
             );
         }
     }
@@ -190,25 +697,21 @@ pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
             (s, t) => {
                 endpoints_ok = false;
                 if s.is_none() {
-                    ctx.emit(
-                        &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+                    ctx.record(
                         "stages.json",
                         None::<&str>,
-                        format!(
-                            "transition source_id {} does not refer to a declared node",
-                            tr.source_id
-                        ),
+                        StagesDiagnostic::TransitionSourceNotANode {
+                            source_id: tr.source_id,
+                        },
                     );
                 }
                 if t.is_none() {
-                    ctx.emit(
-                        &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+                    ctx.record(
                         "stages.json",
                         None::<&str>,
-                        format!(
-                            "transition target_id {} does not refer to a declared node",
-                            tr.target_id
-                        ),
+                        StagesDiagnostic::TransitionTargetNotANode {
+                            target_id: tr.target_id,
+                        },
                     );
                 }
             }
@@ -271,25 +774,22 @@ fn check_realization_rules(
         let classes = &occupancy[idx];
 
         match (classes.is_empty(), node.scenario_id) {
-            (false, None) => ctx.emit(
-                &rules::SEMANTIC_NODE_SCENARIO_ID_DECLARATION,
+            (false, None) => ctx.record(
                 "stages.json",
                 Some(format!("node {}", node.id)),
-                format!(
-                    "node {} at stage {} carries a slot-occupying external class but has no \
-                     scenario_id; scenario_id is required there",
-                    node.id, node.stage_id
-                ),
+                StagesDiagnostic::NodeScenarioIdMissing {
+                    node_id: node.id,
+                    stage_id: node.stage_id,
+                },
             ),
-            (true, Some(k)) => ctx.emit(
-                &rules::SEMANTIC_NODE_SCENARIO_ID_DECLARATION,
+            (true, Some(k)) => ctx.record(
                 "stages.json",
                 Some(format!("node {}", node.id)),
-                format!(
-                    "node {} at stage {} declares scenario_id {k} but its stage carries no \
-                     slot-occupying external class; scenario_id is meaningless there",
-                    node.id, node.stage_id
-                ),
+                StagesDiagnostic::NodeScenarioIdUnexpected {
+                    node_id: node.id,
+                    stage_id: node.stage_id,
+                    scenario_id: k,
+                },
             ),
             _ => {}
         }
@@ -297,15 +797,16 @@ fn check_realization_rules(
         if let Some(k) = node.scenario_id {
             for (class_name, raw_c) in classes {
                 if usize::try_from(k).map_or(true, |ku| ku >= *raw_c) {
-                    ctx.emit(
-                        &rules::SEMANTIC_NODE_SCENARIO_ID_RANGE,
+                    ctx.record(
                         "stages.json",
                         Some(format!("node {}", node.id)),
-                        format!(
-                            "node {} scenario_id {k} is out of range for external class \
-                             '{class_name}' at stage {}: must be in [0, {raw_c})",
-                            node.id, node.stage_id
-                        ),
+                        StagesDiagnostic::NodeScenarioIdOutOfRange {
+                            node_id: node.id,
+                            scenario_id: k,
+                            class_name,
+                            stage_id: node.stage_id,
+                            scenario_count: *raw_c,
+                        },
                     );
                 }
             }
@@ -395,14 +896,10 @@ fn check_empty_stages(
     for (t, &occ) in occupied.iter().enumerate() {
         if !occ {
             let sid = study_ids[t];
-            ctx.emit(
-                &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+            ctx.record(
                 "stages.json",
                 Some(format!("stage {sid}")),
-                format!(
-                    "study stage {sid} has no policy-graph node; every stage must carry at least \
-                     one node"
-                ),
+                StagesDiagnostic::StageWithoutNode { stage_id: sid },
             );
         }
     }
@@ -427,15 +924,15 @@ fn check_edges_t_plus_1(
         };
         if ti != si + 1 {
             ok = false;
-            ctx.emit(
-                &rules::SEMANTIC_NODE_EDGE_SKIPS_STAGE,
+            ctx.record(
                 "stages.json",
                 None::<&str>,
-                format!(
-                    "transition from node {} (stage {}) to node {} (stage {}) does not advance \
-                     exactly one stage; every edge must go t -> t+1",
-                    tr.source_id, nodes[sp].stage_id, tr.target_id, nodes[tp].stage_id
-                ),
+                StagesDiagnostic::EdgeSkipsStage {
+                    source_id: tr.source_id,
+                    source_stage_id: nodes[sp].stage_id,
+                    target_id: tr.target_id,
+                    target_stage_id: nodes[tp].stage_id,
+                },
             );
         }
     }
@@ -475,11 +972,10 @@ fn check_no_cycle(nodes: &[Node], children: &[Vec<usize>], ctx: &mut ValidationC
         }
     }
     if found {
-        ctx.emit(
-            &rules::SEMANTIC_NODE_GRAPH_CYCLE,
+        ctx.record(
             "stages.json",
             None::<&str>,
-            "policy-graph nodes contain a cycle; the node graph must be acyclic".to_string(),
+            StagesDiagnostic::NodeGraphCycle,
         );
     }
     !found
@@ -513,14 +1009,13 @@ fn check_reachable_nodes(
     }
     for (pos, node) in nodes.iter().enumerate() {
         if !reachable[pos] {
-            ctx.emit(
-                &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+            ctx.record(
                 "stages.json",
                 Some(format!("node {}", node.id)),
-                format!(
-                    "node {} (stage {}) is unreachable from the root stage",
-                    node.id, node.stage_id
-                ),
+                StagesDiagnostic::NodeUnreachable {
+                    node_id: node.id,
+                    stage_id: node.stage_id,
+                },
             );
         }
     }
@@ -540,15 +1035,13 @@ fn check_no_mid_horizon_leaf(
             && let Some(idx) = stage_index[pos]
             && idx + 1 < n_stages
         {
-            ctx.emit(
-                &rules::SEMANTIC_NODE_GRAPH_MALFORMED,
+            ctx.record(
                 "stages.json",
                 Some(format!("node {}", node.id)),
-                format!(
-                    "node {} at stage {} has no successors but is not at the final stage \
-                     (mid-horizon leaf); a node without successors must be terminal",
-                    node.id, node.stage_id
-                ),
+                StagesDiagnostic::NodeMidHorizonLeaf {
+                    node_id: node.id,
+                    stage_id: node.stage_id,
+                },
             );
         }
     }
@@ -591,15 +1084,10 @@ fn check_recombinable_signature(
             *count += 1;
             if *count == 2 && !warned {
                 warned = true;
-                ctx.emit(
-                    &rules::SEMANTIC_NODE_RECOMBINABLE_SUBTREES,
+                ctx.record(
                     "stages.json",
                     Some(format!("stage {sid}")),
-                    format!(
-                        "stage {sid} carries multiple nodes with structurally identical \
-                         subtrees (same shape and realization pointers); without recombination \
-                         this trains independent chains with fewer cuts each"
-                    ),
+                    StagesDiagnostic::RecombinableSubtrees { stage_id: sid },
                 );
             }
         }
@@ -643,23 +1131,15 @@ pub(super) fn check_num_openings_declaration(data: &ParsedData, ctx: &mut Valida
         let generated = occupancy[idx].is_empty();
         let declared = data.stages.openings_declared.contains(&stage_id);
         match (generated, declared) {
-            (true, false) => ctx.emit(
-                &rules::SEMANTIC_NUM_OPENINGS_DECLARATION,
+            (true, false) => ctx.record(
                 "stages.json",
                 Some(format!("stage {stage_id}")),
-                format!(
-                    "stage {stage_id} carries generated openings but declares no num_openings; \
-                     num_openings is required there"
-                ),
+                StagesDiagnostic::NumOpeningsMissing { stage_id },
             ),
-            (false, true) => ctx.emit(
-                &rules::SEMANTIC_NUM_OPENINGS_DECLARATION,
+            (false, true) => ctx.record(
                 "stages.json",
                 Some(format!("stage {stage_id}")),
-                format!(
-                    "stage {stage_id} carries only external openings but declares num_openings; \
-                     num_openings is meaningless there"
-                ),
+                StagesDiagnostic::NumOpeningsUnexpected { stage_id },
             ),
             _ => {}
         }
@@ -683,15 +1163,13 @@ pub(super) fn check_edge_discount_override_under_nodes(
     }
     for tr in &graph.transitions {
         if tr.annual_discount_rate_override.is_some() {
-            ctx.emit(
-                &rules::SEMANTIC_EDGE_DISCOUNT_OVERRIDE_UNDER_NODES,
+            ctx.record(
                 "stages.json",
                 None::<&str>,
-                format!(
-                    "transition {} -> {} declares annual_discount_rate_override under a node graph; \
-                     declare it on stages[].annual_discount_rate_override instead",
-                    tr.source_id, tr.target_id
-                ),
+                StagesDiagnostic::EdgeDiscountOverrideUnderNodes {
+                    source_id: tr.source_id,
+                    target_id: tr.target_id,
+                },
             );
         }
     }
@@ -710,14 +1188,10 @@ pub(super) fn check_nodes_and_noise_openings(data: &ParsedData, ctx: &mut Valida
     }
 
     if !data.stages.policy_graph.nodes.is_empty() {
-        ctx.emit(
-            &rules::SEMANTIC_FILE_OPENINGS_CONFLICT,
+        ctx.record(
             "config.json",
             None::<&str>,
-            "openings = {source: file} supplies a user opening tree, which conflicts with a \
-             declared nodes[] policy graph (nodes[] declares the opening set); declare one or the \
-             other"
-                .to_string(),
+            StagesDiagnostic::FileOpeningsWithNodeGraph,
         );
     }
 
@@ -725,13 +1199,10 @@ pub(super) fn check_nodes_and_noise_openings(data: &ParsedData, ctx: &mut Valida
         data.config.resolve_forward_passes(),
         Some(ForwardPassesResolution::Enumerated)
     ) {
-        ctx.emit(
-            &rules::SEMANTIC_FILE_OPENINGS_CONFLICT,
+        ctx.record(
             "config.json",
             None::<&str>,
-            "openings = {source: file} supplies a generated backward opening tree, which is not \
-             consumed under enumerated forward selection; use sampled selection"
-                .to_string(),
+            StagesDiagnostic::FileOpeningsWithEnumeratedForwards,
         );
     }
 }
@@ -770,14 +1241,10 @@ pub(super) fn check_sampling_method_meaningfulness(data: &ParsedData, ctx: &mut 
                 .is_some_and(|idx| !occ[idx].is_empty())
         });
         if multi_node || external {
-            ctx.emit(
-                &rules::SEMANTIC_SAMPLING_METHOD_INERT,
+            ctx.record(
                 "stages.json",
                 Some(format!("stage {stage_id}")),
-                format!(
-                    "stage {stage_id}: sampling_method is ignored here (inert under external \
-                     openings, ill-defined at a multi-node stage)"
-                ),
+                StagesDiagnostic::SamplingMethodInert { stage_id },
             );
         }
     }
@@ -789,28 +1256,23 @@ pub(super) fn check_sampling_method_meaningfulness(data: &ParsedData, ctx: &mut 
 pub(super) fn check_study_stage_blocks(data: &ParsedData, ctx: &mut ValidationContext) {
     for stage in data.stages.stages.iter().filter(|s| s.id >= 0) {
         if stage.blocks.is_empty() {
-            ctx.emit(
-                &rules::SEMANTIC_STAGE_BLOCKS,
+            ctx.record(
                 "stages.json",
                 None::<&str>,
-                format!(
-                    "stage {} declares no blocks; every study stage must declare at least one \
-                     block",
-                    stage.id
-                ),
+                StagesDiagnostic::StageWithoutBlocks { stage_id: stage.id },
             );
             continue;
         }
         for block in &stage.blocks {
             if !block.duration_hours.is_finite() || block.duration_hours <= 0.0 {
-                ctx.emit(
-                    &rules::SEMANTIC_STAGE_BLOCKS,
+                ctx.record(
                     "stages.json",
                     None::<&str>,
-                    format!(
-                        "stage {} block {} has duration_hours {}, which must be finite and > 0.0",
-                        stage.id, block.index, block.duration_hours
-                    ),
+                    StagesDiagnostic::BlockDurationInvalid {
+                        stage_id: stage.id,
+                        block_index: block.index,
+                        duration_hours: block.duration_hours,
+                    },
                 );
             }
         }
@@ -1954,5 +2416,229 @@ mod tests {
             "well-formed deck must not error: {:?}",
             ctx.errors()
         );
+    }
+
+    #[test]
+    fn stages_display_matches_the_pre_migration_text() {
+        use super::StagesDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::TransitionSourceNotAStage { source_id: 7 },
+                "semantic.5b.1",
+                "transition source_id 7 does not refer to a valid stage ID",
+            ),
+            (
+                D::TransitionTargetNotAStage { target_id: 8 },
+                "semantic.5b.1",
+                "transition target_id 8 does not refer to a valid stage ID",
+            ),
+            (
+                D::TransitionProbabilitySum {
+                    source_id: 1,
+                    total: 0.9,
+                    tolerance: 1e-6,
+                },
+                "semantic.5b.2",
+                "outgoing transition probabilities from stage 1 sum to 0.90000000 (expected 1.0 ±0.000001); probability must sum to 1.0",
+            ),
+            (
+                D::TransitionProbabilitySum {
+                    source_id: 2,
+                    total: 1.000_001_234_567_8,
+                    tolerance: 1e-6,
+                },
+                "semantic.5b.2",
+                "outgoing transition probabilities from stage 2 sum to 1.00000123 (expected 1.0 ±0.000001); probability must sum to 1.0",
+            ),
+            (
+                D::CyclicGraphDiscountRate {
+                    annual_discount_rate: 0.0,
+                },
+                "semantic.5b.3",
+                "cyclic policy graph requires annual_discount_rate > 0.0 for convergence, got 0",
+            ),
+            (
+                D::CyclicGraphDiscountRate {
+                    annual_discount_rate: -0.05,
+                },
+                "semantic.5b.3",
+                "cyclic policy graph requires annual_discount_rate > 0.0 for convergence, got -0.05",
+            ),
+            (
+                D::InflowLagsDisabledUnderArModel { ar_order: 2 },
+                "semantic.5b.34",
+                "inflow lags are disabled on all study stages (state_variables.inflow_lags = false) despite a PAR(p>0) inflow model (AR order 2), so the inflow-lag dimensions are omitted from the per-stage state. This is a valid configuration for external-solver interoperability; otherwise it is likely a misconfiguration",
+            ),
+            (
+                D::NodeStageNotDeclared {
+                    node_id: 4,
+                    stage_id: 9,
+                    study_stage_ids: vec![0, 1, 2],
+                },
+                "semantic.5b.38.1",
+                "node 4 references stage_id 9 which is not a declared study stage; declared study stage ids: [0, 1, 2]",
+            ),
+            (
+                D::NodeIdDuplicate { node_id: 3 },
+                "semantic.5b.38.2",
+                "duplicate policy-graph node id 3",
+            ),
+            (
+                D::TransitionSourceNotANode { source_id: 7 },
+                "semantic.5b.38.1",
+                "transition source_id 7 does not refer to a declared node",
+            ),
+            (
+                D::TransitionTargetNotANode { target_id: 8 },
+                "semantic.5b.38.1",
+                "transition target_id 8 does not refer to a declared node",
+            ),
+            (
+                D::NodeScenarioIdMissing {
+                    node_id: 2,
+                    stage_id: 1,
+                },
+                "semantic.5b.36",
+                "node 2 at stage 1 carries a slot-occupying external class but has no scenario_id; scenario_id is required there",
+            ),
+            (
+                D::NodeScenarioIdUnexpected {
+                    node_id: 2,
+                    stage_id: 1,
+                    scenario_id: 5,
+                },
+                "semantic.5b.36",
+                "node 2 at stage 1 declares scenario_id 5 but its stage carries no slot-occupying external class; scenario_id is meaningless there",
+            ),
+            (
+                D::NodeScenarioIdOutOfRange {
+                    node_id: 2,
+                    scenario_id: 5,
+                    class_name: "inflow",
+                    stage_id: 1,
+                    scenario_count: 3,
+                },
+                "semantic.5b.37",
+                "node 2 scenario_id 5 is out of range for external class 'inflow' at stage 1: must be in [0, 3)",
+            ),
+            (
+                D::StageWithoutNode { stage_id: 2 },
+                "semantic.5b.38.1",
+                "study stage 2 has no policy-graph node; every stage must carry at least one node",
+            ),
+            (
+                D::EdgeSkipsStage {
+                    source_id: 10,
+                    source_stage_id: 0,
+                    target_id: 12,
+                    target_stage_id: 2,
+                },
+                "semantic.5b.39",
+                "transition from node 10 (stage 0) to node 12 (stage 2) does not advance exactly one stage; every edge must go t -> t+1",
+            ),
+            (
+                D::NodeGraphCycle,
+                "semantic.5b.38.3",
+                "policy-graph nodes contain a cycle; the node graph must be acyclic",
+            ),
+            (
+                D::NodeUnreachable {
+                    node_id: 6,
+                    stage_id: 2,
+                },
+                "semantic.5b.38.1",
+                "node 6 (stage 2) is unreachable from the root stage",
+            ),
+            (
+                D::NodeMidHorizonLeaf {
+                    node_id: 6,
+                    stage_id: 1,
+                },
+                "semantic.5b.38.1",
+                "node 6 at stage 1 has no successors but is not at the final stage (mid-horizon leaf); a node without successors must be terminal",
+            ),
+            (
+                D::RecombinableSubtrees { stage_id: 2 },
+                "semantic.5b.40",
+                "stage 2 carries multiple nodes with structurally identical subtrees (same shape and realization pointers); without recombination this trains independent chains with fewer cuts each",
+            ),
+            (
+                D::NumOpeningsMissing { stage_id: 1 },
+                "semantic.5b.41",
+                "stage 1 carries generated openings but declares no num_openings; num_openings is required there",
+            ),
+            (
+                D::NumOpeningsUnexpected { stage_id: 1 },
+                "semantic.5b.41",
+                "stage 1 carries only external openings but declares num_openings; num_openings is meaningless there",
+            ),
+            (
+                D::EdgeDiscountOverrideUnderNodes {
+                    source_id: 1,
+                    target_id: 2,
+                },
+                "semantic.5b.42",
+                "transition 1 -> 2 declares annual_discount_rate_override under a node graph; declare it on stages[].annual_discount_rate_override instead",
+            ),
+            (
+                D::FileOpeningsWithNodeGraph,
+                "semantic.5b.43",
+                "openings = {source: file} supplies a user opening tree, which conflicts with a declared nodes[] policy graph (nodes[] declares the opening set); declare one or the other",
+            ),
+            (
+                D::FileOpeningsWithEnumeratedForwards,
+                "semantic.5b.43",
+                "openings = {source: file} supplies a generated backward opening tree, which is not consumed under enumerated forward selection; use sampled selection",
+            ),
+            (
+                D::SamplingMethodInert { stage_id: 1 },
+                "semantic.5b.44",
+                "stage 1: sampling_method is ignored here (inert under external openings, ill-defined at a multi-node stage)",
+            ),
+            (
+                D::StageWithoutBlocks { stage_id: 3 },
+                "semantic.5b.52",
+                "stage 3 declares no blocks; every study stage must declare at least one block",
+            ),
+            (
+                D::BlockDurationInvalid {
+                    stage_id: 3,
+                    block_index: 1,
+                    duration_hours: -2.5,
+                },
+                "semantic.5b.52",
+                "stage 3 block 1 has duration_hours -2.5, which must be finite and > 0.0",
+            ),
+            (
+                D::BlockDurationInvalid {
+                    stage_id: 3,
+                    block_index: 0,
+                    duration_hours: 0.0,
+                },
+                "semantic.5b.52",
+                "stage 3 block 0 has duration_hours 0, which must be finite and > 0.0",
+            ),
+            (
+                D::BlockDurationInvalid {
+                    stage_id: 3,
+                    block_index: 2,
+                    duration_hours: f64::INFINITY,
+                },
+                "semantic.5b.52",
+                "stage 3 block 2 has duration_hours inf, which must be finite and > 0.0",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

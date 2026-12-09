@@ -1,13 +1,235 @@
 //! Layer 5b — season-domain semantic validation.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext,
+    rules::{self, ValidationRule},
+    schema::ParsedData,
+};
 use crate::scenarios::estimation::estimation_samples;
 
 use novomodelo_core::temporal::{SUB_PERIOD_TOLERANCE_DAYS, SeasonCycles};
 use novomodelo_core::{SeasonDefinition, SeasonMap, Stage};
 use novomodelo_stochastic::season_cast::{observation_occurrence_year, season_period_window};
+
+// ── SeasonDiagnostic ──────────────────────────────────────────────────────────
+
+/// A finding of the season semantic checks; the variants carry the values its message is
+/// built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SeasonDiagnostic {
+    /// A stage's `season_id` is not a defined season.
+    StageSeasonUndefined {
+        /// Stage id.
+        stage_id: i32,
+        /// `season_id` of the stage.
+        season_id: usize,
+        /// Defined season ids, ascending.
+        valid_season_ids: Vec<usize>,
+    },
+    /// The stages sharing a season have durations that do not fit the season.
+    SeasonDurationSpread {
+        /// Season id.
+        season_id: usize,
+        /// `(stage id, duration in days)` of every stage sharing the season, ascending.
+        stage_days: Vec<(i32, i64)>,
+        /// Ids of the stages that fit neither the season period nor a slice of it, ascending.
+        offenders: Vec<i32>,
+        /// Whether the season definitions layer several resolution levels.
+        multi_resolution: bool,
+        /// Tolerance on the season period, in days.
+        tolerance_days: i64,
+    },
+    /// A hydro has several observations in one season of one year.
+    HistoryFinerThanSeason {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Number of observations.
+        observation_count: usize,
+        /// Season id.
+        season_id: usize,
+        /// Occurrence year.
+        year: i32,
+    },
+    /// A hydro has no observation in one season of an interior year.
+    HistoryCoarserThanSeason {
+        /// Hydro id.
+        hydro_id: i32,
+        /// Season id.
+        season_id: usize,
+        /// Occurrence year.
+        year: i32,
+    },
+    /// A season has no inflow observation to estimate from.
+    SeasonWithoutObservations {
+        /// Season id.
+        season_id: usize,
+        /// Season label.
+        label: String,
+    },
+    /// A defined season is referenced by no stage.
+    SeasonUnreferenced {
+        /// Season id.
+        season_id: usize,
+    },
+}
+
+impl SeasonDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::StageSeasonUndefined { .. } => &rules::SEMANTIC_STAGE_SEASON_UNDEFINED,
+            Self::SeasonDurationSpread { .. } => &rules::SEMANTIC_SEASON_DURATION_SPREAD,
+            Self::HistoryFinerThanSeason { .. } => &rules::SEMANTIC_HISTORY_FINER_THAN_SEASON,
+            Self::HistoryCoarserThanSeason { .. } => &rules::SEMANTIC_HISTORY_COARSER_THAN_SEASON,
+            Self::SeasonWithoutObservations { .. } => &rules::SEMANTIC_SEASON_WITHOUT_OBSERVATIONS,
+            Self::SeasonUnreferenced { .. } => &rules::SEMANTIC_SEASON_UNREFERENCED,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "StageSeasonUndefined",
+                Self::StageSeasonUndefined {
+                    stage_id: 4,
+                    season_id: 9,
+                    valid_season_ids: vec![0, 1, 2],
+                },
+            ),
+            (
+                "SeasonDurationSpread",
+                Self::SeasonDurationSpread {
+                    season_id: 2,
+                    stage_days: vec![(1, 45), (2, 30), (10, 31)],
+                    offenders: vec![1],
+                    multi_resolution: false,
+                    tolerance_days: 7,
+                },
+            ),
+            (
+                "HistoryFinerThanSeason",
+                Self::HistoryFinerThanSeason {
+                    hydro_id: 3,
+                    observation_count: 2,
+                    season_id: 5,
+                    year: 2015,
+                },
+            ),
+            (
+                "HistoryCoarserThanSeason",
+                Self::HistoryCoarserThanSeason {
+                    hydro_id: 3,
+                    season_id: 5,
+                    year: 2015,
+                },
+            ),
+            (
+                "SeasonWithoutObservations",
+                Self::SeasonWithoutObservations {
+                    season_id: 2,
+                    label: "Wet".to_string(),
+                },
+            ),
+            (
+                "SeasonUnreferenced",
+                Self::SeasonUnreferenced { season_id: 6 },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for SeasonDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StageSeasonUndefined {
+                stage_id,
+                season_id,
+                valid_season_ids,
+            } => write!(
+                f,
+                "stage {stage_id} has season_id {season_id} which is not defined in \
+                 season_definitions; valid season IDs are {valid_season_ids:?}"
+            ),
+            Self::SeasonDurationSpread {
+                season_id,
+                stage_days,
+                offenders,
+                multi_resolution,
+                tolerance_days,
+            } => {
+                let mut details: Vec<String> = stage_days
+                    .iter()
+                    .map(|(stage_id, days)| format!("stage {stage_id} ({days}d)"))
+                    .collect();
+                details.sort_unstable();
+                let details = details.join(", ");
+                let offenders = match offenders.as_slice() {
+                    [only] => format!("stage {only} is neither"),
+                    many => format!(
+                        "stages {} are neither",
+                        many.iter()
+                            .map(i32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                let level_note = if *multi_resolution {
+                    " (season_definitions layers multiple resolution levels; verify \
+                      each stage's declared season_id matches its intended level)"
+                } else {
+                    ""
+                };
+                write!(
+                    f,
+                    "stages sharing season_id {season_id} have incompatible durations: {details}; \
+                     each stage must span its season's period (within \
+                     {tolerance_days} days) or be a slice that overlaps it and is \
+                     at least {tolerance_days} days shorter; {offenders}{level_note}"
+                )
+            }
+            Self::HistoryFinerThanSeason {
+                hydro_id,
+                observation_count,
+                season_id,
+                year,
+            } => write!(
+                f,
+                "hydro {hydro_id} has {observation_count} observations for season {season_id} year {year} \
+                 in inflow_history.parquet; these will be aggregated to season \
+                 resolution during PAR estimation"
+            ),
+            Self::HistoryCoarserThanSeason {
+                hydro_id,
+                season_id,
+                year,
+            } => write!(
+                f,
+                "hydro {hydro_id} has no observations for season {season_id} year {year} \
+                 in inflow_history.parquet, suggesting coarser-than-season \
+                 observation resolution; coarser-than-season observations \
+                 cannot be disaggregated and are not supported"
+            ),
+            Self::SeasonWithoutObservations { season_id, label } => write!(
+                f,
+                "season {season_id} ('{label}') has no inflow observations in \
+                 inflow_history.parquet; PAR estimation for this season will have \
+                 no data unless all stages use External scenarios"
+            ),
+            Self::SeasonUnreferenced { season_id } => write!(
+                f,
+                "season {season_id} is defined in season_definitions but not referenced by any \
+                 stage; this season will have no PAR parameters"
+            ),
+        }
+    }
+}
 
 // ── Season ID range coverage and resolution consistency ───────────────────────
 
@@ -26,15 +248,14 @@ pub(super) fn check_season_id_consistency(data: &ParsedData, ctx: &mut Validatio
             continue;
         };
         if !valid_ids.contains(&sid) {
-            ctx.emit(
-                &rules::SEMANTIC_STAGE_SEASON_UNDEFINED,
+            ctx.record(
                 "stages.json",
                 Some(format!("Stage {}", stage.id)),
-                format!(
-                    "stage {} has season_id {} which is not defined in \
-                     season_definitions; valid season IDs are {:?}",
-                    stage.id, sid, sorted_valid_ids,
-                ),
+                SeasonDiagnostic::StageSeasonUndefined {
+                    stage_id: stage.id,
+                    season_id: sid,
+                    valid_season_ids: sorted_valid_ids.clone(),
+                },
             );
         }
     }
@@ -79,38 +300,19 @@ pub(super) fn check_season_id_consistency(data: &ParsedData, ctx: &mut Validatio
             continue;
         }
         offenders.sort_unstable();
-        let mut details_parts: Vec<String> = members
-            .iter()
-            .map(|s| format!("stage {} ({}d)", s.id, stage_days(s)))
-            .collect();
-        details_parts.sort_unstable();
-        let details = details_parts.join(", ");
-        let offenders = match offenders.as_slice() {
-            [only] => format!("stage {only} is neither"),
-            many => format!(
-                "stages {} are neither",
-                many.iter()
-                    .map(i32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        };
-        let level_note = if season_map.is_multi_resolution() {
-            " (season_definitions layers multiple resolution levels; verify \
-              each stage's declared season_id matches its intended level)"
-        } else {
-            ""
-        };
-        ctx.emit(
-            &rules::SEMANTIC_SEASON_DURATION_SPREAD,
+        let mut stage_durations: Vec<(i32, i64)> =
+            members.iter().map(|s| (s.id, stage_days(s))).collect();
+        stage_durations.sort_unstable();
+        ctx.record(
             "stages.json",
             Some(format!("Season {sid}")),
-            format!(
-                "stages sharing season_id {sid} have incompatible durations: {details}; \
-                 each stage must span its season's period (within \
-                 {SUB_PERIOD_TOLERANCE_DAYS} days) or be a slice that overlaps it and is \
-                 at least {SUB_PERIOD_TOLERANCE_DAYS} days shorter; {offenders}{level_note}",
-            ),
+            SeasonDiagnostic::SeasonDurationSpread {
+                season_id: sid,
+                stage_days: stage_durations,
+                offenders,
+                multi_resolution: season_map.is_multi_resolution(),
+                tolerance_days: SUB_PERIOD_TOLERANCE_DAYS,
+            },
         );
     }
 
@@ -237,15 +439,15 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         .collect();
     finer_violations.sort_unstable();
     for (hid, sid, yr, count) in finer_violations {
-        ctx.emit(
-            &rules::SEMANTIC_HISTORY_FINER_THAN_SEASON,
+        ctx.record(
             "scenarios/inflow_history.parquet",
             Some(format!("Hydro {hid}")),
-            format!(
-                "hydro {hid} has {count} observations for season {sid} year {yr} \
-                 in inflow_history.parquet; these will be aggregated to season \
-                 resolution during PAR estimation",
-            ),
+            SeasonDiagnostic::HistoryFinerThanSeason {
+                hydro_id: hid,
+                observation_count: count,
+                season_id: sid,
+                year: yr,
+            },
         );
     }
 
@@ -277,16 +479,14 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
     }
     coarser_violations.sort_unstable();
     for (hid, sid, yr) in coarser_violations {
-        ctx.emit(
-            &rules::SEMANTIC_HISTORY_COARSER_THAN_SEASON,
+        ctx.record(
             "scenarios/inflow_history.parquet",
             Some(format!("Hydro {hid}")),
-            format!(
-                "hydro {hid} has no observations for season {sid} year {yr} \
-                 in inflow_history.parquet, suggesting coarser-than-season \
-                 observation resolution; coarser-than-season observations \
-                 cannot be disaggregated and are not supported",
-            ),
+            SeasonDiagnostic::HistoryCoarserThanSeason {
+                hydro_id: hid,
+                season_id: sid,
+                year: yr,
+            },
         );
     }
 }
@@ -338,16 +538,13 @@ pub(super) fn check_season_observation_coverage(
         .iter()
         .filter(|s| season_obs_count.get(&s.id).copied().unwrap_or(0) == 0)
     {
-        ctx.emit(
-            &rules::SEMANTIC_SEASON_WITHOUT_OBSERVATIONS,
+        ctx.record(
             "stages.json",
             Some(format!("Season {}", season.id)),
-            format!(
-                "season {} ('{}') has no inflow observations in \
-                 inflow_history.parquet; PAR estimation for this season will have \
-                 no data unless all stages use External scenarios",
-                season.id, season.label,
-            ),
+            SeasonDiagnostic::SeasonWithoutObservations {
+                season_id: season.id,
+                label: season.label.clone(),
+            },
         );
     }
 }
@@ -368,14 +565,10 @@ pub(super) fn check_season_contiguity(
     let mut unreferenced: Vec<usize> = defined_ids.difference(&referenced_ids).copied().collect();
     unreferenced.sort_unstable();
     for sid in unreferenced {
-        ctx.emit(
-            &rules::SEMANTIC_SEASON_UNREFERENCED,
+        ctx.record(
             "stages.json",
             Some(format!("Season {sid}")),
-            format!(
-                "season {sid} is defined in season_definitions but not referenced by any \
-                 stage; this season will have no PAR parameters",
-            ),
+            SeasonDiagnostic::SeasonUnreferenced { season_id: sid },
         );
     }
 }
@@ -1977,5 +2170,87 @@ mod tests {
             "ISO 2015-W52 and W53 must share one season-51 bucket; got: {:?}",
             ctx.warnings()
         );
+    }
+
+    #[test]
+    fn season_display_matches_the_pre_migration_text() {
+        use super::SeasonDiagnostic as D;
+
+        let table: Vec<(D, &str, &str)> = vec![
+            (
+                D::StageSeasonUndefined {
+                    stage_id: 4,
+                    season_id: 9,
+                    valid_season_ids: vec![0, 1, 2],
+                },
+                "semantic.5b.27",
+                "stage 4 has season_id 9 which is not defined in season_definitions; valid season IDs are [0, 1, 2]",
+            ),
+            (
+                D::SeasonDurationSpread {
+                    season_id: 2,
+                    stage_days: vec![(1, 45), (2, 30), (10, 31)],
+                    offenders: vec![1],
+                    multi_resolution: false,
+                    tolerance_days: 7,
+                },
+                "semantic.5b.29",
+                "stages sharing season_id 2 have incompatible durations: stage 1 (45d), stage 10 (31d), stage 2 (30d); each stage must span its season's period (within 7 days) or be a slice that overlaps it and is at least 7 days shorter; stage 1 is neither",
+            ),
+            (
+                D::SeasonDurationSpread {
+                    season_id: 3,
+                    stage_days: vec![(5, 7), (6, 31)],
+                    offenders: vec![5, 6],
+                    multi_resolution: true,
+                    tolerance_days: 7,
+                },
+                "semantic.5b.29",
+                "stages sharing season_id 3 have incompatible durations: stage 5 (7d), stage 6 (31d); each stage must span its season's period (within 7 days) or be a slice that overlaps it and is at least 7 days shorter; stages 5, 6 are neither (season_definitions layers multiple resolution levels; verify each stage's declared season_id matches its intended level)",
+            ),
+            (
+                D::HistoryFinerThanSeason {
+                    hydro_id: 3,
+                    observation_count: 2,
+                    season_id: 5,
+                    year: 2015,
+                },
+                "semantic.5b.31.1",
+                "hydro 3 has 2 observations for season 5 year 2015 in inflow_history.parquet; these will be aggregated to season resolution during PAR estimation",
+            ),
+            (
+                D::HistoryCoarserThanSeason {
+                    hydro_id: 3,
+                    season_id: 5,
+                    year: 2015,
+                },
+                "semantic.5b.31.2",
+                "hydro 3 has no observations for season 5 year 2015 in inflow_history.parquet, suggesting coarser-than-season observation resolution; coarser-than-season observations cannot be disaggregated and are not supported",
+            ),
+            (
+                D::SeasonWithoutObservations {
+                    season_id: 2,
+                    label: "Wet".to_string(),
+                },
+                "semantic.5b.28",
+                "season 2 ('Wet') has no inflow observations in inflow_history.parquet; PAR estimation for this season will have no data unless all stages use External scenarios",
+            ),
+            (
+                D::SeasonUnreferenced { season_id: 6 },
+                "semantic.5b.30",
+                "season 6 is defined in season_definitions but not referenced by any stage; this season will have no PAR parameters",
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in D::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 }

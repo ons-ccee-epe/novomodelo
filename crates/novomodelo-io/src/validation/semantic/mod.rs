@@ -36,6 +36,8 @@
 use super::{ValidationContext, schema::ParsedData};
 
 pub use hydro::HydroDiagnostic;
+pub use season::SeasonDiagnostic;
+pub use stages::StagesDiagnostic;
 
 mod block_bounds;
 mod bus_deficit_overrides;
