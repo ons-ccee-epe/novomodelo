@@ -3,8 +3,12 @@
 
 use std::fmt::Display;
 
-use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::validation::referential::EntityLocator;
+use novomodelo_io::validation::diagnostic::{
+    Diagnostic, DimensionalDiagnostic, ProductivityResolutionDiagnostic, ReferentialDiagnostic,
+    ScalarParametersDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
+};
+use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
+use novomodelo_io::validation::structural::RemovedInput;
 use novomodelo_io::{LoadError, OutputError};
 
 use super::en::En;
@@ -994,31 +998,336 @@ impl ErrorText for PtBr {
         reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
     )
 )]
-#[allow(
-    clippy::match_same_arms,
-    reason = "one arm per locator variant, each rendering English until its translation lands"
+impl PtBr {
+    fn structural(d: &StructuralDiagnostic) -> String {
+        match d {
+            StructuralDiagnostic::RemovedFilePresent { file } => {
+                let path = file.path();
+                match file {
+                    RemovedInput::ExchangeFactors => format!(
+                        "{path} não é mais lido; a capacidade da linha por patamar agora é declarada \
+                         em MW absolutos em constraints/line_bounds.parquet, por linhas direct_mw / \
+                         reverse_mw com um block_id (use base_capacity * factor para cada patamar). \
+                         Remova o arquivo."
+                    ),
+                    RemovedInput::ScalarParametersJson => format!(
+                        "{path} não é mais lido; os parâmetros escalares agora são lidos de \
+                         constraints/generic_parameters.json, junto das restrições que os \
+                         referenciam por @name. Mova o arquivo (o conteúdo não muda)."
+                    ),
+                }
+            }
+            StructuralDiagnostic::RequiredFileMissing { file } => {
+                format!("arquivo obrigatório '{file}' não encontrado no diretório do caso")
+            }
+            StructuralDiagnostic::BoundaryFileMissing => "arquivo obrigatório \
+                 'boundary_conditions.json' (ou o 'initial_conditions.json' obsoleto) não \
+                 encontrado no diretório do caso"
+                .to_owned(),
+            StructuralDiagnostic::BoundaryFileSetsMixed {
+                initial_conditions,
+                post_study,
+            } => {
+                let legacy_present: Vec<&str> = [
+                    (*initial_conditions, "'initial_conditions.json'"),
+                    (*post_study, "'post_study_stages.json'"),
+                ]
+                .into_iter()
+                .filter_map(|(present, name)| present.then_some(name))
+                .collect();
+                let legacy_word = plural(
+                    legacy_present.len(),
+                    "o arquivo obsoleto",
+                    "os arquivos obsoletos",
+                );
+                format!(
+                    "'boundary_conditions.json' está presente junto com {legacy_word} {}; \
+                     mantenha um só conjunto: 'boundary_conditions.json' ou o \
+                     'initial_conditions.json' obsoleto, com um 'post_study_stages.json' opcional",
+                    legacy_present.join(" e ")
+                )
+            }
+            StructuralDiagnostic::LegacyBoundaryFileSet { post_study } => {
+                let (legacy_files, replaces) = if *post_study {
+                    (
+                        "dos arquivos obsoletos 'initial_conditions.json' e 'post_study_stages.json'",
+                        "os substitui",
+                    )
+                } else {
+                    (
+                        "do arquivo obsoleto 'initial_conditions.json'",
+                        "o substitui",
+                    )
+                };
+                format!(
+                    "o caso lê suas condições de contorno {legacy_files}; \
+                     'boundary_conditions.json' {replaces}: mova os valores iniciais e \
+                     pós-estudo de cada usina para ele e qualquer calendário pós-estudo para \
+                     `post_study_thermal_stages` ou `post_study_water_stages` em 'stages.json'"
+                )
+            }
+        }
+    }
+
+    fn schema(d: &SchemaDiagnostic) -> String {
+        match d {
+            SchemaDiagnostic::FileUnreadable { os_message } => {
+                format!("erro de E/S ao ler o arquivo: {os_message}")
+            }
+            SchemaDiagnostic::FileUnparsable { parser_message } => {
+                format!("erro de análise sintática: {parser_message}")
+            }
+            SchemaDiagnostic::FileNonconforming {
+                field,
+                parser_message,
+            } => format!("campo {field}: {parser_message}"),
+            SchemaDiagnostic::FileConstraintViolated { detail } => detail.clone(),
+        }
+    }
+
+    fn dimensional(d: &DimensionalDiagnostic) -> String {
+        match d {
+            DimensionalDiagnostic::InflowStatsMissing { hydro_id, stage_id } => format!(
+                "Hydro {hydro_id} sem estatísticas sazonais de afluência para o estágio {stage_id}"
+            ),
+            DimensionalDiagnostic::LoadStatsMissing { bus_id, stage_id } => {
+                format!("Bus {bus_id} sem estatísticas sazonais de carga para o estágio {stage_id}")
+            }
+            DimensionalDiagnostic::CorrelationRowCountMismatch {
+                group,
+                profile,
+                rows,
+                entities,
+            } => {
+                let row_word = plural(*rows, "linha", "linhas");
+                let entity_word = plural(*entities, "entidade", "entidades");
+                format!(
+                    "Grupo de correlação '{group}' no perfil '{profile}': a matriz tem {rows} \
+                     {row_word}, mas o grupo tem {entities} {entity_word}"
+                )
+            }
+            DimensionalDiagnostic::CorrelationRowLengthMismatch {
+                group,
+                profile,
+                row,
+                columns,
+                entities,
+            } => {
+                let column_word = plural(*columns, "coluna", "colunas");
+                let entity_word = plural(*entities, "entidade", "entidades");
+                format!(
+                    "Grupo de correlação '{group}' no perfil '{profile}': a linha {row} da matriz \
+                     tem {columns} {column_word}, mas o grupo tem {entities} {entity_word}"
+                )
+            }
+            DimensionalDiagnostic::CorrelationProfileUnknown { profile } => format!(
+                "O cronograma de correlação referencia o perfil '{profile}', que não existe em \
+                 profiles"
+            ),
+            DimensionalDiagnostic::FphaHyperplanesMissing { hydro_id } => format!(
+                "Hydro {hydro_id} tem o modelo FPHA configurado, mas não tem hiperplanos da FPHA"
+            ),
+            DimensionalDiagnostic::GeometryRowsMissing { hydro_id } => format!(
+                "Hydro {hydro_id} usa o modelo de produção fpha, mas não tem linhas de geometria \
+                 do reservatório (exige-se no mínimo 1)"
+            ),
+        }
+    }
+
+    fn productivity_resolution(d: &ProductivityResolutionDiagnostic) -> String {
+        match d {
+            ProductivityResolutionDiagnostic::SuppliedTwice {
+                hydro_id,
+                stage_id,
+                parquet_value,
+                json_value,
+            } => format!(
+                "conflito para (hydro_id={hydro_id}, stage_id={stage_id}): o valor \
+                 {parquet_value} de system/hydro_energy_productivity.parquet conflita com o \
+                 valor {json_value} de system/hydro_production_models.json; forneça o valor em \
+                 apenas uma das fontes"
+            ),
+            ProductivityResolutionDiagnostic::NotSupplied { hydro_id, stage_id } => format!(
+                "nenhum valor de productivity_mw_per_m3s disponível para \
+                 (hydro_id={hydro_id}, stage_id={stage_id}): não informado em \
+                 system/hydro_production_models.json e ausente de \
+                 system/hydro_energy_productivity.parquet"
+            ),
+        }
+    }
+
+    fn scalar_parameters(d: &ScalarParametersDiagnostic) -> String {
+        match d {
+            ScalarParametersDiagnostic::UndeclaredHydro {
+                parameter,
+                hydro_id,
+            } => format!(
+                "o parâmetro '{parameter}' referencia o id de usina hidrelétrica {hydro_id}, que \
+                 não existe"
+            ),
+            ScalarParametersDiagnostic::StageCountMismatch {
+                parameter,
+                actual,
+                expected,
+            } => {
+                let value_word = plural(*actual, "valor", "valores");
+                format!(
+                    "o parâmetro '{parameter}' tem {actual} {value_word}, mas o esperado é \
+                     {expected} (n_stages)"
+                )
+            }
+            ScalarParametersDiagnostic::DuplicateId { id, name } => {
+                format!("id de parâmetro duplicado {id} (nome: '{name}')")
+            }
+            ScalarParametersDiagnostic::DuplicateName { name } => {
+                format!("nome de parâmetro duplicado '{name}'")
+            }
+        }
+    }
+
+    fn referential(d: &ReferentialDiagnostic) -> String {
+        match d {
+            ReferentialDiagnostic::UndeclaredEntity {
+                location,
+                target_entity,
+                id,
+                field,
+            } => format!(
+                "{} referencia {target_entity} {id} inexistente pelo campo '{field}'",
+                entity_locator(location)
+            ),
+            ReferentialDiagnostic::UnknownCorrelationEntityType { entity_type } => format!(
+                "entity_type '{entity_type}' desconhecido; os tipos válidos são: inflow, load, ncs"
+            ),
+            ReferentialDiagnostic::UndeclaredUnitGroup {
+                row,
+                unit_group_id,
+                hydro_id,
+            } => format!(
+                "HydroUnitGroupBoundsRow[{row}] referencia, pelo campo 'hydro_unit_group_id', o \
+                 grupo de unidades geradoras {unit_group_id}, que não existe em Hydro {hydro_id}; \
+                 os ids de grupo de unidades geradoras são únicos dentro de uma usina, não \
+                 globalmente"
+            ),
+            ReferentialDiagnostic::GenericBoundsWithoutEndpoint { row, constraint_id } => format!(
+                "GenericConstraintBoundsRow[{row}] na restrição {constraint_id} não tem \
+                 bound_lower nem bound_upper: é necessário ao menos um extremo"
+            ),
+            ReferentialDiagnostic::GenericBoundsInverted {
+                row,
+                constraint_id,
+                bound_upper,
+                bound_lower,
+            } => format!(
+                "GenericConstraintBoundsRow[{row}] na restrição {constraint_id} tem \
+                 bound_upper={bound_upper} menor que bound_lower={bound_lower}: um intervalo \
+                 invertido não é permitido"
+            ),
+            ReferentialDiagnostic::GenericBoundReferenceWithoutRows { constraint_id } => format!(
+                "GenericConstraint {constraint_id} declara uma referência de limite, mas não tem \
+                 linhas de ativação em generic_constraint_bounds.parquet: a referência não se \
+                 aplicaria a nada"
+            ),
+            ReferentialDiagnostic::NcsBoundsInvalidStage { row, stage_id } => format!(
+                "NcsBoundsRow[{row}] tem stage_id {stage_id} inválido (não é um estágio válido do \
+                 estudo)"
+            ),
+            ReferentialDiagnostic::NcsFactorInvalidStage { row, stage_id } => format!(
+                "NcsFactorEntry[{row}] tem stage_id {stage_id} inválido (não é um estágio válido \
+                 do estudo)"
+            ),
+            ReferentialDiagnostic::UndeclaredTermEntity {
+                location,
+                entity,
+                id,
+            } => format!(
+                "{} referencia {entity} {id} inexistente",
+                entity_locator(location)
+            ),
+            ReferentialDiagnostic::BusWithoutUnitGroup {
+                constraint_id,
+                term_index,
+                bus_id,
+                hydro_id,
+            } => format!(
+                "{} referencia, pelo campo 'bus_id', o barramento {bus_id}, no qual Hydro \
+                 {hydro_id} não tem grupo de unidades geradoras; um seletor de barramento nomeia \
+                 um dos lados de uma usina dividida entre barramentos, e não qualquer barramento \
+                 do sistema",
+                entity_locator(&EntityLocator::ConstraintTerm {
+                    constraint_id: *constraint_id,
+                    term_index: *term_index,
+                })
+            ),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id,
+                term_index,
+                contract_id,
+            } => format!(
+                "{} referencia Contract {contract_id}, que é uma entidade fictícia (stub) sem \
+                 efeito no PL",
+                entity_locator(&EntityLocator::ConstraintTerm {
+                    constraint_id: *constraint_id,
+                    term_index: *term_index,
+                })
+            ),
+        }
+    }
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
 )]
 fn entity_locator(l: &EntityLocator) -> String {
     match l {
-        EntityLocator::Row { .. } => l.to_string(),
-        EntityLocator::Entity { .. } => l.to_string(),
-        EntityLocator::UnitGroup { .. } => l.to_string(),
-        EntityLocator::CorrelationEntity { .. } => l.to_string(),
-        EntityLocator::BoundaryPlant { .. } => l.to_string(),
-        EntityLocator::ConstraintTerm { .. } => l.to_string(),
-        EntityLocator::DataRead { .. } => l.to_string(),
+        EntityLocator::Row { row_type, index } => format!("{row_type}[{index}]"),
+        EntityLocator::Entity { entity_type, id } => format!("{entity_type} {id}"),
+        EntityLocator::UnitGroup {
+            hydro_id,
+            unit_group_id,
+        } => format!("grupo de unidades geradoras {unit_group_id} de Hydro {hydro_id}"),
+        EntityLocator::CorrelationEntity { entity_type, id } => {
+            format!("CorrelationEntity({entity_type}, {id})")
+        }
+        EntityLocator::BoundaryPlant {
+            collection,
+            key,
+            id,
+        } => format!("{collection}[{key}={id}]"),
+        EntityLocator::ConstraintTerm {
+            constraint_id,
+            term_index,
+        } => format!("GenericConstraint {constraint_id} term[{term_index}]"),
+        EntityLocator::DataRead {
+            constraint_id,
+            kind,
+            id,
+        } => {
+            let kind = match kind {
+                DataReadKind::BusLoadValue => "termo de dados bus_load_value",
+                DataReadKind::HydroAvailability => "hydro_availability",
+            };
+            match constraint_id {
+                Some(constraint_id) => format!("GenericConstraint {constraint_id} {kind}({id})"),
+                None => format!("{kind}({id})"),
+            }
+        }
     }
 }
 
 impl DiagnosticText for PtBr {
     fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
         match diagnostic {
-            Diagnostic::Structural(d) => d.to_string(),
-            Diagnostic::Schema(d) => d.to_string(),
-            Diagnostic::Dimensional(d) => d.to_string(),
-            Diagnostic::ProductivityResolution(d) => d.to_string(),
-            Diagnostic::ScalarParameters(d) => d.to_string(),
-            Diagnostic::Referential(d) => d.to_string(),
+            Diagnostic::Structural(d) => Self::structural(d),
+            Diagnostic::Schema(d) => Self::schema(d),
+            Diagnostic::Dimensional(d) => Self::dimensional(d),
+            Diagnostic::ProductivityResolution(d) => Self::productivity_resolution(d),
+            Diagnostic::ScalarParameters(d) => Self::scalar_parameters(d),
+            Diagnostic::Referential(d) => Self::referential(d),
             Diagnostic::Hydro(d) => d.to_string(),
             Diagnostic::Stages(d) => d.to_string(),
             Diagnostic::Season(d) => d.to_string(),

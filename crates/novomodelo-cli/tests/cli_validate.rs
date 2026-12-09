@@ -14,6 +14,7 @@ use assert_cmd::prelude::*;
 use novomodelo_core::EntityId;
 use novomodelo_io::InflowSeasonalStatsRow;
 use novomodelo_io::output::write_inflow_seasonal_stats;
+use novomodelo_io::validation::diagnostic::{Diagnostic, StructuralDiagnostic};
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use parquet::arrow::ArrowWriter;
@@ -23,7 +24,7 @@ use tempfile::TempDir;
 
 mod common;
 use common::golden::{Rule, assert_golden, assert_neutral, normalize};
-use common::i18n::{Active as T, CommandText, ErrorText, ProgressText};
+use common::i18n::{Active as T, CommandText, DiagnosticText, ErrorText, ProgressText};
 use common::{
     PENALTIES_JSON, copy_dir_recursive, snapshot_files, write_supplied_opening_tree_case,
 };
@@ -2469,7 +2470,10 @@ fn validate_warns_once_on_arc_deck_without_post_study_file() {
     let lines = deprecation_lines(&output, PADDED_WATER_CALENDAR_WARNING);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("post_study_water_stages"), "{lines:?}");
-    let file_set_lines = deprecation_lines(&output, LEGACY_BOUNDARY_FILE_SET_WARNING);
+    let file_set_warning = T.diagnostic(&Diagnostic::Structural(
+        StructuralDiagnostic::LegacyBoundaryFileSet { post_study: false },
+    ));
+    let file_set_lines = deprecation_lines(&output, &file_set_warning);
     assert_eq!(file_set_lines.len(), 1, "{file_set_lines:?}");
 }
 

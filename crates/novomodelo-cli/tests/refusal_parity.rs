@@ -53,6 +53,10 @@ impl Outcome {
     }
 }
 
+const fn by_locale(en: &'static str, pt: &'static str) -> &'static str {
+    if cfg!(feature = "pt-br") { pt } else { en }
+}
+
 struct ParityRow {
     name: &'static str,
     base_case: &'static str,
@@ -269,7 +273,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "field training.stopping_rules: must contain an iteration_limit rule",
+        fragment: by_locale(
+            "field training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: must contain an iteration_limit rule",
+        ),
     },
     ParityRow {
         name: "empty_stopping_rules",
@@ -278,7 +285,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "field training.stopping_rules: must contain an iteration_limit rule",
+        fragment: by_locale(
+            "field training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: must contain an iteration_limit rule",
+        ),
     },
     ParityRow {
         name: "warm_start_policy_from_another_version",
@@ -508,7 +518,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "FileNotFound",
         },
-        fragment: "not found in case directory",
+        fragment: by_locale(
+            "not found in case directory",
+            "não encontrado no diretório do caso",
+        ),
     },
     ParityRow {
         name: "boundary_file_sets_mixed",
@@ -517,7 +530,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "BusinessRuleViolation",
         },
-        fragment: "is present together with the deprecated",
+        fragment: by_locale(
+            "is present together with the deprecated",
+            "está presente junto com",
+        ),
     },
     ParityRow {
         name: "post_study_calendars_with_legacy_files",

@@ -1,3 +1,3 @@
 Validação: 2 erros, 0 avisos em <CASE>
-erro: [FileNotFound] system/buses.json: required file 'system/buses.json' not found in case directory
-erro: [FileNotFound] system/buses.json: No such file or directory (os error 2)
+erro: [FileNotFound] system/buses.json: arquivo obrigatório 'system/buses.json' não encontrado no diretório do caso
+erro: [FileNotFound] system/buses.json: erro de E/S ao ler o arquivo: No such file or directory (os error 2)

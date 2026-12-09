@@ -2,11 +2,15 @@
 
 use std::collections::BTreeSet;
 
+use novomodelo_io::validation::diagnostic::{
+    Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
+};
+use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{LoadError, OutputError};
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
-use crate::i18n::{CommandText, ErrorText, NumberText, ProgressText, SummaryText};
+use crate::i18n::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
 
 struct Case {
     name: &'static str,
@@ -39,7 +43,17 @@ const COVERED_TRAITS: &[&str] = &[
     "ProgressText",
     "SummaryText",
     "ErrorText",
+    "DiagnosticText",
     "CommandText",
+];
+
+const TRANSLATED_DIAGNOSTIC_FAMILIES: &[&str] = &[
+    "structural",
+    "schema",
+    "dimensional",
+    "productivity_resolution",
+    "scalar_parameters",
+    "referential",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
@@ -134,6 +148,10 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     (
         "version_codecs",
         "the codecs label plus a verbatim codec list",
+    ),
+    (
+        "schema.FileConstraintViolated",
+        "carries the library error's full text verbatim",
     ),
 ];
 
@@ -414,6 +432,34 @@ fn error_cases() -> Vec<Case> {
     ]
 }
 
+fn diagnostic_cases() -> Vec<Case> {
+    let structural = Diagnostic::Structural(StructuralDiagnostic::RequiredFileMissing {
+        file: "system/hydros.json",
+    });
+    let undeclared = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
+        location: EntityLocator::UnitGroup {
+            hydro_id: 5,
+            unit_group_id: 2,
+        },
+        target_entity: "Bus",
+        id: 99,
+        field: "bus_id",
+    });
+    let recorded = Some("Hydro 5 unit group 2");
+    vec![
+        method!(diagnostic(&structural)),
+        Case {
+            name: "entity",
+            en: En
+                .entity(&undeclared, recorded)
+                .expect("a located finding has an entity"),
+            pt: PtBr
+                .entity(&undeclared, recorded)
+                .expect("a located finding has an entity"),
+        },
+    ]
+}
+
 fn command_cases() -> Vec<Case> {
     vec![
         method!(validate_valid_case(1, 2, 3, 4)),
@@ -482,6 +528,7 @@ fn cases_for(trait_name: &str) -> Vec<Case> {
         "ProgressText" => Some(progress_cases()),
         "SummaryText" => Some(summary_cases()),
         "ErrorText" => Some(error_cases()),
+        "DiagnosticText" => Some(diagnostic_cases()),
         "CommandText" => Some(command_cases()),
         _ => None,
     }
@@ -531,6 +578,27 @@ fn pt_br_differs_from_en() {
 }
 
 #[test]
+fn pt_br_diagnostics_differ_from_en() {
+    for (name, diagnostic) in Diagnostic::samples() {
+        let family = name.split_once('.').map_or(&*name, |(family, _)| family);
+        if !TRANSLATED_DIAGNOSTIC_FAMILIES.contains(&family) {
+            continue;
+        }
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&En.diagnostic(&diagnostic)),
+            collapse_whitespace(&PtBr.diagnostic(&diagnostic)),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
 fn pt_br_leak_cases_cover_every_item() {
     let source = include_str!("i18n/pt_br.rs");
     let mut seen_across_traits = BTreeSet::new();
@@ -574,6 +642,38 @@ fn pt_br_delegates_only_number_formatting() {
             );
         }
     }
+}
+
+#[test]
+fn pt_br_locators_translate_prose_and_keep_identifiers() {
+    let locate = |location| {
+        let finding = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
+            location,
+            target_entity: "Bus",
+            id: 1,
+            field: "bus_id",
+        });
+        PtBr.entity(&finding, None)
+            .expect("a located finding has an entity")
+    };
+    let unit_group = locate(EntityLocator::UnitGroup {
+        hydro_id: 5,
+        unit_group_id: 2,
+    });
+    let data_read = locate(EntityLocator::DataRead {
+        constraint_id: Some(7),
+        kind: DataReadKind::BusLoadValue,
+        id: 3,
+    });
+    for text in [&unit_group, &data_read] {
+        assert!(!text.contains("unit group"), "{text}");
+        assert!(!text.contains("data term"), "{text}");
+    }
+    let term = locate(EntityLocator::ConstraintTerm {
+        constraint_id: 7,
+        term_index: 2,
+    });
+    assert!(term.starts_with("GenericConstraint 7"), "{term}");
 }
 
 #[test]
