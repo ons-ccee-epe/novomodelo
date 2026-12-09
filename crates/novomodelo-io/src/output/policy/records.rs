@@ -769,9 +769,9 @@ pub struct PolicyPoolHeader {
 }
 
 /// The manifest and the `cuts/` file headers of a value-function artifact, returned by
-/// [`crate::read_policy_cut_index`]; `states/` and `basis/` are not read.
+/// [`crate::read_policy_pool_index`]; `states/` and `basis/` are not read.
 #[derive(Debug, Clone)]
-pub struct PolicyCutIndex {
+pub struct PolicyPoolIndex {
     /// The directory [`crate::resolve_policy_checkpoint`] chose.
     pub dir: PathBuf,
     /// Checkpoint manifest read from `manifest.bin`.

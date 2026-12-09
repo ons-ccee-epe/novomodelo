@@ -25,7 +25,7 @@ use super::codec::{
 };
 use super::records::{
     CheckpointManifest, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, ManifestNode,
-    OwnedPolicyBasisRecord, PolicyBasisRecord, PolicyCheckpoint, PolicyCutIndex, PolicyPoolHeader,
+    OwnedPolicyBasisRecord, PolicyBasisRecord, PolicyCheckpoint, PolicyPoolHeader, PolicyPoolIndex,
     StageCutsPayload, StageCutsReadResult, StageStatesPayload, StageStatesReadResult, StateFamily,
     decode_slot_date,
 };
@@ -1412,11 +1412,11 @@ fn read_checkpoint_dir(path: &Path) -> Result<PolicyCheckpoint, OutputError> {
 /// # Examples
 ///
 /// ```no_run
-/// use novomodelo_io::{read_policy_cut_index, read_policy_pool};
+/// use novomodelo_io::{read_policy_pool_index, read_policy_pool};
 /// use std::path::Path;
 ///
 /// # fn main() -> Result<(), novomodelo_io::OutputError> {
-/// let index = read_policy_cut_index(Path::new("/tmp/policy"))?;
+/// let index = read_policy_pool_index(Path::new("/tmp/policy"))?;
 /// if let Some(header) = index.pools.first() {
 ///     let pool = read_policy_pool(&index, header)?;
 ///     println!("pool {} holds {} pieces", pool.stage_id, pool.cuts.len());
@@ -1424,7 +1424,7 @@ fn read_checkpoint_dir(path: &Path) -> Result<PolicyCheckpoint, OutputError> {
 /// # Ok(())
 /// # }
 /// ```
-pub fn read_policy_cut_index(path: &Path) -> Result<PolicyCutIndex, OutputError> {
+pub fn read_policy_pool_index(path: &Path) -> Result<PolicyPoolIndex, OutputError> {
     let dir = resolved_checkpoint_dir(path)?;
     let metadata = read_manifest(&dir)?;
     let headers = read_bin_files_with_paths(&dir.join("cuts"), "stage_cuts", |bytes| {
@@ -1439,7 +1439,7 @@ pub fn read_policy_cut_index(path: &Path) -> Result<PolicyCutIndex, OutputError>
         })
         .collect();
     pools.sort();
-    Ok(PolicyCutIndex {
+    Ok(PolicyPoolIndex {
         dir,
         metadata,
         pools,
@@ -1457,7 +1457,7 @@ pub fn read_policy_cut_index(path: &Path) -> Result<PolicyCutIndex, OutputError>
 ///   `priced_state_date` differs from `header`'s (it changed after the index was read), or the
 ///   pool breaks one of its rules.
 pub fn read_policy_pool(
-    index: &PolicyCutIndex,
+    index: &PolicyPoolIndex,
     header: &PolicyPoolHeader,
 ) -> Result<StageCutsReadResult, OutputError> {
     let pool = read_bin_file(&header.file, "stage_cuts", deserialize_stage_cuts)?;

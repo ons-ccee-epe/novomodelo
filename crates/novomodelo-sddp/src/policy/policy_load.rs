@@ -25,8 +25,8 @@ use novomodelo_io::OutputError;
 use novomodelo_io::OwnedBasisEntry;
 use novomodelo_io::OwnedPolicyBasisRecord;
 use novomodelo_io::OwnedPolicyCutRecord;
-use novomodelo_io::PolicyCutIndex;
 use novomodelo_io::PolicyPoolHeader;
+use novomodelo_io::PolicyPoolIndex;
 use novomodelo_io::ResolvedCheckpoint;
 use novomodelo_io::SEASON_CYCLE_CODE_ABSENT;
 use novomodelo_io::SEASON_CYCLE_CODE_CUSTOM;
@@ -40,8 +40,8 @@ use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use novomodelo_io::encode_slot_date;
 use novomodelo_io::policy_checkpoint_remedy;
-use novomodelo_io::read_policy_cut_index;
 use novomodelo_io::read_policy_pool;
+use novomodelo_io::read_policy_pool_index;
 use novomodelo_io::resolve_policy_checkpoint;
 use novomodelo_solver::{Basis, BasisStatus};
 use serde::Serialize;
@@ -930,7 +930,7 @@ fn select_boundary_pool<'a>(
     }
 
     let target = encode_slot_date(boundary_date);
-    // Positional walk: `read_policy_cut_index` orders `pools` by pool id, which is what orders
+    // Positional walk: `read_policy_pool_index` orders `pools` by pool id, which is what orders
     // the tie and available-dates lists below.
     let matched: Vec<&PolicyPoolHeader> = pools
         .iter()
@@ -980,7 +980,7 @@ fn select_boundary_pool<'a>(
 fn read_boundary_pool(
     boundary_path: &Path,
     boundary_date: NaiveDate,
-) -> Result<(PolicyCutIndex, StageCutsReadResult), SddpError> {
+) -> Result<(PolicyPoolIndex, StageCutsReadResult), SddpError> {
     let read_failed = |e: OutputError| {
         SddpError::Validation(format!(
             "failed to read boundary policy checkpoint at {}: {e}",
@@ -1006,7 +1006,7 @@ fn read_boundary_pool(
             )));
         }
     };
-    let index = read_policy_cut_index(&dir).map_err(read_failed)?;
+    let index = read_policy_pool_index(&dir).map_err(read_failed)?;
     let header = select_boundary_pool(&index.pools, boundary_path, boundary_date)?;
     let pool = read_policy_pool(&index, header).map_err(read_failed)?;
     Ok((index, pool))

@@ -17,8 +17,8 @@ pub mod codec;
 pub mod records;
 
 pub use checkpoint::{
-    ResolvedCheckpoint, check_checkpoint_payloads, read_policy_checkpoint, read_policy_cut_index,
-    read_policy_pool, resolve_policy_checkpoint, write_policy_checkpoint,
+    ResolvedCheckpoint, check_checkpoint_payloads, read_policy_checkpoint, read_policy_pool,
+    read_policy_pool_index, resolve_policy_checkpoint, write_policy_checkpoint,
 };
 pub(crate) use checkpoint::{check_checkpoint_replaceable, checkpoint_target};
 pub use codec::{deserialize_stage_basis, deserialize_stage_cuts, deserialize_stage_states};
@@ -27,7 +27,7 @@ pub use records::{
     BasisEntry, CheckpointManifest, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, FORMAT_VERSION,
     GraphManifest, HydroSeasonOrders, ManifestEdge, ManifestNode, OwnedBasisEntry,
     OwnedPolicyBasisRecord, OwnedPolicyCutRecord, PolicyBasisRecord, PolicyCheckpoint,
-    PolicyCutIndex, PolicyCutRecord, PolicyPoolHeader, ProducerBlock, SEASON_CYCLE_CODE_ABSENT,
+    PolicyCutRecord, PolicyPoolHeader, PolicyPoolIndex, ProducerBlock, SEASON_CYCLE_CODE_ABSENT,
     SEASON_CYCLE_CODE_CUSTOM, SEASON_CYCLE_CODE_MONTHLY, SEASON_CYCLE_CODE_WEEKLY,
     STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL, STAGE_CUTS_NODE_ID_SENTINEL,
     STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, STAGE_STATES_NODE_ID_SENTINEL, STATE_HISTORY_SCOPE_NONE,
@@ -2677,7 +2677,7 @@ mod tests {
         );
     }
 
-    // ── cut index and per-pool reads ──────────────────────────────────────────
+    // ── pool index and per-pool reads ──────────────────────────────────────────
 
     /// Two pools priced at distinct dates, each with one scored cut and one
     /// trial point, and a basis per node.
@@ -2721,7 +2721,7 @@ mod tests {
     }
 
     #[test]
-    fn cut_index_reads_a_copy_without_states_or_basis() {
+    fn pool_index_reads_a_copy_without_states_or_basis() {
         let tmp = tempfile::tempdir().unwrap();
         write_two_pool_policy(tmp.path());
         let whole = read_policy_checkpoint(tmp.path()).unwrap();
@@ -2729,7 +2729,7 @@ mod tests {
             std::fs::remove_dir_all(tmp.path().join(sub)).unwrap();
         }
 
-        let index = read_policy_cut_index(tmp.path()).unwrap();
+        let index = read_policy_pool_index(tmp.path()).unwrap();
 
         assert_eq!(index.dir, tmp.path());
         assert_eq!(
@@ -2752,13 +2752,13 @@ mod tests {
     }
 
     #[test]
-    fn cut_index_lists_only_the_pools_present() {
+    fn pool_index_lists_only_the_pools_present() {
         let tmp = tempfile::tempdir().unwrap();
         write_two_pool_policy(tmp.path());
         let whole = read_policy_checkpoint(tmp.path()).unwrap();
         std::fs::remove_file(tmp.path().join("cuts/000.bin")).unwrap();
 
-        let index = read_policy_cut_index(tmp.path()).unwrap();
+        let index = read_policy_pool_index(tmp.path()).unwrap();
 
         assert_eq!(index.pools.len(), 1);
         assert_eq!(index.pools[0].stage_id, 1);
@@ -2767,18 +2767,18 @@ mod tests {
     }
 
     #[test]
-    fn cut_index_without_manifest_names_the_manifest() {
+    fn pool_index_without_manifest_names_the_manifest() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("cuts")).unwrap();
 
-        let err = read_policy_cut_index(tmp.path()).unwrap_err();
+        let err = read_policy_pool_index(tmp.path()).unwrap_err();
 
         assert!(matches!(err, OutputError::IoError { .. }));
         assert!(err.to_string().contains("manifest.bin"), "{err}");
     }
 
     #[test]
-    fn cut_index_refuses_a_manifest_of_another_format_version() {
+    fn pool_index_refuses_a_manifest_of_another_format_version() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("cuts")).unwrap();
         std::fs::write(tmp.path().join("cuts/000.bin"), b"garbage").unwrap();
@@ -2790,7 +2790,7 @@ mod tests {
         )
         .unwrap();
 
-        let msg = read_policy_cut_index(tmp.path()).unwrap_err().to_string();
+        let msg = read_policy_pool_index(tmp.path()).unwrap_err().to_string();
 
         assert!(
             msg.contains("format_version")
@@ -2804,7 +2804,7 @@ mod tests {
     fn policy_pool_read_enforces_the_per_pool_rules() {
         let assert_refused_like_the_whole_read = |dir: &Path| {
             let whole = read_policy_checkpoint(dir).unwrap_err().to_string();
-            let index = read_policy_cut_index(dir).unwrap();
+            let index = read_policy_pool_index(dir).unwrap();
             let pool = read_policy_pool(&index, &index.pools[0]).unwrap_err();
             assert!(matches!(pool, OutputError::SerializationError { .. }));
             assert_eq!(pool.to_string(), whole);
@@ -2845,7 +2845,7 @@ mod tests {
     fn policy_pool_read_refuses_a_file_changed_since_the_index() {
         let tmp = tempfile::tempdir().unwrap();
         write_two_pool_policy(tmp.path());
-        let index = read_policy_cut_index(tmp.path()).unwrap();
+        let index = read_policy_pool_index(tmp.path()).unwrap();
         let file = &index.pools[0].file;
 
         std::fs::copy(tmp.path().join("cuts/001.bin"), file).unwrap();
