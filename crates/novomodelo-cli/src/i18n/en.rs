@@ -729,6 +729,56 @@ impl ErrorText for En {
     fn post_write_reconcile_error(&self, err: impl Display) -> String {
         format!("post-write reconcile error: {err}")
     }
+
+    const SIMULATION_DRAIN_PANICKED: &'static str = "simulation drain thread panicked";
+    const SIMULATION_PEER_FAILED: &'static str =
+        "a peer rank failed simulation; failing on every rank in lockstep";
+    const SIMULATION_PATH_CONTEXT: &'static str = "simulation path";
+    const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = "simulation solver stats";
+
+    fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
+        format!("{solver} initialisation failed for simulation pool: {err}")
+    }
+
+    fn simulation_write_error(&self, err: impl Display) -> String {
+        format!("simulation write error: {err}")
+    }
+
+    fn simulation_reconcile_error(&self, err: impl Display) -> String {
+        format!("simulation outcome reconcile error: {err}")
+    }
+
+    fn post_simulation_barrier_error(&self, err: impl Display) -> String {
+        format!("post-simulation barrier error: {err}")
+    }
+
+    fn simulation_cost_aggregation_error(&self, err: impl Display) -> String {
+        format!("simulation cost aggregation error: {err}")
+    }
+
+    fn simulation_metadata_count_allreduce_error(&self, err: impl Display) -> String {
+        format!("simulation metadata count allreduce error: {err}")
+    }
+
+    fn simulation_metadata_time_allreduce_error(&self, err: impl Display) -> String {
+        format!("simulation metadata time allreduce error: {err}")
+    }
+
+    fn length_exchange_error(&self, context: impl Display, err: impl Display) -> String {
+        format!("{context} length exchange error: {err}")
+    }
+
+    fn simulation_path_gather_error(&self, err: impl Display) -> String {
+        format!("simulation path gather error: {err}")
+    }
+
+    fn simulation_solver_stats_allreduce_error(&self, err: impl Display) -> String {
+        format!("simulation solver stats allreduce error: {err}")
+    }
+
+    fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String {
+        format!("simulation solver stats gather error: {err}")
+    }
 }
 
 impl CommandText for En {

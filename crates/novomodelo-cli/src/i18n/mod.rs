@@ -292,6 +292,22 @@ pub trait ErrorText {
     fn signal_handler_registration_failed(&self, err: impl Display) -> String;
     fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String;
     fn post_write_reconcile_error(&self, err: impl Display) -> String;
+
+    const SIMULATION_DRAIN_PANICKED: &'static str;
+    const SIMULATION_PEER_FAILED: &'static str;
+    const SIMULATION_PATH_CONTEXT: &'static str;
+    const SIMULATION_SOLVER_STATS_CONTEXT: &'static str;
+    fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String;
+    fn simulation_write_error(&self, err: impl Display) -> String;
+    fn simulation_reconcile_error(&self, err: impl Display) -> String;
+    fn post_simulation_barrier_error(&self, err: impl Display) -> String;
+    fn simulation_cost_aggregation_error(&self, err: impl Display) -> String;
+    fn simulation_metadata_count_allreduce_error(&self, err: impl Display) -> String;
+    fn simulation_metadata_time_allreduce_error(&self, err: impl Display) -> String;
+    fn length_exchange_error(&self, context: impl Display, err: impl Display) -> String;
+    fn simulation_path_gather_error(&self, err: impl Display) -> String;
+    fn simulation_solver_stats_allreduce_error(&self, err: impl Display) -> String;
+    fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.

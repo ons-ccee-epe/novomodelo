@@ -556,6 +556,55 @@ impl ErrorText for PtBr {
     fn post_write_reconcile_error(&self, err: impl Display) -> String {
         En.post_write_reconcile_error(err)
     }
+
+    const SIMULATION_DRAIN_PANICKED: &'static str = En::SIMULATION_DRAIN_PANICKED;
+    const SIMULATION_PEER_FAILED: &'static str = En::SIMULATION_PEER_FAILED;
+    const SIMULATION_PATH_CONTEXT: &'static str = En::SIMULATION_PATH_CONTEXT;
+    const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = En::SIMULATION_SOLVER_STATS_CONTEXT;
+
+    fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
+        En.simulation_pool_init_failed(solver, err)
+    }
+
+    fn simulation_write_error(&self, err: impl Display) -> String {
+        En.simulation_write_error(err)
+    }
+
+    fn simulation_reconcile_error(&self, err: impl Display) -> String {
+        En.simulation_reconcile_error(err)
+    }
+
+    fn post_simulation_barrier_error(&self, err: impl Display) -> String {
+        En.post_simulation_barrier_error(err)
+    }
+
+    fn simulation_cost_aggregation_error(&self, err: impl Display) -> String {
+        En.simulation_cost_aggregation_error(err)
+    }
+
+    fn simulation_metadata_count_allreduce_error(&self, err: impl Display) -> String {
+        En.simulation_metadata_count_allreduce_error(err)
+    }
+
+    fn simulation_metadata_time_allreduce_error(&self, err: impl Display) -> String {
+        En.simulation_metadata_time_allreduce_error(err)
+    }
+
+    fn length_exchange_error(&self, context: impl Display, err: impl Display) -> String {
+        En.length_exchange_error(context, err)
+    }
+
+    fn simulation_path_gather_error(&self, err: impl Display) -> String {
+        En.simulation_path_gather_error(err)
+    }
+
+    fn simulation_solver_stats_allreduce_error(&self, err: impl Display) -> String {
+        En.simulation_solver_stats_allreduce_error(err)
+    }
+
+    fn simulation_solver_stats_gather_error(&self, err: impl Display) -> String {
+        En.simulation_solver_stats_gather_error(err)
+    }
 }
 
 impl CommandText for PtBr {

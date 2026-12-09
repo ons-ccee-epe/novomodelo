@@ -30,6 +30,7 @@ use novomodelo_solver::ActiveSolver;
 use novomodelo_solver::active_solver_metadata_id;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, ErrorText};
 use crate::summary::SimulationSummary;
 
 use super::outputs::{WriteSimulationArgs, write_simulation_outputs};
@@ -52,10 +53,7 @@ pub(super) fn run_simulation_phase(
     let mut sim_pool = setup
         .create_workspace_pool(&ctx.comm, ctx.n_threads, solver_factory)
         .map_err(|e| CliError::Solver {
-            message: format!(
-                "{} initialisation failed for simulation pool: {e}",
-                novomodelo_solver::active_solver_name()
-            ),
+            message: T.simulation_pool_init_failed(novomodelo_solver::active_solver_name(), e),
         })?;
 
     let (sim_event_tx, sim_event_rx) = mpsc::channel::<TrainingEvent>();
@@ -83,7 +81,7 @@ pub(super) fn run_simulation_phase(
         for scenario_result in result_rx {
             let payload = ScenarioWritePayload::from(scenario_result);
             if let Err(e) = sim_writer.write_scenario(payload) {
-                tracing::error!("simulation write error: {e}");
+                tracing::error!("{}", T.simulation_write_error(e));
                 failed += 1;
             }
         }
@@ -120,17 +118,17 @@ pub(super) fn run_simulation_phase(
     let global_ok =
         reconcile_global_ok(local_ok, &ctx.comm, &mut reconcile_scratch).map_err(|e| {
             CliError::Internal {
-                message: format!("simulation outcome reconcile error: {e}"),
+                message: T.simulation_reconcile_error(e),
             }
         })?;
 
     let (sim_writer, write_failures) = drain_join.map_err(|_| CliError::Internal {
-        message: "simulation drain thread panicked".to_string(),
+        message: T::SIMULATION_DRAIN_PANICKED.to_string(),
     })?;
     let sim_run_result = sim_result?;
     if !global_ok {
         return Err(CliError::Internal {
-            message: "a peer rank failed simulation; failing on every rank in lockstep".to_string(),
+            message: T::SIMULATION_PEER_FAILED.to_string(),
         });
     }
 
@@ -148,7 +146,7 @@ pub(super) fn run_simulation_phase(
     let mut merged_sim_output = merge_simulation_metadata(&ctx.comm, &local_sim_output)?;
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: format!("post-simulation barrier error: {e}"),
+        message: T.post_simulation_barrier_error(e),
     })?;
 
     let (global_agg, global_scenario_stats) =
@@ -165,7 +163,7 @@ pub(super) fn run_simulation_phase(
     let (cost_summary, gathered_scenario_costs) =
         aggregate_simulation(&sim_run_result.costs, sim_config, &ctx.comm, weighting).map_err(
             |e| CliError::Internal {
-                message: format!("simulation cost aggregation error: {e}"),
+                message: T.simulation_cost_aggregation_error(e),
             },
         )?;
 
@@ -314,7 +312,7 @@ fn merge_simulation_metadata<C: Communicator>(
     let mut merged_counts = [0u32; 3];
     comm.allreduce(&send_counts, &mut merged_counts, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: format!("simulation metadata count allreduce error: {e}"),
+            message: T.simulation_metadata_count_allreduce_error(e),
         })?;
 
     // Max, not Sum: wall-clock is the slowest rank's time, not the total.
@@ -322,7 +320,7 @@ fn merge_simulation_metadata<C: Communicator>(
     let mut merged_time = [0u64; 1];
     comm.allreduce(&send_time, &mut merged_time, ReduceOp::Max)
         .map_err(|e| CliError::Internal {
-            message: format!("simulation metadata time allreduce error: {e}"),
+            message: T.simulation_metadata_time_allreduce_error(e),
         })?;
 
     Ok(SimulationOutput {
@@ -350,7 +348,7 @@ fn exchange_gather_plan<C: Communicator>(
     let len_displs: Vec<usize> = (0..n_ranks).collect();
     comm.allgatherv(&send_len, &mut all_lens, &len_counts, &len_displs)
         .map_err(|e| CliError::Internal {
-            message: format!("{context} length exchange error: {e}"),
+            message: T.length_exchange_error(context, e),
         })?;
 
     let recv_counts: Vec<usize> = all_lens.iter().map(|&l| l as usize).collect();
@@ -380,12 +378,12 @@ fn aggregate_simulation_paths<C: Communicator>(
     }
 
     let (recv_counts, recv_displs) =
-        exchange_gather_plan(comm, local_buf.len(), "simulation path")?;
+        exchange_gather_plan(comm, local_buf.len(), T::SIMULATION_PATH_CONTEXT)?;
     let total: usize = recv_counts.iter().sum();
     let mut all_buf = vec![0i32; total];
     comm.allgatherv(&local_buf, &mut all_buf, &recv_counts, &recv_displs)
         .map_err(|e| CliError::Internal {
-            message: format!("simulation path gather error: {e}"),
+            message: T.simulation_path_gather_error(e),
         })?;
 
     Ok(all_buf
@@ -413,7 +411,7 @@ fn aggregate_simulation_solver_stats<C: Communicator>(
     let mut recv_scalars = [0.0_f64; SOLVER_STATS_DELTA_SCALAR_FIELDS];
     comm.allreduce(&send_scalars, &mut recv_scalars, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: format!("simulation solver stats allreduce error: {e}"),
+            message: T.simulation_solver_stats_allreduce_error(e),
         })?;
     let global_agg = unpack_delta_scalars(&recv_scalars);
 
@@ -425,12 +423,12 @@ fn aggregate_simulation_solver_stats<C: Communicator>(
     let local_buf = pack_scenario_stats(&local_stats_stripped);
 
     let (recv_counts, recv_displs) =
-        exchange_gather_plan(comm, local_buf.len(), "simulation solver stats")?;
+        exchange_gather_plan(comm, local_buf.len(), T::SIMULATION_SOLVER_STATS_CONTEXT)?;
     let total_floats: usize = recv_counts.iter().sum();
     let mut all_buf = vec![0.0_f64; total_floats];
     comm.allgatherv(&local_buf, &mut all_buf, &recv_counts, &recv_displs)
         .map_err(|e| CliError::Internal {
-            message: format!("simulation solver stats gather error: {e}"),
+            message: T.simulation_solver_stats_gather_error(e),
         })?;
 
     let mut global_scenario_stats = unpack_scenario_stats(&all_buf);
@@ -468,6 +466,8 @@ mod tests {
     use crate::commands::run::training::run_training_phase;
     use crate::commands::run::{CommBackendArg, RunArgs, RunContext};
     use crate::error::CliError;
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
     use crate::progress::RenderMode;
 
     #[derive(Default)]
@@ -740,6 +740,71 @@ mod tests {
         assert_eq!(
             (summary.n_scenarios, summary.completed, summary.failed),
             (5, 3, 2)
+        );
+    }
+
+    #[test]
+    fn en_simulation_messages_match_base_literals() {
+        let cases = [
+            (
+                En.simulation_pool_init_failed("CLP", "no license"),
+                "CLP initialisation failed for simulation pool: no license",
+            ),
+            (
+                En.simulation_write_error("disk full"),
+                "simulation write error: disk full",
+            ),
+            (
+                En.simulation_reconcile_error("peer lost"),
+                "simulation outcome reconcile error: peer lost",
+            ),
+            (
+                En::SIMULATION_DRAIN_PANICKED.to_string(),
+                "simulation drain thread panicked",
+            ),
+            (
+                En::SIMULATION_PEER_FAILED.to_string(),
+                "a peer rank failed simulation; failing on every rank in lockstep",
+            ),
+            (
+                En.post_simulation_barrier_error("peer lost"),
+                "post-simulation barrier error: peer lost",
+            ),
+            (
+                En.simulation_cost_aggregation_error("peer lost"),
+                "simulation cost aggregation error: peer lost",
+            ),
+            (
+                En.simulation_metadata_count_allreduce_error("peer lost"),
+                "simulation metadata count allreduce error: peer lost",
+            ),
+            (
+                En.simulation_metadata_time_allreduce_error("peer lost"),
+                "simulation metadata time allreduce error: peer lost",
+            ),
+            (
+                En.length_exchange_error(En::SIMULATION_PATH_CONTEXT, "peer lost"),
+                "simulation path length exchange error: peer lost",
+            ),
+            (
+                En.simulation_path_gather_error("peer lost"),
+                "simulation path gather error: peer lost",
+            ),
+            (
+                En.simulation_solver_stats_allreduce_error("peer lost"),
+                "simulation solver stats allreduce error: peer lost",
+            ),
+            (
+                En.simulation_solver_stats_gather_error("peer lost"),
+                "simulation solver stats gather error: peer lost",
+            ),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+        }
+        assert_eq!(
+            En.length_exchange_error(En::SIMULATION_SOLVER_STATS_CONTEXT, "peer lost"),
+            "simulation solver stats length exchange error: peer lost"
         );
     }
 }
