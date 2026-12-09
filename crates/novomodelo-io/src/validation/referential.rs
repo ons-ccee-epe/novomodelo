@@ -1275,7 +1275,7 @@ fn check_ncs_bounds_and_factors(
 
 fn emit_undeclared_term_entity(
     ctx: &mut ValidationContext,
-    rule: &rules::ValidationRule,
+    rule: &'static rules::ValidationRule,
     file: &'static str,
     label: &str,
     entity: &str,

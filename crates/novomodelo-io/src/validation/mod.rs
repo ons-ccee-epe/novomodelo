@@ -2,8 +2,9 @@
 //!
 //! This module provides the [`ValidationContext`] collector that every validation layer
 //! reports into, the [`ErrorKind`] and [`Severity`] enums, and the [`rules`] table. A layer
-//! adds a diagnostic only through [`ValidationContext::emit`], for a rule of
-//! [`rules::RULES`], and that rule supplies the diagnostic's kind and severity.
+//! adds a diagnostic only through [`ValidationContext::record`] (a typed
+//! [`diagnostic::Diagnostic`]) or [`ValidationContext::emit`] (a not yet typed message), for
+//! a rule of [`rules::RULES`], and that rule supplies the diagnostic's kind and severity.
 //!
 //! ## Design
 //!
@@ -29,6 +30,7 @@
 //! assert!(ctx.into_result().is_err());
 //! ```
 
+pub mod diagnostic;
 pub mod dimensional;
 pub mod productivity_resolution;
 pub mod referential;
@@ -42,6 +44,7 @@ use std::path::PathBuf;
 
 use crate::LoadError;
 
+use self::diagnostic::Diagnostic;
 use self::rules::ValidationRule;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
@@ -116,14 +119,20 @@ pub struct ValidationEntry {
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
     pub entity: Option<String>,
-    text: String,
+    diagnostic: Diagnostic,
 }
 
 impl ValidationEntry {
     /// The finding's English text.
     #[must_use]
     pub fn message(&self) -> String {
-        self.text.clone()
+        self.diagnostic.to_string()
+    }
+
+    /// The typed finding.
+    #[must_use]
+    pub fn diagnostic(&self) -> &Diagnostic {
+        &self.diagnostic
     }
 }
 
@@ -161,17 +170,36 @@ impl ValidationContext {
     /// Adds a diagnostic for `rule`, with the rule's own kind and severity.
     pub fn emit(
         &mut self,
-        rule: &ValidationRule,
+        rule: &'static ValidationRule,
         file: impl Into<PathBuf>,
         entity: Option<impl Into<String>>,
         message: impl Into<String>,
     ) {
+        self.record(
+            file,
+            entity,
+            Diagnostic::Legacy {
+                rule,
+                message: message.into(),
+            },
+        );
+    }
+
+    /// Adds a typed diagnostic, with the kind and severity of its rule.
+    pub fn record(
+        &mut self,
+        file: impl Into<PathBuf>,
+        entity: Option<impl Into<String>>,
+        diagnostic: impl Into<Diagnostic>,
+    ) {
+        let diagnostic = diagnostic.into();
+        let rule = diagnostic.rule();
         self.entries.push(ValidationEntry {
             severity: rule.severity,
             kind: rule.kind,
             file: file.into(),
             entity: entity.map(Into::into),
-            text: message.into(),
+            diagnostic,
         });
     }
 
@@ -248,9 +276,9 @@ impl ValidationContext {
             .map(|e| {
                 let file = e.file.display();
                 if let Some(entity) = &e.entity {
-                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.text)
+                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.diagnostic)
                 } else {
-                    format!("[{:?}] {file}: {}", e.kind, e.text)
+                    format!("[{:?}] {file}: {}", e.kind, e.diagnostic)
                 }
             })
             .collect();

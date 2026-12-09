@@ -25,8 +25,10 @@
 //! assert!(manifest.present(InputFile::ConfigJson));
 //! ```
 
+use std::fmt;
 use std::path::Path;
 
+use super::rules::ValidationRule;
 use super::{ValidationContext, rules};
 
 // ── InputFile ────────────────────────────────────────────────────────────────
@@ -435,31 +437,180 @@ impl FileManifest {
 
 // ── validate_structure ────────────────────────────────────────────────────────
 
-/// Describes an input file no longer read; `replacement` names its migration
-/// in the rejection message.
-struct RemovedFile {
+/// An input file that no loader reads any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovedInput {
+    /// `constraints/exchange_factors.json`.
+    ExchangeFactors,
+    /// `system/scalar_parameters.json`.
+    ScalarParametersJson,
+}
+
+impl RemovedInput {
     /// Path relative to the case root.
-    relative: &'static str,
-    replacement: &'static str,
+    #[must_use]
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::ExchangeFactors => "constraints/exchange_factors.json",
+            Self::ScalarParametersJson => "system/scalar_parameters.json",
+        }
+    }
+
+    const fn replacement(self) -> &'static str {
+        match self {
+            Self::ExchangeFactors => {
+                "per-block line capacity is now declared as absolute MW in \
+                 constraints/line_bounds.parquet via direct_mw / reverse_mw rows \
+                 carrying a block_id (use base_capacity * factor for each block). \
+                 Remove the file."
+            }
+            Self::ScalarParametersJson => {
+                "scalar parameters are now read from \
+                 constraints/generic_parameters.json, beside the constraints that \
+                 reference them by @name. Move the file (its contents are unchanged)."
+            }
+        }
+    }
 }
 
 /// An input file no longer read by any loader is rejected when present —
 /// never accepted and silently ignored.
-const REMOVED_FILES: &[RemovedFile] = &[
-    RemovedFile {
-        relative: "constraints/exchange_factors.json",
-        replacement: "per-block line capacity is now declared as absolute MW in \
-            constraints/line_bounds.parquet via direct_mw / reverse_mw rows \
-            carrying a block_id (use base_capacity * factor for each block). \
-            Remove the file.",
-    },
-    RemovedFile {
-        relative: "system/scalar_parameters.json",
-        replacement: "scalar parameters are now read from \
-            constraints/generic_parameters.json, beside the constraints that \
-            reference them by @name. Move the file (its contents are unchanged).",
-    },
+const REMOVED_FILES: &[RemovedInput] = &[
+    RemovedInput::ExchangeFactors,
+    RemovedInput::ScalarParametersJson,
 ];
+
+/// A finding of the structural layer; the variants carry the values its message
+/// is built from, and the `Display` text is the English rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StructuralDiagnostic {
+    /// An input file that no loader reads any more is present.
+    RemovedFilePresent {
+        /// The withdrawn input.
+        file: RemovedInput,
+    },
+    /// A required input file is absent.
+    RequiredFileMissing {
+        /// Path relative to the case root.
+        file: &'static str,
+    },
+    /// Neither boundary-condition file set is present.
+    BoundaryFileMissing,
+    /// `boundary_conditions.json` is present beside a deprecated file.
+    BoundaryFileSetsMixed {
+        /// `initial_conditions.json` is present.
+        initial_conditions: bool,
+        /// `post_study_stages.json` is present.
+        post_study: bool,
+    },
+    /// The case supplies the deprecated boundary-condition file set.
+    LegacyBoundaryFileSet {
+        /// `post_study_stages.json` is present beside `initial_conditions.json`.
+        post_study: bool,
+    },
+}
+
+impl StructuralDiagnostic {
+    /// The rule this finding reports.
+    #[must_use]
+    pub fn rule(&self) -> &'static ValidationRule {
+        match self {
+            Self::RemovedFilePresent { .. } => &rules::STRUCTURAL_REMOVED_FILE_PRESENT,
+            Self::RequiredFileMissing { .. } | Self::BoundaryFileMissing => {
+                &rules::STRUCTURAL_REQUIRED_FILE_MISSING
+            }
+            Self::BoundaryFileSetsMixed { .. } => &rules::STRUCTURAL_BOUNDARY_FILE_SETS_MIXED,
+            Self::LegacyBoundaryFileSet { .. } => &rules::STRUCTURAL_LEGACY_BOUNDARY_FILE_SET,
+        }
+    }
+
+    /// One finding per variant, named by the variant.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            (
+                "RemovedFilePresent",
+                Self::RemovedFilePresent {
+                    file: RemovedInput::ExchangeFactors,
+                },
+            ),
+            (
+                "RequiredFileMissing",
+                Self::RequiredFileMissing {
+                    file: "system/hydros.json",
+                },
+            ),
+            ("BoundaryFileMissing", Self::BoundaryFileMissing),
+            (
+                "BoundaryFileSetsMixed",
+                Self::BoundaryFileSetsMixed {
+                    initial_conditions: true,
+                    post_study: true,
+                },
+            ),
+            (
+                "LegacyBoundaryFileSet",
+                Self::LegacyBoundaryFileSet { post_study: false },
+            ),
+        ]
+    }
+}
+
+impl fmt::Display for StructuralDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RemovedFilePresent { file } => {
+                write!(
+                    f,
+                    "{} is no longer read; {}",
+                    file.path(),
+                    file.replacement()
+                )
+            }
+            Self::RequiredFileMissing { file } => {
+                write!(f, "required file '{file}' not found in case directory")
+            }
+            Self::BoundaryFileMissing => f.write_str(
+                "required file 'boundary_conditions.json' (or the deprecated \
+                 'initial_conditions.json') not found in case directory",
+            ),
+            Self::BoundaryFileSetsMixed {
+                initial_conditions,
+                post_study,
+            } => {
+                let legacy_present: Vec<&str> = [
+                    (*initial_conditions, "'initial_conditions.json'"),
+                    (*post_study, "'post_study_stages.json'"),
+                ]
+                .into_iter()
+                .filter_map(|(present, name)| present.then_some(name))
+                .collect();
+                write!(
+                    f,
+                    "'boundary_conditions.json' is present together with the deprecated {}; \
+                     keep one set: 'boundary_conditions.json', or the deprecated \
+                     'initial_conditions.json' with an optional 'post_study_stages.json'",
+                    legacy_present.join(" and ")
+                )
+            }
+            Self::LegacyBoundaryFileSet { post_study } => {
+                let legacy_files = if *post_study {
+                    "'initial_conditions.json' and 'post_study_stages.json'"
+                } else {
+                    "'initial_conditions.json'"
+                };
+                write!(
+                    f,
+                    "the case reads its boundary conditions from the deprecated {legacy_files}; \
+                     'boundary_conditions.json' replaces them: move each plant's initial and \
+                     post-study values into it, and any post-study calendar to \
+                     `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'"
+                )
+            }
+        }
+    }
+}
 
 /// Performs Layer 1 structural validation on the case directory at `case_root`,
 /// returning a [`FileManifest`] of which files are present.
@@ -479,15 +630,11 @@ pub fn validate_structure(case_root: &Path, ctx: &mut ValidationContext) -> File
     let mut manifest = FileManifest::default();
 
     for removed in REMOVED_FILES {
-        if case_root.join(removed.relative).exists() {
-            ctx.emit(
-                &rules::STRUCTURAL_REMOVED_FILE_PRESENT,
-                removed.relative,
+        if case_root.join(removed.path()).exists() {
+            ctx.record(
+                removed.path(),
                 None::<&str>,
-                format!(
-                    "{} is no longer read; {}",
-                    removed.relative, removed.replacement
-                ),
+                StructuralDiagnostic::RemovedFilePresent { file: *removed },
             );
         }
     }
@@ -496,14 +643,12 @@ pub fn validate_structure(case_root: &Path, ctx: &mut ValidationContext) -> File
         if case_root.join(entry.relative).exists() {
             manifest.set_present(entry.key);
         } else if entry.required {
-            ctx.emit(
-                &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+            ctx.record(
                 entry.relative,
                 None::<&str>,
-                format!(
-                    "required file '{}' not found in case directory",
-                    entry.relative
-                ),
+                StructuralDiagnostic::RequiredFileMissing {
+                    file: entry.relative,
+                },
             );
         }
     }
@@ -524,55 +669,32 @@ fn resolve_boundary_source(
         if !initial_conditions && !post_study {
             return Some(BoundaryInputSource::Current);
         }
-        let legacy_present: Vec<&str> = [
-            (initial_conditions, "'initial_conditions.json'"),
-            (post_study, "'post_study_stages.json'"),
-        ]
-        .into_iter()
-        .filter_map(|(present, name)| present.then_some(name))
-        .collect();
-        ctx.emit(
-            &rules::STRUCTURAL_BOUNDARY_FILE_SETS_MIXED,
+        ctx.record(
             "boundary_conditions.json",
             None::<&str>,
-            format!(
-                "'boundary_conditions.json' is present together with the deprecated {}; \
-                 keep one set: 'boundary_conditions.json', or the deprecated \
-                 'initial_conditions.json' with an optional 'post_study_stages.json'",
-                legacy_present.join(" and ")
-            ),
+            StructuralDiagnostic::BoundaryFileSetsMixed {
+                initial_conditions,
+                post_study,
+            },
         );
         return None;
     }
 
     if initial_conditions {
-        let legacy_files = if post_study {
-            "'initial_conditions.json' and 'post_study_stages.json'"
-        } else {
-            "'initial_conditions.json'"
-        };
-        ctx.emit(
-            &rules::STRUCTURAL_LEGACY_BOUNDARY_FILE_SET,
+        ctx.record(
             "initial_conditions.json",
             None::<&str>,
-            format!(
-                "the case reads its boundary conditions from the deprecated {legacy_files}; \
-                 'boundary_conditions.json' replaces them: move each plant's initial and \
-                 post-study values into it, and any post-study calendar to \
-                 `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'"
-            ),
+            StructuralDiagnostic::LegacyBoundaryFileSet { post_study },
         );
         return Some(BoundaryInputSource::Legacy {
             post_study_file: post_study,
         });
     }
 
-    ctx.emit(
-        &rules::STRUCTURAL_REQUIRED_FILE_MISSING,
+    ctx.record(
         "boundary_conditions.json",
         None::<&str>,
-        "required file 'boundary_conditions.json' (or the deprecated \
-         'initial_conditions.json') not found in case directory",
+        StructuralDiagnostic::BoundaryFileMissing,
     );
     None
 }
@@ -824,6 +946,114 @@ mod tests {
             "required file 'boundary_conditions.json' (or the deprecated \
              'initial_conditions.json') not found in case directory"
         );
+    }
+
+    #[test]
+    fn structural_display_matches_the_pre_migration_text() {
+        use StructuralDiagnostic::{
+            BoundaryFileMissing, BoundaryFileSetsMixed, LegacyBoundaryFileSet, RemovedFilePresent,
+            RequiredFileMissing,
+        };
+
+        let mixed_prefix = "'boundary_conditions.json' is present together with the deprecated";
+        let mixed_suffix = "keep one set: 'boundary_conditions.json', or the deprecated \
+             'initial_conditions.json' with an optional 'post_study_stages.json'";
+        let legacy_suffix = "'boundary_conditions.json' replaces them: move each plant's initial and \
+             post-study values into it, and any post-study calendar to \
+             `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'";
+        let table: [(StructuralDiagnostic, &str, String); 9] = [
+            (
+                RemovedFilePresent {
+                    file: RemovedInput::ExchangeFactors,
+                },
+                "structural.1",
+                "constraints/exchange_factors.json is no longer read; per-block line capacity \
+                 is now declared as absolute MW in \
+                 constraints/line_bounds.parquet via direct_mw / reverse_mw rows \
+                 carrying a block_id (use base_capacity * factor for each block). \
+                 Remove the file."
+                    .to_owned(),
+            ),
+            (
+                RemovedFilePresent {
+                    file: RemovedInput::ScalarParametersJson,
+                },
+                "structural.1",
+                "system/scalar_parameters.json is no longer read; scalar parameters are now \
+                 read from \
+                 constraints/generic_parameters.json, beside the constraints that \
+                 reference them by @name. Move the file (its contents are unchanged)."
+                    .to_owned(),
+            ),
+            (
+                RequiredFileMissing {
+                    file: "system/hydros.json",
+                },
+                "structural.2",
+                "required file 'system/hydros.json' not found in case directory".to_owned(),
+            ),
+            (
+                BoundaryFileMissing,
+                "structural.2",
+                "required file 'boundary_conditions.json' (or the deprecated \
+                 'initial_conditions.json') not found in case directory"
+                    .to_owned(),
+            ),
+            (
+                BoundaryFileSetsMixed {
+                    initial_conditions: true,
+                    post_study: false,
+                },
+                "structural.3",
+                format!("{mixed_prefix} 'initial_conditions.json'; {mixed_suffix}"),
+            ),
+            (
+                BoundaryFileSetsMixed {
+                    initial_conditions: false,
+                    post_study: true,
+                },
+                "structural.3",
+                format!("{mixed_prefix} 'post_study_stages.json'; {mixed_suffix}"),
+            ),
+            (
+                BoundaryFileSetsMixed {
+                    initial_conditions: true,
+                    post_study: true,
+                },
+                "structural.3",
+                format!(
+                    "{mixed_prefix} 'initial_conditions.json' and 'post_study_stages.json'; \
+                     {mixed_suffix}"
+                ),
+            ),
+            (
+                LegacyBoundaryFileSet { post_study: false },
+                "structural.4",
+                format!(
+                    "the case reads its boundary conditions from the deprecated \
+                     'initial_conditions.json'; {legacy_suffix}"
+                ),
+            ),
+            (
+                LegacyBoundaryFileSet { post_study: true },
+                "structural.4",
+                format!(
+                    "the case reads its boundary conditions from the deprecated \
+                     'initial_conditions.json' and 'post_study_stages.json'; {legacy_suffix}"
+                ),
+            ),
+        ];
+
+        for (diagnostic, id, text) in &table {
+            assert_eq!(diagnostic.rule().id, *id, "{diagnostic:?}");
+            assert_eq!(&diagnostic.to_string(), text, "{diagnostic:?}");
+        }
+        for (name, sample) in StructuralDiagnostic::samples() {
+            assert!(
+                table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
+                "sample {name} has no row in the oracle table"
+            );
+        }
     }
 
     #[test]

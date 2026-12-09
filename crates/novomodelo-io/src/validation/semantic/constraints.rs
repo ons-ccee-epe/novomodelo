@@ -256,7 +256,7 @@ enum StorageRef {
 
 fn add_constraint_error(
     ctx: &mut ValidationContext,
-    rule: &ValidationRule,
+    rule: &'static ValidationRule,
     constraint: &GenericConstraint,
     message: String,
 ) {
