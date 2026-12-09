@@ -840,6 +840,30 @@ impl ErrorText for En {
     fn stochastic_export_failed(&self, msg: impl Display) -> String {
         format!("stochastic export failed ({msg})")
     }
+
+    const BROADCAST_ROOT_FAILED: &'static str = "rank 0 signaled broadcast failure (length 0)";
+    const BROADCAST_ROOT_VALUE_LOST: &'static str =
+        "broadcast_value: root value disappeared after serialization";
+
+    fn broadcast_serialization_error(&self, err: impl Display) -> String {
+        format!("serialization error: {err}")
+    }
+
+    fn broadcast_length_error(&self, err: impl Display) -> String {
+        format!("broadcast error (length): {err}")
+    }
+
+    fn broadcast_length_conversion_error(&self, err: impl Display) -> String {
+        format!("broadcast error (length conversion): {err}")
+    }
+
+    fn broadcast_data_error(&self, err: impl Display) -> String {
+        format!("broadcast error (data): {err}")
+    }
+
+    fn broadcast_deserialization_error(&self, err: impl Display) -> String {
+        format!("deserialization error: {err}")
+    }
 }
 
 impl CommandText for En {

@@ -327,6 +327,14 @@ pub trait ErrorText {
     fn provenance_report_write_failed(&self, err: impl Display) -> String;
     fn scaling_report_write_failed(&self, err: impl Display) -> String;
     fn stochastic_export_failed(&self, msg: impl Display) -> String;
+
+    const BROADCAST_ROOT_FAILED: &'static str;
+    const BROADCAST_ROOT_VALUE_LOST: &'static str;
+    fn broadcast_serialization_error(&self, err: impl Display) -> String;
+    fn broadcast_length_error(&self, err: impl Display) -> String;
+    fn broadcast_length_conversion_error(&self, err: impl Display) -> String;
+    fn broadcast_data_error(&self, err: impl Display) -> String;
+    fn broadcast_deserialization_error(&self, err: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.

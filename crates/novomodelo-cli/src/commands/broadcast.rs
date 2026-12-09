@@ -22,6 +22,7 @@ use novomodelo_sddp::{
 };
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, ErrorText};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -401,9 +402,9 @@ pub(crate) fn stopping_rules_from_broadcast(cfg: &BroadcastConfig) -> StoppingRu
 /// # Errors
 ///
 /// Returns [`CliError::Internal`] on serialization, broadcast, or deserialization failure.
-pub(crate) fn broadcast_value<T, C>(value: Option<T>, comm: &C) -> Result<T, CliError>
+pub(crate) fn broadcast_value<V, C>(value: Option<V>, comm: &C) -> Result<V, CliError>
 where
-    T: Serialize + DeserializeOwned,
+    V: Serialize + DeserializeOwned,
     C: Communicator,
 {
     let is_root = comm.rank() == 0;
@@ -411,7 +412,7 @@ where
     let serialized: Vec<u8> = if is_root {
         match value {
             Some(ref v) => postcard::to_allocvec(v).map_err(|e| CliError::Internal {
-                message: format!("serialization error: {e}"),
+                message: T.broadcast_serialization_error(e),
             })?,
             None => Vec::new(),
         }
@@ -424,31 +425,31 @@ where
     let mut len_buf = [raw_len as u64];
     comm.broadcast(&mut len_buf, 0)
         .map_err(|e| CliError::Internal {
-            message: format!("broadcast error (length): {e}"),
+            message: T.broadcast_length_error(e),
         })?;
 
     let len = usize::try_from(len_buf[0]).map_err(|e| CliError::Internal {
-        message: format!("broadcast error (length conversion): {e}"),
+        message: T.broadcast_length_conversion_error(e),
     })?;
     if len == 0 {
         return Err(CliError::Internal {
-            message: "rank 0 signaled broadcast failure (length 0)".to_string(),
+            message: T::BROADCAST_ROOT_FAILED.to_string(),
         });
     }
 
     let mut bytes = if is_root { serialized } else { vec![0u8; len] };
     comm.broadcast(&mut bytes, 0)
         .map_err(|e| CliError::Internal {
-            message: format!("broadcast error (data): {e}"),
+            message: T.broadcast_data_error(e),
         })?;
 
     if is_root {
         value.ok_or_else(|| CliError::Internal {
-            message: "broadcast_value: root value disappeared after serialization".to_string(),
+            message: T::BROADCAST_ROOT_VALUE_LOST.to_string(),
         })
     } else {
         postcard::from_bytes(&bytes).map_err(|e| CliError::Internal {
-            message: format!("deserialization error: {e}"),
+            message: T.broadcast_deserialization_error(e),
         })
     }
 }
@@ -458,6 +459,8 @@ where
 mod tests {
     use super::{BroadcastNodeGraph, BroadcastOpeningTree, BroadcastStoppingRule, broadcast_value};
     use crate::error::CliError;
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
     use novomodelo_sddp::setup::{
         NodeGraph, NodeId, NodeOpenings, NodePos, NodeRuntime, NodeSuccessor, OpeningSource,
         StageIdx,
@@ -1198,5 +1201,42 @@ mod tests {
             source_tree.openings_per_stage_slice(),
             "reconstructed tree openings_per_stage must match source"
         );
+    }
+
+    #[test]
+    fn en_broadcast_messages_match_base_literals() {
+        let cases = [
+            (
+                En.broadcast_serialization_error("bad value"),
+                "serialization error: bad value",
+            ),
+            (
+                En.broadcast_length_error("peer lost"),
+                "broadcast error (length): peer lost",
+            ),
+            (
+                En.broadcast_length_conversion_error("out of range"),
+                "broadcast error (length conversion): out of range",
+            ),
+            (
+                En::BROADCAST_ROOT_FAILED.to_string(),
+                "rank 0 signaled broadcast failure (length 0)",
+            ),
+            (
+                En.broadcast_data_error("peer lost"),
+                "broadcast error (data): peer lost",
+            ),
+            (
+                En::BROADCAST_ROOT_VALUE_LOST.to_string(),
+                "broadcast_value: root value disappeared after serialization",
+            ),
+            (
+                En.broadcast_deserialization_error("unexpected end"),
+                "deserialization error: unexpected end",
+            ),
+        ];
+        for (actual, expected) in cases {
+            assert_eq!(actual, expected);
+        }
     }
 }

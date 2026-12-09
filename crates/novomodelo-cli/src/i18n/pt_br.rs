@@ -650,6 +650,29 @@ impl ErrorText for PtBr {
     fn stochastic_export_failed(&self, msg: impl Display) -> String {
         En.stochastic_export_failed(msg)
     }
+
+    const BROADCAST_ROOT_FAILED: &'static str = En::BROADCAST_ROOT_FAILED;
+    const BROADCAST_ROOT_VALUE_LOST: &'static str = En::BROADCAST_ROOT_VALUE_LOST;
+
+    fn broadcast_serialization_error(&self, err: impl Display) -> String {
+        En.broadcast_serialization_error(err)
+    }
+
+    fn broadcast_length_error(&self, err: impl Display) -> String {
+        En.broadcast_length_error(err)
+    }
+
+    fn broadcast_length_conversion_error(&self, err: impl Display) -> String {
+        En.broadcast_length_conversion_error(err)
+    }
+
+    fn broadcast_data_error(&self, err: impl Display) -> String {
+        En.broadcast_data_error(err)
+    }
+
+    fn broadcast_deserialization_error(&self, err: impl Display) -> String {
+        En.broadcast_deserialization_error(err)
+    }
 }
 
 impl CommandText for PtBr {
