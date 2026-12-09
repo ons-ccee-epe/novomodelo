@@ -527,6 +527,10 @@ impl ErrorText for PtBr {
         En.solver_stats_counter_overflow(label, value)
     }
 
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
+        En.training_failed_trace(iterations, error)
+    }
+
     const BOUNDARY_POLICY_MISSING: &'static str = En::BOUNDARY_POLICY_MISSING;
 
     fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
@@ -608,6 +612,7 @@ impl ErrorText for PtBr {
 
     const CASE_DIR_DOES_NOT_EXIST: &'static str = En::CASE_DIR_DOES_NOT_EXIST;
     const RAYON_ZERO_THREADS: &'static str = En::RAYON_ZERO_THREADS;
+    const RAYON_POOL_INIT_FAILED: &'static str = En::RAYON_POOL_INIT_FAILED;
     const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str = En::STOCHASTIC_CONTEXT_MISSING_ON_ROOT;
     const HYDRO_MODELS_MISSING_ON_ROOT: &'static str = En::HYDRO_MODELS_MISSING_ON_ROOT;
     const PRE_TRAINING_EXPORT_FAILED: &'static str = En::PRE_TRAINING_EXPORT_FAILED;
@@ -747,10 +752,6 @@ impl CommandText for PtBr {
     const WRITING_TRAINING_OUTPUTS: &'static str = En::WRITING_TRAINING_OUTPUTS;
     const WRITING_SIMULATION_OUTPUTS: &'static str = En::WRITING_SIMULATION_OUTPUTS;
 
-    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
-        En.training_failed_trace(iterations, error)
-    }
-
     fn training_failed_partial_outputs(
         &self,
         iterations: u64,
@@ -776,7 +777,6 @@ impl CommandText for PtBr {
         En.policy_resume_loaded(cuts_per_stage, completed)
     }
 
-    const RAYON_POOL_INIT_FAILED: &'static str = En::RAYON_POOL_INIT_FAILED;
     const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str = En::EXPORTING_STOCHASTIC_ARTIFACTS;
 
     fn loading_case(&self, path: impl Display) -> String {

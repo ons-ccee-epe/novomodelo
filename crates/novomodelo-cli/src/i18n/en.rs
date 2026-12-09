@@ -700,6 +700,10 @@ impl ErrorText for En {
         )
     }
 
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
+        format!("training failed after {iterations} iterations: {error}")
+    }
+
     const BOUNDARY_POLICY_MISSING: &'static str = "rank 0 missing policy.boundary while boundary_requirements reports present \u{2014} internal invariant violated";
 
     fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
@@ -783,6 +787,8 @@ impl ErrorText for En {
     const CASE_DIR_DOES_NOT_EXIST: &'static str = "case directory does not exist";
     const RAYON_ZERO_THREADS: &'static str =
         "rayon reported zero active threads \u{2014} unexpected state";
+    const RAYON_POOL_INIT_FAILED: &'static str =
+        "rayon global thread pool init failed; using existing pool";
     const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str =
         "stochastic context missing on rank 0 after successful load";
     const HYDRO_MODELS_MISSING_ON_ROOT: &'static str =
@@ -940,10 +946,6 @@ impl CommandText for En {
     const WRITING_TRAINING_OUTPUTS: &'static str = "Writing training outputs...";
     const WRITING_SIMULATION_OUTPUTS: &'static str = "Writing simulation outputs...";
 
-    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
-        format!("training failed after {iterations} iterations: {error}")
-    }
-
     fn training_failed_partial_outputs(
         &self,
         iterations: u64,
@@ -980,8 +982,6 @@ impl CommandText for En {
         )
     }
 
-    const RAYON_POOL_INIT_FAILED: &'static str =
-        "rayon global thread pool init failed; using existing pool";
     const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str = "Exporting stochastic artifacts...";
 
     fn loading_case(&self, path: impl Display) -> String {

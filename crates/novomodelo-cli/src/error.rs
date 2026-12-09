@@ -383,6 +383,7 @@ impl From<novomodelo_sddp::SimulationError> for CliError {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::golden::render_cases;
     use crate::i18n::en::En;
     use novomodelo_comm::CommError;
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
@@ -438,15 +439,6 @@ mod tests {
             joined.contains("run `novomodelo validate <CASE_DIR>`"),
             "expected the validate hint in the rendered lines, got: {joined}"
         );
-    }
-
-    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
-        let text = cases
-            .iter()
-            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        format!("{}\n", console::strip_ansi_codes(&text))
     }
 
     #[test]

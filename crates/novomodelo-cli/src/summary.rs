@@ -2235,16 +2235,7 @@ mod tests {
         assert_eq!(format_id_ranges(&[0i32, 1, 2, 5]), "0\u{2013}2, 5");
     }
 
-    use crate::golden::assert_golden;
-
-    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
-        let text = cases
-            .iter()
-            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        format!("{}\n", console::strip_ansi_codes(&text))
-    }
+    use crate::golden::{assert_golden, render_cases};
 
     #[test]
     fn golden_summary_hydro_model() {

@@ -1,6 +1,6 @@
 //! Whole-stream golden comparison for the CLI output tests: a byte-exact check
 //! against `tests/goldens/<locale>/<name>` plus token masks for values that vary
-//! between runs. Std only, so a bin unit test can `#[path]`-include it.
+//! between runs. Std and `console` only, so a bin unit test can `#[path]`-include it.
 
 #![allow(clippy::panic)]
 
@@ -89,7 +89,17 @@ pub fn compare<'a>(
     })
 }
 
-/// Asserts `actual` equals `tests/goldens/en/<rel>`.
+/// Joins `cases` into one `# case: <name>` block each, with ANSI styling stripped.
+pub fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
+    let text = cases
+        .iter()
+        .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    format!("{}\n", console::strip_ansi_codes(&text))
+}
+
+/// Asserts `actual` equals `tests/goldens/<locale>/<rel>`.
 pub fn assert_golden(rel: &str, actual: &str) {
     assert_against(LOCALE_DIR, rel, actual);
 }

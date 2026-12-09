@@ -209,10 +209,7 @@ fn render_failure(
     if let Some(term) = stdout_sink {
         print_prep_error(term, report, case_dir);
     }
-    if json {
-        emit_validate_json(&ValidateBoundaryOutput::error(kind, report))?;
-    }
-    Ok(())
+    emit_json_error(json, kind, report)
 }
 
 /// Serialize `output` as `novomodelo validate --json`'s single stdout JSON object.
@@ -396,6 +393,7 @@ mod tests {
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
+    use crate::golden::render_cases;
     use crate::i18n::en::En;
 
     fn make_report() -> ValidationReport {
@@ -612,22 +610,7 @@ mod tests {
                 ),
             ),
         ];
-        let text = cases
-            .iter()
-            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let text = format!("{}\n", console::strip_ansi_codes(&text));
-        crate::golden::assert_golden("unit/validate-report-lines.txt", &text);
-    }
-
-    fn render_cases(cases: &[(&str, Vec<String>)]) -> String {
-        let text = cases
-            .iter()
-            .map(|(name, lines)| format!("# case: {name}\n{}", lines.join("\n")))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        format!("{}\n", console::strip_ansi_codes(&text))
+        crate::golden::assert_golden("unit/validate-report-lines.txt", &render_cases(&cases));
     }
 
     #[test]

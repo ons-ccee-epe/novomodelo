@@ -15,6 +15,7 @@ The catalog under `crates/novomodelo-cli/src/i18n/` holds every localized termin
 - **Dispatch.** Both locales always compile; only `Active` is cfg'd, as a re-export. No trait method has a default body. Dispatch is static.
 - **Self-contained.** No `crate::` path and no `#[cfg(test)]` under `src/i18n/**`. Signatures use std or dependency types only, because `tests/common` includes the catalog with `#[path]`.
 - **Item shapes.** Fixed text is an associated `&'static str` const. Parametrized text is a method returning `String`. Counts are passed raw so each locale inflects them. Verbatim values (paths, identifiers, library errors, styled fragments) are `impl Display` arguments. The catalog never calls `console::style`.
+- **Tracing bodies.** A CLI-authored tracing message body at `warn` or `error` level is an `ErrorText` item; `CommandText` holds only non-diagnostic status lines.
 - **Numbers.** Format numbers only through `NumberText`. Both locales use `.` as the decimal separator and the same scientific format.
 - **Never translated.** Commands and flags, paths, JSON keys, rule IDs and bracketed kinds, counter labels, solver names, MPI thread-level names, ISO dates, units (`ms`, `s`, `%`), the issue URL, `termination_reason` and provenance tokens, and embedded solver or serde text.
 - **Typography.** Accents are precomposed (NFC). indicatif template placeholders stay verbatim. Label widths are per locale; bar labels are 11 columns.

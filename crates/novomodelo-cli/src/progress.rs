@@ -140,7 +140,7 @@ pub fn run_progress_thread(
 ) -> ProgressHandle {
     let handle = thread::spawn(move || {
         let mut renderer = ProgressRenderer::new(mode, max_iterations, term_width);
-        let mut events: Vec<TrainingEvent> = Vec::new();
+        let mut events = Vec::new();
         for event in &receiver {
             renderer.handle(&event);
             events.push(event);

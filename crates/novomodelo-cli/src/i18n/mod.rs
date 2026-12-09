@@ -283,6 +283,7 @@ pub trait ErrorText {
     fn rank_panicked(&self, rank: usize) -> String;
     fn rank_prefix(&self, rank: usize) -> String;
     fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String;
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String;
 
     const BOUNDARY_POLICY_MISSING: &'static str;
     fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String;
@@ -311,6 +312,7 @@ pub trait ErrorText {
 
     const CASE_DIR_DOES_NOT_EXIST: &'static str;
     const RAYON_ZERO_THREADS: &'static str;
+    const RAYON_POOL_INIT_FAILED: &'static str;
     const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str;
     const HYDRO_MODELS_MISSING_ON_ROOT: &'static str;
     const PRE_TRAINING_EXPORT_FAILED: &'static str;
@@ -381,7 +383,6 @@ pub trait CommandText {
     const RUN_NOTHING_TO_DO: &'static str;
     const WRITING_TRAINING_OUTPUTS: &'static str;
     const WRITING_SIMULATION_OUTPUTS: &'static str;
-    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String;
     fn training_failed_partial_outputs(
         &self,
         iterations: u64,
@@ -396,7 +397,6 @@ pub trait CommandText {
     fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String;
     fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String;
 
-    const RAYON_POOL_INIT_FAILED: &'static str;
     const EXPORTING_STOCHASTIC_ARTIFACTS: &'static str;
     fn loading_case(&self, path: impl Display) -> String;
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String;
