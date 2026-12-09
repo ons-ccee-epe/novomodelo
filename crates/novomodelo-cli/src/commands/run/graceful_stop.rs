@@ -13,6 +13,7 @@ use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use signal_hook::{flag, low_level};
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, ErrorText};
 
 /// The graceful window: while it is open, SIGTERM and SIGINT request a stop at
 /// the next iteration boundary instead of taking their default action.
@@ -33,7 +34,7 @@ pub(super) fn install(arm_second_sigint: bool) -> Result<&'static SignalWindow, 
         .get_or_init(|| SignalWindow::register(arm_second_sigint))
         .as_ref()
         .map_err(|e| CliError::Internal {
-            message: format!("signal handler registration failed: {e}"),
+            message: T.signal_handler_registration_failed(e),
         })
 }
 
@@ -100,7 +101,7 @@ impl SignalWindow {
             .map_err(io::Error::other)
             .and_then(low_level::raise)
             .map_err(|e| CliError::Internal {
-                message: format!("re-raising signal {last_signal} failed: {e}"),
+                message: T.signal_reraise_failed(last_signal, e),
             })
     }
 }
@@ -135,7 +136,7 @@ pub(super) fn agree_post_write<C: Communicator>(
         });
     }
     let reconcile_error = |e: &dyn Display| CliError::Internal {
-        message: format!("post-write reconcile error: {e}"),
+        message: T.post_write_reconcile_error(e),
     };
     let level = i32::try_from(local_level).map_err(|e| reconcile_error(&e))?;
     let mut agreed = [0_i32; 2];
@@ -163,6 +164,8 @@ mod tests {
     use novomodelo_comm::LocalBackend;
 
     use super::{PostWriteAgreement, agree_post_write, into_agreed_result};
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
 
     #[test]
     fn single_rank_post_write_agreement_is_the_local_value() {
@@ -179,5 +182,21 @@ mod tests {
             },
         );
         assert_eq!(peer.map_err(|e| e.exit_code()), Err(2));
+    }
+
+    #[test]
+    fn en_graceful_stop_messages_match_base_literals() {
+        assert_eq!(
+            En.signal_handler_registration_failed("bad signal"),
+            "signal handler registration failed: bad signal"
+        );
+        assert_eq!(
+            En.signal_reraise_failed(15, "bad signal"),
+            "re-raising signal 15 failed: bad signal"
+        );
+        assert_eq!(
+            En.post_write_reconcile_error("peer lost"),
+            "post-write reconcile error: peer lost"
+        );
     }
 }

@@ -23,6 +23,7 @@ use novomodelo_sddp::reconcile_boundary_policy;
 
 use crate::commands::broadcast::broadcast_value;
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText, ErrorText};
 use crate::summary::print_boundary_summary;
 
 use super::RunContext;
@@ -36,7 +37,9 @@ fn check_policy_load(
 ) -> Result<CheckedFullFcfLoad, CliError> {
     check_full_fcf_load(kind, policy_dir, system, setup, &mut |msg| {
         if ctx.is_root && !ctx.quiet {
-            let _ = ctx.stderr.write_line(&format!("warning: {msg}"));
+            let _ = ctx
+                .stderr
+                .write_line(&format!("{} {msg}", T::WARNING_LABEL));
         }
     })
     .map_err(CliError::from)
@@ -54,9 +57,7 @@ pub(super) fn apply_training_policy(
         WarmStart => {
             let policy_dir = locate_policy_dir(FullFcfLoadKind::WarmStart, &ctx.output_dir, setup)?;
             if ctx.is_root && !ctx.quiet {
-                let _ = ctx
-                    .stdout
-                    .write_line("Loading prior policy for warm-start training...");
+                let _ = ctx.stdout.write_line(T::POLICY_LOADING_WARM_START);
             }
             let checked =
                 check_policy_load(ctx, FullFcfLoadKind::WarmStart, &policy_dir, system, setup)?;
@@ -64,35 +65,30 @@ pub(super) fn apply_training_policy(
             if ctx.is_root && !ctx.quiet {
                 // pools[0] as representative; this is not a per-pool count.
                 let warm_count = setup.fcf.pools[0].prefix_len();
-                let _ = ctx.stdout.write_line(&format!(
-                    "Warm-start: loaded {warm_count} cuts per stage from prior policy."
-                ));
+                let _ = ctx
+                    .stdout
+                    .write_line(&T.policy_warm_start_loaded(warm_count));
             }
         }
         Resume => {
             let policy_dir = locate_policy_dir(FullFcfLoadKind::Resume, &ctx.output_dir, setup)?;
             if ctx.is_root && !ctx.quiet {
-                let _ = ctx
-                    .stdout
-                    .write_line("Loading prior checkpoint for resume training...");
+                let _ = ctx.stdout.write_line(T::POLICY_LOADING_RESUME);
             }
             let checked =
                 check_policy_load(ctx, FullFcfLoadKind::Resume, &policy_dir, system, setup)?;
             let completed = checked.completed_iterations();
             if completed >= setup.loop_params.max_iterations && ctx.is_root && !ctx.quiet {
-                let _ = ctx.stderr.write_line(&format!(
-                    "WARNING: Checkpoint already completed {completed} iterations \
-                     (max_iterations = {}). No additional training will occur.",
-                    setup.loop_params.max_iterations
-                ));
+                let _ = ctx.stderr.write_line(
+                    &T.policy_resume_already_complete(completed, setup.loop_params.max_iterations),
+                );
             }
             checked.apply_to_training(setup);
             if ctx.is_root && !ctx.quiet {
                 let warm_count = setup.fcf.pools[0].prefix_len();
-                let _ = ctx.stdout.write_line(&format!(
-                    "Resume: loaded {warm_count} cuts per stage, \
-                     resuming from iteration {completed}."
-                ));
+                let _ = ctx
+                    .stdout
+                    .write_line(&T.policy_resume_loaded(warm_count, completed));
             }
         }
         Fresh => {}
@@ -110,9 +106,7 @@ pub(super) fn apply_training_policy(
             let bp = root_config
                 .and_then(|c| c.policy.boundary.as_ref())
                 .ok_or_else(|| CliError::Internal {
-                    message: "rank 0 missing policy.boundary while boundary_requirements \
-                              reports present — internal invariant violated"
-                        .to_string(),
+                    message: T::BOUNDARY_POLICY_MISSING.to_string(),
                 })?;
             let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)
                 .map_err(CliError::from)?;
@@ -122,7 +116,7 @@ pub(super) fn apply_training_policy(
                 &reconciled.record(),
             )
             .map_err(|e| CliError::Internal {
-                message: format!("failed to write boundary reconciliation: {e}"),
+                message: T.boundary_reconciliation_write_failed(e),
             })?;
             if !ctx.quiet {
                 print_boundary_summary(
@@ -158,9 +152,7 @@ pub(super) fn load_policy_for_simulation(
     setup: &mut StudySetup,
 ) -> Result<TrainingResult, CliError> {
     if ctx.is_root && !ctx.quiet {
-        let _ = ctx
-            .stdout
-            .write_line("Training disabled. Loading policy for simulation-only mode...");
+        let _ = ctx.stdout.write_line(T::POLICY_LOADING_SIMULATION_ONLY);
     }
 
     let policy_dir = locate_policy_dir(FullFcfLoadKind::SimulationOnly, &ctx.output_dir, setup)?;
@@ -175,4 +167,48 @@ pub(super) fn load_policy_for_simulation(
     let (loaded_fcf, result) = checked.into_simulation_policy();
     setup.replace_fcf(loaded_fcf);
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::en::En;
+    use crate::i18n::{CommandText, ErrorText};
+
+    #[test]
+    fn en_policy_messages_match_base_literals() {
+        assert_eq!(
+            En::POLICY_LOADING_WARM_START,
+            "Loading prior policy for warm-start training..."
+        );
+        assert_eq!(
+            En.policy_warm_start_loaded(12),
+            "Warm-start: loaded 12 cuts per stage from prior policy."
+        );
+        assert_eq!(
+            En::POLICY_LOADING_RESUME,
+            "Loading prior checkpoint for resume training..."
+        );
+        assert_eq!(
+            En.policy_resume_already_complete(5, 5),
+            "WARNING: Checkpoint already completed 5 iterations (max_iterations = 5). No \
+             additional training will occur."
+        );
+        assert_eq!(
+            En.policy_resume_loaded(12, 5),
+            "Resume: loaded 12 cuts per stage, resuming from iteration 5."
+        );
+        assert_eq!(
+            En::BOUNDARY_POLICY_MISSING,
+            "rank 0 missing policy.boundary while boundary_requirements reports present — \
+             internal invariant violated"
+        );
+        assert_eq!(
+            En.boundary_reconciliation_write_failed("disk full"),
+            "failed to write boundary reconciliation: disk full"
+        );
+        assert_eq!(
+            En::POLICY_LOADING_SIMULATION_ONLY,
+            "Training disabled. Loading policy for simulation-only mode..."
+        );
+    }
 }

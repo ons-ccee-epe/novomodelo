@@ -526,6 +526,36 @@ impl ErrorText for PtBr {
     fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String {
         En.solver_stats_counter_overflow(label, value)
     }
+
+    const BOUNDARY_POLICY_MISSING: &'static str = En::BOUNDARY_POLICY_MISSING;
+
+    fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
+        En.boundary_reconciliation_write_failed(err)
+    }
+
+    fn solver_init_failed(&self, solver: impl Display, err: impl Display) -> String {
+        En.solver_init_failed(solver, err)
+    }
+
+    fn post_training_barrier_error(&self, err: impl Display) -> String {
+        En.post_training_barrier_error(err)
+    }
+
+    fn training_stats_allreduce_error(&self, err: impl Display) -> String {
+        En.training_stats_allreduce_error(err)
+    }
+
+    fn signal_handler_registration_failed(&self, err: impl Display) -> String {
+        En.signal_handler_registration_failed(err)
+    }
+
+    fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String {
+        En.signal_reraise_failed(signal, err)
+    }
+
+    fn post_write_reconcile_error(&self, err: impl Display) -> String {
+        En.post_write_reconcile_error(err)
+    }
 }
 
 impl CommandText for PtBr {
@@ -611,5 +641,21 @@ impl CommandText for PtBr {
         policy_dir: impl Display,
     ) -> String {
         En.training_failed_partial_outputs(iterations, output_dir, policy_dir)
+    }
+
+    const POLICY_LOADING_WARM_START: &'static str = En::POLICY_LOADING_WARM_START;
+    const POLICY_LOADING_RESUME: &'static str = En::POLICY_LOADING_RESUME;
+    const POLICY_LOADING_SIMULATION_ONLY: &'static str = En::POLICY_LOADING_SIMULATION_ONLY;
+
+    fn policy_warm_start_loaded(&self, cuts_per_stage: usize) -> String {
+        En.policy_warm_start_loaded(cuts_per_stage)
+    }
+
+    fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String {
+        En.policy_resume_already_complete(completed, max_iterations)
+    }
+
+    fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String {
+        En.policy_resume_loaded(cuts_per_stage, completed)
     }
 }

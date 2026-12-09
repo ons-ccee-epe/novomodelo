@@ -283,6 +283,15 @@ pub trait ErrorText {
     fn rank_panicked(&self, rank: usize) -> String;
     fn rank_prefix(&self, rank: usize) -> String;
     fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String;
+
+    const BOUNDARY_POLICY_MISSING: &'static str;
+    fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String;
+    fn solver_init_failed(&self, solver: impl Display, err: impl Display) -> String;
+    fn post_training_barrier_error(&self, err: impl Display) -> String;
+    fn training_stats_allreduce_error(&self, err: impl Display) -> String;
+    fn signal_handler_registration_failed(&self, err: impl Display) -> String;
+    fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String;
+    fn post_write_reconcile_error(&self, err: impl Display) -> String;
 }
 
 /// Text of the non-diagnostic status lines.
@@ -336,6 +345,13 @@ pub trait CommandText {
         output_dir: impl Display,
         policy_dir: impl Display,
     ) -> String;
+
+    const POLICY_LOADING_WARM_START: &'static str;
+    const POLICY_LOADING_RESUME: &'static str;
+    const POLICY_LOADING_SIMULATION_ONLY: &'static str;
+    fn policy_warm_start_loaded(&self, cuts_per_stage: usize) -> String;
+    fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String;
+    fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

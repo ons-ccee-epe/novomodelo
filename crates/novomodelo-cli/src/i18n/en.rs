@@ -699,6 +699,36 @@ impl ErrorText for En {
              Reduce iteration count or split the run."
         )
     }
+
+    const BOUNDARY_POLICY_MISSING: &'static str = "rank 0 missing policy.boundary while boundary_requirements reports present \u{2014} internal invariant violated";
+
+    fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
+        format!("failed to write boundary reconciliation: {err}")
+    }
+
+    fn solver_init_failed(&self, solver: impl Display, err: impl Display) -> String {
+        format!("{solver} initialisation failed: {err}")
+    }
+
+    fn post_training_barrier_error(&self, err: impl Display) -> String {
+        format!("post-training barrier error: {err}")
+    }
+
+    fn training_stats_allreduce_error(&self, err: impl Display) -> String {
+        format!("training solver stats allreduce error: {err}")
+    }
+
+    fn signal_handler_registration_failed(&self, err: impl Display) -> String {
+        format!("signal handler registration failed: {err}")
+    }
+
+    fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String {
+        format!("re-raising signal {signal} failed: {err}")
+    }
+
+    fn post_write_reconcile_error(&self, err: impl Display) -> String {
+        format!("post-write reconcile error: {err}")
+    }
 }
 
 impl CommandText for En {
@@ -788,6 +818,30 @@ impl CommandText for En {
         format!(
             "Training failed after {iterations} iterations. Partial outputs written to \
              {output_dir}; the partial policy is in {policy_dir}."
+        )
+    }
+
+    const POLICY_LOADING_WARM_START: &'static str =
+        "Loading prior policy for warm-start training...";
+    const POLICY_LOADING_RESUME: &'static str = "Loading prior checkpoint for resume training...";
+    const POLICY_LOADING_SIMULATION_ONLY: &'static str =
+        "Training disabled. Loading policy for simulation-only mode...";
+
+    fn policy_warm_start_loaded(&self, cuts_per_stage: usize) -> String {
+        format!("Warm-start: loaded {cuts_per_stage} cuts per stage from prior policy.")
+    }
+
+    fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String {
+        format!(
+            "WARNING: Checkpoint already completed {completed} iterations \
+             (max_iterations = {max_iterations}). No additional training will occur."
+        )
+    }
+
+    fn policy_resume_loaded(&self, cuts_per_stage: usize, completed: u64) -> String {
+        format!(
+            "Resume: loaded {cuts_per_stage} cuts per stage, \
+             resuming from iteration {completed}."
         )
     }
 }

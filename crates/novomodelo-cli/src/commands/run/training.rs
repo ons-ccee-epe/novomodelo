@@ -18,6 +18,7 @@ use novomodelo_sddp::sum_phase_timing_ms;
 use novomodelo_solver::ActiveSolver;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, ErrorText};
 use crate::summary::TrainingSummary;
 
 use super::{RunContext, check_stats_overflow};
@@ -68,10 +69,7 @@ pub(super) fn run_training_phase(
     let solver_factory = ActiveSolver::new;
 
     let mut solver = ActiveSolver::new().map_err(|e| CliError::Solver {
-        message: format!(
-            "{} initialisation failed: {e}",
-            novomodelo_solver::active_solver_name()
-        ),
+        message: T.solver_init_failed(novomodelo_solver::active_solver_name(), e),
     })?;
 
     let (event_tx, event_rx) = mpsc::channel::<TrainingEvent>();
@@ -124,7 +122,7 @@ pub(super) fn run_training_phase(
         .sum();
 
     ctx.comm.barrier().map_err(|e| CliError::Internal {
-        message: format!("post-training barrier error: {e}"),
+        message: T.post_training_barrier_error(e),
     })?;
 
     // Per-rank fold; the allreduce(Sum) below reassembles each phase once
@@ -155,7 +153,7 @@ pub(super) fn run_training_phase(
     ctx.comm
         .allreduce(&send_stats, &mut recv_stats, ReduceOp::Sum)
         .map_err(|e| CliError::Internal {
-            message: format!("training solver stats allreduce error: {e}"),
+            message: T.training_stats_allreduce_error(e),
         })?;
     let phase_timing = sum_phase_timing_ms(&training_output.convergence_records);
 
@@ -243,4 +241,26 @@ pub(super) fn run_training_phase(
         output: training_output,
         error: training_outcome.error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::ErrorText;
+    use crate::i18n::en::En;
+
+    #[test]
+    fn en_training_messages_match_base_literals() {
+        assert_eq!(
+            En.solver_init_failed("CLP", "no license"),
+            "CLP initialisation failed: no license"
+        );
+        assert_eq!(
+            En.post_training_barrier_error("peer lost"),
+            "post-training barrier error: peer lost"
+        );
+        assert_eq!(
+            En.training_stats_allreduce_error("peer lost"),
+            "training solver stats allreduce error: peer lost"
+        );
+    }
 }
