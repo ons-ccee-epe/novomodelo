@@ -1,6 +1,6 @@
 //! Layer 5a — format rules for `post_study_stages.json`.
 
-use novomodelo_core::{Hydro, WaterBucketStages, deepest_uncovered_travel_time_arc};
+use novomodelo_core::{Hydro, WaterBucketStages, deepest_uncovered_travel_time_arc, hydro_label};
 
 use super::super::{
     ValidationContext, rules,
@@ -127,9 +127,9 @@ fn check_water_calendar(
                 file,
                 Some(water_key),
                 format!(
-                    "{file} omits `{water_key}` but hydro {} declares a travel-time arc; declare a \
+                    "{file} omits `{water_key}` but {} declares a travel-time arc; declare a \
                      water calendar covering its travel_time_hours.",
-                    hydro.id
+                    hydro.label()
                 ),
             );
         }
@@ -170,9 +170,12 @@ fn check_water_calendar(
             file,
             Some(water_key),
             format!(
-                "`{water_key}` covers {} h but hydro {} declares a travel-time arc of {} h; \
+                "`{water_key}` covers {} h but {} declares a travel-time arc of {} h; \
                  extend the water calendar to at least {} h.",
-                arc.declared_hours, arc.hydro_id, arc.travel_time_hours, arc.travel_time_hours
+                arc.declared_hours,
+                hydro_label(&data.hydros, arc.hydro_id),
+                arc.travel_time_hours,
+                arc.travel_time_hours
             ),
         );
     }

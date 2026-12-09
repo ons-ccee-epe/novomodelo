@@ -1,6 +1,6 @@
 use novomodelo_core::{
-    EfficiencyModel, EntityId, HydraulicLossesModel, Hydro, HydroGenerationModel, HydroPenalties,
-    TailraceFlow, TailraceModel, TailracePoint,
+    EfficiencyModel, EntityId, EntityLabel, HydraulicLossesModel, Hydro, HydroGenerationModel,
+    HydroPenalties, TailraceFlow, TailraceModel, TailracePoint,
 };
 use novomodelo_io::PlaneReductionConfig;
 use novomodelo_io::extensions::{
@@ -48,7 +48,11 @@ fn sobradinho_rows() -> Vec<HydroGeometryRow> {
 
 #[test]
 fn valid_five_point_curve_construction_succeeds() {
-    let table = ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap();
+    let table = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap();
     assert_eq!(table.v_min(), 0.0);
     assert_eq!(table.v_max(), 34_116.0);
 }
@@ -59,7 +63,11 @@ fn valid_five_point_curve_construction_succeeds() {
 /// 386.5 + (390.0 - 386.5) * 1000.0 / 2000.0 = 388.25 within 1e-10.
 #[test]
 fn interpolation_at_midpoint_segment_0_to_2000() {
-    let table = ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap();
+    let table = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap();
     let expected = 386.5 + (390.0 - 386.5) * 1000.0 / 2000.0;
     assert!((table.height(1000.0) - expected).abs() < 1e-10);
 }
@@ -69,7 +77,7 @@ fn interpolation_at_midpoint_segment_0_to_2000() {
 #[test]
 fn interpolation_at_breakpoints_returns_exact_values() {
     let rows = sobradinho_rows();
-    let table = ForebayTable::new(&rows, "Sobradinho").unwrap();
+    let table = ForebayTable::new(&rows, EntityLabel::hydro("Sobradinho", EntityId(1))).unwrap();
     for r in &rows {
         assert!(
             (table.height(r.volume_hm3) - r.height_m).abs() < 1e-10,
@@ -85,7 +93,11 @@ fn interpolation_at_breakpoints_returns_exact_values() {
 
 #[test]
 fn height_clamped_below_v_min() {
-    let table = ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap();
+    let table = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap();
     let at_min = table.height(table.v_min());
     let below = table.height(table.v_min() - 100.0);
     assert!((at_min - below).abs() < 1e-10);
@@ -95,7 +107,11 @@ fn height_clamped_below_v_min() {
 
 #[test]
 fn height_clamped_above_v_max() {
-    let table = ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap();
+    let table = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap();
     let at_max = table.height(table.v_max());
     let above = table.height(table.v_max() + 999.0);
     assert!((at_max - above).abs() < 1e-10);
@@ -105,7 +121,7 @@ fn height_clamped_above_v_max() {
 
 #[test]
 fn insufficient_points_zero_rows() {
-    let err = ForebayTable::new(&[], "Itaipu").unwrap_err();
+    let err = ForebayTable::new(&[], EntityLabel::hydro("Itaipu", EntityId(1))).unwrap_err();
     match err {
         FphaFittingError::InsufficientPoints { count, .. } => {
             assert_eq!(count, 0);
@@ -121,8 +137,11 @@ fn single_row_builds_constant_forebay() {
     // A run-of-river plant has one operating volume → one VHA row → a CONSTANT
     // forebay. The table must build and return that elevation for ANY query
     // (below, at, and above the single point), never panicking in `height`.
-    let table =
-        ForebayTable::new(&[row(1500.0, 386.5)], "RunOfRiver").expect("single row is valid");
+    let table = ForebayTable::new(
+        &[row(1500.0, 386.5)],
+        EntityLabel::hydro("RunOfRiver", EntityId(1)),
+    )
+    .expect("single row is valid");
     assert_eq!(table.v_min(), 1500.0);
     assert_eq!(table.v_max(), 1500.0);
     assert_eq!(table.height(0.0), 386.5);
@@ -135,7 +154,7 @@ fn single_row_builds_constant_forebay() {
 #[test]
 fn non_monotonic_volume_duplicate() {
     let rows = vec![row(0.0, 386.5), row(1000.0, 388.0), row(1000.0, 390.0)];
-    let err = ForebayTable::new(&rows, "Tucurui").unwrap_err();
+    let err = ForebayTable::new(&rows, EntityLabel::hydro("Tucurui", EntityId(1))).unwrap_err();
     match err {
         FphaFittingError::NonMonotonicVolume {
             index,
@@ -156,7 +175,7 @@ fn non_monotonic_volume_duplicate() {
 #[test]
 fn non_monotonic_volume_decreasing() {
     let rows = vec![row(0.0, 386.5), row(2000.0, 390.0), row(1500.0, 392.0)];
-    let err = ForebayTable::new(&rows, "Belo Monte").unwrap_err();
+    let err = ForebayTable::new(&rows, EntityLabel::hydro("Belo Monte", EntityId(1))).unwrap_err();
     match err {
         FphaFittingError::NonMonotonicVolume { index, .. } => {
             assert_eq!(index, 2);
@@ -170,7 +189,8 @@ fn non_monotonic_volume_decreasing() {
 #[test]
 fn non_monotonic_height_decreasing() {
     let rows = vec![row(0.0, 390.0), row(1000.0, 392.0), row(2000.0, 388.0)];
-    let err = ForebayTable::new(&rows, "Serra da Mesa").unwrap_err();
+    let err =
+        ForebayTable::new(&rows, EntityLabel::hydro("Serra da Mesa", EntityId(1))).unwrap_err();
     match err {
         FphaFittingError::NonMonotonicHeight {
             index,
@@ -191,7 +211,7 @@ fn non_monotonic_height_decreasing() {
 #[test]
 fn equal_consecutive_heights_accepted() {
     let rows = vec![row(0.0, 386.5), row(1000.0, 386.5), row(2000.0, 390.0)];
-    let result = ForebayTable::new(&rows, "Furnas");
+    let result = ForebayTable::new(&rows, EntityLabel::hydro("Furnas", EntityId(1)));
     assert!(result.is_ok(), "plateau heights should be accepted");
 }
 
@@ -210,10 +230,12 @@ fn sobradinho_rows_with_dip(height_m: f64) -> Vec<HydroGeometryRow> {
 #[test]
 fn forebay_table_admits_a_height_dip_within_the_envelope_tolerance() {
     let within = sobradinho_rows_with_dip(DIP_WITHIN_TOLERANCE_M);
-    ForebayTable::new(&within, "Sobradinho").expect("a dip within the tolerance is accepted");
+    ForebayTable::new(&within, EntityLabel::hydro("Sobradinho", EntityId(1)))
+        .expect("a dip within the tolerance is accepted");
 
     let beyond = sobradinho_rows_with_dip(396.0 - 2.0 * envelope_tolerance(396.0));
-    let err = ForebayTable::new(&beyond, "Sobradinho").unwrap_err();
+    let err =
+        ForebayTable::new(&beyond, EntityLabel::hydro("Sobradinho", EntityId(1))).unwrap_err();
     assert!(
         matches!(err, FphaFittingError::NonMonotonicHeight { index: 3, .. }),
         "a dip of twice the tolerance is refused, got: {err:?}"
@@ -223,7 +245,7 @@ fn forebay_table_admits_a_height_dip_within_the_envelope_tolerance() {
 #[test]
 fn forebay_table_holds_the_running_maximum_across_a_height_dip() {
     let rows = sobradinho_rows_with_dip(DIP_WITHIN_TOLERANCE_M);
-    let table = ForebayTable::new(&rows, "Sobradinho").unwrap();
+    let table = ForebayTable::new(&rows, EntityLabel::hydro("Sobradinho", EntityId(1))).unwrap();
 
     assert_eq!(
         table.height(10_000.001).to_bits(),
@@ -253,7 +275,7 @@ fn forebay_table_holds_the_running_maximum_across_a_height_dip() {
 
 #[test]
 fn display_insufficient_points_contains_name_and_count() {
-    let err = ForebayTable::new(&[], "Anta").unwrap_err();
+    let err = ForebayTable::new(&[], EntityLabel::hydro("Anta", EntityId(1))).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("Anta"), "should contain hydro name: {msg}");
     assert!(msg.contains('0'), "should contain count: {msg}");
@@ -262,7 +284,7 @@ fn display_insufficient_points_contains_name_and_count() {
 #[test]
 fn display_non_monotonic_volume_contains_name_and_index() {
     let rows = vec![row(0.0, 386.5), row(1000.0, 390.0), row(500.0, 392.0)];
-    let err = ForebayTable::new(&rows, "Cachoeira").unwrap_err();
+    let err = ForebayTable::new(&rows, EntityLabel::hydro("Cachoeira", EntityId(1))).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("Cachoeira"),
@@ -274,7 +296,7 @@ fn display_non_monotonic_volume_contains_name_and_index() {
 #[test]
 fn display_non_monotonic_height_contains_name_and_index() {
     let rows = vec![row(0.0, 395.0), row(1000.0, 393.0)];
-    let err = ForebayTable::new(&rows, "Marimbondo").unwrap_err();
+    let err = ForebayTable::new(&rows, EntityLabel::hydro("Marimbondo", EntityId(1))).unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("Marimbondo"),
@@ -422,7 +444,7 @@ fn losses_constant_independent_of_all_inputs() {
 #[test]
 fn two_point_minimum_curve_works() {
     let rows = vec![row(0.0, 380.0), row(1000.0, 400.0)];
-    let table = ForebayTable::new(&rows, "MinimalPlant").unwrap();
+    let table = ForebayTable::new(&rows, EntityLabel::hydro("MinimalPlant", EntityId(1))).unwrap();
     assert_eq!(table.v_min(), 0.0);
     assert_eq!(table.v_max(), 1000.0);
     // Midpoint: 380 + 0.5 * (400 - 380) = 390
@@ -433,7 +455,11 @@ fn two_point_minimum_curve_works() {
 
 #[test]
 fn interpolation_second_segment_correct() {
-    let table = ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap();
+    let table = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap();
     // v = 6000: fraction = (6000 - 2000) / (10000 - 2000) = 0.5
     // h = 390.0 + 0.5 * (396.0 - 390.0) = 393.0
     let expected = 390.0 + 0.5 * (396.0 - 390.0);
@@ -444,13 +470,21 @@ fn interpolation_second_segment_correct() {
 
 /// A 2-point ForebayTable returning a constant 400 m for all v.
 fn flat_forebay_400m() -> ForebayTable {
-    ForebayTable::new(&[row(0.0, 400.0), row(20_000.0, 400.0)], "TestPlant").unwrap()
+    ForebayTable::new(
+        &[row(0.0, 400.0), row(20_000.0, 400.0)],
+        EntityLabel::hydro("TestPlant", EntityId(1)),
+    )
+    .unwrap()
 }
 
 /// Build a sloped ForebayTable: h_fore = 380 + v * 2e-3 m (slope = 2e-3 m/hm3).
 /// At v = 10000 hm3: h_fore = 380 + 10000 * 2e-3 = 400 m.
 fn sloped_forebay() -> ForebayTable {
-    ForebayTable::new(&[row(0.0, 380.0), row(10_000.0, 400.0)], "TestPlant").unwrap()
+    ForebayTable::new(
+        &[row(0.0, 380.0), row(10_000.0, 400.0)],
+        EntityLabel::hydro("TestPlant", EntityId(1)),
+    )
+    .unwrap()
 }
 
 /// A linear tailrace `h = (5.5 / 3000)·q`, giving `h_tail = 5.5 m` at q = 3000.
@@ -593,13 +627,17 @@ fn make_hydro(min_storage_hm3: f64, max_storage_hm3: f64) -> Hydro {
 
 /// Build a `ForebayTable` spanning `[0.0, 34_116.0]` hm³.
 fn sobradinho_forebay() -> ForebayTable {
-    ForebayTable::new(&sobradinho_rows(), "Sobradinho").unwrap()
+    ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Sobradinho", EntityId(1)),
+    )
+    .unwrap()
 }
 
 /// Build a simple 2-point `ForebayTable` spanning `[100.0, 2000.0]` hm³.
 fn small_forebay() -> ForebayTable {
     let small_rows = vec![row(100.0, 386.5), row(2_000.0, 390.0)];
-    ForebayTable::new(&small_rows, "SmallHydro").unwrap()
+    ForebayTable::new(&small_rows, EntityLabel::hydro("SmallHydro", EntityId(1))).unwrap()
 }
 
 /// Build a default `FphaColumnLayout` (all fields `None` / defaults).
@@ -698,7 +736,11 @@ fn inverted_plant_storage_range_is_an_empty_fitting_window() {
 /// production function would read a clamped head outside the table.
 #[test]
 fn uncovered_window_below_the_geometry_is_refused() {
-    let forebay = ForebayTable::new(&[row(878.0, 600.0), row(879.0, 600.5)], "CB2Mini").unwrap();
+    let forebay = ForebayTable::new(
+        &[row(878.0, 600.0), row(879.0, 600.5)],
+        EntityLabel::hydro("CB2Mini", EntityId(1)),
+    )
+    .unwrap();
     let hydro = make_hydro(867.547_302, 867.547_302);
 
     let err = resolve_bounds(&default_config(), &hydro, forebay).unwrap_err();
@@ -958,7 +1000,8 @@ fn validate_fitted_planes_valid_input_returns_ok() {
             gamma_s: -0.02,
         },
     ];
-    let result = validate_fitted_planes(&planes, 0.985, "TestHydro");
+    let result =
+        validate_fitted_planes(&planes, 0.985, EntityLabel::hydro("TestHydro", EntityId(1)));
     assert!(result.is_ok(), "expected Ok(()), got {result:?}");
 }
 
@@ -971,7 +1014,8 @@ fn validate_fitted_planes_negative_alpha_returns_non_positive_alpha() {
         gamma_q: 3.5,
         gamma_s: -0.01,
     }];
-    let err = validate_fitted_planes(&planes, -0.1, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&planes, -0.1, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(err, FphaFittingError::NonPositiveAlpha { alpha, .. } if alpha == -0.1),
         "expected NonPositiveAlpha with alpha=-0.1, got: {err:?}"
@@ -987,7 +1031,8 @@ fn validate_fitted_planes_zero_alpha_returns_non_positive_alpha() {
         gamma_q: 3.5,
         gamma_s: -0.01,
     }];
-    let err = validate_fitted_planes(&planes, 0.0, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&planes, 0.0, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(err, FphaFittingError::NonPositiveAlpha { .. }),
         "expected NonPositiveAlpha for alpha=0.0, got: {err:?}"
@@ -1003,14 +1048,16 @@ fn validate_fitted_planes_alpha_above_one_passes() {
         gamma_q: 3.5,
         gamma_s: -0.01,
     }];
-    let result = validate_fitted_planes(&planes, 1.25, "TestHydro");
+    let result =
+        validate_fitted_planes(&planes, 1.25, EntityLabel::hydro("TestHydro", EntityId(1)));
     assert!(result.is_ok(), "alpha > 1 should pass: {result:?}");
 }
 
 /// Empty planes returns NoHyperplanesProduced.
 #[test]
 fn validate_fitted_planes_empty_planes_returns_no_hyperplanes() {
-    let err = validate_fitted_planes(&[], 0.99, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&[], 0.99, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(err, FphaFittingError::NoHyperplanesProduced { .. }),
         "expected NoHyperplanesProduced, got: {err:?}"
@@ -1026,7 +1073,8 @@ fn validate_fitted_planes_negative_gamma_v_returns_invalid_coefficient() {
         gamma_q: 3.5,
         gamma_s: -0.01,
     }];
-    let err = validate_fitted_planes(&planes, 0.98, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&planes, 0.98, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(
             err,
@@ -1046,7 +1094,8 @@ fn validate_fitted_planes_negative_gamma_q_returns_invalid_coefficient() {
         gamma_q: -0.01, // clearly negative
         gamma_s: -0.01,
     }];
-    let err = validate_fitted_planes(&planes, 0.98, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&planes, 0.98, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(
             err,
@@ -1066,7 +1115,8 @@ fn validate_fitted_planes_positive_gamma_s_returns_invalid_coefficient() {
         gamma_q: 3.5,
         gamma_s: 0.01, // positive: spillage should not increase production
     }];
-    let err = validate_fitted_planes(&planes, 0.98, "TestHydro").unwrap_err();
+    let err = validate_fitted_planes(&planes, 0.98, EntityLabel::hydro("TestHydro", EntityId(1)))
+        .unwrap_err();
     assert!(
         matches!(
             err,
@@ -1086,7 +1136,8 @@ fn validate_fitted_planes_near_zero_gamma_v_within_tolerance_passes() {
         gamma_q: 3.5,
         gamma_s: -0.01,
     }];
-    let result = validate_fitted_planes(&planes, 0.99, "TestHydro");
+    let result =
+        validate_fitted_planes(&planes, 0.99, EntityLabel::hydro("TestHydro", EntityId(1)));
     assert!(
         result.is_ok(),
         "near-zero gamma_v within tolerance should pass: {result:?}"
@@ -1102,7 +1153,8 @@ fn validate_fitted_planes_near_zero_gamma_s_within_tolerance_passes() {
         gamma_q: 3.5,
         gamma_s: 1e-11, // within tolerance 1e-10
     }];
-    let result = validate_fitted_planes(&planes, 0.99, "TestHydro");
+    let result =
+        validate_fitted_planes(&planes, 0.99, EntityLabel::hydro("TestHydro", EntityId(1)));
     assert!(
         result.is_ok(),
         "near-zero gamma_s within tolerance should pass: {result:?}"
@@ -1178,7 +1230,11 @@ fn fit_fpha_planes_sobradinho_style_end_to_end() {
 /// lossless penstock is `h_fore(v) − (a₀ + a₁·(f·q + L))`.
 #[test]
 fn net_head_reads_the_tailrace_at_the_scaled_own_outflow_plus_lateral_flow() {
-    let forebay = ForebayTable::new(&sobradinho_rows(), "Linear").expect("valid VHA curve");
+    let forebay = ForebayTable::new(
+        &sobradinho_rows(),
+        EntityLabel::hydro("Linear", EntityId(1)),
+    )
+    .expect("valid VHA curve");
     let (a0, a1, own_outflow_factor) = (5.0, 0.001, 1.03);
     let pf = ProductionFunction::new(
         forebay.clone(),
@@ -1870,76 +1926,169 @@ fn single_volume_fit_with_an_explicit_window_has_gamma_v_exactly_zero() {
     assert_single_volume_fit_over_a_sloped_forebay_is_flat_in_storage(&config);
 }
 
-// ── FphaFittingError Display messages for new variants ────────────────────
+// ── FphaFittingError Display messages ─────────────────────────────────────
 
 #[test]
-fn display_non_positive_alpha_contains_name_and_value() {
-    let err = FphaFittingError::NonPositiveAlpha {
-        hydro_name: "Itaipu".to_owned(),
-        alpha: 0.0,
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("Itaipu"), "should contain hydro name: {msg}");
-    assert!(msg.contains('0'), "should contain alpha value: {msg}");
+fn display_cites_the_plant_by_name_and_id() {
+    let hydro = || EntityLabel::hydro("D'OESTE", EntityId(6)).to_string();
+    let cases = [
+        (
+            FphaFittingError::InsufficientPoints {
+                hydro: hydro(),
+                count: 0,
+            },
+            r#"Hydro "D'OESTE" (id=6): VHA curve has 0 point(s); at least 1 is required (a single point defines a constant forebay)"#,
+        ),
+        (
+            FphaFittingError::NonMonotonicVolume {
+                hydro: hydro(),
+                index: 2,
+                v_prev: 300.0,
+                v_curr: 250.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): volume is not strictly increasing at index 2: v[2]=250 is not greater than v[1]=300"#,
+        ),
+        (
+            FphaFittingError::NonMonotonicHeight {
+                hydro: hydro(),
+                index: 1,
+                h_prev: 90.0,
+                h_curr: 80.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): height decreases at index 1: h[1]=80 < h[0]=90"#,
+        ),
+        (
+            FphaFittingError::EmptyFittingWindow {
+                hydro: hydro(),
+                v_min: 150.0,
+                v_max: 50.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): fitting window is empty after resolution: v_min=150 >= v_max=50"#,
+        ),
+        (
+            FphaFittingError::UncoveredFittingWindow {
+                hydro: hydro(),
+                window_min: 867.547_302,
+                window_max: 867.547_302,
+                geometry_min: 878.0,
+                geometry_max: 879.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): the fitting window [867.547302, 867.547302] hm³ is not covered by the hydro_geometry.parquet volume range [878, 879] hm³; extend the geometry to cover it"#,
+        ),
+        (
+            FphaFittingError::InsufficientDiscretization {
+                hydro: hydro(),
+                dimension: "turbine".to_owned(),
+                value: 1,
+            },
+            r#"Hydro "D'OESTE" (id=6): discretization count for 'turbine' is 1, which is below the minimum required"#,
+        ),
+        (
+            FphaFittingError::NonPositiveAlpha {
+                hydro: hydro(),
+                alpha: 0.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): least-squares alpha_FPHA 0 is not strictly positive; alpha_FPHA must be > 0"#,
+        ),
+        (
+            FphaFittingError::NoHyperplanesProduced { hydro: hydro() },
+            r#"Hydro "D'OESTE" (id=6): fitting pipeline produced zero valid hyperplanes; check that net head is positive over the fitting grid"#,
+        ),
+        (
+            FphaFittingError::DegenerateProductionCloud { hydro: hydro() },
+            r#"Hydro "D'OESTE" (id=6): production cloud is degenerate (collinear or coplanar); a 3-D convex hull needs at least 4 affinely-independent points"#,
+        ),
+        (
+            FphaFittingError::InvalidCoefficient {
+                hydro: hydro(),
+                plane_index: 3,
+                detail: "gamma_v is negative".to_owned(),
+            },
+            r#"Hydro "D'OESTE" (id=6): hyperplane 3 has an invalid coefficient: gamma_v is negative"#,
+        ),
+        (
+            FphaFittingError::TailraceGap {
+                hydro: hydro(),
+                outflow_max_prev: 100.0,
+                outflow_min_curr: 120.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): tailrace segments leave a gap or overlap at the boundary: previous outflow_max=100 does not meet next outflow_min=120"#,
+        ),
+        (
+            FphaFittingError::TailraceDiscontinuity {
+                hydro: hydro(),
+                boundary: 100.0,
+                h_left: 5.0,
+                h_right: 6.0,
+            },
+            r#"Hydro "D'OESTE" (id=6): tailrace segments are discontinuous at q=100: left tailrace_level=5 != right tailrace_level=6"#,
+        ),
+        (
+            FphaFittingError::TailraceFamilyKeyMissing {
+                hydro: hydro(),
+                family_count: 2,
+            },
+            r#"Hydro "D'OESTE" (id=6): tailrace table has 2 families but at least one carries no downstream reference level (downstream_reference_level_m); a keyless family is only valid for a single-family plant"#,
+        ),
+    ];
+    for (error, expected) in cases {
+        assert_eq!(error.to_string(), expected);
+    }
 }
 
 #[test]
-fn display_uncovered_fitting_window_names_the_hydro_and_both_ranges() {
-    let err = FphaFittingError::UncoveredFittingWindow {
-        hydro_name: "CB2Mini".to_owned(),
-        window_min: 867.547_302,
-        window_max: 867.547_302,
-        geometry_min: 878.0,
-        geometry_max: 879.0,
+fn rejections_cite_the_plant_they_were_handed() {
+    let plant = || EntityLabel::hydro("TestHydro", EntityId(1));
+    let plane = |gamma_v: f64, gamma_q: f64, gamma_s: f64| {
+        vec![RawPlane {
+            gamma_0: 100.0,
+            gamma_v,
+            gamma_q,
+            gamma_s,
+        }]
     };
-    let msg = err.to_string();
-    assert!(msg.contains("CB2Mini"), "should contain hydro name: {msg}");
-    assert!(
-        msg.contains("[867.547302, 867.547302]"),
-        "should contain the window: {msg}"
-    );
-    assert!(
-        msg.contains("[878, 879]"),
-        "should contain the geometry range: {msg}"
-    );
-}
+    let inverted_window = FphaColumnLayout {
+        fitting_window: Some(FittingWindow {
+            volume_min_hm3: Some(1_500.0),
+            volume_max_hm3: Some(1_000.0),
+            volume_min_percentile: None,
+            volume_max_percentile: None,
+        }),
+        ..default_config()
+    };
+    let no_volume_points = FphaColumnLayout {
+        volume_discretization_points: Some(0),
+        ..default_config()
+    };
+    let one_turbine_point = FphaColumnLayout {
+        turbine_discretization_points: Some(1),
+        ..default_config()
+    };
+    let sobradinho = make_hydro(0.0, 34_116.0);
+    let falling_volume = [row(0.0, 386.5), row(2000.0, 390.0), row(1500.0, 392.0)];
 
-#[test]
-fn display_degenerate_production_cloud_contains_name() {
-    let err = FphaFittingError::DegenerateProductionCloud {
-        hydro_name: "Tucurui".to_owned(),
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("Tucurui"), "should contain hydro name: {msg}");
-    assert!(
-        msg.contains("degenerate"),
-        "should describe the degenerate cloud: {msg}"
-    );
-}
+    let errors = [
+        validate_fitted_planes(&[], 0.99, plant()).unwrap_err(),
+        validate_fitted_planes(&plane(0.001, 3.5, -0.01), -0.1, plant()).unwrap_err(),
+        validate_fitted_planes(&plane(-0.01, 3.5, -0.01), 0.98, plant()).unwrap_err(),
+        validate_fitted_planes(&plane(0.001, -0.01, -0.01), 0.98, plant()).unwrap_err(),
+        validate_fitted_planes(&plane(0.001, 3.5, 0.01), 0.98, plant()).unwrap_err(),
+        resolve_bounds(&inverted_window, &sobradinho, sobradinho_forebay()).unwrap_err(),
+        resolve_bounds(
+            &default_config(),
+            &make_hydro(100.0, 2_500.0),
+            small_forebay(),
+        )
+        .unwrap_err(),
+        resolve_bounds(&no_volume_points, &sobradinho, sobradinho_forebay()).unwrap_err(),
+        resolve_bounds(&one_turbine_point, &sobradinho, sobradinho_forebay()).unwrap_err(),
+        ForebayTable::new(&falling_volume, plant()).unwrap_err(),
+    ];
 
-#[test]
-fn display_no_hyperplanes_produced_contains_name() {
-    let err = FphaFittingError::NoHyperplanesProduced {
-        hydro_name: "Serra da Mesa".to_owned(),
-    };
-    let msg = err.to_string();
-    assert!(
-        msg.contains("Serra da Mesa"),
-        "should contain hydro name: {msg}"
-    );
-}
-
-#[test]
-fn display_invalid_coefficient_contains_name_and_index_and_detail() {
-    let err = FphaFittingError::InvalidCoefficient {
-        hydro_name: "Furnas".to_owned(),
-        plane_index: 3,
-        detail: "gamma_v is negative".to_owned(),
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("Furnas"), "should contain hydro name: {msg}");
-    assert!(msg.contains('3'), "should contain plane index: {msg}");
-    assert!(msg.contains("gamma_v"), "should contain detail: {msg}");
+    for err in errors {
+        let text = err.to_string();
+        assert!(text.starts_with(r#"Hydro "TestHydro" (id=1): "#), "{text}");
+    }
 }
 
 // ── FphaFitResult alpha extraction ────────────────────────────────────────
@@ -1984,7 +2133,7 @@ fn alpha_scaled_planes_are_outer_approximation_and_not_double_scaled() {
 
     // Reconstruct the production function and bounds exactly as fit_fpha_planes does,
     // so we can recompute the raw hull (FPHA_0) and α independently of the pipeline.
-    let forebay = ForebayTable::new(&rows, &hydro.name).expect("valid VHA curve");
+    let forebay = ForebayTable::new(&rows, hydro.label()).expect("valid VHA curve");
     let pf = ProductionFunction::new(
         forebay.clone(),
         TailraceSource::Entity(hydro.tailrace.clone()),
@@ -2082,7 +2231,7 @@ fn fitted_min_envelope_tracks_production_on_concave_reservoir() {
     let rows = sobradinho_rows();
     let hydro = make_sobradinho_hydro();
     let config = default_config();
-    let forebay = ForebayTable::new(&rows, &hydro.name).expect("valid VHA curve");
+    let forebay = ForebayTable::new(&rows, hydro.label()).expect("valid VHA curve");
     let pf = ProductionFunction::new(
         forebay.clone(),
         TailraceSource::Entity(hydro.tailrace.clone()),
@@ -2205,7 +2354,8 @@ fn single_family_matching_polynomial(coeffs: [f64; 5], outflow_max: f64) -> Tail
         coefficient_3: coeffs[3],
         coefficient_4: coeffs[4],
     };
-    TailraceFamilies::from_rows(&[curve_row], "Sobradinho").expect("single family builds")
+    TailraceFamilies::from_rows(&[curve_row], EntityLabel::hydro("Sobradinho", EntityId(1)))
+        .expect("single family builds")
 }
 
 /// Equivalent tailrace ⇒ equivalent planes: a single-family quartic that
@@ -2558,7 +2708,7 @@ fn reduce_planes_huge_tolerance_preserves_origin_plane_both_methods() {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ],
-        "OriginFit",
+        EntityLabel::hydro("OriginFit", EntityId(1)),
     )
     .expect("valid VHA curve");
     let tailrace = TailraceModel::Polynomial {
@@ -2664,7 +2814,7 @@ fn hull_fit_emits_exactly_one_origin_plane() {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ],
-        "OriginFit",
+        EntityLabel::hydro("OriginFit", EntityId(1)),
     )
     .expect("valid VHA curve");
     let pf = ProductionFunction::new(

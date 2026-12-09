@@ -2944,3 +2944,36 @@ fn partial_annual_estimation_checks_the_residual_variance_with_the_supplied_stds
             .all(|model| model.std_m3s == 100.0 && model.residual_std_ratio.is_finite())
     );
 }
+
+#[test]
+fn estimation_notices_cite_the_plant_by_name_and_id() {
+    let mut hydro = crate::test_support::make_hydro(6, None);
+    hydro.name = "D'OESTE".to_string();
+    let hydros = [hydro];
+
+    assert_eq!(
+        std_ratio_divergence_warning(
+            &hydros,
+            &StdRatioDivergence {
+                hydro_id: EntityId(6),
+                season_a: 3,
+                season_b: 4,
+                user_ratio: 2.5,
+                estimated_ratio: 0.5,
+                divergence: 5.0,
+            },
+        ),
+        "Hydro \"D'OESTE\" (id=6) season 3->4 std ratio diverges 5.0x between user (2.50) and \
+         estimated (0.50)"
+    );
+
+    let skipped = BTreeMap::from([(EntityId(6), 2), (EntityId(7), 1)]);
+    assert_eq!(
+        skipped_partial_notice(&skipped, &hydros).as_deref(),
+        Some(
+            "estimation observation loading skipped 3 partial-coverage season occurrence(s) \
+             across 2 hydro(s) (Hydro \"D'OESTE\" (id=6): 2, Hydro (id=7): 1)"
+        )
+    );
+    assert_eq!(skipped_partial_notice(&BTreeMap::new(), &hydros), None);
+}

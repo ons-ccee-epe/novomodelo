@@ -3,7 +3,8 @@
 use std::fmt;
 /// Errors that arise during FPHA fitting geometry validation or evaluation.
 ///
-/// Every variant carries the rejected hydro's name in its `hydro_name` field.
+/// Every variant carries the rejected plant in its `hydro` field, written as
+/// [`EntityLabel`](novomodelo_core::EntityLabel) writes it.
 #[derive(Debug)]
 pub(crate) enum FphaFittingError {
     /// No VHA curve points were provided.
@@ -11,7 +12,7 @@ pub(crate) enum FphaFittingError {
     /// A single point IS accepted (a constant run-of-river forebay yielding
     /// `γ_V = 0`); only the zero-row case reaches this variant.
     InsufficientPoints {
-        hydro_name: String,
+        hydro: String,
         /// Number of points provided.
         count: usize,
     },
@@ -21,7 +22,7 @@ pub(crate) enum FphaFittingError {
     /// Strict monotonicity maps each volume to a unique interpolation interval;
     /// duplicate volumes produce a zero-length segment and undefined derivatives.
     NonMonotonicVolume {
-        hydro_name: String,
+        hydro: String,
         /// Row whose volume is not strictly greater than the previous row's.
         index: usize,
         /// Volume at the previous row (hm³).
@@ -33,7 +34,7 @@ pub(crate) enum FphaFittingError {
     /// `height_m` falls between consecutive rows by more than
     /// `envelope_tolerance`.
     NonMonotonicHeight {
-        hydro_name: String,
+        hydro: String,
         /// Row whose height is below the previous row's by more than the tolerance.
         index: usize,
         /// Height at the previous row (m).
@@ -49,7 +50,7 @@ pub(crate) enum FphaFittingError {
     /// error: it reroutes through the single-volume run-of-river path
     /// ([`resolve_fitting_bounds`](super::geometry::resolve_fitting_bounds)).
     EmptyFittingWindow {
-        hydro_name: String,
+        hydro: String,
         /// Resolved lower bound (hm³).
         v_min: f64,
         /// Resolved upper bound (hm³).
@@ -59,7 +60,7 @@ pub(crate) enum FphaFittingError {
     /// The `hydro_geometry.parquet` volume range does not cover the fitting window
     /// (all volumes in hm³).
     UncoveredFittingWindow {
-        hydro_name: String,
+        hydro: String,
         window_min: f64,
         window_max: f64,
         geometry_min: f64,
@@ -72,7 +73,7 @@ pub(crate) enum FphaFittingError {
     /// multi-volume path only — the single-volume path synthesizes its own two
     /// samples and is exempt.
     InsufficientDiscretization {
-        hydro_name: String,
+        hydro: String,
         /// `"volume"` or `"turbine"`.
         dimension: String,
         /// The provided value (< 2).
@@ -84,14 +85,14 @@ pub(crate) enum FphaFittingError {
     /// A non-positive `α` would flip every coefficient sign or collapse the
     /// envelope to zero, both physically invalid.
     NonPositiveAlpha {
-        hydro_name: String,
+        hydro: String,
         /// The computed `α_FPHA` value.
         alpha: f64,
     },
 
     /// The fitting pipeline produced zero valid hyperplanes (e.g. net head ≤ 0
     /// everywhere, so the hull yields no upper-envelope facet).
-    NoHyperplanesProduced { hydro_name: String },
+    NoHyperplanesProduced { hydro: String },
 
     /// The 3-D production cloud was too degenerate for a convex-hull fit.
     ///
@@ -99,14 +100,14 @@ pub(crate) enum FphaFittingError {
     /// collapses onto a line or plane (e.g. constant net head with no V/Q
     /// dependence) yields no facet. Mapped from the hull's degenerate status
     /// rather than panicking, so one pathological hydro does not abort the loop.
-    DegenerateProductionCloud { hydro_name: String },
+    DegenerateProductionCloud { hydro: String },
 
     /// A fitted hyperplane has a coefficient with the wrong sign.
     ///
     /// Physical planes satisfy `gamma_v ≥ 0`, `gamma_q ≥ 0`, `gamma_s ≤ 0`
     /// (spillage raises tailrace, reducing net head).
     InvalidCoefficient {
-        hydro_name: String,
+        hydro: String,
         /// Index of the offending hyperplane in the selected set.
         plane_index: usize,
         /// Which coefficient failed and its value.
@@ -118,7 +119,7 @@ pub(crate) enum FphaFittingError {
     /// Each segment's lower bound must meet the previous segment's upper bound; a
     /// gap leaves outflow values unowned, an overlap makes ownership ambiguous.
     TailraceGap {
-        hydro_name: String,
+        hydro: String,
         /// Upper bound of the lower-indexed segment (m³/s).
         outflow_max_prev: f64,
         /// Lower bound of the higher-indexed segment (m³/s); must equal
@@ -131,7 +132,7 @@ pub(crate) enum FphaFittingError {
     /// The piecewise quartic must be C0-continuous: both segments must evaluate
     /// to the same elevation at the boundary they share.
     TailraceDiscontinuity {
-        hydro_name: String,
+        hydro: String,
         /// Shared boundary outflow (m³/s).
         boundary: f64,
         /// Elevation from the lower-indexed segment at `boundary` (m).
@@ -148,7 +149,7 @@ pub(crate) enum FphaFittingError {
     /// owning check is
     /// [`TailraceFamilies::from_rows`](super::tailrace::TailraceFamilies::from_rows).
     TailraceFamilyKeyMissing {
-        hydro_name: String,
+        hydro: String,
         /// Number of families found (> 1 when this fires).
         family_count: usize,
     },
@@ -157,112 +158,112 @@ pub(crate) enum FphaFittingError {
 impl fmt::Display for FphaFittingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InsufficientPoints { hydro_name, count } => write!(
+            Self::InsufficientPoints { hydro, count } => write!(
                 f,
-                "hydro '{hydro_name}': VHA curve has {count} point(s); \
+                "{hydro}: VHA curve has {count} point(s); \
                  at least 1 is required (a single point defines a constant forebay)"
             ),
             Self::NonMonotonicVolume {
-                hydro_name,
+                hydro,
                 index,
                 v_prev,
                 v_curr,
             } => write!(
                 f,
-                "hydro '{hydro_name}': volume is not strictly increasing at index {index}: \
+                "{hydro}: volume is not strictly increasing at index {index}: \
                  v[{index}]={v_curr} is not greater than v[{}]={v_prev}",
                 index - 1
             ),
             Self::NonMonotonicHeight {
-                hydro_name,
+                hydro,
                 index,
                 h_prev,
                 h_curr,
             } => write!(
                 f,
-                "hydro '{hydro_name}': height decreases at index {index}: \
+                "{hydro}: height decreases at index {index}: \
                  h[{index}]={h_curr} < h[{}]={h_prev}",
                 index - 1
             ),
             Self::EmptyFittingWindow {
-                hydro_name,
+                hydro,
                 v_min,
                 v_max,
             } => write!(
                 f,
-                "hydro '{hydro_name}': fitting window is empty after resolution: \
+                "{hydro}: fitting window is empty after resolution: \
                  v_min={v_min} >= v_max={v_max}"
             ),
             Self::UncoveredFittingWindow {
-                hydro_name,
+                hydro,
                 window_min,
                 window_max,
                 geometry_min,
                 geometry_max,
             } => write!(
                 f,
-                "hydro '{hydro_name}': the fitting window [{window_min}, {window_max}] hm³ is not \
+                "{hydro}: the fitting window [{window_min}, {window_max}] hm³ is not \
                  covered by the hydro_geometry.parquet volume range [{geometry_min}, {geometry_max}] \
                  hm³; extend the geometry to cover it"
             ),
             Self::InsufficientDiscretization {
-                hydro_name,
+                hydro,
                 dimension,
                 value,
             } => write!(
                 f,
-                "hydro '{hydro_name}': discretization count for '{dimension}' is {value}, \
+                "{hydro}: discretization count for '{dimension}' is {value}, \
                  which is below the minimum required"
             ),
-            Self::NonPositiveAlpha { hydro_name, alpha } => write!(
+            Self::NonPositiveAlpha { hydro, alpha } => write!(
                 f,
-                "hydro '{hydro_name}': least-squares alpha_FPHA {alpha} is not strictly positive; \
+                "{hydro}: least-squares alpha_FPHA {alpha} is not strictly positive; \
                  alpha_FPHA must be > 0"
             ),
-            Self::DegenerateProductionCloud { hydro_name } => write!(
+            Self::DegenerateProductionCloud { hydro } => write!(
                 f,
-                "hydro '{hydro_name}': production cloud is degenerate (collinear or coplanar); \
+                "{hydro}: production cloud is degenerate (collinear or coplanar); \
                  a 3-D convex hull needs at least 4 affinely-independent points"
             ),
-            Self::NoHyperplanesProduced { hydro_name } => write!(
+            Self::NoHyperplanesProduced { hydro } => write!(
                 f,
-                "hydro '{hydro_name}': fitting pipeline produced zero valid hyperplanes; \
+                "{hydro}: fitting pipeline produced zero valid hyperplanes; \
                  check that net head is positive over the fitting grid"
             ),
             Self::InvalidCoefficient {
-                hydro_name,
+                hydro,
                 plane_index,
                 detail,
             } => write!(
                 f,
-                "hydro '{hydro_name}': hyperplane {plane_index} has an invalid coefficient: \
+                "{hydro}: hyperplane {plane_index} has an invalid coefficient: \
                  {detail}"
             ),
             Self::TailraceGap {
-                hydro_name,
+                hydro,
                 outflow_max_prev,
                 outflow_min_curr,
             } => write!(
                 f,
-                "hydro '{hydro_name}': tailrace segments leave a gap or overlap at the \
+                "{hydro}: tailrace segments leave a gap or overlap at the \
                  boundary: previous outflow_max={outflow_max_prev} does not meet next outflow_min={outflow_min_curr}"
             ),
             Self::TailraceDiscontinuity {
-                hydro_name,
+                hydro,
                 boundary,
                 h_left,
                 h_right,
             } => write!(
                 f,
-                "hydro '{hydro_name}': tailrace segments are discontinuous at q={boundary}: \
+                "{hydro}: tailrace segments are discontinuous at q={boundary}: \
                  left tailrace_level={h_left} != right tailrace_level={h_right}"
             ),
             Self::TailraceFamilyKeyMissing {
-                hydro_name,
+                hydro,
                 family_count,
             } => write!(
                 f,
-                "hydro '{hydro_name}': tailrace table has {family_count} families but at least \
+                "{hydro}: tailrace table has {family_count} families but at least \
                  one carries no downstream reference level (downstream_reference_level_m); a keyless family is \
                  only valid for a single-family plant"
             ),

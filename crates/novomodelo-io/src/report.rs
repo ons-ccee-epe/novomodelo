@@ -33,7 +33,7 @@
 use serde::Serialize;
 
 use crate::LoadError;
-use crate::validation::ValidationContext;
+use crate::validation::{ValidationContext, located_message};
 
 // ── ReportEntry ───────────────────────────────────────────────────────────────
 
@@ -48,6 +48,32 @@ pub struct ReportEntry {
     pub entity: Option<String>,
     /// Human-readable description of the problem.
     pub message: String,
+}
+
+impl ReportEntry {
+    /// The entry as one line, `file (entity): message`; `(entity)` is left out when the entity is
+    /// a plant or a bus that the message already cites.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use novomodelo_io::ReportEntry;
+    ///
+    /// let entry = ReportEntry {
+    ///     kind: "ModelQuality".to_string(),
+    ///     file: "system/hydros.json".to_string(),
+    ///     entity: Some(r#"Hydro "FURNAS" (id=6)"#.to_string()),
+    ///     message: r#"Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#.to_string(),
+    /// };
+    /// assert_eq!(
+    ///     entry.line(),
+    ///     r#"system/hydros.json: Hydro "FURNAS" (id=6): max_storage_hm3 is 0"#
+    /// );
+    /// ```
+    #[must_use]
+    pub fn line(&self) -> String {
+        located_message(&self.file, self.entity.as_deref(), &self.message)
+    }
 }
 
 // ── ValidationReport ─────────────────────────────────────────────────────────

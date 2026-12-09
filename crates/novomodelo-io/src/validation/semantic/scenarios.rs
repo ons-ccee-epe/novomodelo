@@ -5,7 +5,7 @@ use std::path::Path;
 
 use chrono::Datelike;
 use novomodelo_core::scenario::SamplingScheme;
-use novomodelo_core::{EntityId, Hydro, HydroGenerationModel, Stage};
+use novomodelo_core::{EntityId, EntityLabel, Hydro, HydroGenerationModel, Stage, hydro_label};
 use novomodelo_stochastic::par::{
     AnnualParams, ClosureRejection, check_stationarity, check_stationarity_annual,
 };
@@ -57,8 +57,9 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
                 format!(
                     "Penalty ordering violation: max(deficit_segment_costs) \
                      ({max_deficit_cost}) should be > generation_violation_below_cost ({}) \
-                     (both $/MWh) -- {count} hydro(s) affected, worst case: Hydro {}",
-                    worst.1, worst.0
+                     (both $/MWh) -- {count} hydro(s) affected, worst case: {}",
+                    worst.1,
+                    hydro_label(&data.hydros, EntityId(worst.0))
                 ),
             );
         }
@@ -102,8 +103,9 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
                 format!(
                     "Penalty ordering violation: min(flow_violation_costs) ({}) should be > \
                      max(resource_costs) ({max_resource_cost}) (both $/(m³/s·h)) -- {count} \
-                     hydro(s) affected, worst case: Hydro {}",
-                    worst.1, worst.0
+                     hydro(s) affected, worst case: {}",
+                    worst.1,
+                    hydro_label(&data.hydros, EntityId(worst.0))
                 ),
             );
         }
@@ -129,8 +131,9 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
                 format!(
                     "Penalty ordering violation: spillage_cost ({}) should be > 0 \
                      (a free spill leaves the LP degenerate) -- {count} hydro(s) affected, \
-                     worst case: Hydro {}",
-                    worst.1, worst.0
+                     worst case: {}",
+                    worst.1,
+                    hydro_label(&data.hydros, EntityId(worst.0))
                 ),
             );
         }
@@ -249,7 +252,8 @@ pub(super) fn check_fpha_price_dominance(data: &ParsedData, ctx: &mut Validation
             "FPHA price ordering violation: fpha_violation_cost ({p}) should be > \
              max(deficit_segment_costs) ({d}) + generation_violation_below_cost ({g}) \
              (all $/MWh) -- {n_pairs} (hydro, stage) pair(s) at FPHA stages, \
-             {n_hydros} hydro(s) affected, smallest margin: Hydro {id} at stage {stage_id}"
+             {n_hydros} hydro(s) affected, smallest margin: {} at stage {stage_id}",
+            hydro_label(&data.hydros, EntityId(id))
         ),
     );
 }
@@ -345,7 +349,7 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
             plane_id,
             v_min,
         } = *lowest;
-        let entity = format!("Hydro {}", hydro.id.0);
+        let entity = hydro.label().to_string();
         let message = format!(
             "FPHA plane below zero at zero turbining: {entity} -- {n_pairs} (stage, plane) \
              pair(s) at stages {stages} fall below 0 MW with no turbined flow and no \
@@ -395,14 +399,15 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
     }
     for row in &data.inflow_seasonal_stats {
         if row.std_m3s == 0.0 {
+            let label = hydro_label(&data.hydros, row.hydro_id);
             ctx.emit(
                 &rules::SEMANTIC_INFLOW_STD_ZERO,
                 "scenarios/inflow_seasonal_stats.parquet",
-                Some(format!("Hydro {}", row.hydro_id.0)),
+                Some(label.to_string()),
                 format!(
-                    "Hydro {} stage {}: std_m3s is 0.0, indicating deterministic inflow \
+                    "{label} stage {}: std_m3s is 0.0, indicating deterministic inflow \
                      (no stochastic component); verify this is intentional",
-                    row.hydro_id.0, row.stage_id
+                    row.stage_id
                 ),
             );
         }
@@ -508,6 +513,7 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
     }
 
     for (hydro_id, stage_psi) in psi_by_hydro_stage {
+        let label = hydro_label(&data.hydros, EntityId(hydro_id));
         let unresolved: Vec<i32> = stage_psi
             .keys()
             .filter(|stage_id| !stage_to_season.contains_key(stage_id))
@@ -517,9 +523,9 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
             ctx.emit(
                 &rules::SEMANTIC_AR_COEFFICIENT_SEASON_UNRESOLVED,
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(format!("Hydro {hydro_id}")),
+                Some(label.to_string()),
                 format!(
-                    "Hydro {hydro_id}: PAR stationarity gate cannot resolve a season \
+                    "{label}: PAR stationarity gate cannot resolve a season \
                      for stage(s) {unresolved:?} with order-bearing AR coefficients \
                      (no season_definitions and no per-stage season_id); add \
                      season_definitions to stages.json or a season_id on the \
@@ -560,12 +566,11 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         };
 
         if let Err(rejection) = result {
-            let entity_str = format!("Hydro {hydro_id}");
             ctx.emit(
                 &rules::SEMANTIC_AR_COEFFICIENT_NOT_STATIONARY,
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(&entity_str),
-                describe_par_rejection(hydro_id, &rejection),
+                Some(label.to_string()),
+                describe_par_rejection(label, &rejection),
             );
         }
     }
@@ -573,24 +578,24 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
 
 /// Formats a [`ClosureRejection`] into a message naming the offending
 /// season/lag and the failing quantity, for [`check_par_stationarity`].
-fn describe_par_rejection(hydro_id: i32, rejection: &ClosureRejection) -> String {
+fn describe_par_rejection(label: EntityLabel<'_>, rejection: &ClosureRejection) -> String {
     match rejection {
         ClosureRejection::SingularClosure => format!(
-            "Hydro {hydro_id}: PAR stationarity gate found the periodic-ACF closure \
+            "{label}: PAR stationarity gate found the periodic-ACF closure \
              singular for the AR coefficients in inflow_ar_coefficients.parquet"
         ),
         ClosureRejection::AutocorrelationOutOfRange { season, lag, rho } => format!(
-            "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+            "{label} season {season}: PAR stationarity gate rejected \
              inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag {lag}) \
              = {rho} is outside [-1, 1]"
         ),
         ClosureRejection::NonPositiveResidualVariance { season, r_squared } => format!(
-            "Hydro {hydro_id} season {season}: PAR stationarity gate rejected \
+            "{label} season {season}: PAR stationarity gate rejected \
              inflow_ar_coefficients.parquet -- implied residual variance r² \
              = {r_squared} is at or below the numerical floor"
         ),
         ClosureRejection::NonStationaryMonodromy { spectral_radius } => format!(
-            "Hydro {hydro_id}: PAR stationarity gate rejected \
+            "{label}: PAR stationarity gate rejected \
              inflow_ar_coefficients.parquet -- periodic monodromy spectral radius \
              = {spectral_radius} is at or above 1"
         ),
@@ -1115,12 +1120,13 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         .collect();
     missing_hydros.sort_unstable();
     for id in missing_hydros {
+        let label = hydro_label(&data.hydros, EntityId(id));
         ctx.emit(
             &rules::SEMANTIC_ESTIMATION_HYDRO_WITHOUT_HISTORY,
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {id}")),
+            Some(label.to_string()),
             format!(
-                "hydro {id} has no observations in inflow_history.parquet but estimation \
+                "{label} has no observations in inflow_history.parquet but estimation \
                  is required; add historical inflow data for this hydro"
             ),
         );
@@ -1158,12 +1164,13 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         // Sort for deterministic output order.
         violations.sort_unstable_by_key(|&(hid, sid, _)| (hid, sid));
         for (hid, sid, n) in violations {
+            let label = hydro_label(&data.hydros, EntityId(hid));
             ctx.emit(
                 &rules::SEMANTIC_ESTIMATION_FEW_OBSERVATIONS,
                 "scenarios/inflow_history.parquet",
-                Some(format!("Hydro {hid}")),
+                Some(label.to_string()),
                 format!(
-                    "hydro {hid} season {sid} has {n} observations \
+                    "{label} season {sid} has {n} observations \
                      (minimum recommended: {min_obs}); estimation accuracy may be \
                      insufficient with so few observations"
                 ),
@@ -1302,7 +1309,7 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         let tolerance = envelope_tolerance(required);
 
         if capacity < required - tolerance {
-            let entity_str = format!("Hydro {}", hydro.id.0);
+            let entity_str = hydro.label().to_string();
             ctx.emit(
                 &rules::SEMANTIC_FILLING_SCHEDULE_SHORT_OF_DEAD_VOLUME,
                 "system/hydros.json",
@@ -1449,6 +1456,7 @@ mod tests {
         let mut hydro_a = make_hydro_ordered_penalties(3);
         hydro_a.penalties.generation_violation_below_cost = 2000.0;
         let mut hydro_b = make_hydro_ordered_penalties(9);
+        hydro_b.name = "FURNAS".to_string();
         hydro_b.penalties.generation_violation_below_cost = 3000.0;
         let data = make_data_5b(
             vec![hydro_a, hydro_b],
@@ -1471,7 +1479,7 @@ mod tests {
             "generation_violation_below_cost (3000)",
             "(both $/MWh)",
             "2 hydro(s) affected",
-            "worst case: Hydro 9",
+            "worst case: Hydro \"FURNAS\" (id=9)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -1511,6 +1519,7 @@ mod tests {
         );
 
         let mut hydro = make_hydro_ordered_penalties(4);
+        hydro.name = "FURNAS".to_string();
         hydro.penalties.turbined_violation_below_cost = 0.5;
         let data = make_data_5b(
             vec![hydro],
@@ -1534,7 +1543,7 @@ mod tests {
             "max(resource_costs) (1)",
             "(both $/(m³/s·h))",
             "1 hydro(s) affected",
-            "worst case: Hydro 4",
+            "worst case: Hydro \"FURNAS\" (id=4)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -1543,6 +1552,7 @@ mod tests {
     #[test]
     fn test_5b_penalty_ordering_warns_on_non_positive_spillage_cost() {
         let mut hydro = make_hydro_ordered_penalties(7);
+        hydro.name = "FURNAS".to_string();
         hydro.penalties.spillage_cost = 0.0;
         let data = make_data_5b(
             vec![hydro],
@@ -1567,12 +1577,10 @@ mod tests {
             1,
             "exactly one SEMANTIC_PENALTY_SPILLAGE_COST_NOT_POSITIVE warning: {warnings:?}"
         );
-        assert!(
-            warnings[0]
-                .message
-                .contains("spillage_cost (0) should be > 0"),
-            "got: {}",
-            warnings[0].message
+        assert_eq!(
+            warnings[0].message,
+            "Penalty ordering violation: spillage_cost (0) should be > 0 (a free spill leaves \
+             the LP degenerate) -- 1 hydro(s) affected, worst case: Hydro \"FURNAS\" (id=7)"
         );
     }
 
@@ -1606,7 +1614,7 @@ mod tests {
                 .collect()
         };
 
-        let hydros: Vec<Hydro> = (1..=4)
+        let mut hydros: Vec<Hydro> = (1..=4)
             .map(|id| {
                 let mut h = make_hydro_ordered_penalties(id);
                 h.penalties.evaporation_violation_cost = 5000.0;
@@ -1620,6 +1628,7 @@ mod tests {
                 h
             })
             .collect();
+        hydros[0].name = "FURNAS".to_string();
         let data = make_data_5b(
             hydros,
             make_stages_5b(vec![0]),
@@ -1637,7 +1646,7 @@ mod tests {
             "min(flow_violation_costs) (0.5)",
             "max(resource_costs) (1)",
             "4 hydro(s) affected",
-            "worst case: Hydro 1",
+            "worst case: Hydro \"FURNAS\" (id=1)",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -1752,7 +1761,9 @@ mod tests {
 
     #[test]
     fn fpha_price_at_sum_warns() {
-        let data = fpha_price_data(vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION)], vec![0]);
+        let mut data =
+            fpha_price_data(vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION)], vec![0]);
+        data.hydros[0].name = "FURNAS".to_string();
         let warnings = fpha_price_warnings(&data);
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
         let msg = &warnings[0];
@@ -1762,7 +1773,7 @@ mod tests {
             "generation_violation_below_cost (1000)",
             "1 (hydro, stage) pair(s) at FPHA stages",
             "1 hydro(s) affected",
-            "smallest margin: Hydro 7 at stage 0",
+            "smallest margin: Hydro \"FURNAS\" (id=7) at stage 0",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -1831,6 +1842,7 @@ mod tests {
             vec![priced_fpha_hydro(7, DEFICIT_PLUS_GENERATION + 1.0)],
             vec![0, 1],
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.penalty_overrides_hydro = vec![fpha_price_override(7, 1, 1200.0)];
         let warnings = fpha_price_warnings(&data);
         assert_eq!(warnings.len(), 1, "exactly one warning: {warnings:?}");
@@ -1838,7 +1850,7 @@ mod tests {
         for expected in [
             "fpha_violation_cost (1200)",
             "1 (hydro, stage) pair(s)",
-            "smallest margin: Hydro 7 at stage 1",
+            "smallest margin: Hydro \"FURNAS\" (id=7) at stage 1",
         ] {
             assert!(msg.contains(expected), "missing {expected:?} in: {msg}");
         }
@@ -1846,11 +1858,12 @@ mod tests {
 
     #[test]
     fn fpha_price_rule_aggregates_into_one_warning() {
-        let hydros = vec![
+        let mut hydros = vec![
             priced_fpha_hydro(3, DEFICIT_PLUS_GENERATION - 100.0),
             priced_fpha_hydro(1, DEFICIT_PLUS_GENERATION - 500.0),
             priced_fpha_hydro(2, DEFICIT_PLUS_GENERATION - 500.0),
         ];
+        hydros[1].name = "FURNAS".to_string();
         let message_for = |hydros: Vec<Hydro>| -> String {
             let mut data = fpha_price_data(hydros, vec![0, 1]);
             data.penalty_overrides_hydro = vec![fpha_price_override(3, 1, 1300.0)];
@@ -1865,7 +1878,7 @@ mod tests {
         for expected in [
             "6 (hydro, stage) pair(s)",
             "3 hydro(s) affected",
-            "smallest margin: Hydro 1 at stage 0",
+            "smallest margin: Hydro \"FURNAS\" (id=1) at stage 0",
         ] {
             assert!(given.contains(expected), "missing {expected:?} in: {given}");
         }
@@ -1997,8 +2010,11 @@ mod tests {
             ..intercept_row(2, None, 0, -5.0)
         });
         let data_for = |rows: Vec<FphaHyperplaneRow>| {
+            let mut hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+            hydros[0].name = "FURNAS".to_string();
+            hydros[1].name = "ITAIPU".to_string();
             zero_turbining_data(
-                vec![make_hydro(1, None), make_hydro(2, None)],
+                hydros,
                 (0..=5).collect(),
                 vec![fpha_everywhere(1), fpha_everywhere(2)],
                 rows,
@@ -2012,17 +2028,17 @@ mod tests {
         for (entry, entity, expected) in [
             (
                 &warnings[0],
-                "Hydro 1",
+                "Hydro \"FURNAS\" (id=1)",
                 [
-                    "Hydro 1 -- 5 (stage, plane) pair(s) at stages 0-3, 5",
+                    "Hydro \"FURNAS\" (id=1) -- 5 (stage, plane) pair(s) at stages 0-3, 5",
                     "the lowest reads -40 MW (stage 5, plane 1, storage 0 hm³)",
                 ],
             ),
             (
                 &warnings[1],
-                "Hydro 2",
+                "Hydro \"ITAIPU\" (id=2)",
                 [
-                    "Hydro 2 -- 6 (stage, plane) pair(s) at stages 0-5",
+                    "Hydro \"ITAIPU\" (id=2) -- 6 (stage, plane) pair(s) at stages 0-5",
                     "the lowest reads -10 MW (stage 0, plane 0,",
                 ],
             ),
@@ -2293,7 +2309,7 @@ mod tests {
             lag: 1,
             coefficient: 1.2,
         }];
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             stages_one_stage_per_season(1),
             vec![make_bus_with_deficit(1, 10.0)],
@@ -2301,8 +2317,13 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) season 0: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.2 is outside [-1, 1]"#,
+        );
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -2315,7 +2336,8 @@ mod tests {
             ctx.errors()
         );
         assert!(
-            rejections[0].message.contains("Hydro 1") && rejections[0].message.contains("season 0"),
+            rejections[0].message.contains(r#"Hydro "FURNAS" (id=1)"#)
+                && rejections[0].message.contains("season 0"),
             "message should name the hydro and season, got: {}",
             rejections[0].message
         );
@@ -2409,7 +2431,7 @@ mod tests {
             lag: 1,
             coefficient: 0.5,
         }];
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]), // stage.season_id: None, no season_map
             vec![make_bus_with_deficit(1, 10.0)],
@@ -2417,8 +2439,13 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1): PAR stationarity gate cannot resolve a season for stage(s) [0] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)"#,
+        );
         let matching: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -2516,6 +2543,7 @@ mod tests {
             ar_rows,
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.inflow_annual_components = vec![InflowAnnualComponentRow {
             hydro_id: EntityId::from(1),
             stage_id: 0,
@@ -2526,6 +2554,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1): PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 9.768995963765732 is at or above 1"#,
+        );
         let rejections: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -2751,7 +2783,8 @@ mod tests {
     fn test_estimation_error_missing_hydro() {
         let history = make_history_rows(1, 36); // only hydro 1
         let stages = make_stages_with_seasons(36, true);
-        let hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+        let mut hydros = vec![make_hydro(1, None), make_hydro(2, None)];
+        hydros[1].name = "ITAIPU".to_string();
         let data = make_data_estimation(hydros, stages, history);
 
         let mut ctx = ValidationContext::new();
@@ -2762,13 +2795,18 @@ mod tests {
             .into_iter()
             .filter(|e| {
                 e.kind == ErrorKind::BusinessRuleViolation
-                    && e.message.contains("hydro 2 has no observations")
+                    && e.message
+                        .contains("Hydro \"ITAIPU\" (id=2) has no observations")
             })
             .collect();
         assert!(
             !matching.is_empty(),
             "expected a BusinessRuleViolation for hydro 2, got errors: {:?}",
             ctx.errors()
+        );
+        assert_eq!(
+            matching[0].entity.as_deref(),
+            Some(r#"Hydro "ITAIPU" (id=2)"#)
         );
     }
 
@@ -2886,11 +2924,13 @@ mod tests {
     fn assert_season_0_count(data: &ParsedData, n: usize) {
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(data, &mut ctx);
-        let expected = format!("hydro 1 season 0 has {n} observations");
-        assert!(
-            ctx.warnings().iter().any(|w| w.message.contains(&expected)),
-            "{:?}",
-            ctx.warnings()
+        let expected = format!("Hydro \"FURNAS\" (id=1) season 0 has {n} observations");
+        let warnings = ctx.warnings();
+        let warning = warnings.iter().find(|w| w.message.contains(&expected));
+        assert_eq!(
+            warning.and_then(|w| w.entity.as_deref()),
+            Some(r#"Hydro "FURNAS" (id=1)"#),
+            "{warnings:?}"
         );
     }
 
@@ -2901,6 +2941,7 @@ mod tests {
             make_stages_with_seasons(36, true),
             january_rows(2000),
         );
+        data.hydros[0].name = "FURNAS".to_string();
         data.config.estimation.history_years = Some(HistoricalYearRange {
             from: 2000,
             to: 2001,
@@ -2911,11 +2952,12 @@ mod tests {
 
     #[test]
     fn estimation_observation_count_includes_history_before_the_study() {
-        let data = make_data_estimation(
+        let mut data = make_data_estimation(
             vec![make_hydro(1, None)],
             make_stages_with_seasons(12, true),
             january_rows(1990),
         );
+        data.hydros[0].name = "FURNAS".to_string();
 
         assert_season_0_count(&data, 3);
     }
@@ -2924,11 +2966,12 @@ mod tests {
     fn estimation_observation_count_skips_a_partially_covered_occurrence() {
         let mut history = january_rows(1990);
         history[0].end_date = chrono::NaiveDate::from_ymd_opt(1990, 1, 20).unwrap();
-        let data = make_data_estimation(
+        let mut data = make_data_estimation(
             vec![make_hydro(1, None)],
             make_stages_with_seasons(12, true),
             history,
         );
+        data.hydros[0].name = "FURNAS".to_string();
 
         assert_season_0_count(&data, 2);
     }
@@ -3145,7 +3188,8 @@ mod tests {
     /// rate 1.0 give capacity 5.184 < 60.0 → one `BusinessRuleViolation`.
     #[test]
     fn test_filling_sufficiency_underprovisioned_errors() {
-        let hydro = make_filling_hydro(7, 60.0, 2, 4, 1.0);
+        let mut hydro = make_filling_hydro(7, 60.0, 2, 4, 1.0);
+        hydro.name = "FURNAS".to_string();
         let data = make_data_5b(
             vec![hydro],
             make_stages_with_block_duration(&[2, 3, 4], 720.0),
@@ -3174,8 +3218,8 @@ mod tests {
         );
         let msg = &relevant[0].message;
         assert!(
-            msg.contains("Hydro 7"),
-            "message should name Hydro 7, got: {msg}"
+            msg.contains(r#"Hydro "FURNAS" (id=7)"#),
+            "message should name hydro 7, got: {msg}"
         );
         assert!(
             msg.contains("5.184"),
@@ -3376,7 +3420,8 @@ mod tests {
         let capacity = zeta * rate + zeta * rate;
         // A relative gap an order of magnitude above the tolerance.
         let min_storage_hm3 = capacity + capacity.abs().max(1.0) * 1e-8;
-        let hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
+        let mut hydro = make_filling_hydro(7, min_storage_hm3, 2, 4, rate);
+        hydro.name = "FURNAS".to_string();
         let data = make_data_5b(
             vec![hydro],
             make_stages_with_block_duration(&[2, 3, 4], 720.0),
@@ -3387,6 +3432,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=7): filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [2, 4) is 155.52 hm3 but 155.5200015552 hm3 (min_storage 155.5200015552 - seed 0) is required"#,
+        );
 
         let relevant: Vec<_> = ctx
             .errors()
@@ -4363,7 +4412,7 @@ mod tests {
     /// scheme still emits the `SEMANTIC_INFLOW_STD_ZERO` warning.
     #[test]
     fn inflow_std_zero_warning_fires_for_generated_inflow_scheme() {
-        let data = make_data_5b(
+        let mut data = make_data_5b(
             vec![make_hydro_ordered_penalties(1)],
             make_stages_5b(vec![0]),
             vec![make_bus_with_deficit(1, 10.0)],
@@ -4376,6 +4425,7 @@ mod tests {
             vec![],
             None,
         );
+        data.hydros[0].name = "FURNAS".to_string();
         let ctx = run(&data);
         assert!(
             ctx.warnings()
@@ -4384,6 +4434,10 @@ mod tests {
                     && w.message.contains("deterministic inflow")),
             "SEMANTIC_INFLOW_STD_ZERO must still fire for a generated class: {:?}",
             ctx.warnings()
+        );
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=1) stage 0: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional"#,
         );
     }
 
@@ -4425,5 +4479,49 @@ mod tests {
             "a nonzero std_m3s must not warn: {:?}",
             ctx.warnings()
         );
+    }
+
+    #[test]
+    fn par_rejection_cites_the_plant_by_name_and_id() {
+        use novomodelo_core::EntityLabel;
+        use novomodelo_stochastic::par::ClosureRejection;
+
+        let label = EntityLabel::hydro("D'OESTE", EntityId(6));
+        for (rejection, expected) in [
+            (
+                ClosureRejection::SingularClosure,
+                "Hydro \"D'OESTE\" (id=6): PAR stationarity gate found the periodic-ACF closure \
+                 singular for the AR coefficients in inflow_ar_coefficients.parquet",
+            ),
+            (
+                ClosureRejection::AutocorrelationOutOfRange {
+                    season: 3,
+                    lag: 2,
+                    rho: 1.5,
+                },
+                "Hydro \"D'OESTE\" (id=6) season 3: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 2) = 1.5 is \
+                 outside [-1, 1]",
+            ),
+            (
+                ClosureRejection::NonPositiveResidualVariance {
+                    season: 3,
+                    r_squared: -0.25,
+                },
+                "Hydro \"D'OESTE\" (id=6) season 3: PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or \
+                 below the numerical floor",
+            ),
+            (
+                ClosureRejection::NonStationaryMonodromy {
+                    spectral_radius: 1.25,
+                },
+                "Hydro \"D'OESTE\" (id=6): PAR stationarity gate rejected \
+                 inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at \
+                 or above 1",
+            ),
+        ] {
+            assert_eq!(super::describe_par_rejection(label, &rejection), expected);
+        }
     }
 }

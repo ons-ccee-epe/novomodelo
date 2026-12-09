@@ -286,7 +286,8 @@ fn test_lead_exceeds_horizon_without_post_study_rejected() {
 
     let msg = load_case(dir.path()).unwrap_err().to_string();
     assert!(
-        msg.contains("can never deliver within the study horizon") && msg.contains("Thermal 86"),
+        msg.contains("can never deliver within the study horizon")
+            && msg.contains("Thermal \"T_ANT\" (id=86)"),
         "error should name the lead-exceeds-horizon rejection, got: {msg}"
     );
 }
@@ -442,7 +443,9 @@ fn test_straddling_commitment_window_rejected() {
         "expected the horizon-straddle rejection, got: {msg}"
     );
     assert!(
-        msg.contains("Thermal 86") && msg.contains("2024-01-15") && msg.contains("2024-02-15"),
+        msg.contains("Thermal \"T_ANT\" (id=86)")
+            && msg.contains("2024-01-15")
+            && msg.contains("2024-02-15"),
         "expected the message to name the plant and the offending window's dates, got: {msg}"
     );
 }
@@ -673,7 +676,10 @@ fn test_missing_bound_cell_and_untiled_fixed_window_both_reported() {
         "expected the missing bound-cell rejection for stage 3, got: {msg}"
     );
     assert!(
-        msg.contains("do not tile post-study stage index(es) [2]"),
+        msg.contains(
+            "Thermal \"T_ANT\" (id=86): past_anticipated_commitments do not tile post-study stage \
+             index(es) [2] at coverage 1.0"
+        ),
         "expected the fixed post-horizon tiling rejection for stage 2, got: {msg}"
     );
 }
@@ -875,8 +881,10 @@ fn test_v2_and_v3_failures_both_reported() {
         "expected a V2 tiling rejection, got: {msg}"
     );
     assert!(
-        msg.lines()
-            .any(|l| l.contains("which the study itself decides") && l.contains("index(es) [3]")),
+        msg.lines().any(|l| l.contains(
+            "Thermal \"T_ANT\" (id=86): past_anticipated_commitments cover post-study stage \
+             index(es) [3], which the study itself decides"
+        )),
         "expected a V3 carried-stage rejection naming index 3, got: {msg}"
     );
 }
@@ -1140,7 +1148,7 @@ fn test_fixed_commitment_window_message_makes_no_infeasibility_claim() {
          (there is no LP column post-horizon), got: {v5_line}"
     );
     assert!(
-        v5_line.contains("Thermal 86")
+        v5_line.contains("Thermal \"T_ANT\" (id=86)")
             && v5_line.contains("120")
             && v5_line.contains("commissioning window"),
         "expected the message to name the plant, value, and commissioning window, got: {v5_line}"

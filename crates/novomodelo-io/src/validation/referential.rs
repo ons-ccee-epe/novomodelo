@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
+use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr, bus_label, hydro_label};
 
 use super::{
     ValidationContext, rules,
@@ -384,7 +384,7 @@ fn check_hydro_references(
     hydro_ids: &HashSet<i32>,
 ) {
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let entity_str = hydro.label().to_string();
 
         if let Some(downstream_id) = hydro.downstream_id
             && !hydro_ids.contains(&downstream_id.0)
@@ -441,7 +441,7 @@ fn check_thermal_references(
     bus_ids: &HashSet<i32>,
 ) {
     for thermal in &data.thermals {
-        let entity_str = format!("Thermal {}", thermal.id.0);
+        let entity_str = thermal.label().to_string();
 
         if !bus_ids.contains(&thermal.bus_id.0) {
             emit_dangling_ref_at(&THERMAL_BUS, &entity_str, thermal.bus_id.0, ctx);
@@ -758,8 +758,9 @@ fn check_bounds_references(data: &ParsedData, ctx: &mut ValidationContext, ids: 
                 "constraints/hydro_unit_group_bounds.parquet",
                 Some(format!("HydroUnitGroupBoundsRow[{i}]")),
                 format!(
-                    "HydroUnitGroupBoundsRow[{i}] references non-existent unit group {} of Hydro {} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally",
-                    row.hydro_unit_group_id.0, row.hydro_id.0
+                    "HydroUnitGroupBoundsRow[{i}] references non-existent unit group {} of {} via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally",
+                    row.hydro_unit_group_id.0,
+                    hydro_label(&data.hydros, row.hydro_id)
                 ),
             );
         }
@@ -1018,7 +1019,9 @@ fn check_generic_constraint_expression_references(
                     file,
                     Some(&label),
                     format!(
-                        "{label} references bus {bus_id}, on which Hydro {hydro_id} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system"
+                        "{label} references {}, on which {} has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system",
+                        bus_label(&data.buses, EntityId(bus_id)),
+                        hydro_label(&data.hydros, EntityId(hydro_id))
                     ),
                 ),
                 TermFault::UndeclaredContract(contract_id) => ctx.emit(
@@ -1514,6 +1517,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.downstream_id = Some(EntityId::from(100)); // hydro 100 does not exist
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -1533,8 +1537,8 @@ mod tests {
         );
         let msg = &inv_ref[0].message;
         assert!(
-            msg.contains("Hydro 3"),
-            "message should contain 'Hydro 3', got: {msg}"
+            msg.contains(r#"Hydro "FURNAS" (id=3)"#),
+            "message should name hydro 3, got: {msg}"
         );
         assert!(
             msg.contains("downstream_id"),
@@ -1551,6 +1555,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(3, None);
+        hydro.name = "FURNAS".to_string();
         hydro.tailrace_flow = TailraceFlow {
             outflow_influences: vec![TailraceFlowInfluence {
                 hydro_id: EntityId::from(100),
@@ -1573,7 +1578,7 @@ mod tests {
         assert_eq!(inv_ref.len(), 2, "got: {inv_ref:?}");
         let outflow = &inv_ref[0].message;
         assert!(
-            outflow.contains("Hydro 3")
+            outflow.contains(r#"Hydro "FURNAS" (id=3)"#)
                 && outflow.contains("100")
                 && outflow.contains("tailrace_flow.outflow_influences.hydro_id"),
             "got: {outflow}"
@@ -1663,6 +1668,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Thermal "T20" (id=20) references non-existent Bus 777 via field 'bus_id'"#,
+        );
         assert!(
             ctx.has_errors(),
             "expected errors for multiple invalid refs"
@@ -1718,6 +1727,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.unit_groups = vec![make_unit_group(0, 999, 0.0, 100.0, 0.0, 100.0)]; // group bus also 999
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
@@ -1728,8 +1738,12 @@ mod tests {
             .filter(|e| e.kind == ErrorKind::InvalidReference)
             .collect();
         assert_eq!(inv.len(), 1);
-        assert!(inv[0].message.contains("Hydro 10 unit group 0"));
-        assert!(!inv[0].message.contains("Hydro 10 references"));
+        assert!(
+            inv[0]
+                .message
+                .contains("Hydro \"FURNAS\" (id=10) unit group 0")
+        );
+        assert!(!inv[0].message.contains("(id=10) references"));
         assert!(inv[0].message.contains("Bus 999"));
     }
 
@@ -1774,6 +1788,7 @@ mod tests {
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
         let mut hydro = make_hydro(10, None);
+        hydro.name = "FURNAS".to_string();
         hydro.diversion = Some(DiversionChannel {
             downstream_id: EntityId::from(999), // does not exist
             max_flow_m3s: Some(100.0),
@@ -1781,6 +1796,10 @@ mod tests {
         data.hydros = vec![hydro];
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Hydro "FURNAS" (id=10) references non-existent Hydro 999 via field 'diversion.downstream_id'"#,
+        );
         assert!(ctx.has_errors());
         let inv: Vec<_> = ctx
             .errors()
@@ -1808,12 +1827,14 @@ mod tests {
         data.buses.push(bus0);
 
         let mut hydro1 = make_hydro(1, None);
+        hydro1.name = "FURNAS".to_string();
         // bus 0 exists, distinct from hydro1's own bus 1
         let mut group_a = make_unit_group(4, 0, 0.0, 100.0, 0.0, 100.0);
         group_a.name = "Group A".to_string();
         hydro1.unit_groups = vec![group_a];
 
         let mut hydro2 = make_hydro(2, None);
+        hydro2.name = "ITAIPU".to_string();
         // bus 42 does not exist
         let mut group_b = make_unit_group(7, 42, 0.0, 100.0, 0.0, 100.0);
         group_b.name = "Group B".to_string();
@@ -1835,14 +1856,16 @@ mod tests {
             inv.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("Hydro 2 unit group 7"),
+            inv[0]
+                .message
+                .contains("Hydro \"ITAIPU\" (id=2) unit group 7"),
             "message should name Hydro 2 unit group 7, got: {}",
             inv[0].message
         );
         assert!(inv[0].message.contains("Bus 42"));
         assert!(inv[0].message.contains("bus_id"));
         assert!(
-            !inv.iter().any(|e| e.message.contains("Hydro 1")),
+            !inv.iter().any(|e| e.message.contains("FURNAS")),
             "hydro 1's valid-bus group must produce no finding, got: {:?}",
             inv.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
@@ -2131,6 +2154,7 @@ mod tests {
         let mut data = parse_case(&dir);
 
         let mut hydro7 = make_hydro(7, None);
+        hydro7.name = "FURNAS".to_string();
         hydro7.unit_groups = vec![
             make_unit_group(0, 1, 0.0, 100.0, 0.0, 100.0),
             make_unit_group(3, 1, 0.0, 100.0, 0.0, 100.0),
@@ -2152,6 +2176,10 @@ mod tests {
 
         let mut ctx = ValidationContext::new();
         validate_referential_integrity(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"HydroUnitGroupBoundsRow[0] references non-existent unit group 4 of Hydro "FURNAS" (id=7) via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally"#,
+        );
         let inv: Vec<_> = ctx
             .errors()
             .into_iter()
@@ -2165,7 +2193,7 @@ mod tests {
         );
         assert!(inv[0].file == std::path::Path::new("constraints/hydro_unit_group_bounds.parquet"));
         assert!(inv[0].message.contains("unit group 4"));
-        assert!(inv[0].message.contains("Hydro 7"));
+        assert!(inv[0].message.contains(r#"Hydro "FURNAS" (id=7)"#));
     }
 
     /// A `hydro_unit_group_bounds` row with `hydro_id = 99` (no such plant)
@@ -3402,6 +3430,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -3439,12 +3468,12 @@ mod tests {
             inv.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 9"),
+            inv[0].message.contains("Bus \"BUS_9\" (id=9)"),
             "message must name bus 9, got: {}",
             inv[0].message
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message.contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
             inv[0].message
         );
@@ -3590,6 +3619,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = make_split_plant_bus_selector_fixture(&dir);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let gc = GenericConstraint {
             id: EntityId::from(1),
@@ -3627,12 +3657,12 @@ mod tests {
             inv.iter().map(|e| &e.message).collect::<Vec<_>>()
         );
         assert!(
-            inv[0].message.contains("bus 777"),
+            inv[0].message.contains("Bus (id=777)"),
             "message must name bus 777, got: {}",
             inv[0].message
         );
         assert!(
-            inv[0].message.contains("Hydro 7"),
+            inv[0].message.contains("Hydro \"FURNAS\" (id=7)"),
             "message must name Hydro 7, got: {}",
             inv[0].message
         );
@@ -4181,11 +4211,10 @@ mod tests {
             ..ScenarioLayer::default()
         };
 
+        let mut data = plant_14_case(vec![constraint_7, constraint_8], layer);
+        data.hydros[0].name = "FURNAS".to_string();
         let mut ctx = ValidationContext::new();
-        validate_referential_integrity(
-            &plant_14_case(vec![constraint_7, constraint_8], layer),
-            &mut ctx,
-        );
+        validate_referential_integrity(&data, &mut ctx);
 
         let file = std::path::Path::new("constraints/generic_constraints.json");
         let errors: Vec<&str> = ctx
@@ -4204,7 +4233,7 @@ mod tests {
                 format!("{c7}[0] references non-existent Hydro 99"),
                 format!("{c7}[2] references non-existent Hydro 99"),
                 format!(
-                    "{c7}[3] references bus 5, on which Hydro 14 has no unit group, via field \
+                    "{c7}[3] references Bus (id=5), on which Hydro \"FURNAS\" (id=14) has no unit group, via field \
                      'bus_id'; a bus selector names one side of a split plant, not any bus in the \
                      system"
                 ),

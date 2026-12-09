@@ -57,7 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{Datelike, Months, NaiveDate};
-use novomodelo_core::{EntityId, SeasonMap, Stage, System, ValidationError};
+use novomodelo_core::{EntityId, Hydro, SeasonMap, Stage, System, ValidationError, hydro_label};
 use novomodelo_stochastic::{
     StochasticError,
     par::aggregate::aggregate_observations_to_season,
@@ -286,7 +286,7 @@ fn run_estimation(
     let stages = stages.as_slice();
 
     let observations = aggregate_observations(
-        system.inflow_history(),
+        &system,
         study_stages,
         season_map,
         config.estimation.history_years,
@@ -331,7 +331,12 @@ fn run_estimation(
     let mut inflow_models = assemble_inflow_models(stats_rows, coeff_rows, annual_rows)?;
     // `stages` includes prestudy (see synthesize_prestudy_stages doc).
     let (stage_to_season, n_seasons) = resolve_stage_seasons(stages, season_map);
-    populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
+    populate_derived_residual_ratios(
+        &mut inflow_models,
+        system.hydros(),
+        &stage_to_season,
+        n_seasons,
+    )?;
 
     let system = system.with_scenario_models(inflow_models, correlation)?;
     Ok((system, estimation_report))
@@ -363,7 +368,7 @@ fn run_partial_estimation(
 
     // Aggregate against study_stages (the season map resolves observations there).
     let observations = aggregate_observations(
-        system.inflow_history(),
+        &system,
         study_stages,
         season_map,
         config.estimation.history_years,
@@ -430,7 +435,12 @@ fn run_partial_estimation(
     let coeff_rows = ar_estimates_to_rows(&ar_estimates, stages);
     let annual_rows = ar_estimates_to_annual_rows(&ar_estimates, stages);
     let mut inflow_models = assemble_inflow_models(stats_rows, coeff_rows, annual_rows)?;
-    populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
+    populate_derived_residual_ratios(
+        &mut inflow_models,
+        system.hydros(),
+        &stage_to_season,
+        n_seasons,
+    )?;
 
     estimation_report.white_noise_fallbacks = white_noise_fallbacks;
     estimation_report.std_ratio_warnings = std_ratio_warnings;
@@ -440,14 +450,14 @@ fn run_partial_estimation(
 }
 
 fn aggregate_observations(
-    history: &[InflowHistoryRow],
+    system: &System,
     stages: &[Stage],
     season_map: Option<&SeasonMap>,
     history_years: Option<HistoricalYearRange>,
 ) -> Result<Vec<(EntityId, NaiveDate, f64)>, EstimationError> {
     let (observations, skipped_partial) =
-        estimation_samples(history, stages, season_map, history_years)?;
-    log_skipped_partial_occurrences(&skipped_partial);
+        estimation_samples(system.inflow_history(), stages, season_map, history_years)?;
+    log_skipped_partial_occurrences(&skipped_partial, system.hydros());
     Ok(observations)
 }
 
@@ -634,23 +644,34 @@ fn occurrence_containing(
 /// `ValidationContext`, so `tracing::info!` is the channel already used for
 /// this file's other estimation-time diagnostics (see
 /// [`validate_partial_estimation_coverage`]'s `tracing::warn!`).
-fn log_skipped_partial_occurrences(skipped_partial: &BTreeMap<EntityId, usize>) {
+fn log_skipped_partial_occurrences(skipped_partial: &BTreeMap<EntityId, usize>, hydros: &[Hydro]) {
+    if let Some(notice) = skipped_partial_notice(skipped_partial, hydros) {
+        tracing::info!("{notice}");
+    }
+}
+
+/// The notice of the season occurrences left out for partial coverage, `None` when there is
+/// none.
+fn skipped_partial_notice(
+    skipped_partial: &BTreeMap<EntityId, usize>,
+    hydros: &[Hydro],
+) -> Option<String> {
     if skipped_partial.is_empty() {
-        return;
+        return None;
     }
 
     let total: usize = skipped_partial.values().sum();
     let per_hydro: Vec<String> = skipped_partial
         .iter()
-        .map(|(hydro_id, count)| format!("hydro {hydro_id}: {count}"))
+        .map(|(hydro_id, count)| format!("{}: {count}", hydro_label(hydros, *hydro_id)))
         .collect();
 
-    tracing::info!(
+    Some(format!(
         "estimation observation loading skipped {total} partial-coverage season \
          occurrence(s) across {} hydro(s) ({})",
         skipped_partial.len(),
         per_hydro.join(", ")
-    );
+    ))
 }
 
 /// Return type of [`validate_partial_estimation_coverage`]:
@@ -697,19 +718,24 @@ fn validate_partial_estimation_coverage(
 
     let std_ratio_warnings = check_std_ratio_divergence(system, fitting_stats, stages);
     for w in &std_ratio_warnings {
-        tracing::warn!(
-            "hydro {} season {}->{} std ratio diverges {:.1}x between \
-             user ({:.2}) and estimated ({:.2})",
-            w.hydro_id.0,
-            w.season_a,
-            w.season_b,
-            w.divergence,
-            w.user_ratio,
-            w.estimated_ratio
-        );
+        tracing::warn!("{}", std_ratio_divergence_warning(system.hydros(), w));
     }
 
     Ok((white_noise_fallbacks, std_ratio_warnings))
+}
+
+/// The warning for a season pair whose user and estimated standard-deviation ratios diverge.
+fn std_ratio_divergence_warning(hydros: &[Hydro], w: &StdRatioDivergence) -> String {
+    format!(
+        "{} season {}->{} std ratio diverges {:.1}x between \
+         user ({:.2}) and estimated ({:.2})",
+        hydro_label(hydros, w.hydro_id),
+        w.season_a,
+        w.season_b,
+        w.divergence,
+        w.user_ratio,
+        w.estimated_ratio
+    )
 }
 
 /// `UserArHistoryStats`: history + user AR coefficients present, seasonal stats absent.
@@ -738,12 +764,8 @@ fn run_user_ar_estimation(
         .collect();
     let extended = extended.as_slice();
 
-    let observations = aggregate_observations(
-        system.inflow_history(),
-        stages,
-        season_map,
-        config.estimation.history_years,
-    )?;
+    let observations =
+        aggregate_observations(&system, stages, season_map, config.estimation.history_years)?;
 
     let seasonal_stats =
         estimate_seasonal_stats_with_season_map(&observations, extended, &hydro_ids, season_map)?;
@@ -769,7 +791,12 @@ fn run_user_ar_estimation(
         assemble_inflow_models(stats_rows, artifacts.inflow_ar_coefficients.clone(), vec![])?;
     // `extended` includes prestudy (see synthesize_prestudy_stages doc).
     let (stage_to_season, n_seasons) = resolve_stage_seasons(extended, season_map);
-    populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
+    populate_derived_residual_ratios(
+        &mut inflow_models,
+        system.hydros(),
+        &stage_to_season,
+        n_seasons,
+    )?;
 
     let estimation_report = EstimationReport {
         entries: BTreeMap::new(),

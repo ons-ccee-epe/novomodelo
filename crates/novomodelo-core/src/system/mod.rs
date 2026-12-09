@@ -1147,6 +1147,7 @@ mod tests {
                     field_name: "downstream_id",
                     referenced_id: EntityId(50),
                     expected_type: "Hydro",
+                    ..
                 }
             )),
             "expected InvalidReference for Hydro downstream_id=50, got: {errors:?}"
@@ -1194,6 +1195,7 @@ mod tests {
                     field_name: "source_hydro_id",
                     referenced_id: EntityId(77),
                     expected_type: "Hydro",
+                    ..
                 }
             )),
             "expected InvalidReference for PumpingStation source_hydro_id=77, got: {errors:?}"
@@ -1517,9 +1519,9 @@ mod tests {
         );
         let errors = result.unwrap_err();
         let has_error = errors.iter().any(|e| match e {
-            ValidationError::InvalidFillingConfig { hydro_id, reason } => {
-                *hydro_id == EntityId(1) && reason.contains("entry_stage_id")
-            }
+            ValidationError::InvalidFillingConfig {
+                hydro_id, reason, ..
+            } => *hydro_id == EntityId(1) && reason.contains("entry_stage_id"),
             _ => false,
         });
         assert!(
@@ -1558,7 +1560,9 @@ mod tests {
         );
         let errors = result.unwrap_err();
         let has_error = errors.iter().any(|e| match e {
-            ValidationError::InvalidFillingConfig { hydro_id, reason } => {
+            ValidationError::InvalidFillingConfig {
+                hydro_id, reason, ..
+            } => {
                 *hydro_id == EntityId(1)
                     && reason.contains("filling_min_rate_m3s must be non-negative")
             }
@@ -1662,9 +1666,9 @@ mod tests {
         );
         let errors = result.unwrap_err();
         let has_error = errors.iter().any(|e| match e {
-            ValidationError::InvalidFillingConfig { hydro_id, reason } => {
-                *hydro_id == EntityId(1) && reason.contains("less than entry_stage_id")
-            }
+            ValidationError::InvalidFillingConfig {
+                hydro_id, reason, ..
+            } => *hydro_id == EntityId(1) && reason.contains("less than entry_stage_id"),
             _ => false,
         });
         assert!(

@@ -188,7 +188,12 @@ pub(crate) fn run_pipeline_with_artifacts(
         &data.stages.stages,
         data.stages.policy_graph.season_map.as_ref(),
     );
-    populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
+    populate_derived_residual_ratios(
+        &mut inflow_models,
+        &data.hydros,
+        &stage_to_season,
+        n_seasons,
+    )?;
     let load_models = assemble_load_models(data.load_seasonal_stats);
 
     // Without tailrace curves the fit collapses to the constant entity tailrace,

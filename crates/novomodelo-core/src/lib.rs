@@ -43,6 +43,7 @@ pub mod commissioning;
 pub mod constraints;
 pub mod entities;
 pub mod entity_id;
+pub mod entity_label;
 pub mod error;
 pub mod model;
 pub mod stats;
@@ -74,6 +75,7 @@ pub use entities::{
     TailraceFlowInfluence, TailraceModel, TailracePoint, Thermal, has_turbine_capacity,
 };
 pub use entity_id::EntityId;
+pub use entity_label::{EntityLabel, bus_label, hydro_label, thermal_label};
 pub use error::ValidationError;
 pub use model::horizon::HorizonGraph;
 pub use model::parameters::{

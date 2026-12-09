@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a
+  hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
+  where they gave the id or the position in the file. Update readers that
+  match the message text.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed

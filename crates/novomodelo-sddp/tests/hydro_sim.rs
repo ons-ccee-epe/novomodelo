@@ -1623,7 +1623,7 @@ mod decomp_integration {
         );
         let msg = result.unwrap_err().to_string();
         assert!(
-            msg.contains("does not price hydro"),
+            msg.contains("does not price Hydro (id="),
             "rejection must name the unpriced hydro: {msg}"
         );
         assert!(

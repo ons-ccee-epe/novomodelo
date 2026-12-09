@@ -24,8 +24,8 @@ VALID_CASE_4REE = "examples/4ree"
 
 _NONPOSITIVE_MEAN = (
     'modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean '
-    "inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the normal "
-    "residual whenever its conditional mean is not positive"
+    'inflow is <= 0 at Hydro "FURNAS" (id=0) (stages 0, 2); there the inflow takes '
+    "the normal residual whenever its conditional mean is not positive"
 )
 _NEGATIVE_INFLOW = (
     'modeling.inflow_residual.distribution = "lognormal_3p" with '
@@ -183,6 +183,10 @@ def test_validate_lognormal_3p_warns_about_a_fallback_prone_study() -> None:
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
     try:
         _write_zero_means_at_stages_0_and_2(case_dir)
+        hydros_path = case_dir / "system" / "hydros.json"
+        hydros = json.loads(hydros_path.read_text())
+        hydros["hydros"][0]["name"] = "FURNAS"
+        hydros_path.write_text(json.dumps(hydros, indent=2))
 
         _set_inflow_residual_distribution(case_dir, "lognormal_3p")
         result = novomodelo.io.validate(str(case_dir))
@@ -257,6 +261,7 @@ def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None
     try:
         hydros_path = case_dir / "system" / "hydros.json"
         hydros = json.loads(hydros_path.read_text())
+        hydros["hydros"][0]["name"] = "FURNAS"
         hydros["hydros"][0]["entry_stage_id"] = 2
         hydros_path.write_text(json.dumps(hydros, indent=2))
         (case_dir / "constraints").mkdir()
@@ -284,7 +289,7 @@ def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None
         assert ignored[0]["message"] == (
             "A minimum outflow has no effect before a hydro enters operation or "
             "starts filling, or after it leaves operation, at 1 (hydro, stage) "
-            "pair(s): Hydro 0 at stage 0 (20)"
+            'pair(s): Hydro "FURNAS" (id=0) at stage 0 (20)'
         )
     finally:
         shutil.rmtree(case_dir.parent, ignore_errors=True)

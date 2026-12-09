@@ -120,6 +120,7 @@ fn validate_line_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Line",
                 source_id: line.id,
+                source_name: line.name.clone(),
                 field_name: "source_bus_id",
                 referenced_id: line.source_bus_id,
                 expected_type: "Bus",
@@ -129,6 +130,7 @@ fn validate_line_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Line",
                 source_id: line.id,
+                source_name: line.name.clone(),
                 field_name: "target_bus_id",
                 referenced_id: line.target_bus_id,
                 expected_type: "Bus",
@@ -149,6 +151,7 @@ fn validate_hydro_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: hydro.id,
+                source_name: hydro.name.clone(),
                 field_name: "downstream_id",
                 referenced_id: downstream_id,
                 expected_type: "Hydro",
@@ -160,6 +163,7 @@ fn validate_hydro_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: hydro.id,
+                source_name: hydro.name.clone(),
                 field_name: "diversion.downstream_id",
                 referenced_id: diversion.downstream_id,
                 expected_type: "Hydro",
@@ -178,6 +182,7 @@ fn validate_thermal_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Thermal",
                 source_id: thermal.id,
+                source_name: thermal.name.clone(),
                 field_name: "bus_id",
                 referenced_id: thermal.bus_id,
                 expected_type: "Bus",
@@ -197,6 +202,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
+                source_name: ps.name.clone(),
                 field_name: "bus_id",
                 referenced_id: ps.bus_id,
                 expected_type: "Bus",
@@ -206,6 +212,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
+                source_name: ps.name.clone(),
                 field_name: "source_hydro_id",
                 referenced_id: ps.source_hydro_id,
                 expected_type: "Hydro",
@@ -215,6 +222,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
+                source_name: ps.name.clone(),
                 field_name: "destination_hydro_id",
                 referenced_id: ps.destination_hydro_id,
                 expected_type: "Hydro",
@@ -233,6 +241,7 @@ fn validate_contract_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "EnergyContract",
                 source_id: contract.id,
+                source_name: contract.name.clone(),
                 field_name: "bus_id",
                 referenced_id: contract.bus_id,
                 expected_type: "Bus",
@@ -251,6 +260,7 @@ fn validate_ncs_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "NonControllableSource",
                 source_id: ncs.id,
+                source_name: ncs.name.clone(),
                 field_name: "bus_id",
                 referenced_id: ncs.bus_id,
                 expected_type: "Bus",
@@ -277,12 +287,14 @@ pub(crate) fn validate_filling_configs(hydros: &[Hydro], errors: &mut Vec<Valida
             if filling.filling_min_rate_m3s.is_nan() || filling.filling_min_rate_m3s < 0.0 {
                 errors.push(ValidationError::InvalidFillingConfig {
                     hydro_id: hydro.id,
+                    hydro_name: hydro.name.clone(),
                     reason: "filling_min_rate_m3s must be non-negative".to_string(),
                 });
             }
             if hydro.entry_stage_id.is_none() {
                 errors.push(ValidationError::InvalidFillingConfig {
                     hydro_id: hydro.id,
+                    hydro_name: hydro.name.clone(),
                     reason: "filling requires entry_stage_id to be set".to_string(),
                 });
             }
@@ -291,6 +303,7 @@ pub(crate) fn validate_filling_configs(hydros: &[Hydro], errors: &mut Vec<Valida
             {
                 errors.push(ValidationError::InvalidFillingConfig {
                     hydro_id: hydro.id,
+                    hydro_name: hydro.name.clone(),
                     reason: "filling start_stage_id must be less than entry_stage_id".to_string(),
                 });
             }

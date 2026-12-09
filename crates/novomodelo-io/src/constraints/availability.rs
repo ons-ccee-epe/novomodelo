@@ -8,7 +8,7 @@
 //! not operate ([`hydro_operating_active`]): it generates nothing there.
 
 use novomodelo_core::{
-    EntityId,
+    EntityId, EntityLabel,
     commissioning::hydro_operating_active,
     entities::{Hydro, HydroUnitGroup},
     resolved::ResolvedHydroUnitGroupBounds,
@@ -19,21 +19,27 @@ use novomodelo_core::{
 pub enum AvailabilityError {
     /// The plant is not in the system or declares no unit group.
     #[error(
-        "hydro {hydro_id} has no unit group, so its availability at stage {stage_id} has no capacity to sum"
+        "{} has no unit group, so its availability at stage {stage_id} has no capacity to sum",
+        EntityLabel::optionally_named(EntityLabel::HYDRO, .hydro_name.as_deref(), *.hydro_id)
     )]
     NoUnitGroups {
         /// The plant.
         hydro_id: EntityId,
+        /// The plant's name; `None` when the plant is not in the system.
+        hydro_name: Option<String>,
         /// The first study stage, where the resolution starts.
         stage_id: i32,
     },
     /// The summed capacity is `NaN` or infinite.
     #[error(
-        "hydro {hydro_id} has the non-finite availability {value} at stage {stage_id}, block {block}"
+        "{} has the non-finite availability {value} at stage {stage_id}, block {block}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     NonFinite {
         /// The plant.
         hydro_id: EntityId,
+        /// The plant's name.
+        hydro_name: String,
         /// The stage of the cell.
         stage_id: i32,
         /// The block of the cell.
@@ -86,10 +92,11 @@ pub fn resolve_hydro_availability(
         stage_block_counts.len(),
         "one block count per study stage"
     );
-    let located = hydros
+    let declared = hydros
         .iter()
         .enumerate()
-        .find(|(_, hydro)| hydro.id == hydro_id)
+        .find(|(_, hydro)| hydro.id == hydro_id);
+    let located = declared
         .map(|(hydro_idx, hydro)| {
             let mut groups: Vec<(usize, &HydroUnitGroup)> =
                 hydro.unit_groups.iter().enumerate().collect();
@@ -100,7 +107,13 @@ pub fn resolve_hydro_availability(
     let Some((hydro_idx, hydro, groups)) = located else {
         return study_stage_ids.first().map_or_else(
             || Ok(Vec::new()),
-            |&stage_id| Err(AvailabilityError::NoUnitGroups { hydro_id, stage_id }),
+            |&stage_id| {
+                Err(AvailabilityError::NoUnitGroups {
+                    hydro_id,
+                    hydro_name: declared.map(|(_, hydro)| hydro.name.clone()),
+                    stage_id,
+                })
+            },
         );
     };
 
@@ -130,6 +143,7 @@ pub fn resolve_hydro_availability(
                     } else {
                         Err(AvailabilityError::NonFinite {
                             hydro_id,
+                            hydro_name: hydro.name.clone(),
                             stage_id,
                             block,
                             value,
@@ -276,19 +290,28 @@ mod tests {
 
     #[test]
     fn a_plant_without_unit_groups_is_an_error_naming_it_and_the_first_stage() {
-        let hydros = [plant(14, &[]), plant(15, &[(1, 10.0)])];
-        for unresolvable in [14, 99] {
+        let mut hydros = [plant(14, &[]), plant(15, &[(1, 10.0)])];
+        hydros[0].name = "FURNAS".to_string();
+        for (unresolvable, name, label) in [
+            (14, Some("FURNAS"), r#"Hydro "FURNAS" (id=14)"#),
+            (99, None, "Hydro (id=99)"),
+        ] {
             let error = resolve(&hydros, &[], unresolvable, &[5, 6], &[1, 1]).unwrap_err();
             assert_eq!(
                 error,
                 AvailabilityError::NoUnitGroups {
                     hydro_id: EntityId(unresolvable),
+                    hydro_name: name.map(str::to_string),
                     stage_id: 5,
                 }
             );
-            let message = error.to_string();
-            assert!(message.contains(&unresolvable.to_string()), "{message}");
-            assert!(message.contains("stage 5"), "{message}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{label} has no unit group, so its availability at stage 5 has no capacity \
+                     to sum"
+                )
+            );
         }
         assert_eq!(resolve(&hydros, &[], 14, &[], &[]), Ok(Vec::new()));
     }
@@ -299,20 +322,28 @@ mod tests {
             vec![(1, 10.0), (2, f64::NAN)],
             vec![(1, f64::MAX), (2, f64::MAX)],
         ] {
-            let hydros = [plant(14, &maxima)];
+            let mut hydros = [plant(14, &maxima)];
+            hydros[0].name = "FURNAS".to_string();
             let error = resolve(&hydros, &[], 14, &[5, 6], &[2, 2]).unwrap_err();
             let AvailabilityError::NonFinite {
                 hydro_id,
                 stage_id,
                 block,
                 value,
+                ..
             } = error
             else {
                 panic!("{error:?}");
             };
             assert_eq!((hydro_id, stage_id, block), (EntityId(14), 5, 0));
             assert!(!value.is_finite());
-            assert!(error.to_string().contains("stage 5, block 0"));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Hydro \"FURNAS\" (id=14) has the non-finite availability {value} at \
+                     stage 5, block 0"
+                )
+            );
         }
     }
 

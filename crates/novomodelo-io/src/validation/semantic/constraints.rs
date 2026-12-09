@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use novomodelo_core::{
     ComputedParameter, EntityId, GenericConstraint, ParameterKind, ScalarExpr, ScalarParameter,
-    VariableRef, expand_expression_parameters, temporal::BlockMode,
+    VariableRef, expand_expression_parameters, hydro_label, temporal::BlockMode,
 };
 
 use super::super::{ValidationContext, rules, rules::ValidationRule, schema::ParsedData};
@@ -203,14 +203,15 @@ pub(super) fn check_productivity_tag_pairing(data: &ParsedData, ctx: &mut Valida
                     "constraints/generic_constraints.json",
                     Some(&constraint.name),
                     format!(
-                        "Constraint \"{}\": pairs {}({hid}) with {}({hid}) for hydro \
-                         {hid}; the two differ in scope or evaluator and would not \
+                        "Constraint \"{}\": pairs {}({hid}) with {}({hid}) for \
+                         {label}; the two differ in scope or evaluator and would not \
                          cancel. The coefficient matching {} is {matching}.",
                         constraint.name,
                         ceiling.name,
                         other.name,
                         ceiling.name,
                         hid = ceiling.hydro_id.0,
+                        label = hydro_label(&data.hydros, ceiling.hydro_id),
                     ),
                 );
             }
@@ -1550,6 +1551,10 @@ mod tests {
         );
         let mut ctx = ValidationContext::new();
         check_productivity_tag_pairing(&data, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"Constraint "energy_constraint": pairs max_stored_energy(7) with accumulated_productivity(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity."#,
+        );
 
         let messages: Vec<String> = ctx
             .warnings()
@@ -1696,6 +1701,10 @@ mod tests {
         let warnings = warnings_for_pair(
             ComputedParameter::IntegratedEquivalentProductivityMwhPerHm3 { hydro_id },
             ComputedParameter::MaxStoredEnergyMwh { hydro_id },
+        );
+        assert!(
+            warnings.iter().any(|e| e == r#"Constraint "energy_constraint": pairs max_stored_energy_mwh(7) with integrated_equivalent_productivity_mwh_per_hm3(7) for Hydro (id=7); the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy_mwh is integrated_accumulated_productivity_mwh_per_hm3."#),
+            "{warnings:?}"
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(

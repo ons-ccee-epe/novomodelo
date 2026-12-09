@@ -40,6 +40,8 @@ pub mod structural;
 
 use std::path::PathBuf;
 
+use novomodelo_core::EntityLabel;
+
 use crate::LoadError;
 
 use self::rules::ValidationRule;
@@ -118,6 +120,38 @@ pub struct ValidationEntry {
     pub entity: Option<String>,
     /// Human-readable description of the problem.
     pub message: String,
+}
+
+/// A diagnostic's `file (entity): message` text, without `(entity)` when the entity is a plant or
+/// a bus that the message already cites, so a line names it once.
+pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -> String {
+    match entity {
+        Some(entity) if !(is_plant_or_bus(entity) && cites(message, entity)) => {
+            format!("{file} ({entity}): {message}")
+        }
+        _ => format!("{file}: {message}"),
+    }
+}
+
+/// Whether `entity` is a plant or a bus as [`EntityLabel`] writes it, alone or leading a longer
+/// locator such as `Hydro "FURNAS" (id=6) unit group 0`.
+pub(crate) fn is_plant_or_bus(entity: &str) -> bool {
+    [EntityLabel::HYDRO, EntityLabel::THERMAL, EntityLabel::BUS]
+        .iter()
+        .any(|kind| {
+            entity
+                .strip_prefix(kind)
+                .is_some_and(|rest| rest.starts_with(' '))
+        })
+}
+
+/// Whether `message` holds `entity` as whole words: `stage 1` is not cited by `stage 10`.
+pub(crate) fn cites(message: &str, entity: &str) -> bool {
+    message.match_indices(entity).any(|(start, found)| {
+        let before = message[..start].chars().next_back();
+        let after = message[start + found.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
 }
 
 // ── ValidationContext ─────────────────────────────────────────────────────────
@@ -212,7 +246,8 @@ impl ValidationContext {
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
     /// were collected.  The `description` field contains all error messages
-    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`.
+    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`;
+    /// `(entity)` is left out when the entity is a plant or a bus that the message already cites.
     ///
     /// # Examples
     ///
@@ -239,12 +274,12 @@ impl ValidationContext {
             .iter()
             .filter(|e| e.severity == Severity::Error)
             .map(|e| {
-                let file = e.file.display();
-                if let Some(entity) = &e.entity {
-                    format!("[{:?}] {file} ({entity}): {}", e.kind, e.message)
-                } else {
-                    format!("[{:?}] {file}: {}", e.kind, e.message)
-                }
+                let line = located_message(
+                    &e.file.display().to_string(),
+                    e.entity.as_deref(),
+                    &e.message,
+                );
+                format!("[{:?}] {line}", e.kind)
             })
             .collect();
 
@@ -403,6 +438,99 @@ mod tests {
         assert!(
             description.contains("file beta missing"),
             "description should contain second error, got: {description}"
+        );
+    }
+
+    #[test]
+    fn located_message_names_a_plant_or_a_bus_once() {
+        for (entity, message, expected) in [
+            (
+                r#"Hydro "LAJES" (id=124)"#,
+                r#"Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+                r#"f.json: Hydro "LAJES" (id=124): initial storage lies above the maximum storage"#,
+            ),
+            (
+                r#"Thermal "ST.CRUZ NOVA" (id=86)"#,
+                r#"anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+                r#"f.json: anticipated Thermal "ST.CRUZ NOVA" (id=86) has no lead"#,
+            ),
+            (
+                r#"Bus "D'OESTE" (id=2)"#,
+                r#"Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+                r#"f.json: Bus "D'OESTE" (id=2): deficit segments are not increasing"#,
+            ),
+            (
+                r#"Hydro "FURNAS" (id=6) unit group 3"#,
+                r#"Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+                r#"f.json: Hydro "FURNAS" (id=6) unit group 3: min_turbined_m3s (9) > max_turbined_m3s (6)"#,
+            ),
+        ] {
+            assert_eq!(located_message("f.json", Some(entity), message), expected);
+        }
+    }
+
+    #[test]
+    fn located_message_keeps_every_other_entity() {
+        for (entity, message, expected) in [
+            (
+                Some("hydro_id=6, stage_id=0"),
+                r#"Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+                r#"f.json (hydro_id=6, stage_id=0): Hydro "FURNAS" (id=6): min_storage_hm3 is negative"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6) unit group 3"#),
+                r#"Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+                r#"f.json (Hydro "FURNAS" (id=6) unit group 3): Hydro "FURNAS" (id=6) unit group 30 has no bus"#,
+            ),
+            (
+                Some(r#"Hydro "FURNAS" (id=6)"#),
+                "initial storage lies above the maximum storage",
+                r#"f.json (Hydro "FURNAS" (id=6)): initial storage lies above the maximum storage"#,
+            ),
+            (
+                Some("post_study_water_stages"),
+                "stages.json omits `post_study_water_stages`",
+                "f.json (post_study_water_stages): stages.json omits `post_study_water_stages`",
+            ),
+            (
+                Some("BusDeficitOverrideRow[0]"),
+                "BusDeficitOverrideRow[0] references non-existent Bus 9",
+                "f.json (BusDeficitOverrideRow[0]): BusDeficitOverrideRow[0] references non-existent Bus 9",
+            ),
+            (None, "no stage is declared", "f.json: no stage is declared"),
+        ] {
+            assert_eq!(located_message("f.json", entity, message), expected);
+        }
+    }
+
+    #[test]
+    fn into_result_names_the_entity_once_per_line() {
+        use novomodelo_core::EntityId;
+
+        let furnas = EntityLabel::hydro("FURNAS", EntityId(6));
+        let doeste = EntityLabel::hydro("D'OESTE", EntityId(124));
+        let mut ctx = ValidationContext::new();
+        ctx.emit(
+            &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
+            "system/hydros.json",
+            Some(furnas.to_string()),
+            format!("{furnas}: min_storage_hm3 (900) > max_storage_hm3 (800)"),
+        );
+        ctx.emit(
+            &rules::SEMANTIC_HYDRO_STORAGE_BOUNDS_INVERTED,
+            "constraints/hydro_bounds.parquet",
+            Some("hydro_id=124, stage_id=0"),
+            format!("{doeste}: min_storage_hm3 (900) > max_storage_hm3 (800)"),
+        );
+        let err = ctx.into_result().unwrap_err();
+        let expected = concat!(
+            r#"[InvalidValue] system/hydros.json: Hydro "FURNAS" (id=6): min_storage_hm3 (900) > max_storage_hm3 (800)"#,
+            "\n",
+            r#"[InvalidValue] constraints/hydro_bounds.parquet (hydro_id=124, stage_id=0): Hydro "D'OESTE" (id=124): min_storage_hm3 (900) > max_storage_hm3 (800)"#,
+        );
+        assert!(
+            matches!(&err, LoadError::ConstraintError { description } if description == expected),
+            "{err:?}"
         );
     }
 }

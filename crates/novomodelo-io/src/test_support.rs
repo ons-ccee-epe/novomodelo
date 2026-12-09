@@ -466,6 +466,35 @@ pub fn write_file(root: &Path, relative: &str, content: &str) {
     fs::write(&full, content).expect("write fixture file");
 }
 
+/// Assert that `ctx` holds an error or a warning whose message is exactly
+/// `expected` and that cites its entity when that is a plant or a bus, so
+/// its line names the entity once.
+///
+/// # Panics
+///
+/// If no diagnostic of `ctx` reads `expected`, the panic lists the messages
+/// `ctx` holds; if the one that does is about a plant or a bus `expected`
+/// does not cite.
+pub fn assert_message(ctx: &ValidationContext, expected: &str) {
+    let held: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+    let entry = held.iter().find(|entry| entry.message == expected);
+    assert!(
+        entry.is_some(),
+        "no diagnostic reads {expected:?}; held: {:#?}",
+        held.iter()
+            .map(|entry| entry.message.as_str())
+            .collect::<Vec<_>>()
+    );
+    if let Some(entity) = entry.and_then(|entry| entry.entity.as_deref())
+        && crate::validation::is_plant_or_bus(entity)
+    {
+        assert!(
+            crate::validation::cites(expected, entity),
+            "{expected:?} does not cite its entity {entity:?}"
+        );
+    }
+}
+
 /// Populate `dir` with a minimal valid case: 1 bus, 0 lines/hydros/thermals,
 /// 1 finite-horizon stage with no transitions.
 ///

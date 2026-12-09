@@ -57,7 +57,7 @@
 //! `unit_groups[].bus_id`) is deferred to Layer 3.
 
 use novomodelo_core::{
-    EntityId,
+    EntityId, EntityLabel,
     entities::{
         DiversionChannel, EfficiencyModel, FillingConfig, HydraulicLossesModel, Hydro,
         HydroGenerationModel, HydroUnitGroup, TailraceFlow, TailraceFlowInfluence, TailraceModel,
@@ -554,25 +554,35 @@ pub fn parse_hydros(
 fn validate_raw_hydros(raw: &RawHydroFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_hydro_ids(&raw.hydros, path)?;
     for (i, hydro) in raw.hydros.iter().enumerate() {
-        validate_reservoir(&hydro.reservoir, i, path)?;
-        validate_outflow(&hydro.outflow, i, path)?;
-        validate_spillage(hydro.spillage.as_ref(), i, path)?;
-        validate_diversion(hydro.diversion.as_ref(), i, path)?;
-        validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
-        validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, i, path)?;
-        validate_generation(&hydro.generation, i, path)?;
-        if let Some(evap) = &hydro.evaporation {
-            validate_evaporation(
-                evap,
-                i,
-                path,
-                hydro.reservoir.min_storage_hm3,
-                hydro.reservoir.max_storage_hm3,
-            )?;
-        }
-        validate_unit_groups(hydro.unit_groups.as_deref(), i, path)?;
+        validate_raw_hydro(hydro, &raw.hydros, i, path)
+            .map_err(|e| e.citing(EntityLabel::hydro(&hydro.name, EntityId(hydro.id))))?;
     }
     Ok(())
+}
+
+fn validate_raw_hydro(
+    hydro: &RawHydro,
+    hydros: &[RawHydro],
+    i: usize,
+    path: &Path,
+) -> Result<(), LoadError> {
+    validate_reservoir(&hydro.reservoir, i, path)?;
+    validate_outflow(&hydro.outflow, i, path)?;
+    validate_spillage(hydro.spillage.as_ref(), i, path)?;
+    validate_diversion(hydro.diversion.as_ref(), i, path)?;
+    validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
+    validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, hydros, i, path)?;
+    validate_generation(&hydro.generation, i, path)?;
+    if let Some(evap) = &hydro.evaporation {
+        validate_evaporation(
+            evap,
+            i,
+            path,
+            hydro.reservoir.min_storage_hm3,
+            hydro.reservoir.max_storage_hm3,
+        )?;
+    }
+    validate_unit_groups(hydro.unit_groups.as_deref(), i, path)
 }
 
 /// Per-group bound signs mirror `validate_generation`'s plant-level turbined-bound
@@ -626,10 +636,23 @@ fn validate_no_duplicate_hydro_ids(hydros: &[RawHydro], path: &Path) -> Result<(
                 path: path.to_path_buf(),
                 field: format!("hydros[{i}].id"),
                 message: format!("duplicate id {} in hydros array", hydro.id),
-            });
+            }
+            .citing(EntityLabel::hydro(&hydro.name, EntityId(hydro.id))));
         }
     }
     Ok(())
+}
+
+/// How a message cites the hydro `id` of the file; unnamed when the file does not declare it.
+fn raw_hydro_label(hydros: &[RawHydro], id: i32) -> EntityLabel<'_> {
+    EntityLabel::optionally_named(
+        EntityLabel::HYDRO,
+        hydros
+            .iter()
+            .find(|hydro| hydro.id == id)
+            .map(|hydro| hydro.name.as_str()),
+        EntityId(id),
+    )
 }
 
 fn validate_reservoir(
@@ -793,9 +816,12 @@ fn validate_penalty_overrides(
     Ok(())
 }
 
+/// `hydros` is every hydro of the file: an influence listed twice is cited by the name it has
+/// there.
 fn validate_tailrace_flow(
     flow: Option<&RawTailraceFlow>,
     hydro_id: i32,
+    hydros: &[RawHydro],
     hydro_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
@@ -836,18 +862,17 @@ fn validate_tailrace_flow(
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
                     format!(
-                        "hydro {} is listed more than once in {list_name}",
-                        influence.hydro_id
+                        "{} is listed more than once in {list_name}",
+                        raw_hydro_label(hydros, influence.hydro_id)
                     ),
                 ));
             }
             if list_name == "outflow_influences" && influence.hydro_id == hydro_id {
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
-                    format!(
-                        "hydro {hydro_id} lists itself in outflow_influences; a hydro's own \
-                         outflow is set by own_outflow_factor, not by listing itself"
-                    ),
+                    "the hydro lists itself in outflow_influences; a hydro's own \
+                     outflow is set by own_outflow_factor, not by listing itself"
+                        .to_string(),
                 ));
             }
         }
@@ -977,7 +1002,8 @@ fn convert_hydros(
                 &raw_hydro.operational_start_date,
                 path,
                 &format!("hydros[{i}].operational_start_date"),
-            )?;
+            )
+            .map_err(|e| e.citing(EntityLabel::hydro(&raw_hydro.name, EntityId(raw_hydro.id))))?;
 
             let (
                 generation_model,
@@ -1819,9 +1845,9 @@ mod tests {
                     field.contains("hydros[1].id"),
                     "field should contain 'hydros[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    message,
+                    r#"Hydro "Alpha" (id=5): duplicate id 5 in hydros array"#
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -1853,6 +1879,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): min_storage_hm3 (5000) must be <= max_storage_hm3 (1000)"#
+                );
                 assert!(
                     field.contains("reservoir"),
                     "field should contain 'reservoir', got: {field}"
@@ -1887,6 +1917,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): min_storage_hm3 must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("min_storage_hm3")),
             "expected SchemaError for negative min_storage_hm3, got: {err:?}"
         );
@@ -1912,6 +1947,11 @@ mod tests {
         let f = write_json(json);
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): max_storage_hm3 must be >= 0, got -100"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("max_storage_hm3")),
             "expected SchemaError for negative max_storage_hm3, got: {err:?}"
@@ -1942,6 +1982,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): max_generation_mw (100) must be >= min_generation_mw (500)"#
+                );
                 assert!(
                     field.contains("max_generation_mw"),
                     "field should contain 'max_generation_mw', got: {field}"
@@ -1976,6 +2020,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): max_turbined_m3s (500) must be >= min_turbined_m3s (600)"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("max_turbined_m3s")),
             "expected SchemaError for max_turbined < min_turbined, got: {err:?}"
         );
@@ -2001,6 +2050,11 @@ mod tests {
         let f = write_json(json);
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): min_outflow_m3s must be >= 0, got -10"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field.contains("min_outflow_m3s")),
             "expected SchemaError for negative min_outflow_m3s, got: {err:?}"
@@ -2080,6 +2134,11 @@ mod tests {
     fn negative_max_spillage_is_schema_error() {
         let err = parse_with_member(&[r#""spillage": { "max_spillage_m3s": -1.0 },"#]).unwrap_err();
         assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "H0" (id=0): max_spillage_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.max_spillage_m3s"),
             "expected SchemaError for negative max_spillage_m3s, got: {err:?}"
@@ -2089,6 +2148,11 @@ mod tests {
     #[test]
     fn negative_min_spillage_is_schema_error() {
         let err = parse_with_member(&[r#""spillage": { "min_spillage_m3s": -1.0 },"#]).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "H0" (id=0): min_spillage_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. }
                 if field == "hydros[0].spillage.min_spillage_m3s"),
@@ -2121,6 +2185,11 @@ mod tests {
                 matches!(&err, LoadError::SchemaError { field, .. }
                     if *field == format!("hydros[0].penalties.{key}")),
                 "expected SchemaError for negative {key}, got: {err:?}"
+            );
+            assert!(
+                matches!(&err, LoadError::SchemaError { message, .. }
+                    if *message == format!(r#"Hydro "H0" (id=0): {key} must be >= 0, got -0.01"#)),
+                "{err:?}"
             );
         }
     }
@@ -2234,7 +2303,9 @@ mod tests {
         let err =
             parse_with_diversion(r#"{ "downstream_id": 3, "max_flow_m3s": -1.0 }"#).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].diversion.max_flow_m3s"),
+            matches!(&err, LoadError::SchemaError { field, message, .. }
+                if field == "hydros[0].diversion.max_flow_m3s"
+                    && message == r#"Hydro "Diverting" (id=0): max_flow_m3s must be >= 0, got -1"#),
             "got: {err:?}"
         );
     }
@@ -2316,29 +2387,36 @@ mod tests {
 
     #[test]
     fn tailrace_flow_refuses_self_outflow_duplicate_and_bad_factors() {
-        for (flow, expected_field) in [
+        for (flow, expected_field, expected_message) in [
             (
                 r#"{ "outflow_influences": [{ "hydro_id": 10, "factor": 1.0 }] }"#,
                 "hydros[0].tailrace_flow.outflow_influences[0].hydro_id",
+                "Hydro \"H10\" (id=10): the hydro lists itself in outflow_influences; a hydro's own \
+                 outflow is set by own_outflow_factor, not by listing itself",
             ),
             (
                 r#"{ "incremental_inflow_influences": [
                     { "hydro_id": 20, "factor": 1.0 }, { "hydro_id": 20, "factor": 0.5 }
                 ] }"#,
                 "hydros[0].tailrace_flow.incremental_inflow_influences[1].hydro_id",
+                "Hydro \"H10\" (id=10): Hydro (id=20) is listed more than once in \
+                 incremental_inflow_influences",
             ),
             (
                 r#"{ "outflow_influences": [{ "hydro_id": 20, "factor": -0.1 }] }"#,
                 "hydros[0].tailrace_flow.outflow_influences[0].factor",
+                r#"Hydro "H10" (id=10): factor must be finite and >= 0, got -0.1"#,
             ),
             (
                 r#"{ "own_outflow_factor": -1.0 }"#,
                 "hydros[0].tailrace_flow.own_outflow_factor",
+                r#"Hydro "H10" (id=10): own_outflow_factor must be finite and >= 0, got -1"#,
             ),
         ] {
             let err = parse_single_tailrace_flow(flow).unwrap_err();
             assert!(
-                matches!(&err, LoadError::SchemaError { field, .. } if field == expected_field),
+                matches!(&err, LoadError::SchemaError { field, message, .. }
+                    if field == expected_field && message == expected_message),
                 "tailrace_flow = {flow}: got {err:?}"
             );
         }
@@ -2370,6 +2448,48 @@ mod tests {
             ),
         ])
         .unwrap();
+    }
+
+    #[test]
+    fn tailrace_flow_cites_the_plant_and_the_influence_listed_twice() {
+        let twice = r#", "tailrace_flow": { "incremental_inflow_influences": [
+            { "hydro_id": 20, "factor": 1.0 }, { "hydro_id": 20, "factor": 0.5 }
+        ] }"#;
+        for (entries, listed) in [
+            (
+                vec![
+                    hydro_with_tailrace_flow(10, twice),
+                    hydro_with_tailrace_flow(20, ""),
+                ],
+                r#"Hydro "H20" (id=20)"#,
+            ),
+            (vec![hydro_with_tailrace_flow(10, twice)], "Hydro (id=20)"),
+        ] {
+            let err = parse_tailrace_flow_hydros(&entries).unwrap_err();
+            let LoadError::SchemaError { message, .. } = err else {
+                panic!("expected SchemaError, got: {err:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "Hydro \"H10\" (id=10): {listed} is listed more than once in \
+                     incremental_inflow_influences"
+                )
+            );
+        }
+
+        let err = parse_single_tailrace_flow(
+            r#"{ "outflow_influences": [{ "hydro_id": 10, "factor": 1.0 }] }"#,
+        )
+        .unwrap_err();
+        let LoadError::SchemaError { message, .. } = err else {
+            panic!("expected SchemaError, got: {err:?}");
+        };
+        assert_eq!(
+            message,
+            "Hydro \"H10\" (id=10): the hydro lists itself in outflow_influences; a hydro's own \
+             outflow is set by own_outflow_factor, not by listing itself"
+        );
     }
 
     #[test]
@@ -2417,6 +2537,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "Bad" (id=0): evaporation coefficients_mm must have exactly 12 elements (one per calendar month), got 2"#
+                );
                 assert!(
                     field.contains("coefficients_mm"),
                     "field should contain 'coefficients_mm', got: {field}"
@@ -2766,6 +2890,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3 must have exactly 12 elements (one per calendar month), got 11"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2839,6 +2967,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3[0] (25000) must be <= max_storage_hm3 (20000)"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2882,6 +3014,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "ReservoirEvap" (id=0): evaporation reference_volumes_hm3[0] (500) must be >= min_storage_hm3 (1000)"#
+                );
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -3058,6 +3194,10 @@ mod tests {
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Hydro "AlphaPlant" (id=1): unit_groups is required: declare at least one group with id, name, bus_id, min/max_generation_mw and min/max_turbined_m3s"#
+                );
                 assert_eq!(field, "hydros[0].unit_groups");
                 assert!(
                     message.contains("unit_groups is required"),
@@ -3233,6 +3373,11 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): min_turbined_m3s must be >= 0, got -1"#),
+            "{err:?}"
+        );
+        assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].unit_groups[0].min_turbined_m3s"),
             "expected SchemaError naming hydros[0].unit_groups[0].min_turbined_m3s, got: {err:?}"
         );
@@ -3267,6 +3412,11 @@ mod tests {
         let f = write_json(json);
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { message, .. }
+                if message == r#"Hydro "Bad" (id=0): max_turbined_m3s must be >= 0, got -100"#),
+            "{err:?}"
+        );
         assert!(
             matches!(&err, LoadError::SchemaError { field, .. } if field == "hydros[0].unit_groups[0].max_turbined_m3s"),
             "expected SchemaError naming hydros[0].unit_groups[0].max_turbined_m3s, got: {err:?}"

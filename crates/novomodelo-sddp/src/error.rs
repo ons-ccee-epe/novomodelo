@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn from_fpha_fitting_error_wraps_as_validation() {
         let inner = FphaFittingError::InsufficientPoints {
-            hydro_name: "Itaipu".to_string(),
+            hydro: r#"Hydro "Itaipu" (id=66)"#.to_string(),
             count: 1,
         };
         let display_msg = inner.to_string();

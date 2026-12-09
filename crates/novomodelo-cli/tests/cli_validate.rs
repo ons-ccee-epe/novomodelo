@@ -776,7 +776,7 @@ fn simulation_out_of_sample_with_its_own_seed_passes_validate_and_run() {
 #[test]
 fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent() {
     const NONPOSITIVE_MEAN: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\": \
-        the seasonal mean inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the \
+        the seasonal mean inflow is <= 0 at Hydro \"FURNAS\" (id=0) (stages 0, 2); there the inflow takes the \
         normal residual whenever its conditional mean is not positive";
     const NEGATIVE_INFLOW: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\" \
         with modeling.inflow_non_negativity.method = \"none\": an inflow that takes the normal \
@@ -793,6 +793,11 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         serde_json::json!([{ "type": "iteration_limit", "limit": 2 }]);
     config["simulation"]["selection"]["num_scenarios"] = serde_json::json!(4);
     fs::write(&config_path, config.to_string()).unwrap();
+    let hydros_path = dir.path().join("system/hydros.json");
+    let mut hydros: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
+    fs::write(&hydros_path, hydros.to_string()).unwrap();
     let rows: Vec<_> = (0..4)
         .map(|stage_id| InflowSeasonalStatsRow {
             hydro_id: EntityId(0),
@@ -846,6 +851,7 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let hydros_path = dir.path().join("system/hydros.json");
     let mut hydros: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&hydros_path).unwrap()).unwrap();
+    hydros["hydros"][0]["name"] = serde_json::json!("FURNAS");
     hydros["hydros"][0]["entry_stage_id"] = serde_json::json!(2);
     fs::write(&hydros_path, hydros.to_string()).unwrap();
     fs::create_dir_all(dir.path().join("constraints")).unwrap();
@@ -866,7 +872,7 @@ fn validate_warns_about_a_minimum_outflow_before_the_hydro_enters_operation() {
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
     let warning = "warning: constraints/hydro_bounds.parquet: A minimum outflow has no effect \
         before a hydro enters operation or starts filling, or after it leaves operation, at 1 \
-        (hydro, stage) pair(s): Hydro 0 at stage 0 (20)";
+        (hydro, stage) pair(s): Hydro \"FURNAS\" (id=0) at stage 0 (20)";
     assert_eq!(stdout.matches(warning).count(), 1, "stdout: {stdout}");
 }
 
@@ -1537,8 +1543,9 @@ fn boundary_mismatched_hydro_set_exits_nonzero_and_names_hydro() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("hydro 0"))
-        .stdout(predicate::str::contains("different set of plants"));
+        .stdout(predicate::str::contains(
+            r#"boundary policy does not price Hydro "H" (id=0); it was trained on a different set of plants"#,
+        ));
 }
 
 /// A run that does not train never injects its boundary, so `validate` does not
@@ -1605,7 +1612,7 @@ fn boundary_mismatched_hydro_set_json_mode_reports_boundary_reconciliation_error
     assert!(
         value["error"]["message"]
             .as_str()
-            .is_some_and(|m| m.contains("hydro 0")),
+            .is_some_and(|m| m.contains(r#"does not price Hydro "H" (id=0);"#)),
         "expected the offending hydro named in the message, got: {value}"
     );
 }

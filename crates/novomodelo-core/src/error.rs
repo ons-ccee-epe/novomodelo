@@ -2,7 +2,7 @@
 
 use core::fmt;
 
-use crate::EntityId;
+use crate::{EntityId, EntityLabel};
 
 /// Errors produced during System construction and validation.
 ///
@@ -28,6 +28,9 @@ pub enum ValidationError {
         source_entity_type: &'static str,
         /// ID of the entity holding the dangling reference.
         source_id: EntityId,
+        /// Name of the entity holding the dangling reference; cited for a hydro, a thermal
+        /// or a bus.
+        source_name: String,
         /// Field holding the dangling reference.
         field_name: &'static str,
         /// Referenced ID that does not exist.
@@ -51,6 +54,8 @@ pub enum ValidationError {
     InvalidFillingConfig {
         /// Hydro with the invalid configuration.
         hydro_id: EntityId,
+        /// Name of that hydro.
+        hydro_name: String,
         /// Why the configuration is invalid.
         reason: String,
     },
@@ -58,6 +63,8 @@ pub enum ValidationError {
     MissingUnitGroups {
         /// Hydro declaring no unit groups.
         hydro_id: EntityId,
+        /// Name of that hydro.
+        hydro_name: String,
     },
     /// A scenario model table is not in its documented canonical order.
     UnsortedModelTable {
@@ -75,14 +82,29 @@ impl fmt::Display for ValidationError {
             Self::InvalidReference {
                 source_entity_type,
                 source_id,
+                source_name,
                 field_name,
                 referenced_id,
                 expected_type,
-            } => write!(
-                f,
-                "{source_entity_type} with id {source_id} has invalid cross-reference \
-                 in field '{field_name}': referenced {expected_type} id {referenced_id} does not exist"
-            ),
+            } => {
+                if matches!(
+                    *source_entity_type,
+                    EntityLabel::HYDRO | EntityLabel::THERMAL | EntityLabel::BUS
+                ) {
+                    write!(
+                        f,
+                        "{}",
+                        EntityLabel::new(source_entity_type, source_name, *source_id)
+                    )?;
+                } else {
+                    write!(f, "{source_entity_type} with id {source_id}")?;
+                }
+                write!(
+                    f,
+                    " has invalid cross-reference in field '{field_name}': \
+                     referenced {expected_type} id {referenced_id} does not exist"
+                )
+            }
             Self::DuplicateId { entity_type, id } => write!(f, "duplicate {entity_type} id: {id}"),
             Self::CascadeCycle { cycle_ids } => {
                 let ids = cycle_ids
@@ -92,13 +114,22 @@ impl fmt::Display for ValidationError {
                     .join(", ");
                 write!(f, "hydro cascade contains a cycle: [{ids}]")
             }
-            Self::InvalidFillingConfig { hydro_id, reason } => write!(
+            Self::InvalidFillingConfig {
+                hydro_id,
+                hydro_name,
+                reason,
+            } => write!(
                 f,
-                "hydro {hydro_id} has invalid filling configuration: {reason}"
+                "{} has invalid filling configuration: {reason}",
+                EntityLabel::hydro(hydro_name, *hydro_id)
             ),
-            Self::MissingUnitGroups { hydro_id } => write!(
+            Self::MissingUnitGroups {
+                hydro_id,
+                hydro_name,
+            } => write!(
                 f,
-                "hydro {hydro_id} declares no unit groups: at least one unit group is required"
+                "{} declares no unit groups: at least one unit group is required",
+                EntityLabel::hydro(hydro_name, *hydro_id)
             ),
             Self::UnsortedModelTable { table, position } => write!(
                 f,
@@ -120,14 +151,44 @@ mod tests {
         let err = ValidationError::InvalidReference {
             source_entity_type: "Hydro",
             source_id: EntityId(3),
+            source_name: "LAJES".to_string(),
             field_name: "bus_id",
             referenced_id: EntityId(99),
             expected_type: "Bus",
         };
         let msg = err.to_string();
-        assert!(msg.contains("Hydro"), "missing source entity type: {msg}");
+        assert!(
+            msg.starts_with("Hydro \"LAJES\" (id=3) "),
+            "missing source label: {msg}"
+        );
         assert!(msg.contains("bus_id"), "missing field name: {msg}");
         assert!(msg.contains("99"), "missing referenced id: {msg}");
+    }
+
+    #[test]
+    fn invalid_reference_from_another_kind_cites_the_id_alone() {
+        for kind in [
+            "Line",
+            "PumpingStation",
+            "EnergyContract",
+            "NonControllableSource",
+        ] {
+            let err = ValidationError::InvalidReference {
+                source_entity_type: kind,
+                source_id: EntityId(3),
+                source_name: "NORTE-SUL".to_string(),
+                field_name: "bus_id",
+                referenced_id: EntityId(99),
+                expected_type: "Bus",
+            };
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "{kind} with id 3 has invalid cross-reference in field 'bus_id': \
+                     referenced Bus id 99 does not exist"
+                )
+            );
+        }
     }
 
     #[test]
@@ -156,9 +217,13 @@ mod tests {
     fn test_display_missing_unit_groups() {
         let err = ValidationError::MissingUnitGroups {
             hydro_id: EntityId(4),
+            hydro_name: "LAJES".to_string(),
         };
         let msg = err.to_string();
-        assert!(msg.contains('4'), "missing hydro id: {msg}");
+        assert!(
+            msg.starts_with("Hydro \"LAJES\" (id=4) "),
+            "missing hydro label: {msg}"
+        );
         assert!(msg.contains("unit group"), "missing mention: {msg}");
     }
 
@@ -166,6 +231,7 @@ mod tests {
     fn test_error_trait() {
         let err = ValidationError::MissingUnitGroups {
             hydro_id: EntityId(7),
+            hydro_name: String::new(),
         };
         let _: &dyn std::error::Error = &err;
     }

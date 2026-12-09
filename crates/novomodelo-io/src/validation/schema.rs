@@ -324,6 +324,22 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
+    // Fall back to a sentinel when penalties failed to parse, so penalty-dependent
+    // parsers still run and their own errors are collected in this pass.
+    let sentinel = penalties.unwrap_or_else(sentinel_penalties);
+
+    // Parsed ahead of `boundary_conditions.json`, whose errors cite a plant by name; each
+    // result is reported further down, in the order the files are listed.
+    let hydros_parsed = parse_hydros(&case_root.join("system/hydros.json"), &sentinel);
+    let thermals_parsed = manifest
+        .present(InputFile::SystemThermalsJson)
+        .then(|| load_thermals(Some(&case_root.join("system/thermals.json"))));
+    let declared_hydros = hydros_parsed.as_deref().unwrap_or_default();
+    let declared_thermals = match &thermals_parsed {
+        Some(Ok(thermals)) => thermals.as_slice(),
+        _ => &[],
+    };
+
     let (boundary_file, initial_conditions, post_study_stages, boundary_format) =
         match manifest.boundary_source() {
             Some(BoundaryInputSource::Legacy { post_study_file }) => {
@@ -349,7 +365,11 @@ pub(crate) fn validate_schema(
             }
             Some(BoundaryInputSource::Current) => (
                 parse_or_error(
-                    parse_boundary_conditions_file(&case_root.join("boundary_conditions.json")),
+                    parse_boundary_conditions_file(
+                        &case_root.join("boundary_conditions.json"),
+                        declared_hydros,
+                        declared_thermals,
+                    ),
                     "boundary_conditions.json",
                     ctx,
                 ),
@@ -359,10 +379,6 @@ pub(crate) fn validate_schema(
             ),
             None => (None, None, None, None),
         };
-
-    // Fall back to a sentinel when penalties failed to parse, so penalty-dependent
-    // parsers still run and their own errors are collected in this pass.
-    let sentinel = penalties.unwrap_or_else(sentinel_penalties);
 
     let buses = parse_or_error(
         parse_buses(&case_root.join("system/buses.json"), &sentinel),
@@ -378,11 +394,7 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
-    let hydros = parse_or_error(
-        parse_hydros(&case_root.join("system/hydros.json"), &sentinel),
-        "system/hydros.json",
-        ctx,
-    );
+    let hydros = parse_or_error(hydros_parsed, "system/hydros.json", ctx);
 
     let (initial_conditions, post_study_stages) = match (boundary_file, &stages, &hydros) {
         (Some(file), Some(stages), Some(hydros)) => {
@@ -396,6 +408,7 @@ pub(crate) fn validate_schema(
                     file,
                     &stages.post_study,
                     &filling_ids,
+                    declared_thermals,
                     &case_root.join("boundary_conditions.json"),
                 ),
                 "boundary_conditions.json",
@@ -410,13 +423,9 @@ pub(crate) fn validate_schema(
         _ => (initial_conditions, post_study_stages),
     };
 
-    let thermals = optional_or_error(
-        manifest.present(InputFile::SystemThermalsJson),
-        || load_thermals(Some(&case_root.join("system/thermals.json"))),
-        Vec::new,
-        "system/thermals.json",
-        ctx,
-    );
+    let thermals = thermals_parsed
+        .and_then(|parsed| parse_or_error(parsed, "system/thermals.json", ctx))
+        .unwrap_or_default();
 
     let non_controllable_sources = optional_or_error(
         manifest.present(InputFile::SystemNonControllableSourcesJson),
@@ -1045,6 +1054,10 @@ mod tests {
         assert!(!ctx.has_errors(), "structural validation should pass");
 
         let data = validate_schema(dir.path(), &manifest, &mut ctx);
+        crate::test_support::assert_message(
+            &ctx,
+            r#"field buses[1].id: Bus "B" (id=1): duplicate id 1 in buses array"#,
+        );
 
         assert!(data.is_none(), "validate_schema should return None");
         assert!(

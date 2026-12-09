@@ -63,12 +63,15 @@ pub(crate) fn validate_productivity_resolution(data: &ParsedData, ctx: &mut Vali
                         "system/hydro_energy_productivity.parquet",
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
                         format!(
-                            "conflict for (hydro_id={}, stage_id={}): \
+                            "conflict for {} at stage_id={}: \
                              value {} from system/hydro_energy_productivity.parquet \
                              conflicts with value {} from \
                              system/hydro_production_models.json; \
                              supply the value from exactly one source",
-                            hydro.id.0, stage.id, p, j,
+                            hydro.label(),
+                            stage.id,
+                            p,
+                            j,
                         ),
                     );
                 }
@@ -79,10 +82,11 @@ pub(crate) fn validate_productivity_resolution(data: &ParsedData, ctx: &mut Vali
                         Some(format!("hydro_id={}, stage_id={}", hydro.id.0, stage.id)),
                         format!(
                             "no productivity_mw_per_m3s available for \
-                             (hydro_id={}, stage_id={}): not supplied by \
+                             {} at stage_id={}: not supplied by \
                              system/hydro_production_models.json and not present in \
                              system/hydro_energy_productivity.parquet",
-                            hydro.id.0, stage.id,
+                            hydro.label(),
+                            stage.id,
                         ),
                     );
                 }
@@ -252,6 +256,7 @@ mod tests {
     fn test_conflict_when_both_supply_value() {
         let mut data = crate::test_support::base_parsed_data(stages(), buses());
         data.hydros = vec![make_hydro(0, HydroGenerationModel::ConstantProductivity)];
+        data.hydros[0].name = "FURNAS".to_string();
         data.production_models = vec![stage_range_config(0, Some(0.9))];
         data.hydro_energy_productivity_rows = vec![parquet_row(0, Some(0), Some(1.1))];
 
@@ -263,7 +268,7 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::SchemaViolation);
         let msg = &err.message;
         assert!(
-            msg.contains("conflict for (hydro_id=0, stage_id=0)"),
+            msg.contains("conflict for Hydro \"FURNAS\" (id=0) at stage_id=0"),
             "message should identify the pair, got: {msg}"
         );
         assert!(
@@ -280,6 +285,7 @@ mod tests {
     fn test_gap_when_neither_supplies_value() {
         let mut data = crate::test_support::base_parsed_data(stages(), buses());
         data.hydros = vec![make_hydro(0, HydroGenerationModel::ConstantProductivity)];
+        data.hydros[0].name = "FURNAS".to_string();
         // JSON has an entry but productivity is None.
         data.production_models = vec![stage_range_config(0, None)];
         data.hydro_energy_productivity_rows = vec![];
@@ -292,7 +298,9 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::DimensionMismatch);
         let msg = &err.message;
         assert!(
-            msg.contains("no productivity_mw_per_m3s available for (hydro_id=0, stage_id=0)"),
+            msg.contains(
+                "no productivity_mw_per_m3s available for Hydro \"FURNAS\" (id=0) at stage_id=0"
+            ),
             "message should describe the gap, got: {msg}"
         );
     }

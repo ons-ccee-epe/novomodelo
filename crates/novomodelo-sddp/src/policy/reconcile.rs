@@ -21,6 +21,9 @@ use std::collections::HashMap;
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
+use novomodelo_core::EntityId;
+use novomodelo_core::Hydro;
+use novomodelo_core::hydro_label;
 use novomodelo_io::ENTITY_SLOT_DATE_SENTINEL;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::OwnedPolicyCutRecord;
@@ -960,9 +963,10 @@ impl BoundaryReconciliationReport {
     /// The PAR-order difference count with a capped sample of the pairs, empty
     /// when none differ or under the `external` scheme, whose lags are state, so
     /// the console omits them and the report keeps them; independent of
-    /// `reconciled`.
+    /// `reconciled`. `hydros` are the study's plants, by which a pair names its plant; a plant
+    /// not among them is cited by id alone.
     #[must_use]
-    pub fn par_order_difference_lines(&self) -> Vec<String> {
+    pub fn par_order_difference_lines(&self, hydros: &[Hydro]) -> Vec<String> {
         if self.par_order_differences.is_empty() {
             return Vec::new();
         }
@@ -981,8 +985,8 @@ impl BoundaryReconciliationReport {
         ));
         push_capped_lines(&mut lines, &self.par_order_differences, |difference| {
             format!(
-                "  hydro {} season {}: source order {}, destination order {}",
-                difference.hydro_id,
+                "  {} season {}: source order {}, destination order {}",
+                hydro_label(hydros, EntityId(difference.hydro_id)),
                 difference.season,
                 difference.source_order,
                 difference.destination_order
@@ -3333,17 +3337,43 @@ mod tests {
                 .to_string(),
         ];
         expected.extend((1..=5).map(|hydro_id| {
-            format!("  hydro {hydro_id} season 2: source order 4, destination order 3")
+            format!("  Hydro (id={hydro_id}) season 2: source order 4, destination order 3")
         }));
         expected.push("... and 2 more".to_string());
-        assert_eq!(report.par_order_difference_lines(), expected);
+        assert_eq!(report.par_order_difference_lines(&[]), expected);
+    }
+
+    #[test]
+    fn par_order_difference_lines_cite_the_plant_by_name_and_id() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![ParOrderDifference {
+                hydro_id: 6,
+                season: 2,
+                source_order: 4,
+                destination_order: 3,
+            }],
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
+            ..BoundaryReconciliationReport::default()
+        };
+        let furnas = crate::test_support::builders::make_hydro(
+            EntityId(6),
+            crate::test_support::builders::HydroSpec {
+                name: "FURNAS".to_string(),
+                ..crate::test_support::builders::HydroSpec::default()
+            },
+        );
+
+        assert_eq!(
+            report.par_order_difference_lines(&[furnas])[1],
+            r#"  Hydro "FURNAS" (id=6) season 2: source order 4, destination order 3"#
+        );
     }
 
     #[test]
     fn par_order_difference_lines_are_empty_without_differences() {
         assert!(
             BoundaryReconciliationReport::default()
-                .par_order_difference_lines()
+                .par_order_difference_lines(&[])
                 .is_empty()
         );
     }
@@ -3363,7 +3393,7 @@ mod tests {
             ..BoundaryReconciliationReport::default()
         };
 
-        assert!(report.par_order_difference_lines().is_empty());
+        assert!(report.par_order_difference_lines(&[]).is_empty());
         assert_eq!(report.par_order_differences.len(), 1);
     }
 
@@ -3380,7 +3410,7 @@ mod tests {
                 destination_inflow_scheme: scheme,
                 ..BoundaryReconciliationReport::default()
             };
-            report.par_order_difference_lines().remove(0)
+            report.par_order_difference_lines(&[]).remove(0)
         };
 
         for scheme in [

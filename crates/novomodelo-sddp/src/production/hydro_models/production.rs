@@ -14,7 +14,7 @@ use rayon::prelude::*;
 
 use novomodelo_core::temporal::Stage;
 use novomodelo_core::{
-    EntityId, Hydro, StageId, StudyPos, System, entities::hydro::HydroGenerationModel,
+    EntityId, EntityLabel, Hydro, StageId, StudyPos, System, entities::hydro::HydroGenerationModel,
     long_term_mean_inflow_by_hydro,
 };
 use novomodelo_io::CaseArtifacts;
@@ -120,7 +120,7 @@ pub fn resolve_production_models_from_artifacts(
 
     let families_map: HashMap<EntityId, TailraceFamilies> =
         if uses_computed_fpha && !artifacts.tailrace_curves.is_empty() {
-            build_tailrace_families_map(&artifacts.tailrace_curves)?
+            build_tailrace_families_map(&artifacts.tailrace_curves, system.hydros())?
         } else {
             HashMap::new()
         };
@@ -199,11 +199,10 @@ pub fn resolve_production_models_from_artifacts(
     for (hydro, fit) in system.hydros().iter().zip(fits) {
         if fit.provenance.1 == ProductionModelSource::NoTurbineCapacity {
             tracing::warn!(
-                "hydro {} (id={}) requests FPHA but has no turbine capacity \
+                "{} requests FPHA but has no turbine capacity \
                  (max_turbined_m3s = {}, max_generation_mw = {}); modeling it with zero \
                  productivity",
-                hydro.name,
-                hydro.id.0,
+                hydro.label(),
                 hydro.max_turbined_m3s,
                 hydro.max_generation_mw
             );
@@ -224,15 +223,8 @@ pub fn resolve_production_models_from_artifacts(
             });
             if diag.deviation.exceeds_warn_threshold() {
                 tracing::warn!(
-                    "FPHA fit for hydro {} (stage {}) deviates {:.1}% from the exact \
-                     production function (mean |Δ| {:.1} MW, max {:.1} MW); the \
-                     convex-hull approximation is poor here — typically a strongly \
-                     non-concave production surface that no single α correction can track",
-                    diag.hydro_name,
-                    diag.stage_id,
-                    diag.deviation.relative * 100.0,
-                    diag.deviation.mean_abs_mw,
-                    diag.deviation.max_abs_mw,
+                    "{}",
+                    poor_fit_warning(hydro.label(), diag.stage_id, &diag.deviation)
                 );
             }
         }
@@ -254,9 +246,21 @@ pub fn resolve_production_models_from_artifacts(
 /// One computed-FPHA fit's deviation, recorded once per distinct fit (per
 /// `SelectionMode` entry). `stage_id` is the first study stage the entry covers.
 struct FphaDeviationDiagnostic {
-    hydro_name: String,
     stage_id: i32,
     deviation: FphaFitDeviation,
+}
+
+/// The warning for a computed fit whose deviation exceeds the warn threshold.
+fn poor_fit_warning(hydro: EntityLabel<'_>, stage_id: i32, deviation: &FphaFitDeviation) -> String {
+    format!(
+        "FPHA fit for {hydro} (stage {stage_id}) deviates {:.1}% from the exact \
+         production function (mean |Δ| {:.1} MW, max {:.1} MW); the \
+         convex-hull approximation is poor here — typically a strongly \
+         non-concave production surface that no single α correction can track",
+        deviation.relative * 100.0,
+        deviation.mean_abs_mw,
+        deviation.max_abs_mw,
+    )
 }
 
 /// One hydro's fit outputs, owned by value so the parallel fit shares no `&mut`
@@ -439,7 +443,7 @@ fn build_downstream_forebays(
             let geo_rows: Vec<HydroGeometryRow> = geo_refs.iter().map(|r| (*r).clone()).collect();
             Some((
                 downstream.id,
-                ForebayTable::new(&geo_rows, &downstream.name),
+                ForebayTable::new(&geo_rows, downstream.label()),
             ))
         })
         .collect()
@@ -474,8 +478,8 @@ fn resolve_downstream_level(
     };
     let forebay = forebay.as_ref().map_err(|err| {
         SddpError::Validation(format!(
-            "hydro {} (id={}) cannot read its downstream forebay: {err}",
-            hydro.name, hydro.id.0
+            "{} cannot read its downstream forebay: {err}",
+            hydro.label()
         ))
     })?;
 
@@ -629,9 +633,10 @@ fn fit_computed_planes_per_stage(
         }
         let config = resolution.and_then(|r| r.fpha_config).ok_or_else(|| {
             SddpError::Validation(format!(
-                "hydro {} (id={}) has source: \"computed\" but no FphaColumnLayout \
+                "{} has source: \"computed\" but no FphaColumnLayout \
                      covers stage {} in hydro_production_models.json",
-                hydro.name, hydro.id.0, stage.id
+                hydro.label(),
+                stage.id
             ))
         })?;
 
@@ -669,7 +674,6 @@ fn fit_computed_planes_per_stage(
                 )?;
                 // One push per distinct fit (the caller applies the warn threshold).
                 diagnostics.push(FphaDeviationDiagnostic {
-                    hydro_name: hydro.name.clone(),
                     stage_id: stage.id,
                     deviation: fit_result.deviation,
                 });
@@ -788,10 +792,11 @@ fn validate_computed_prerequisites(
 
     if let Some(missing_item) = missing {
         return Err(SddpError::Validation(format!(
-            "hydro {} (id={}) has source: \"computed\" but is missing {}. \
+            "{} has source: \"computed\" but is missing {}. \
              Computed FPHA fitting requires tailrace, hydraulic_losses, \
              efficiency, and geometry data.",
-            hydro.name, hydro.id.0, missing_item
+            hydro.label(),
+            missing_item
         )));
     }
 
@@ -819,10 +824,10 @@ fn determine_source(
                 Ok(ProductionModelSource::DefaultConstant)
             }
             HydroGenerationModel::Fpha => Err(SddpError::Validation(format!(
-                "hydro {} (id={}) has generation_model: \"fpha\" in hydros.json \
+                "{} has generation_model: \"fpha\" in hydros.json \
                  but no entry in hydro_production_models.json. \
                  Add an entry with source: \"precomputed\" to specify the hyperplane source.",
-                hydro.name, hydro.id.0
+                hydro.label()
             ))),
         }
     }
@@ -855,9 +860,9 @@ fn resolve_stage_model(
                 let planes = cached_computed_planes
                     .ok_or_else(|| {
                         SddpError::Validation(format!(
-                            "hydro {} (id={}) is ComputedFromGeometry but no cached planes \
+                            "{} is ComputedFromGeometry but no cached planes \
                              were provided to resolve_stage_model",
-                            hydro.name, hydro.id.0
+                            hydro.label()
                         ))
                     })?
                     .to_vec();
@@ -914,16 +919,18 @@ fn build_fpha_model(
         .or_else(|| hyperplane_map.get(&(hydro.id, None)))
         .ok_or_else(|| {
             SddpError::Validation(format!(
-                "hydro {} (id={}) is configured as FPHA but has no hyperplane rows \
+                "{} is configured as FPHA but has no hyperplane rows \
              in fpha_hyperplanes.parquet for stage {} (and no global all-stage rows).",
-                hydro.name, hydro.id.0, stage.id
+                hydro.label(),
+                stage.id
             ))
         })?;
 
     if rows.is_empty() {
         return Err(SddpError::Validation(format!(
-            "hydro {} (id={}) has zero hyperplane rows for stage {}.",
-            hydro.name, hydro.id.0, stage.id
+            "{} has zero hyperplane rows for stage {}.",
+            hydro.label(),
+            stage.id
         )));
     }
 
@@ -940,9 +947,10 @@ fn build_fpha_model(
 
     if !rows.iter().any(|row| row.gamma_q > 0.0) {
         return Err(SddpError::Validation(format!(
-            "hydro {} (id={}) stage {}: no hyperplane has gamma_q > 0, so generation \
+            "{} stage {}: no hyperplane has gamma_q > 0, so generation \
              would not depend on turbined flow",
-            hydro.name, hydro.id.0, stage.id
+            hydro.label(),
+            stage.id
         )));
     }
 
@@ -967,8 +975,10 @@ fn validate_hyperplane_row(
     row: &FphaHyperplaneRow,
 ) -> Result<(), SddpError> {
     let ctx = format!(
-        "hydro {} (id={}) plane {} stage {}",
-        hydro.name, hydro.id.0, row.plane_id, stage.id
+        "{} plane {} stage {}",
+        hydro.label(),
+        row.plane_id,
+        stage.id
     );
 
     if row.gamma_v < 0.0 {

@@ -5,7 +5,7 @@
 //! evaluators ([`evaluate_tailrace`], [`evaluate_losses`]). The `production` submodule
 //! reads these to assemble the complete production function.
 
-use novomodelo_core::{HydraulicLossesModel, Hydro, TailraceModel};
+use novomodelo_core::{EntityLabel, HydraulicLossesModel, Hydro, TailraceModel};
 use novomodelo_io::extensions::{FphaColumnLayout, HydroGeometryRow};
 use novomodelo_io::validation::semantic::{envelope_tolerance, range_covers};
 
@@ -81,7 +81,7 @@ pub(crate) fn resolve_fitting_bounds(
     hydro: &Hydro,
     forebay: ForebayTable,
 ) -> Result<(FittingBounds, ForebayTable), FphaFittingError> {
-    let hydro_name = &hydro.name;
+    let label = hydro.label();
 
     let (v_min, v_max) = FphaColumnLayout::resolve_fitting_window(
         Some(config),
@@ -89,14 +89,14 @@ pub(crate) fn resolve_fitting_bounds(
         hydro.max_storage_hm3,
     )
     .map_err(|e| FphaFittingError::EmptyFittingWindow {
-        hydro_name: hydro_name.clone(),
+        hydro: label.to_string(),
         v_min: e.v_min_hm3,
         v_max: e.v_max_hm3,
     })?;
 
     if !range_covers(forebay.v_min(), forebay.v_max(), v_min, v_max) {
         return Err(FphaFittingError::UncoveredFittingWindow {
-            hydro_name: hydro_name.clone(),
+            hydro: label.to_string(),
             window_min: v_min,
             window_max: v_max,
             geometry_min: forebay.v_min(),
@@ -117,7 +117,7 @@ pub(crate) fn resolve_fitting_bounds(
         let useful = (hydro.max_storage_hm3 - hydro.min_storage_hm3).max(0.0);
         let half_width = (0.005 * useful).max(V_SYNTH_ABS);
 
-        check_turbine_discretization(hydro_name, n_flow_points)?;
+        check_turbine_discretization(label, n_flow_points)?;
 
         let bounds = FittingBounds {
             v_min: v0 - half_width,
@@ -132,12 +132,12 @@ pub(crate) fn resolve_fitting_bounds(
     let n_volume_points = requested_volume_points;
     if n_volume_points < 2 {
         return Err(FphaFittingError::InsufficientDiscretization {
-            hydro_name: hydro_name.clone(),
+            hydro: label.to_string(),
             dimension: "volume".to_owned(),
             value: n_volume_points,
         });
     }
-    check_turbine_discretization(hydro_name, n_flow_points)?;
+    check_turbine_discretization(label, n_flow_points)?;
 
     let bounds = FittingBounds {
         v_min,
@@ -150,12 +150,12 @@ pub(crate) fn resolve_fitting_bounds(
 }
 
 fn check_turbine_discretization(
-    hydro_name: &str,
+    hydro: EntityLabel<'_>,
     n_flow_points: usize,
 ) -> Result<(), FphaFittingError> {
     if n_flow_points < 2 {
         return Err(FphaFittingError::InsufficientDiscretization {
-            hydro_name: hydro_name.to_owned(),
+            hydro: hydro.to_string(),
             dimension: "turbine".to_owned(),
             value: n_flow_points,
         });
@@ -203,7 +203,7 @@ impl ForebayTable {
     ///
     /// - `rows` — all [`HydroGeometryRow`] entries for the hydro plant, sorted
     ///   by ascending `volume_hm3` (as returned by `novomodelo_io::extensions::parse_hydro_geometry`).
-    /// - `hydro_name` — human-readable plant name used in error messages.
+    /// - `hydro` — the plant, as error messages cite it.
     ///
     /// A single row is accepted: a run-of-river plant has one operating volume
     /// (`v_min == v_max`), so its VHA curve is one row defining a CONSTANT forebay
@@ -224,11 +224,11 @@ impl ForebayTable {
     /// so `height` never decreases.
     pub(crate) fn new(
         rows: &[HydroGeometryRow],
-        hydro_name: &str,
+        hydro: EntityLabel<'_>,
     ) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
             return Err(FphaFittingError::InsufficientPoints {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 count: rows.len(),
             });
         }
@@ -247,7 +247,7 @@ impl ForebayTable {
 
             if v_curr <= v_prev {
                 return Err(FphaFittingError::NonMonotonicVolume {
-                    hydro_name: hydro_name.to_owned(),
+                    hydro: hydro.to_string(),
                     index: i,
                     v_prev,
                     v_curr,
@@ -256,7 +256,7 @@ impl ForebayTable {
 
             if h_curr < h_prev - envelope_tolerance(h_prev) {
                 return Err(FphaFittingError::NonMonotonicHeight {
-                    hydro_name: hydro_name.to_owned(),
+                    hydro: hydro.to_string(),
                     index: i,
                     h_prev,
                     h_curr,
@@ -305,7 +305,7 @@ impl ForebayTable {
     /// use novomodelo_core::EntityId;
     ///
     /// // (ForebayTable is pub(crate); this example is for illustration only.)
-    /// // let table = ForebayTable::new(&rows, "Sobradinho").unwrap();
+    /// // let table = ForebayTable::new(&rows, EntityLabel::hydro("Sobradinho", EntityId(1))).unwrap();
     /// // assert!((table.height(1000.0) - 388.25).abs() < 1e-10);
     /// ```
     pub(crate) fn height(&self, volume_hm3: f64) -> f64 {
@@ -444,7 +444,7 @@ fn locate_tailrace(points: &[novomodelo_core::TailracePoint], q: f64) -> (usize,
 
 #[cfg(test)]
 mod tests {
-    use novomodelo_core::EntityId;
+    use novomodelo_core::{EntityId, EntityLabel};
     use novomodelo_io::extensions::HydroGeometryRow;
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
@@ -469,7 +469,7 @@ mod tests {
                 row(300.0, 50.0),
                 row(1000.0, 80.0),
             ],
-            "NonUniform",
+            EntityLabel::hydro("NonUniform", EntityId(1)),
         )
         .expect("strictly increasing volumes and non-decreasing heights")
     }
@@ -485,7 +485,11 @@ mod tests {
 
     #[test]
     fn mean_height_single_row_returns_constant_height_for_any_range() {
-        let table = ForebayTable::new(&[row(1500.0, 386.5)], "RunOfRiver").unwrap();
+        let table = ForebayTable::new(
+            &[row(1500.0, 386.5)],
+            EntityLabel::hydro("RunOfRiver", EntityId(1)),
+        )
+        .unwrap();
         assert_eq!(table.mean_height(0.0, 3000.0), 386.5);
         assert_eq!(table.mean_height(1500.0, 1500.0), 386.5);
         assert_eq!(table.mean_height(2000.0, 1000.0), 386.5);
@@ -563,7 +567,7 @@ mod tests {
                 row(800.0, 90.0),
                 row(1000.0, 100.0),
             ],
-            "MultiSegment",
+            EntityLabel::hydro("MultiSegment", EntityId(1)),
         )
         .expect("strictly increasing volumes and non-decreasing heights");
 
@@ -601,7 +605,7 @@ mod tests {
                             row(volume, height)
                         })
                         .collect();
-                    ForebayTable::new(&rows, "PropTest")
+                    ForebayTable::new(&rows, EntityLabel::hydro("PropTest", EntityId(1)))
                         .expect("strictly increasing volumes and non-decreasing heights")
                 })
         })

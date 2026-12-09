@@ -7999,15 +7999,11 @@ fn warn_on_sub_stage_lead_emits_once_per_self_delivered_stage() {
         1,
         "expected exactly one advisory for the single self-delivered stage, got: {recorded:?}"
     );
-    assert!(
-        relevant[0].contains("stage 3"),
-        "advisory must name stage 3, got: {}",
-        relevant[0]
-    );
-    assert!(
-        relevant[0].contains("T1"),
-        "advisory must name the plant, got: {}",
-        relevant[0]
+    assert_eq!(
+        relevant[0],
+        "anticipated Thermal \"T1\" (id=2): stage 3 resolves to a K=0 sub-stage lead \
+         (lead_stages == 0 at this stage); no anticipation binds and this plant's generation \
+         dispatches as ordinary, unconstrained thermal output"
     );
 }
 
@@ -8395,18 +8391,11 @@ fn lead_time_fanout_rejected_at_setup() {
         matches!(err, SddpError::Validation(_)),
         "expected SddpError::Validation, got: {err:?}"
     );
-    let msg = err.to_string();
-    assert!(
-        msg.contains("anticipated thermal 2"),
-        "message should name the fanned plant (thermal id 2), got: {msg}"
-    );
-    assert!(
-        msg.contains("LeadTime fan-out"),
-        "message should state LeadTime fan-out, got: {msg}"
-    );
-    assert!(
-        msg.contains("not yet supported"),
-        "message should state fan-out output is not yet supported, got: {msg}"
+    assert_eq!(
+        err.to_string(),
+        "configuration validation error: anticipated Thermal \"T1\" (id=2): LeadTime fan-out (a \
+         coarse decision stage anchoring several delivery stages) — per-delivery-stage fan-out \
+         simulation output is not yet supported"
     );
 }
 
@@ -8543,7 +8532,7 @@ fn lead_time_fanout_rejection_is_declaration_order_invariant() {
     assert!(matches!(err, SddpError::Validation(_)));
     let msg = err.to_string();
     assert!(
-        msg.contains("anticipated thermal 21"),
+        msg.contains(r#"anticipated Thermal "T_fanning" (id=21): "#),
         "message should name the fanning plant (thermal id 21), not the non-fanning one, got: {msg}"
     );
 }
@@ -10181,9 +10170,11 @@ fn resolve_state_and_topology_refuses_uncovered_declared_water_calendar() {
     let Err(SddpError::Validation(msg)) = result else {
         panic!("expected a Validation refusal, got {result:?}");
     };
-    assert!(msg.contains("hydro 2 "), "{msg}");
-    assert!(msg.contains("336 h"), "{msg}");
-    assert!(msg.contains("335 h"), "{msg}");
+    assert_eq!(
+        msg,
+        "Hydro \"H2\" (id=2) declares a travel time of 336 h but the declared \
+         water_bucket_stages span 335 h; water_bucket_stages must cover the deepest travel time"
+    );
 }
 
 #[test]

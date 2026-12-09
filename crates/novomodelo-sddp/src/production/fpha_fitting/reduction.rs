@@ -345,7 +345,9 @@ pub(crate) fn reduce_planes(
     clippy::similar_names
 )]
 mod tests {
-    use novomodelo_core::{EfficiencyModel, EntityId, HydraulicLossesModel, TailraceModel};
+    use novomodelo_core::{
+        EfficiencyModel, EntityId, EntityLabel, HydraulicLossesModel, TailraceModel,
+    };
     use novomodelo_io::extensions::HydroGeometryRow;
 
     use super::super::geometry::{FittingBounds, ForebayTable};
@@ -398,7 +400,8 @@ mod tests {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ];
-        let forebay = ForebayTable::new(&rows, "DistanceFit").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("DistanceFit", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![0.0, 0.0008, -2e-8],
         };
@@ -528,7 +531,11 @@ mod tests {
         let bounds = test_bounds();
         let reduced = reduce_planes(&[a, b], &config, &pf, &bounds, 1, 0);
         assert_eq!(reduced.len(), 1, "the pair must merge");
-        let result = validate_fitted_planes(&reduced, 0.99, "MergedHydro");
+        let result = validate_fitted_planes(
+            &reduced,
+            0.99,
+            EntityLabel::hydro("MergedHydro", EntityId(1)),
+        );
         assert!(
             result.is_ok(),
             "merged plane must be sign-valid: {result:?}"

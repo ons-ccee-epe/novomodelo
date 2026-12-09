@@ -2,7 +2,7 @@
 //! [`EnergyConversion`], the indexed grid [`EnergyConversionSet`], and the
 //! [`EnergyConversionError`] enum raised by the builder.
 
-use novomodelo_core::{EntityId, Hydro};
+use novomodelo_core::{EntityId, EntityLabel, Hydro};
 use thiserror::Error;
 
 /// Per-`(hydro, stage)` scalars used for inflow-energy / stored-energy accounting.
@@ -205,54 +205,70 @@ pub enum EnergyConversionError {
     },
     /// `max_storage_hm3 < min_storage_hm3` for a hydro plant.
     #[error(
-        "hydro {hydro_id:?} has invalid storage range: max_storage_hm3={v_max} < min_storage_hm3={v_min}"
+        "{} has invalid storage range: max_storage_hm3={v_max} < min_storage_hm3={v_min}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     InvalidStorageRange {
         /// Identifier of the offending hydro.
         hydro_id: EntityId,
+        /// Name of the offending hydro.
+        hydro_name: String,
         /// Stored minimum reservoir volume \[hm³\].
         v_min: f64,
         /// Stored maximum reservoir volume \[hm³\].
         v_max: f64,
     },
     /// `max_turbined_m3s` is negative.
-    #[error("hydro {hydro_id:?} has negative max_turbined_m3s={q_max}")]
+    #[error(
+        "{} has negative max_turbined_m3s={q_max}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
+    )]
     NegativeMaxTurbined {
         /// Identifier of the offending hydro.
         hydro_id: EntityId,
+        /// Name of the offending hydro.
+        hydro_name: String,
         /// Stored maximum turbined flow \[m³/s\].
         q_max: f64,
     },
     /// FPHA equivalent head `h_eq = h_fore − h_tail − h_loss` is non-positive,
     /// which would yield a non-physical `ρ_eq`.
-    #[error("hydro {hydro_id:?} has non-positive equivalent head h_eq={h_eq}")]
+    #[error(
+        "{} has non-positive equivalent head h_eq={h_eq}",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
+    )]
     NonPositiveEquivalentHead {
         /// Identifier of the offending hydro.
         hydro_id: EntityId,
+        /// Name of the offending hydro.
+        hydro_name: String,
         /// Computed equivalent head \[m\].
         h_eq: f64,
     },
     /// The useful-range mean equivalent head over the physical storage range is
     /// non-positive, which would yield a non-physical integrated productivity.
     #[error(
-        "hydro {hydro_id:?} has non-positive useful-range mean equivalent head \
+        "{} has non-positive useful-range mean equivalent head \
          h_mean={h_mean}; fix its geometry/tailrace or supply \
          integrated_equivalent_productivity_mw_per_m3s in \
-         system/hydro_energy_productivity.parquet"
+         system/hydro_energy_productivity.parquet",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     NonPositiveMeanEquivalentHead {
         /// Identifier of the offending hydro.
         hydro_id: EntityId,
+        /// Name of the offending hydro.
+        hydro_name: String,
         /// Computed mean equivalent head \[m\].
         h_mean: f64,
     },
     /// Building a `ForebayTable` from the VHA rows failed validation.
-    #[error("hydro {hydro_id:?} forebay table construction failed: {message}")]
+    #[error("forebay table construction failed: {message}")]
     ForebayTableInvalid {
         /// Identifier of the offending hydro.
         hydro_id: EntityId,
-        /// Human-readable description of the underlying FPHA-fitting error.
-        /// The concrete error type is intentionally kept crate-private.
+        /// Human-readable description of the underlying FPHA-fitting error, which cites the
+        /// hydro. The concrete error type is intentionally kept crate-private.
         message: String,
     },
     /// The cascade topology contains a different number of entries than the
@@ -268,7 +284,7 @@ pub enum EnergyConversionError {
     /// A downstream reference in the cascade points to an `EntityId` that is
     /// not present in the `hydros` slice.
     #[error(
-        "cascade has dangling downstream reference: hydro {hydro_id:?} points to {downstream_id:?} which is not in the hydros slice"
+        "cascade has dangling downstream reference: hydro id {hydro_id} points to hydro id {downstream_id} which is not in the hydros slice"
     )]
     DanglingDownstream {
         /// The hydro whose `downstream_id` is dangling.
@@ -279,11 +295,12 @@ pub enum EnergyConversionError {
     /// An FPHA hydro has no way to derive `ρ_eq`: no VHA geometry, no
     /// `ρ_esp`, and no entry in the override table.
     #[error(
-        "FPHA hydro '{hydro_name}' ({hydro_id:?}) cannot derive ρ_eq for stage {stage}: \
+        "FPHA {} cannot derive ρ_eq for stage {stage}: \
         no VHA geometry + ρ_esp pair is present and no override entry exists. \
         Remediation: (1) supply VHA geometry rows and specific_productivity (ρ_esp) for this hydro, \
         (2) add an entry in system/hydro_energy_productivity.parquet, \
-        or (3) change the hydro's generation_model away from FPHA."
+        or (3) change the generation_model of the hydro away from FPHA.",
+        EntityLabel::hydro(.hydro_name, *.hydro_id)
     )]
     FphaMissingEquivalentProductivity {
         /// Identifier of the offending FPHA hydro.
@@ -306,6 +323,65 @@ pub enum EnergyConversionError {
 mod tests {
     use super::*;
     use crate::test_support;
+
+    #[test]
+    fn error_display_cites_the_plant_by_name_and_id() {
+        let hydro_id = EntityId(6);
+        let hydro_name = || "D'OESTE".to_string();
+        for (error, expected) in [
+            (
+                EnergyConversionError::InvalidStorageRange {
+                    hydro_id,
+                    hydro_name: hydro_name(),
+                    v_min: 200.0,
+                    v_max: 100.0,
+                },
+                "Hydro \"D'OESTE\" (id=6) has invalid storage range: max_storage_hm3=100 < \
+                 min_storage_hm3=200",
+            ),
+            (
+                EnergyConversionError::NegativeMaxTurbined {
+                    hydro_id,
+                    hydro_name: hydro_name(),
+                    q_max: -1.5,
+                },
+                "Hydro \"D'OESTE\" (id=6) has negative max_turbined_m3s=-1.5",
+            ),
+            (
+                EnergyConversionError::NonPositiveEquivalentHead {
+                    hydro_id,
+                    hydro_name: hydro_name(),
+                    h_eq: -2.0,
+                },
+                "Hydro \"D'OESTE\" (id=6) has non-positive equivalent head h_eq=-2",
+            ),
+            (
+                EnergyConversionError::NonPositiveMeanEquivalentHead {
+                    hydro_id,
+                    hydro_name: hydro_name(),
+                    h_mean: 0.0,
+                },
+                "Hydro \"D'OESTE\" (id=6) has non-positive useful-range mean equivalent head \
+                 h_mean=0; fix its geometry/tailrace or supply \
+                 integrated_equivalent_productivity_mw_per_m3s in \
+                 system/hydro_energy_productivity.parquet",
+            ),
+            (
+                EnergyConversionError::FphaMissingEquivalentProductivity {
+                    hydro_id,
+                    hydro_name: hydro_name(),
+                    stage: 3,
+                },
+                "FPHA Hydro \"D'OESTE\" (id=6) cannot derive ρ_eq for stage 3: no VHA geometry + \
+                 ρ_esp pair is present and no override entry exists. Remediation: (1) supply VHA \
+                 geometry rows and specific_productivity (ρ_esp) for this hydro, (2) add an entry \
+                 in system/hydro_energy_productivity.parquet, or (3) change the generation_model \
+                 of the hydro away from FPHA.",
+            ),
+        ] {
+            assert_eq!(error.to_string(), expected);
+        }
+    }
 
     #[test]
     fn new_round_trips_grid_dimensions() {
