@@ -1,0 +1,52 @@
+# case: validation
+error: hydro cascade contains a cycle
+  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+
+# case: validation-already-rendered
+
+
+# case: io
+error: I/O error in system/hydros.json: not found
+  -> check that the path exists and you have read/write permissions
+
+# case: solver
+error: LP infeasible at stage 12
+  -> check constraint bounds (hydros may have conflicting min/max storage)
+  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+
+# case: internal
+error: channel closed unexpectedly
+  -> this may indicate a software or environment problem
+  -> report this at https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: peer-failure-1
+error: rank 0 failed to write the run outputs; failing on every rank in lockstep
+  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+
+# case: peer-failure-2
+error: I/O error in rank 0: rank 0 failed to write the run outputs; failing on every rank in lockstep
+  -> check that the path exists and you have read/write permissions
+
+# case: peer-failure-3
+error: rank 0 failed to write the run outputs; failing on every rank in lockstep
+  -> check constraint bounds (hydros may have conflicting min/max storage)
+  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+
+# case: peer-failure-4
+error: rank 0 failed to write the run outputs; failing on every rank in lockstep
+  -> this may indicate a software or environment problem
+  -> report this at https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: backend-error
+error: communication backend error: unknown communication backend 'foobar' (known backends: local)
+  -> this may indicate a software or environment problem
+  -> report this at https://github.com/ons-ccee-epe/novomodelo/issues
+
+# case: sddp-infeasible
+error: LP infeasible at stage 5, iteration 3, scenario 47
+  -> check constraint bounds (hydros may have conflicting min/max storage)
+  -> run `novomodelo validate <CASE_DIR>` for a full diagnostic report
+
+# case: checkpoint-write
+error: I/O error in checkpoint write at iteration 2: out/policy.staging: no space left on device
+  -> check that the path exists and you have read/write permissions
