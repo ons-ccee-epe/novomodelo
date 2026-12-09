@@ -34,6 +34,7 @@ use console::Term;
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
 use crate::error::{CliError, ExitCode};
+use crate::i18n::{Active as T, CommandText, ErrorText};
 
 /// Communication backend selected by `--comm-backend`.
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -150,10 +151,7 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
         // A rank that unwound would finalize and exit while its peers wait in a
         // collective forever; the panic hook has already printed the message.
         Err(_) if ctx.comm.size() > 1 => {
-            let _ = ctx.stderr.write_line(&format!(
-                "rank {}: panicked; aborting the MPI job",
-                ctx.comm.rank()
-            ));
+            let _ = ctx.stderr.write_line(&T.rank_panicked(ctx.comm.rank()));
             ctx.comm.abort(ExitCode::Panic.code());
         }
         Err(payload) => panic::resume_unwind(payload),
@@ -163,7 +161,7 @@ pub fn execute(args: &RunArgs) -> Result<RunOutcome, CliError> {
     {
         // `abort` diverges, so `main` never reaches its own `format_error`:
         // render here or the failing rank's diagnostic is lost to the launcher.
-        let _ = ctx.stderr.write_line(&format!("rank {}:", ctx.comm.rank()));
+        let _ = ctx.stderr.write_line(&T.rank_prefix(ctx.comm.rank()));
         e.format_error(&ctx.stderr);
         ctx.comm.abort(e.exit_code());
     }
@@ -218,9 +216,7 @@ fn execute_inner<C: Communicator>(
         }
         RunPhasePlan::Nothing => {
             if ctx.is_root && !ctx.quiet {
-                let _ = ctx
-                    .stdout
-                    .write_line("Training disabled, simulation disabled — nothing to do.");
+                let _ = ctx.stdout.write_line(T::RUN_NOTHING_TO_DO);
             }
             Ok(RunOutcome::Completed)
         }
@@ -256,7 +252,7 @@ fn train_then_simulate<C: Communicator>(
         root_config
             .take()
             .ok_or_else(|| CliError::Internal {
-                message: "root_config was None on rank 0 — internal invariant violated".to_string(),
+                message: T::ROOT_CONFIG_MISSING.to_string(),
             })
             .and_then(|config| {
                 let training_ctx = OutputContext {
@@ -304,16 +300,14 @@ fn train_then_simulate<C: Communicator>(
     if let Some(training_error) = training.error {
         if ctx.is_root {
             tracing::error!(
-                "training failed after {} iterations: {training_error}",
-                training.result.iterations
+                "{}",
+                T.training_failed_trace(training.result.iterations, &training_error)
             );
             if let Some(policy_dir) = policy_dir.filter(|_| !ctx.quiet) {
-                let _ = ctx.stderr.write_line(&format!(
-                    "Training failed after {} iterations. Partial outputs written to {}; the \
-                     partial policy is in {}.",
+                let _ = ctx.stderr.write_line(&T.training_failed_partial_outputs(
                     training.result.iterations,
                     ctx.output_dir.display(),
-                    policy_dir.display()
+                    policy_dir.display(),
                 ));
             }
         }
@@ -372,12 +366,7 @@ pub(super) fn check_stats_overflow(delta: &SolverStatsDelta) -> Result<(), CliEr
     ] {
         if value > F64_INTEGER_LIMIT {
             return Err(CliError::Internal {
-                message: format!(
-                    "solver stats counter '{label}' = {value} \
-                     exceeds 2^53 (f64 integer-precision limit). MPI \
-                     allreduce(Sum) packing would lose precision. \
-                     Reduce iteration count or split the run."
-                ),
+                message: T.solver_stats_counter_overflow(label, value),
             });
         }
     }
@@ -440,6 +429,8 @@ fn host_layouts(topology: &ExecutionTopology) -> Vec<HostLayout> {
 mod tests {
     use super::setup::resolve_thread_count;
     use super::{RunOutcome, check_stats_overflow, host_layouts};
+    use crate::i18n::en::En;
+    use crate::i18n::{CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
     use novomodelo_sddp::{SolverStatsDelta, delta_to_stats_row};
 
@@ -613,6 +604,38 @@ mod tests {
                 "field '{field}': label missing in message: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn en_run_messages_match_base_literals() {
+        assert_eq!(
+            En.rank_panicked(3),
+            "rank 3: panicked; aborting the MPI job"
+        );
+        assert_eq!(En.rank_prefix(3), "rank 3:");
+        assert_eq!(
+            En::RUN_NOTHING_TO_DO,
+            "Training disabled, simulation disabled — nothing to do."
+        );
+        assert_eq!(
+            En::ROOT_CONFIG_MISSING,
+            "root_config was None on rank 0 — internal invariant violated"
+        );
+        assert_eq!(
+            En.training_failed_trace(7, "solver failed"),
+            "training failed after 7 iterations: solver failed"
+        );
+        assert_eq!(
+            En.training_failed_partial_outputs(7, "out", "out/policy"),
+            "Training failed after 7 iterations. Partial outputs written to out; the partial \
+             policy is in out/policy."
+        );
+        assert_eq!(
+            En.solver_stats_counter_overflow("lp_solves", (1u64 << 53) + 1),
+            "solver stats counter 'lp_solves' = 9007199254740993 exceeds 2^53 (f64 \
+             integer-precision limit). MPI allreduce(Sum) packing would lose precision. Reduce \
+             iteration count or split the run."
+        );
     }
 
     /// `2^53` is the largest integer exactly representable as `f64`, so it must

@@ -40,6 +40,7 @@ use novomodelo_sddp::policy::orchestration::write_checkpoint;
 use novomodelo_sddp::solver_stats_log_to_rows;
 
 use crate::error::CliError;
+use crate::i18n::{Active as T, CommandText};
 use crate::summary::print_output_path;
 
 /// Arguments for [`write_training_outputs`].
@@ -60,7 +61,7 @@ pub(super) struct WriteTrainingArgs<'a> {
 pub(super) fn write_training_outputs(args: &WriteTrainingArgs<'_>) -> Result<PathBuf, CliError> {
     if !args.quiet {
         use std::io::Write;
-        let _ = args.out.write_line("Writing training outputs...");
+        let _ = args.out.write_line(T::WRITING_TRAINING_OUTPUTS);
         let _ = std::io::stdout().flush();
     }
     let write_start = std::time::Instant::now();
@@ -159,7 +160,7 @@ pub(super) struct WriteSimulationArgs<'a> {
 pub(super) fn write_simulation_outputs(args: &WriteSimulationArgs<'_>) -> Result<(), CliError> {
     if !args.quiet {
         use std::io::Write;
-        let _ = args.out.write_line("Writing simulation outputs...");
+        let _ = args.out.write_line(T::WRITING_SIMULATION_OUTPUTS);
         let _ = std::io::stdout().flush();
     }
     let write_start = std::time::Instant::now();

@@ -278,6 +278,11 @@ pub trait ErrorText {
     fn init_directory_not_empty(&self, path: impl Display) -> String;
     fn init_directory_not_empty_context(&self, path: impl Display) -> String;
     fn init_creating_directory(&self, path: impl Display) -> String;
+
+    const ROOT_CONFIG_MISSING: &'static str;
+    fn rank_panicked(&self, rank: usize) -> String;
+    fn rank_prefix(&self, rank: usize) -> String;
+    fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String;
 }
 
 /// Text of the non-diagnostic status lines.
@@ -320,6 +325,17 @@ pub trait CommandText {
     const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str;
     const INIT_NEXT_STEPS: &'static str;
     fn init_created(&self, directory: impl Display, template: impl Display) -> String;
+
+    const RUN_NOTHING_TO_DO: &'static str;
+    const WRITING_TRAINING_OUTPUTS: &'static str;
+    const WRITING_SIMULATION_OUTPUTS: &'static str;
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String;
+    fn training_failed_partial_outputs(
+        &self,
+        iterations: u64,
+        output_dir: impl Display,
+        policy_dir: impl Display,
+    ) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

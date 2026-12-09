@@ -512,6 +512,20 @@ impl ErrorText for PtBr {
     fn init_creating_directory(&self, path: impl Display) -> String {
         En.init_creating_directory(path)
     }
+
+    const ROOT_CONFIG_MISSING: &'static str = En::ROOT_CONFIG_MISSING;
+
+    fn rank_panicked(&self, rank: usize) -> String {
+        En.rank_panicked(rank)
+    }
+
+    fn rank_prefix(&self, rank: usize) -> String {
+        En.rank_prefix(rank)
+    }
+
+    fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String {
+        En.solver_stats_counter_overflow(label, value)
+    }
 }
 
 impl CommandText for PtBr {
@@ -580,5 +594,22 @@ impl CommandText for PtBr {
 
     fn init_created(&self, directory: impl Display, template: impl Display) -> String {
         En.init_created(directory, template)
+    }
+
+    const RUN_NOTHING_TO_DO: &'static str = En::RUN_NOTHING_TO_DO;
+    const WRITING_TRAINING_OUTPUTS: &'static str = En::WRITING_TRAINING_OUTPUTS;
+    const WRITING_SIMULATION_OUTPUTS: &'static str = En::WRITING_SIMULATION_OUTPUTS;
+
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
+        En.training_failed_trace(iterations, error)
+    }
+
+    fn training_failed_partial_outputs(
+        &self,
+        iterations: u64,
+        output_dir: impl Display,
+        policy_dir: impl Display,
+    ) -> String {
+        En.training_failed_partial_outputs(iterations, output_dir, policy_dir)
     }
 }

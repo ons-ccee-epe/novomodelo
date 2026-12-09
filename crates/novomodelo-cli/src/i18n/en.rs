@@ -679,6 +679,26 @@ impl ErrorText for En {
     fn init_creating_directory(&self, path: impl Display) -> String {
         format!("creating directory '{path}'")
     }
+
+    const ROOT_CONFIG_MISSING: &'static str =
+        "root_config was None on rank 0 \u{2014} internal invariant violated";
+
+    fn rank_panicked(&self, rank: usize) -> String {
+        format!("rank {rank}: panicked; aborting the MPI job")
+    }
+
+    fn rank_prefix(&self, rank: usize) -> String {
+        format!("rank {rank}:")
+    }
+
+    fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String {
+        format!(
+            "solver stats counter '{label}' = {value} \
+             exceeds 2^53 (f64 integer-precision limit). MPI \
+             allreduce(Sum) packing would lose precision. \
+             Reduce iteration count or split the run."
+        )
+    }
 }
 
 impl CommandText for En {
@@ -748,5 +768,26 @@ impl CommandText for En {
 
     fn init_created(&self, directory: impl Display, template: impl Display) -> String {
         format!("Created {directory} case directory from template '{template}':")
+    }
+
+    const RUN_NOTHING_TO_DO: &'static str =
+        "Training disabled, simulation disabled \u{2014} nothing to do.";
+    const WRITING_TRAINING_OUTPUTS: &'static str = "Writing training outputs...";
+    const WRITING_SIMULATION_OUTPUTS: &'static str = "Writing simulation outputs...";
+
+    fn training_failed_trace(&self, iterations: u64, error: impl Display) -> String {
+        format!("training failed after {iterations} iterations: {error}")
+    }
+
+    fn training_failed_partial_outputs(
+        &self,
+        iterations: u64,
+        output_dir: impl Display,
+        policy_dir: impl Display,
+    ) -> String {
+        format!(
+            "Training failed after {iterations} iterations. Partial outputs written to \
+             {output_dir}; the partial policy is in {policy_dir}."
+        )
     }
 }
