@@ -12,6 +12,7 @@ use tempfile::TempDir;
 mod common;
 
 use common::golden::{Rule, assert_golden, assert_neutral, normalize};
+use common::i18n::{Active as T, ErrorText};
 
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
@@ -48,7 +49,9 @@ fn test_init_unknown_template_fails() {
         .args(["init", "--template", "bogus", dir_str])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Available"));
+        .stderr(predicate::str::contains(
+            T.init_unknown_template("bogus", "1dtoy"),
+        ));
 }
 
 #[test]

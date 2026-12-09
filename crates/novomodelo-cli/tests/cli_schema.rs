@@ -16,6 +16,7 @@ use tempfile::TempDir;
 mod common;
 
 use common::golden::{Rule, assert_golden, normalize};
+use common::i18n::{Active as T, CommandText};
 
 fn novomodelo() -> Command {
     Command::new(assert_cmd::cargo::cargo_bin!("novomodelo"))
@@ -26,7 +27,7 @@ fn test_schema_export_writes_files() {
     let tmp = TempDir::new().unwrap();
     let output_dir = tmp.path();
 
-    novomodelo()
+    let assert = novomodelo()
         .args([
             "schema",
             "export",
@@ -34,15 +35,17 @@ fn test_schema_export_writes_files() {
             &output_dir.to_string_lossy(),
         ])
         .assert()
-        .success()
-        .stderr(predicate::str::contains("Exported"))
-        .stderr(predicate::str::contains("schema files to"));
+        .success();
 
     let schema_files: Vec<_> = std::fs::read_dir(output_dir)
         .unwrap()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_string_lossy().ends_with(".schema.json"))
         .collect();
+
+    assert.stderr(predicate::str::contains(
+        T.schema_exported(schema_files.len(), output_dir.display()),
+    ));
 
     // Compare emitted vs committed `schemas/` basenames as sets derived
     // at test time — never a hard-coded count — so a dropped/added/renamed schema fails.
@@ -108,18 +111,21 @@ fn test_schema_export_writes_files() {
 fn test_schema_export_default_dir() {
     let tmp = TempDir::new().unwrap();
 
-    novomodelo()
+    let assert = novomodelo()
         .args(["schema", "export"])
         .current_dir(tmp.path())
         .assert()
-        .success()
-        .stderr(predicate::str::contains("Exported"));
+        .success();
 
     let schema_files: Vec<_> = std::fs::read_dir(tmp.path())
         .unwrap()
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_string_lossy().ends_with(".schema.json"))
         .collect();
+
+    assert.stderr(predicate::str::contains(
+        T.schema_exported(schema_files.len(), "."),
+    ));
 
     assert!(
         !schema_files.is_empty(),
@@ -134,7 +140,7 @@ fn test_schema_export_creates_dir() {
 
     assert!(!new_dir.exists(), "precondition: directory must not exist");
 
-    novomodelo()
+    let assert = novomodelo()
         .args([
             "schema",
             "export",
@@ -142,8 +148,7 @@ fn test_schema_export_creates_dir() {
             &new_dir.to_string_lossy(),
         ])
         .assert()
-        .success()
-        .stderr(predicate::str::contains("Exported"));
+        .success();
 
     assert!(new_dir.exists(), "output directory must be created");
 
@@ -152,6 +157,10 @@ fn test_schema_export_creates_dir() {
         .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_string_lossy().ends_with(".schema.json"))
         .collect();
+
+    assert.stderr(predicate::str::contains(
+        T.schema_exported(schema_files.len(), new_dir.display()),
+    ));
 
     assert!(
         !schema_files.is_empty(),
