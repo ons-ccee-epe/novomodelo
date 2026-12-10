@@ -21,4 +21,5 @@ The catalog under `crates/novomodelo-cli/src/i18n/` holds every localized termin
 - **Output boundary.** No catalog output reaches `validate --json` stdout or any file writer.
 - **Mask anchors.** A label that a golden test uses as a mask anchor is a `const` (padded when the label is column-aligned), and every locale's method that prints the label builds its output from that const, never from a re-typed copy. Otherwise the anchor occurs zero times in that locale's output and the golden harness panics.
 - **Call-site import.** `use crate::i18n::{Active as T, <Area>Text};` is the sanctioned form, an exception to `imports.md` §2(i).
+- **Review.** `python3 scripts/i18n/compare_goldens.py` shows the en and pt-BR goldens side by side; `--changed <ref>` limits it to a change, `--untranslated` lists English residue to check against the CLI README's "Text that stays in English".
 - **Delegation.** Outside `impl NumberText for PtBr`, a delegation to `En` marks an untranslated item, and the pt-br binary prints English for it until it is translated. `impl NumberText for PtBr` delegates permanently because both locales share the numeric format.

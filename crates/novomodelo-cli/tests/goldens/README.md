@@ -48,6 +48,10 @@ cargo test -p novomodelo-cli
 cargo test -p novomodelo-cli --features pt-br
 ```
 
+To review a change in both locales at once, run
+`python3 scripts/i18n/compare_goldens.py --changed <ref>`; `--untranslated` lists the lines
+the pt-BR build still prints in English.
+
 A `neutral/` golden is a machine-readable contract (`validate --json`, the `init` tree):
 change it only together with its consumers.
 
