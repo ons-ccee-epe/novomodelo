@@ -2,7 +2,7 @@
 //! Both locales always compile so a missing catalog item fails the build; the `pt-br` feature
 //! selects which one the [`Active`] re-export names.
 
-use std::fmt::Display;
+use std::fmt::{self, Display};
 
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::Diagnostic;
@@ -347,6 +347,28 @@ pub trait ErrorText {
     fn broadcast_deserialization_error(&self, err: impl Display) -> String;
 }
 
+/// A tracing field value captured for a coded library warning.
+#[derive(Debug)]
+pub enum WarningValue {
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Bool(bool),
+    Text(String),
+}
+
+impl Display for WarningValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Int(v) => v.fmt(f),
+            Self::UInt(v) => v.fmt(f),
+            Self::Float(v) => v.fmt(f),
+            Self::Bool(v) => v.fmt(f),
+            Self::Text(v) => v.fmt(f),
+        }
+    }
+}
+
 /// Text of the library's validation findings.
 pub trait DiagnosticText {
     /// Renders a library validation finding.
@@ -355,6 +377,11 @@ pub trait DiagnosticText {
     /// Renders the finding's location for the `(entity)` part of its line, from the typed locator
     /// when the finding carries one, else the recorded `entity` string verbatim.
     fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String>;
+
+    /// Renders a coded library tracing warning from its `arg.*` values in site order; `None`
+    /// leaves the stock English text, which a locale returns for an unknown code or for
+    /// arguments it cannot read.
+    fn library_warning(&self, code: &str, args: &[(&'static str, WarningValue)]) -> Option<String>;
 }
 
 /// The error description with each finding rendered through the catalog; `description` itself

@@ -15,7 +15,9 @@ use novomodelo_stochastic::StochasticError;
 
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
-use crate::i18n::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
+use crate::i18n::{
+    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText, WarningValue,
+};
 
 struct Case {
     name: &'static str,
@@ -465,8 +467,18 @@ fn diagnostic_cases() -> Vec<Case> {
         field: "bus_id",
     });
     let recorded = Some("Hydro 5 unit group 2");
+    let warning_code = "sddp.setup.max_active_below_forward_passes";
+    let warning_args = [
+        ("max_active", WarningValue::UInt(5)),
+        ("forward_passes", WarningValue::UInt(10)),
+    ];
     vec![
         method!(diagnostic(&structural)),
+        Case {
+            name: "library_warning",
+            en: format!("{:?}", En.library_warning(warning_code, &warning_args)),
+            pt: format!("{:?}", PtBr.library_warning(warning_code, &warning_args)),
+        },
         Case {
             name: "entity",
             en: En
@@ -637,6 +649,166 @@ fn pt_br_leak_cases_cover_every_item() {
                 "{name} has a case in more than one trait"
             );
         }
+    }
+}
+
+const STOCK_FRAGMENTS: &[(&str, &str)] = &[
+    (
+        "sddp.training.fused_terminal_slice_missing",
+        "slice missing for",
+    ),
+    (
+        "sddp.lp.inert_plant_floor_override",
+        "the override has no effect",
+    ),
+    (
+        "sddp.convergence.lower_bound_above_upper_bound",
+        "is above the upper bound",
+    ),
+    (
+        "sddp.setup.inflow_lag_resolution_step",
+        "step from months to quarters",
+    ),
+    ("sddp.setup.max_active_below_forward_passes", "is less than"),
+    (
+        "sddp.setup.cost_scale_factor_outside_advisory_range",
+        "is outside the advisory range",
+    ),
+    (
+        "sddp.setup.anticipated_thermal_sub_stage_lead",
+        "resolves to a",
+    ),
+    (
+        "sddp.setup.post_study_delivery_without_boundary",
+        "resolve a post-study",
+    ),
+    (
+        "sddp.setup.training_enumerated_simulation_sampled",
+        "exact lower bound from exhaustive",
+    ),
+    (
+        "sddp.setup.simulation_enumerated_training_sampled",
+        "weighted census simulation statistics are available",
+    ),
+    (
+        "sddp.production.fpha_no_turbine_capacity",
+        "has no turbine capacity",
+    ),
+    (
+        "sddp.production.fpha_fit_deviation",
+        "from the exact production function",
+    ),
+    (
+        "sddp.production.evaporation_without_geometry",
+        "but no geometry data",
+    ),
+    (
+        "sddp.production.evaporation_zero_area",
+        "disabling evaporation",
+    ),
+    (
+        "sddp.solve.stage_lp_hard_generic_constraints",
+        "without slack",
+    ),
+    (
+        "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
+        "has fewer scenarios",
+    ),
+    (
+        "stochastic.sampling.fewer_windows_than_forward_passes",
+        "historical sampling will repeat windows",
+    ),
+    (
+        "stochastic.sampling.historical_library_fewer_windows_than_forward_passes",
+        "windows will be reused",
+    ),
+    (
+        "stochastic.sampling.out_of_sample_noise_method_not_implemented",
+        "not implemented in the forward pass",
+    ),
+    (
+        "stochastic.correlation.jacobi_not_converged",
+        "did not converge",
+    ),
+    (
+        "stochastic.correlation.groups_partially_resolved",
+        "resolve only part of their entities",
+    ),
+    (
+        "stochastic.tree.moment_matching_untouched_coordinates",
+        "as drawn",
+    ),
+    (
+        "stochastic.tree.moment_matching_copy_opening_count_mismatch",
+        "copy a noise-group stage",
+    ),
+    (
+        "stochastic.tree.external_scenarios_below_branching_factor",
+        "raw scenarios",
+    ),
+    (
+        "stochastic.tree.historical_windows_below_branching_factor",
+        "historical windows",
+    ),
+    (
+        "stochastic.estimation.majority_negative_observations",
+        "majority negative observations",
+    ),
+    (
+        "stochastic.estimation.constant_series",
+        "has constant series",
+    ),
+    (
+        "stochastic.estimation.near_zero_standardized_variance",
+        "standardized inflow variance",
+    ),
+    ("io.estimation.std_ratio_diverges", "std ratio diverges"),
+];
+
+#[test]
+fn pt_br_translates_every_library_warning_code() {
+    let exported = [
+        novomodelo_sddp::WARNING_CODES,
+        novomodelo_stochastic::WARNING_CODES,
+        novomodelo_io::WARNING_CODES,
+    ]
+    .concat();
+    let exported_codes: BTreeSet<&str> = exported.iter().map(|(code, _)| *code).collect();
+    let fragment_codes: BTreeSet<&str> = STOCK_FRAGMENTS.iter().map(|(code, _)| *code).collect();
+    assert_eq!(
+        exported.len(),
+        exported_codes.len(),
+        "duplicate exported code"
+    );
+    assert_eq!(
+        STOCK_FRAGMENTS.len(),
+        fragment_codes.len(),
+        "duplicate fragment code"
+    );
+    assert_eq!(
+        exported_codes, fragment_codes,
+        "the fragment table and the exported code lists differ"
+    );
+    for (code, arg_names) in exported {
+        let args: Vec<_> = arg_names
+            .iter()
+            .map(|name| (*name, WarningValue::UInt(1)))
+            .collect();
+        assert!(
+            En.library_warning(code, &args).is_none(),
+            "{code}: the English locale must leave the stock text"
+        );
+        let text = PtBr.library_warning(code, &args);
+        assert!(text.is_some(), "{code}: no Portuguese text");
+        let text = text.unwrap().to_lowercase();
+        let (_, fragment) = STOCK_FRAGMENTS
+            .iter()
+            .find(|(fragment_code, _)| *fragment_code == code)
+            .unwrap();
+        assert!(
+            !text.contains(fragment),
+            "{code}: the Portuguese text contains the English fragment `{fragment}`"
+        );
     }
 }
 

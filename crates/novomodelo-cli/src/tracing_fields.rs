@@ -1,36 +1,114 @@
-//! Tracing field formatter that hides the structured `code` and `arg.*` fields.
+//! Tracing field formatter for coded library warnings.
 //!
-//! Those fields identify a library warning and carry its translation arguments;
-//! they are not message text, so the stock `name=value` rendering must not print them.
+//! The `code` and `arg.*` fields identify a library warning and carry its translation
+//! arguments; they are not message text, so they never print as `name=value`. When the
+//! active locale has text for the code, that text replaces the event's message.
 
 use std::fmt;
 
 use tracing::field::{Field, Visit};
-use tracing_subscriber::field::{MakeVisitor, VisitFmt, VisitOutput};
-use tracing_subscriber::fmt::format::{DefaultVisitor, Writer};
+use tracing_subscriber::field::{RecordFields, VisitOutput};
+use tracing_subscriber::fmt::format::{DefaultVisitor, FormatFields, Writer};
+
+use crate::i18n::{Active as T, DiagnosticText, WarningValue};
 
 pub(crate) struct LibraryFields;
 
-pub(crate) struct LibraryVisitor<'a>(DefaultVisitor<'a>);
-
-fn is_hidden(field: &Field) -> bool {
-    let name = field.name();
-    name == "code" || name.starts_with("arg.")
+impl<'w> FormatFields<'w> for LibraryFields {
+    fn format_fields<R: RecordFields>(&self, writer: Writer<'w>, fields: R) -> fmt::Result {
+        format_with(|code, args| T.library_warning(code, args), writer, &fields)
+    }
 }
 
-impl<'a> MakeVisitor<Writer<'a>> for LibraryFields {
-    type Visitor = LibraryVisitor<'a>;
+fn format_with<R: RecordFields>(
+    translate: impl FnOnce(&str, &[(&'static str, WarningValue)]) -> Option<String>,
+    mut writer: Writer<'_>,
+    fields: &R,
+) -> fmt::Result {
+    let mut captured = Captured::default();
+    fields.record(&mut captured);
+    let text = captured
+        .code
+        .and_then(|code| translate(&code, &captured.args));
+    let mut visitor = match text {
+        Some(text) => {
+            writer.write_str(&text)?;
+            LibraryVisitor::new(DefaultVisitor::new(writer, false), true)
+        }
+        None => LibraryVisitor::new(DefaultVisitor::new(writer, true), false),
+    };
+    fields.record(&mut visitor);
+    visitor.inner.finish()
+}
 
-    fn make_visitor(&self, writer: Writer<'a>) -> Self::Visitor {
-        LibraryVisitor(DefaultVisitor::new(writer, true))
+#[derive(Default)]
+struct Captured {
+    code: Option<String>,
+    args: Vec<(&'static str, WarningValue)>,
+}
+
+impl Captured {
+    fn capture(&mut self, field: &Field, value: WarningValue) {
+        if let Some(name) = field.name().strip_prefix("arg.") {
+            self.args.push((name, value));
+        } else if field.name() == "code"
+            && let WarningValue::Text(code) = value
+        {
+            self.code = Some(code);
+        }
+    }
+}
+
+impl Visit for Captured {
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        self.capture(field, WarningValue::Float(value));
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        self.capture(field, WarningValue::Int(value));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.capture(field, WarningValue::UInt(value));
+    }
+
+    fn record_bool(&mut self, field: &Field, value: bool) {
+        self.capture(field, WarningValue::Bool(value));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.capture(field, WarningValue::Text(value.to_owned()));
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        self.capture(field, WarningValue::Text(format!("{value:?}")));
+    }
+}
+
+struct LibraryVisitor<'a> {
+    inner: DefaultVisitor<'a>,
+    skip_message: bool,
+}
+
+impl<'a> LibraryVisitor<'a> {
+    fn new(inner: DefaultVisitor<'a>, skip_message: bool) -> Self {
+        Self {
+            inner,
+            skip_message,
+        }
+    }
+
+    fn is_hidden(&self, field: &Field) -> bool {
+        let name = field.name();
+        name == "code" || name.starts_with("arg.") || (self.skip_message && name == "message")
     }
 }
 
 macro_rules! forward_unless_hidden {
     ($($method:ident($value:ty)),* $(,)?) => {$(
         fn $method(&mut self, field: &Field, value: $value) {
-            if !is_hidden(field) {
-                self.0.$method(field, value);
+            if !self.is_hidden(field) {
+                self.inner.$method(field, value);
             }
         }
     )*};
@@ -51,27 +129,27 @@ impl Visit for LibraryVisitor<'_> {
     }
 }
 
-impl VisitOutput<fmt::Result> for LibraryVisitor<'_> {
-    fn finish(self) -> fmt::Result {
-        self.0.finish()
-    }
-}
-
-impl VisitFmt for LibraryVisitor<'_> {
-    fn writer(&mut self) -> &mut dyn fmt::Write {
-        self.0.writer()
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io;
     use std::sync::{Arc, Mutex};
+    use std::{fmt, io};
 
     use tracing::warn;
-    use tracing_subscriber::fmt::format::{DefaultFields, FormatFields};
+    use tracing_subscriber::field::RecordFields;
+    use tracing_subscriber::fmt::format::{DefaultFields, FormatFields, Writer};
 
-    use super::LibraryFields;
+    use super::{LibraryFields, format_with};
+    use crate::i18n::WarningValue;
+
+    type Translate = fn(&str, &[(&'static str, WarningValue)]) -> Option<String>;
+
+    struct Stub(Translate);
+
+    impl<'w> FormatFields<'w> for Stub {
+        fn format_fields<R: RecordFields>(&self, writer: Writer<'w>, fields: R) -> fmt::Result {
+            format_with(self.0, writer, &fields)
+        }
+    }
 
     #[derive(Clone, Default)]
     struct Captured(Arc<Mutex<Vec<u8>>>);
@@ -126,5 +204,65 @@ mod tests {
     fn event_without_fields_is_unchanged() {
         let stock = render(DefaultFields::new(), || warn!("cap reached"));
         assert_eq!(render(LibraryFields, || warn!("cap reached")), stock);
+    }
+
+    #[test]
+    fn coded_event_prints_the_catalog_text_then_the_visible_fields() {
+        let translated = render(Stub(|_, _| Some("answer".to_owned())), || {
+            warn!(code = "x", arg.n = 5, hydro_id = 3, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || warn!(hydro_id = 3, "answer"));
+        assert!(stock.contains("hydro_id"));
+        assert_eq!(translated, stock);
+    }
+
+    #[test]
+    fn coded_event_without_visible_fields_prints_only_the_catalog_text() {
+        let translated = render(Stub(|_, _| Some("answer".to_owned())), || {
+            warn!(code = "x", arg.n = 5, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || warn!("answer"));
+        assert_eq!(translated, stock);
+    }
+
+    #[test]
+    fn coded_event_without_catalog_text_keeps_the_stock_message() {
+        let unanswered = render(Stub(|_, _| None), || {
+            warn!(code = "x", arg.n = 5, hydro_id = 3, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || {
+            warn!(hydro_id = 3, "cap reached");
+        });
+        assert_eq!(unanswered, stock);
+    }
+
+    #[test]
+    fn uncoded_event_does_not_consult_the_catalog() {
+        let uncoded = render(Stub(|_, _| Some("answer".to_owned())), || {
+            warn!(hydro_id = 3, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || {
+            warn!(hydro_id = 3, "cap reached");
+        });
+        assert_eq!(uncoded, stock);
+    }
+
+    #[test]
+    fn catalog_receives_the_code_and_the_typed_arguments() {
+        let echoed = render(Stub(|code, args| Some(format!("{code} {args:?}"))), || {
+            warn!(
+                code = "x",
+                arg.count = 5u64,
+                arg.delta = -2,
+                arg.ratio = 0.5,
+                arg.flag = true,
+                arg.name = %"Itaipu",
+                arg.ids = ?vec![1, 2],
+                "cap reached"
+            );
+        });
+        let expected = r#"x [("count", UInt(5)), ("delta", Int(-2)), ("ratio", Float(0.5)), ("flag", Bool(true)), ("name", Text("Itaipu")), ("ids", Text("[1, 2]"))]"#;
+        let stock = render(DefaultFields::new(), || warn!("{expected}"));
+        assert_eq!(echoed, stock);
     }
 }

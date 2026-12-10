@@ -1,1 +1,1 @@
-[33m WARN[0m max_active_per_stage (5) is less than forward_passes (10): in a stage whose row pool receives 10 rows per iteration, the cap evicts at every iteration every row this run added in an earlier iteration; rows loaded from a policy are not affected
+[33m WARN[0m max_active_per_stage (5) é menor que forward_passes (10): em um estágio cujo conjunto de linhas recebe 10 linhas por iteração, o limite elimina a cada iteração todas as linhas que esta execução adicionou em uma iteração anterior; as linhas carregadas de uma política não são afetadas

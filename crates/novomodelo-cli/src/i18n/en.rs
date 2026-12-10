@@ -9,7 +9,9 @@ use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
 
-use super::{CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText};
+use super::{
+    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText, WarningValue,
+};
 
 /// The English locale.
 #[cfg_attr(
@@ -918,6 +920,14 @@ impl DiagnosticText for En {
             return Some(locator.to_string());
         }
         entity.map(str::to_owned)
+    }
+
+    fn library_warning(
+        &self,
+        _code: &str,
+        _args: &[(&'static str, WarningValue)],
+    ) -> Option<String> {
+        None
     }
 }
 

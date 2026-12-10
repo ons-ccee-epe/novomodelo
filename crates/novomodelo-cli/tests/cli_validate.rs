@@ -810,9 +810,7 @@ fn validate_prints_the_budget_below_forward_passes_warning_once() {
     assert!(output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
-        stderr
-            .matches("max_active_per_stage (5) is less than forward_passes (10)")
-            .count(),
+        stderr.matches("max_active_per_stage (5)").count(),
         1,
         "{stderr}"
     );
