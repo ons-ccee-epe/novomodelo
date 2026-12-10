@@ -61,6 +61,7 @@ pub mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod validation;
+pub(crate) mod warning_codes;
 pub(crate) mod windowed_history;
 
 pub use broadcast::{BroadcastComputedParameter, BroadcastParameterKind, BroadcastScalarParameter};
@@ -154,6 +155,7 @@ pub use system::{
 pub use validation::scalar_parameters::validate_scalar_parameters;
 pub use validation::structural::{FileManifest, InputFile, validate_structure};
 pub use validation::{ErrorKind, Severity, ValidationContext, ValidationEntry};
+pub use warning_codes::WARNING_CODES;
 
 use novomodelo_core::{ScalarParameter, System};
 use std::path::Path;

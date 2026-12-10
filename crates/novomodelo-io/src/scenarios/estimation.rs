@@ -700,6 +700,13 @@ fn validate_partial_estimation_coverage(
     let std_ratio_warnings = check_std_ratio_divergence(system, fitting_stats, stages);
     for w in &std_ratio_warnings {
         tracing::warn!(
+            code = "io.estimation.std_ratio_diverges",
+            arg.hydro_id = w.hydro_id.0,
+            arg.season_a = w.season_a,
+            arg.season_b = w.season_b,
+            arg.divergence = w.divergence,
+            arg.user_ratio = w.user_ratio,
+            arg.estimated_ratio = w.estimated_ratio,
             "hydro {} season {}->{} std ratio diverges {:.1}x between \
              user ({:.2}) and estimated ({:.2})",
             w.hydro_id.0,
