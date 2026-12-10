@@ -67,8 +67,16 @@ use training::run_training_phase;
 
 /// Arguments for the `novomodelo run` subcommand.
 #[derive(Debug, Args)]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct RunArgs {
-    #[arg(help = <T as HelpText>::RUN_CASE_DIR_HELP)]
+    #[arg(
+        help = <T as HelpText>::RUN_CASE_DIR_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
     pub case_dir: PathBuf,
 
     #[arg(long, value_name = "DIR", help = <T as HelpText>::RUN_OUTPUT_HELP)]

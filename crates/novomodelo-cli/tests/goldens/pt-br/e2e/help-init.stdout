@@ -1,12 +1,12 @@
 Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
 
-Usage: novomodelo init [OPTIONS] [DIRECTORY]
+Uso: novomodelo init [OPTIONS] [DIRECTORY]
 
-Arguments:
+Argumentos:
   [DIRECTORY]
           Diretório de destino em que os arquivos do modelo de caso serão gravados
 
-Options:
+Opções:
       --color <COLOR>
           Controla a saída colorida ANSI no stdout e no stderr.
           
@@ -29,4 +29,4 @@ Options:
           Sobrescreve os arquivos existentes no diretório de destino
 
   -h, --help
-          Print help (see a summary with '-h')
+          Imprime a ajuda (veja um resumo com '-h')

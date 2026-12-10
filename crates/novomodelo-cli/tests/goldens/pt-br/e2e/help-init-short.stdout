@@ -1,13 +1,13 @@
 Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
 
-Usage: novomodelo init [OPTIONS] [DIRECTORY]
+Uso: novomodelo init [OPTIONS] [DIRECTORY]
 
-Arguments:
+Argumentos:
   [DIRECTORY]  Diretório de destino em que os arquivos do modelo de caso serão gravados
 
-Options:
+Opções:
       --color <COLOR>    Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
       --template <NAME>  Nome do modelo de caso a partir do qual criar a estrutura (por exemplo `1dtoy`)
       --list             Lista todos os modelos de caso disponíveis e encerra
       --force            Sobrescreve os arquivos existentes no diretório de destino
-  -h, --help             Print help (see more with '--help')
+  -h, --help             Imprime a ajuda (veja mais com '--help')

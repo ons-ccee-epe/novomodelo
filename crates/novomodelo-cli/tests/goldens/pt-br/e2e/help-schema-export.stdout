@@ -1,8 +1,8 @@
 Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório
 
-Usage: novomodelo schema export [OPTIONS]
+Uso: novomodelo schema export [OPTIONS]
 
-Options:
+Opções:
       --color <COLOR>
           Controla a saída colorida ANSI no stdout e no stderr.
           
@@ -23,4 +23,4 @@ Options:
           [default: .]
 
   -h, --help
-          Print help (see a summary with '-h')
+          Imprime a ajuda (veja um resumo com '-h')

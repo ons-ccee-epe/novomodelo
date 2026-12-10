@@ -13,6 +13,11 @@ use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
 /// Arguments for the `novomodelo schema` subcommand.
 #[derive(Debug, Args)]
+#[command(
+    disable_help_flag = true,
+    subcommand_help_heading = <T as HelpText>::COMMANDS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct SchemaArgs {
     #[command(subcommand)]
     pub command: SchemaCommand,
@@ -27,6 +32,11 @@ pub enum SchemaCommand {
 
 /// Arguments for the `novomodelo schema export` sub-subcommand.
 #[derive(Debug, Args)]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct ExportArgs {
     #[arg(
         long,

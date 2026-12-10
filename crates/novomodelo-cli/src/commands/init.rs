@@ -15,7 +15,20 @@ use crate::templates;
 
 /// Arguments for the `novomodelo init` subcommand.
 #[derive(Debug, Args)]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct InitArgs {
+    #[arg(
+        required_unless_present = "list",
+        conflicts_with = "list",
+        help = <T as HelpText>::INIT_DIRECTORY_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
+    pub directory: Option<PathBuf>,
+
     #[arg(
         long,
         value_name = "NAME",
@@ -30,13 +43,6 @@ pub struct InitArgs {
 
     #[arg(long, help = <T as HelpText>::INIT_FORCE_HELP)]
     pub force: bool,
-
-    #[arg(
-        required_unless_present = "list",
-        conflicts_with = "list",
-        help = <T as HelpText>::INIT_DIRECTORY_HELP
-    )]
-    pub directory: Option<PathBuf>,
 }
 
 /// Execute the `init` subcommand.

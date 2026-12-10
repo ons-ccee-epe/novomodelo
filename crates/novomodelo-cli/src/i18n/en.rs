@@ -1093,4 +1093,10 @@ impl HelpText for En {
         "Export JSON Schema files for all input types to a directory";
     const SCHEMA_OUTPUT_DIR_HELP: &'static str = "Directory to write schema files into";
     const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Directory to write schema files into.\n\nThe directory is created if it does not exist. Existing schema files are overwritten without prompting (schemas are generated, not hand-edited).";
+    const USAGE_HEADING: &'static str = "Usage";
+    const ARGUMENTS_HEADING: &'static str = "Arguments";
+    const OPTIONS_HEADING: &'static str = "Options";
+    const COMMANDS_HEADING: &'static str = "Commands";
+    const HELP_FLAG_HELP: &'static str = "Print help (see more with '--help')";
+    const HELP_FLAG_LONG_HELP: &'static str = "Print help (see a summary with '-h')";
 }

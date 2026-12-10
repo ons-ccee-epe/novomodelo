@@ -4121,4 +4121,10 @@ impl HelpText for PtBr {
     const SCHEMA_OUTPUT_DIR_HELP: &'static str =
         "Diretório em que os arquivos de esquema serão gravados";
     const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Diretório em que os arquivos de esquema serão gravados.\n\nO diretório é criado se não existir. Os arquivos de esquema existentes são sobrescritos sem pedir confirmação (os esquemas são gerados, não editados à mão).";
+    const USAGE_HEADING: &'static str = "Uso";
+    const ARGUMENTS_HEADING: &'static str = "Argumentos";
+    const OPTIONS_HEADING: &'static str = "Opções";
+    const COMMANDS_HEADING: &'static str = "Comandos";
+    const HELP_FLAG_HELP: &'static str = "Imprime a ajuda (veja mais com '--help')";
+    const HELP_FLAG_LONG_HELP: &'static str = "Imprime a ajuda (veja um resumo com '-h')";
 }

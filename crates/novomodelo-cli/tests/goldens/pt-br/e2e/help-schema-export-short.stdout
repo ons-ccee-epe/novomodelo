@@ -1,8 +1,8 @@
 Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório
 
-Usage: novomodelo schema export [OPTIONS]
+Uso: novomodelo schema export [OPTIONS]
 
-Options:
+Opções:
       --color <COLOR>            Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
       --output-dir <OUTPUT_DIR>  Diretório em que os arquivos de esquema serão gravados [default: .]
-  -h, --help                     Print help (see more with '--help')
+  -h, --help                     Imprime a ajuda (veja mais com '--help')

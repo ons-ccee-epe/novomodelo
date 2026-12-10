@@ -1,8 +1,8 @@
 Imprime a versão, o backend do solver e as informações de compilação
 
-Usage: novomodelo version [OPTIONS]
+Uso: novomodelo version [OPTIONS]
 
-Options:
+Opções:
       --color <COLOR>
           Controla a saída colorida ANSI no stdout e no stderr.
           
@@ -16,4 +16,4 @@ Options:
           [default: auto]
 
   -h, --help
-          Print help (see a summary with '-h')
+          Imprime a ajuda (veja um resumo com '-h')

@@ -1,12 +1,12 @@
 Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso
 
-Usage: novomodelo schema [OPTIONS] <COMMAND>
+Uso: novomodelo schema [OPTIONS] <COMMAND>
 
-Commands:
+Comandos:
   export  Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório
   help    Print this message or the help of the given subcommand(s)
 
-Options:
+Opções:
       --color <COLOR>
           Controla a saída colorida ANSI no stdout e no stderr.
           
@@ -20,4 +20,4 @@ Options:
           [default: auto]
 
   -h, --help
-          Print help (see a summary with '-h')
+          Imprime a ajuda (veja um resumo com '-h')

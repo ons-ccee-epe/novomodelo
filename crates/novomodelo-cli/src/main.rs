@@ -10,6 +10,7 @@
 mod banner;
 mod commands;
 mod error;
+mod help;
 mod i18n;
 #[cfg(test)]
 mod i18n_checks;
@@ -20,7 +21,7 @@ mod tracing_fields;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{FromArgMatches, Parser, Subcommand, ValueEnum};
 use tracing::Level;
 use tracing_subscriber::{
     Layer, filter::dynamic_filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
@@ -70,7 +71,14 @@ pub(crate) fn mark_non_root_rank() {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "novomodelo", about = <Active as HelpText>::ABOUT)]
+#[command(
+    name = "novomodelo",
+    about = <Active as HelpText>::ABOUT,
+    disable_help_flag = true,
+    next_help_heading = <Active as HelpText>::OPTIONS_HEADING,
+    subcommand_help_heading = <Active as HelpText>::COMMANDS_HEADING,
+    help_template = help::template()
+)]
 struct Cli {
     #[arg(
         long,
@@ -95,12 +103,19 @@ enum Command {
     Validate(ValidateArgs),
     #[command(about = <Active as HelpText>::SCHEMA_ABOUT)]
     Schema(SchemaArgs),
-    #[command(about = <Active as HelpText>::VERSION_ABOUT)]
+    #[command(
+        about = <Active as HelpText>::VERSION_ABOUT,
+        disable_help_flag = true,
+        help_template = help::template()
+    )]
     Version,
 }
 
 fn main() {
-    let cli = Cli::parse();
+    let cli = help::command()
+        .try_get_matches()
+        .and_then(|matches| Cli::from_arg_matches(&matches))
+        .unwrap_or_else(|err| err.exit());
 
     resolve_color(cli.color);
 

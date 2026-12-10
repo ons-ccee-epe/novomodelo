@@ -501,6 +501,12 @@ pub trait HelpText {
     const SCHEMA_EXPORT_ABOUT: &'static str;
     const SCHEMA_OUTPUT_DIR_HELP: &'static str;
     const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str;
+    const USAGE_HEADING: &'static str;
+    const ARGUMENTS_HEADING: &'static str;
+    const OPTIONS_HEADING: &'static str;
+    const COMMANDS_HEADING: &'static str;
+    const HELP_FLAG_HELP: &'static str;
+    const HELP_FLAG_LONG_HELP: &'static str;
 }
 
 #[cfg(not(feature = "pt-br"))]

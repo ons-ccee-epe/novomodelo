@@ -570,6 +570,12 @@ fn help_cases() -> Vec<Case> {
         constant!(SCHEMA_EXPORT_ABOUT),
         constant!(SCHEMA_OUTPUT_DIR_HELP),
         constant!(SCHEMA_OUTPUT_DIR_LONG_HELP),
+        constant!(USAGE_HEADING),
+        constant!(ARGUMENTS_HEADING),
+        constant!(OPTIONS_HEADING),
+        constant!(COMMANDS_HEADING),
+        constant!(HELP_FLAG_HELP),
+        constant!(HELP_FLAG_LONG_HELP),
     ]
 }
 

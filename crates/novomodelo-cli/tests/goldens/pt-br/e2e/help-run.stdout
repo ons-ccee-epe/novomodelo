@@ -1,12 +1,12 @@
 Carrega um diretório do caso, treina uma política e executa a simulação
 
-Usage: novomodelo run [OPTIONS] <CASE_DIR>
+Uso: novomodelo run [OPTIONS] <CASE_DIR>
 
-Arguments:
+Argumentos:
   <CASE_DIR>
           Caminho do diretório do caso que contém os arquivos de dados de entrada
 
-Options:
+Opções:
       --color <COLOR>
           Controla a saída colorida ANSI no stdout e no stderr.
           
@@ -39,4 +39,4 @@ Options:
           [default: auto]
 
   -h, --help
-          Print help (see a summary with '-h')
+          Imprime a ajuda (veja um resumo com '-h')

@@ -43,8 +43,16 @@ use crate::i18n::{
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
+#[command(
+    disable_help_flag = true,
+    next_help_heading = <T as HelpText>::OPTIONS_HEADING,
+    help_template = crate::help::template()
+)]
 pub struct ValidateArgs {
-    #[arg(help = <T as HelpText>::VALIDATE_CASE_DIR_HELP)]
+    #[arg(
+        help = <T as HelpText>::VALIDATE_CASE_DIR_HELP,
+        help_heading = <T as HelpText>::ARGUMENTS_HEADING
+    )]
     pub case_dir: PathBuf,
 
     #[arg(long, help = <T as HelpText>::VALIDATE_JSON_HELP)]
