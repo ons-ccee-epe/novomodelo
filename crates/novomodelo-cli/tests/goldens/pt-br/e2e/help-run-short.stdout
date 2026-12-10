@@ -3,12 +3,12 @@ Carrega um diretório do caso, treina uma política e executa a simulação
 Usage: novomodelo run [OPTIONS] <CASE_DIR>
 
 Arguments:
-  <CASE_DIR>  Path to the case directory containing the input data files
+  <CASE_DIR>  Caminho do diretório do caso que contém os arquivos de dados de entrada
 
 Options:
       --color <COLOR>                Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
-      --output <DIR>                 Output directory for results (defaults to `<CASE_DIR>/output/`)
-      --quiet                        Suppress the banner and progress bars. Errors still go to stderr
-      --threads <THREADS>            Worker threads per MPI rank for parallel scenario processing. Defaults to 1 when omitted
-      --comm-backend <COMM_BACKEND>  Communication backend. `auto` (default) selects `mpi` when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local` forces single-process; `mpi` forces the MPI backend (requires the binary to be built with the `mpi` feature and launched under an MPI launcher) [default: auto] [possible values: auto, local, mpi]
+      --output <DIR>                 Diretório de saída dos resultados (padrão: `<CASE_DIR>/output/`)
+      --quiet                        Suprime o banner e as barras de progresso. Os erros continuam indo para o stderr
+      --threads <THREADS>            Threads de trabalho por processo MPI para o processamento paralelo de cenários. O padrão é 1 quando omitido
+      --comm-backend <COMM_BACKEND>  Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI) [default: auto] [possible values: auto, local, mpi]
   -h, --help                         Print help (see more with '--help')

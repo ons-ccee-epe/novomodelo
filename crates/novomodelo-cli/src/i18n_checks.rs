@@ -552,6 +552,17 @@ fn help_cases() -> Vec<Case> {
         constant!(VALIDATE_ABOUT),
         constant!(SCHEMA_ABOUT),
         constant!(VERSION_ABOUT),
+        constant!(RUN_CASE_DIR_HELP),
+        constant!(RUN_OUTPUT_HELP),
+        constant!(RUN_QUIET_HELP),
+        constant!(RUN_THREADS_HELP),
+        constant!(RUN_COMM_BACKEND_HELP),
+        constant!(COMM_BACKEND_AUTO_HELP),
+        constant!(COMM_BACKEND_LOCAL_HELP),
+        constant!(COMM_BACKEND_MPI_HELP),
+        constant!(VALIDATE_CASE_DIR_HELP),
+        constant!(VALIDATE_JSON_HELP),
+        constant!(VALIDATE_OUTPUT_HELP),
     ]
 }
 

@@ -1068,4 +1068,20 @@ impl HelpText for En {
         "Validate a case directory and print a structured diagnostic report";
     const SCHEMA_ABOUT: &'static str = "Manage JSON Schema files for case directory input types";
     const VERSION_ABOUT: &'static str = "Print version, solver backend, and build information";
+    const RUN_CASE_DIR_HELP: &'static str =
+        "Path to the case directory containing the input data files";
+    const RUN_OUTPUT_HELP: &'static str =
+        "Output directory for results (defaults to `<CASE_DIR>/output/`)";
+    const RUN_QUIET_HELP: &'static str =
+        "Suppress the banner and progress bars. Errors still go to stderr";
+    const RUN_THREADS_HELP: &'static str =
+        "Worker threads per MPI rank for parallel scenario processing. Defaults to 1 when omitted";
+    const RUN_COMM_BACKEND_HELP: &'static str = "Communication backend. `auto` (default) selects `mpi` when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local` forces single-process; `mpi` forces the MPI backend (requires the binary to be built with the `mpi` feature and launched under an MPI launcher)";
+    const COMM_BACKEND_AUTO_HELP: &'static str = "Auto-detect (default): the MPI backend when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`), otherwise the local backend";
+    const COMM_BACKEND_LOCAL_HELP: &'static str = "Single-process local backend";
+    const COMM_BACKEND_MPI_HELP: &'static str =
+        "MPI backend; requires the binary to be built with the `mpi` feature";
+    const VALIDATE_CASE_DIR_HELP: &'static str = "Path to the case directory to validate";
+    const VALIDATE_JSON_HELP: &'static str = "Emit the boundary reconciliation outcome as a single JSON object to stdout instead of the human-readable report";
+    const VALIDATE_OUTPUT_HELP: &'static str = "Output directory whose policy a configured warm-start, resume or simulation-only load is checked against (defaults to `<CASE_DIR>/output/`, as for `novomodelo run`)";
 }

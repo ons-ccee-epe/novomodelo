@@ -483,6 +483,17 @@ pub trait HelpText {
     const VALIDATE_ABOUT: &'static str;
     const SCHEMA_ABOUT: &'static str;
     const VERSION_ABOUT: &'static str;
+    const RUN_CASE_DIR_HELP: &'static str;
+    const RUN_OUTPUT_HELP: &'static str;
+    const RUN_QUIET_HELP: &'static str;
+    const RUN_THREADS_HELP: &'static str;
+    const RUN_COMM_BACKEND_HELP: &'static str;
+    const COMM_BACKEND_AUTO_HELP: &'static str;
+    const COMM_BACKEND_LOCAL_HELP: &'static str;
+    const COMM_BACKEND_MPI_HELP: &'static str;
+    const VALIDATE_CASE_DIR_HELP: &'static str;
+    const VALIDATE_JSON_HELP: &'static str;
+    const VALIDATE_OUTPUT_HELP: &'static str;
 }
 
 #[cfg(not(feature = "pt-br"))]

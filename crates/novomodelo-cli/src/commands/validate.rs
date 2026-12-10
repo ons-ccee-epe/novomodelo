@@ -37,24 +37,20 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, DiagnosticText, ErrorText, localized_description};
+use crate::i18n::{
+    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, localized_description,
+};
 
 /// Arguments for the `novomodelo validate` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Validate a case directory and print a structured diagnostic report")]
 pub struct ValidateArgs {
-    /// Path to the case directory to validate.
+    #[arg(help = <T as HelpText>::VALIDATE_CASE_DIR_HELP)]
     pub case_dir: PathBuf,
 
-    /// Emit the boundary reconciliation outcome as a single JSON object to
-    /// stdout instead of the human-readable report.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::VALIDATE_JSON_HELP)]
     pub json: bool,
 
-    /// Output directory whose policy a configured warm-start, resume or
-    /// simulation-only load is checked against (defaults to `<CASE_DIR>/output/`,
-    /// as for `novomodelo run`).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", help = <T as HelpText>::VALIDATE_OUTPUT_HELP)]
     pub output: Option<PathBuf>,
 }
 

@@ -3,10 +3,10 @@ Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
 Usage: novomodelo validate [OPTIONS] <CASE_DIR>
 
 Arguments:
-  <CASE_DIR>  Path to the case directory to validate
+  <CASE_DIR>  Caminho do diretório do caso a validar
 
 Options:
       --color <COLOR>  Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
-      --json           Emit the boundary reconciliation outcome as a single JSON object to stdout instead of the human-readable report
-      --output <DIR>   Output directory whose policy a configured warm-start, resume or simulation-only load is checked against (defaults to `<CASE_DIR>/output/`, as for `novomodelo run`)
+      --json           Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos
+      --output <DIR>   Diretório de saída contra cuja política é verificado o carregamento configurado de partida a quente (warm-start), retomada ou modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)
   -h, --help           Print help (see more with '--help')

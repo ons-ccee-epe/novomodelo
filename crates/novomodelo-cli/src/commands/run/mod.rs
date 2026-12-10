@@ -34,18 +34,17 @@ use console::Term;
 use novomodelo_comm::{BackendKind, Communicator, ExecutionTopology};
 
 use crate::error::{CliError, ExitCode};
-use crate::i18n::{Active as T, CommandText, ErrorText};
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
 /// Communication backend selected by `--comm-backend`.
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
 pub enum CommBackendArg {
-    /// Auto-detect (default): the MPI backend when launched under an MPI
-    /// launcher (`mpiexec`/`mpirun`/`srun`), otherwise the local backend.
+    #[value(help = <T as HelpText>::COMM_BACKEND_AUTO_HELP)]
     #[default]
     Auto,
-    /// Single-process local backend.
+    #[value(help = <T as HelpText>::COMM_BACKEND_LOCAL_HELP)]
     Local,
-    /// MPI backend; requires the binary to be built with the `mpi` feature.
+    #[value(help = <T as HelpText>::COMM_BACKEND_MPI_HELP)]
     Mpi,
 }
 
@@ -68,29 +67,29 @@ use training::run_training_phase;
 
 /// Arguments for the `novomodelo run` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Load a case directory, train an SDDP policy, and run simulation")]
 pub struct RunArgs {
-    /// Path to the case directory containing the input data files.
+    #[arg(help = <T as HelpText>::RUN_CASE_DIR_HELP)]
     pub case_dir: PathBuf,
 
-    /// Output directory for results (defaults to `<CASE_DIR>/output/`).
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", help = <T as HelpText>::RUN_OUTPUT_HELP)]
     pub output: Option<PathBuf>,
 
-    /// Suppress the banner and progress bars. Errors still go to stderr.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::RUN_QUIET_HELP)]
     pub quiet: bool,
 
-    /// Worker threads per MPI rank for parallel scenario processing.
-    /// Defaults to 1 when omitted.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        value_parser = clap::value_parser!(u32).range(1..),
+        help = <T as HelpText>::RUN_THREADS_HELP
+    )]
     pub threads: Option<u32>,
 
-    /// Communication backend. `auto` (default) selects `mpi` when launched under
-    /// an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local`
-    /// forces single-process; `mpi` forces the MPI backend (requires the binary
-    /// to be built with the `mpi` feature and launched under an MPI launcher).
-    #[arg(long, value_enum, default_value_t = CommBackendArg::Auto)]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = CommBackendArg::Auto,
+        help = <T as HelpText>::RUN_COMM_BACKEND_HELP
+    )]
     pub comm_backend: CommBackendArg,
 }
 

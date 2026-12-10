@@ -4094,4 +4094,19 @@ impl HelpText for PtBr {
         "Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso";
     const VERSION_ABOUT: &'static str =
         "Imprime a versão, o backend do solver e as informações de compilação";
+    const RUN_CASE_DIR_HELP: &'static str =
+        "Caminho do diretório do caso que contém os arquivos de dados de entrada";
+    const RUN_OUTPUT_HELP: &'static str =
+        "Diretório de saída dos resultados (padrão: `<CASE_DIR>/output/`)";
+    const RUN_QUIET_HELP: &'static str =
+        "Suprime o banner e as barras de progresso. Os erros continuam indo para o stderr";
+    const RUN_THREADS_HELP: &'static str = "Threads de trabalho por processo MPI para o processamento paralelo de cenários. O padrão é 1 quando omitido";
+    const RUN_COMM_BACKEND_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI)";
+    const COMM_BACKEND_AUTO_HELP: &'static str = "Detecção automática (padrão): o backend MPI quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local";
+    const COMM_BACKEND_LOCAL_HELP: &'static str = "Backend local de processo único";
+    const COMM_BACKEND_MPI_HELP: &'static str =
+        "Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`";
+    const VALIDATE_CASE_DIR_HELP: &'static str = "Caminho do diretório do caso a validar";
+    const VALIDATE_JSON_HELP: &'static str = "Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos";
+    const VALIDATE_OUTPUT_HELP: &'static str = "Diretório de saída contra cuja política é verificado o carregamento configurado de partida a quente (warm-start), retomada ou modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)";
 }
