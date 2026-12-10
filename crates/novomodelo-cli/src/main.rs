@@ -87,7 +87,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[command(about = <Active as HelpText>::INIT_ABOUT, long_about = None)]
+    #[command(about = <Active as HelpText>::INIT_ABOUT)]
     Init(InitArgs),
     #[command(about = <Active as HelpText>::RUN_ABOUT)]
     Run(RunArgs),

@@ -9,13 +9,11 @@ use console::Term;
 use novomodelo_io::schema::SchemaExportError;
 
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, ErrorText};
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 
 /// Arguments for the `novomodelo schema` subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Manage JSON Schema files for case directory input types")]
 pub struct SchemaArgs {
-    /// Schema operation to perform.
     #[command(subcommand)]
     pub command: SchemaCommand,
 }
@@ -23,19 +21,19 @@ pub struct SchemaArgs {
 /// Sub-subcommands for `novomodelo schema`.
 #[derive(Debug, Subcommand)]
 pub enum SchemaCommand {
-    /// Export JSON Schema files for all input types to a directory.
+    #[command(about = <T as HelpText>::SCHEMA_EXPORT_ABOUT)]
     Export(ExportArgs),
 }
 
 /// Arguments for the `novomodelo schema export` sub-subcommand.
 #[derive(Debug, Args)]
-#[command(about = "Export JSON Schema files for all input types")]
 pub struct ExportArgs {
-    /// Directory to write schema files into.
-    ///
-    /// The directory is created if it does not exist. Existing schema files
-    /// are overwritten without prompting (schemas are generated, not hand-edited).
-    #[arg(long, default_value = ".")]
+    #[arg(
+        long,
+        default_value = ".",
+        help = <T as HelpText>::SCHEMA_OUTPUT_DIR_HELP,
+        long_help = <T as HelpText>::SCHEMA_OUTPUT_DIR_LONG_HELP
+    )]
     pub output_dir: PathBuf,
 }
 

@@ -1084,4 +1084,13 @@ impl HelpText for En {
     const VALIDATE_CASE_DIR_HELP: &'static str = "Path to the case directory to validate";
     const VALIDATE_JSON_HELP: &'static str = "Emit the boundary reconciliation outcome as a single JSON object to stdout instead of the human-readable report";
     const VALIDATE_OUTPUT_HELP: &'static str = "Output directory whose policy a configured warm-start, resume or simulation-only load is checked against (defaults to `<CASE_DIR>/output/`, as for `novomodelo run`)";
+    const INIT_TEMPLATE_HELP: &'static str = "Template name to scaffold (e.g. `1dtoy`)";
+    const INIT_LIST_HELP: &'static str = "List all available templates and exit";
+    const INIT_FORCE_HELP: &'static str = "Overwrite existing files in the target directory";
+    const INIT_DIRECTORY_HELP: &'static str =
+        "Target directory where template files will be written";
+    const SCHEMA_EXPORT_ABOUT: &'static str =
+        "Export JSON Schema files for all input types to a directory";
+    const SCHEMA_OUTPUT_DIR_HELP: &'static str = "Directory to write schema files into";
+    const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Directory to write schema files into.\n\nThe directory is created if it does not exist. Existing schema files are overwritten without prompting (schemas are generated, not hand-edited).";
 }

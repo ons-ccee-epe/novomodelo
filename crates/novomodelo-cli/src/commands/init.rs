@@ -10,37 +10,32 @@ use console::{Term, style};
 
 use crate::banner::print_banner;
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, ErrorText};
+use crate::i18n::{Active as T, CommandText, ErrorText, HelpText};
 use crate::templates;
 
 /// Arguments for the `novomodelo init` subcommand.
 #[derive(Debug, Args)]
-#[command(
-    about = "Scaffold a new case directory from an embedded template",
-    long_about = "Scaffold a new case directory from an embedded template.\n\n\
-        Use --list to see all available templates, or --template <NAME> <DIRECTORY> \
-        to create a new case directory from a template."
-)]
 pub struct InitArgs {
-    /// Template name to scaffold (e.g. `1dtoy`).
     #[arg(
         long,
         value_name = "NAME",
         required_unless_present = "list",
-        conflicts_with = "list"
+        conflicts_with = "list",
+        help = <T as HelpText>::INIT_TEMPLATE_HELP
     )]
     pub template: Option<String>,
 
-    /// List all available templates and exit.
-    #[arg(long, conflicts_with = "template")]
+    #[arg(long, conflicts_with = "template", help = <T as HelpText>::INIT_LIST_HELP)]
     pub list: bool,
 
-    /// Overwrite existing files in the target directory.
-    #[arg(long)]
+    #[arg(long, help = <T as HelpText>::INIT_FORCE_HELP)]
     pub force: bool,
 
-    /// Target directory where template files will be written.
-    #[arg(required_unless_present = "list", conflicts_with = "list")]
+    #[arg(
+        required_unless_present = "list",
+        conflicts_with = "list",
+        help = <T as HelpText>::INIT_DIRECTORY_HELP
+    )]
     pub directory: Option<PathBuf>,
 }
 

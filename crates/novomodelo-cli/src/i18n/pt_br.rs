@@ -4109,4 +4109,16 @@ impl HelpText for PtBr {
     const VALIDATE_CASE_DIR_HELP: &'static str = "Caminho do diretório do caso a validar";
     const VALIDATE_JSON_HELP: &'static str = "Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos";
     const VALIDATE_OUTPUT_HELP: &'static str = "Diretório de saída contra cuja política é verificado o carregamento configurado de partida a quente (warm-start), retomada ou modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)";
+    const INIT_TEMPLATE_HELP: &'static str =
+        "Nome do modelo de caso a partir do qual criar a estrutura (por exemplo `1dtoy`)";
+    const INIT_LIST_HELP: &'static str = "Lista todos os modelos de caso disponíveis e encerra";
+    const INIT_FORCE_HELP: &'static str =
+        "Sobrescreve os arquivos existentes no diretório de destino";
+    const INIT_DIRECTORY_HELP: &'static str =
+        "Diretório de destino em que os arquivos do modelo de caso serão gravados";
+    const SCHEMA_EXPORT_ABOUT: &'static str =
+        "Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório";
+    const SCHEMA_OUTPUT_DIR_HELP: &'static str =
+        "Diretório em que os arquivos de esquema serão gravados";
+    const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Diretório em que os arquivos de esquema serão gravados.\n\nO diretório é criado se não existir. Os arquivos de esquema existentes são sobrescritos sem pedir confirmação (os esquemas são gerados, não editados à mão).";
 }

@@ -563,6 +563,13 @@ fn help_cases() -> Vec<Case> {
         constant!(VALIDATE_CASE_DIR_HELP),
         constant!(VALIDATE_JSON_HELP),
         constant!(VALIDATE_OUTPUT_HELP),
+        constant!(INIT_TEMPLATE_HELP),
+        constant!(INIT_LIST_HELP),
+        constant!(INIT_FORCE_HELP),
+        constant!(INIT_DIRECTORY_HELP),
+        constant!(SCHEMA_EXPORT_ABOUT),
+        constant!(SCHEMA_OUTPUT_DIR_HELP),
+        constant!(SCHEMA_OUTPUT_DIR_LONG_HELP),
     ]
 }
 

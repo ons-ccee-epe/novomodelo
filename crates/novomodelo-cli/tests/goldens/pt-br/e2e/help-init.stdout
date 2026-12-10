@@ -4,7 +4,7 @@ Usage: novomodelo init [OPTIONS] [DIRECTORY]
 
 Arguments:
   [DIRECTORY]
-          Target directory where template files will be written
+          Diretório de destino em que os arquivos do modelo de caso serão gravados
 
 Options:
       --color <COLOR>
@@ -20,13 +20,13 @@ Options:
           [default: auto]
 
       --template <NAME>
-          Template name to scaffold (e.g. `1dtoy`)
+          Nome do modelo de caso a partir do qual criar a estrutura (por exemplo `1dtoy`)
 
       --list
-          List all available templates and exit
+          Lista todos os modelos de caso disponíveis e encerra
 
       --force
-          Overwrite existing files in the target directory
+          Sobrescreve os arquivos existentes no diretório de destino
 
   -h, --help
           Print help (see a summary with '-h')

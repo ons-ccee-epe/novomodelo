@@ -1,4 +1,4 @@
-Export JSON Schema files for all input types to a directory
+Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório
 
 Usage: novomodelo schema export [OPTIONS]
 
@@ -16,9 +16,9 @@ Options:
           [default: auto]
 
       --output-dir <OUTPUT_DIR>
-          Directory to write schema files into.
+          Diretório em que os arquivos de esquema serão gravados.
           
-          The directory is created if it does not exist. Existing schema files are overwritten without prompting (schemas are generated, not hand-edited).
+          O diretório é criado se não existir. Os arquivos de esquema existentes são sobrescritos sem pedir confirmação (os esquemas são gerados, não editados à mão).
           
           [default: .]
 
