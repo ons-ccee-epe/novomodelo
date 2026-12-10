@@ -74,8 +74,9 @@ cargo build -p novomodelo-cli --release --features pt-br
 ```
 
 The resulting binary prints progress, summaries, run messages, `init`, `validate`,
-`schema` and `version` text, validation findings, library error messages and
-library warnings in Brazilian Portuguese.
+`schema` and `version` text, validation findings, library error messages,
+library warnings, `--help` text and command-line parse errors in Brazilian
+Portuguese.
 
 Nothing else changes. Files written to disk, `validate --json` stdout, and the
 case files `init` generates are identical to the English build. There is no
@@ -101,8 +102,12 @@ Published release binaries are English.
 - Tracing level labels and field names.
 - Solver, serde, postcard and operating-system messages.
 - Rust panic messages.
-- `--help` text and command-line parse errors.
-- Identifiers: command and flag names, file and directory paths, JSON keys and
+- The parser's detail after a command-line value error, printed as received (for
+  example the accepted range of a numeric value).
+- A command-line parse error whose shape the build does not translate, printed
+  whole in English (for example an option that exists only on a subcommand).
+- Identifiers: command and flag names, usage syntax (`[OPTIONS]`, `<COMMAND>`,
+  `<CASE_DIR>`), possible-value names, file and directory paths, JSON keys and
   values, rule IDs, and `termination_reason` values.
 
 ## `novomodelo init`
