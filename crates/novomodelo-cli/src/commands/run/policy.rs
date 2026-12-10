@@ -108,8 +108,7 @@ pub(super) fn apply_training_policy(
                 .ok_or_else(|| CliError::Internal {
                     message: T::BOUNDARY_POLICY_MISSING.to_string(),
                 })?;
-            let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)
-                .map_err(CliError::from)?;
+            let reconciled = reconcile_boundary_policy(setup, system, bp, &ctx.case_dir)?;
             write_boundary_reconciliation(
                 &ctx.output_dir
                     .join(novomodelo_io::BOUNDARY_RECONCILIATION_FILE),

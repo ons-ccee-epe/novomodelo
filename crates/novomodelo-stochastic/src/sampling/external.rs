@@ -770,19 +770,18 @@ pub fn validate_external_library(
         }
     }
 
-    if library.n_scenarios() < forward_passes as usize {
+    let n_scenarios = library.n_scenarios();
+    if n_scenarios < forward_passes as usize {
         tracing::warn!(
             code = "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
             arg.class = %class,
-            arg.n_scenarios = library.n_scenarios(),
+            arg.n_scenarios = n_scenarios,
             arg.forward_passes = forward_passes,
-            n_scenarios = library.n_scenarios(),
-            forward_passes = forward_passes,
+            n_scenarios,
+            forward_passes,
             entity_class = class,
             "external {class} library has fewer scenarios ({n_scenarios}) than forward \
              passes ({forward_passes}); scenarios will be reused across forward passes",
-            n_scenarios = library.n_scenarios(),
-            forward_passes = forward_passes,
         );
     }
 

@@ -17,8 +17,6 @@ use super::super::{
     schema::ParsedData,
 };
 
-// ── PumpingDiagnostic ─────────────────────────────────────────────────────────
-
 /// A finding of the pumping-station semantic checks; the variants carry the values its
 /// message is built from, and the `Display` text is the English rendering.
 #[derive(Debug, Clone, PartialEq)]

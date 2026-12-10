@@ -338,13 +338,12 @@ fn report_negative_realized_inflows(data: &ParsedData, ctx: &mut ValidationConte
         else {
             return;
         };
-        let count = negatives.len();
         ctx.record(
             file,
             None::<String>,
             InflowSeedingDiagnostic::NegativeRecord {
                 field: field.to_string(),
-                count,
+                count: negatives.len(),
                 worst_value_m3s: worst_value,
                 worst_hydro_id: worst_hydro,
                 method,

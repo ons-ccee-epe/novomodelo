@@ -24,8 +24,6 @@ use super::super::{
 };
 use super::envelope_tolerance;
 
-// ── BlockBoundsDiagnostic ─────────────────────────────────────────────────────
-
 /// A finding of the bound-override checks; the variants carry the values its message is
 /// built from, and the `Display` text is the English rendering. A `family` field is the
 /// entity type of the overridden entity and a `row_label` field the name of the override

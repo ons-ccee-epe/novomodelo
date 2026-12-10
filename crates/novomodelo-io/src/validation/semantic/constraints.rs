@@ -861,10 +861,10 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
             .get(&constraint.id)
             .map_or(&[][..], Vec::as_slice);
         for term in terms.iter().filter(|t| !is_stage_amount(&t.variable)) {
-            let introduced_by: Vec<&str> = sources
+            let introduced_by: Vec<String> = sources
                 .iter()
                 .filter(|source| source.variables.contains(&term.variable))
-                .map(|source| source.name.as_str())
+                .map(|source| source.name.clone())
                 .collect();
             add_constraint_error(
                 ctx,
@@ -872,7 +872,7 @@ pub(super) fn check_stage_volume_constraints(data: &ParsedData, ctx: &mut Valida
                 ConstraintsDiagnostic::StageVolumeNonAmountTerm {
                     constraint_name: constraint.name.clone(),
                     term: variable_call(&term.variable),
-                    introduced_by: introduced_by.into_iter().map(str::to_owned).collect(),
+                    introduced_by,
                 },
             );
         }

@@ -15,8 +15,6 @@ use crate::deficit_curve::{CurveLocation, check_deficit_curve, indices_cover_cur
 
 const FILE: &str = "constraints/penalty_overrides_bus_deficit.parquet";
 
-// ── BusDeficitOverridesDiagnostic ─────────────────────────────────────────────
-
 /// A finding of the bus deficit override checks; the variants carry the values its message
 /// is built from, and the `Display` text is the English rendering. A `block_id` field is
 /// `None` for a stage-wide key.

@@ -640,17 +640,16 @@ pub fn validate_historical_library(
         library.max_order(),
     );
 
-    if library.n_windows() < forward_passes as usize {
+    let n_windows = library.n_windows();
+    if n_windows < forward_passes as usize {
         tracing::warn!(
             code = "stochastic.sampling.historical_library_fewer_windows_than_forward_passes",
-            arg.n_windows = library.n_windows(),
+            arg.n_windows = n_windows,
             arg.forward_passes = forward_passes,
-            n_windows = library.n_windows(),
-            forward_passes = forward_passes,
-            "historical library has fewer windows ({}) than forward passes ({}); \
-             windows will be reused across forward passes",
-            library.n_windows(),
+            n_windows,
             forward_passes,
+            "historical library has fewer windows ({n_windows}) than forward passes \
+             ({forward_passes}); windows will be reused across forward passes",
         );
     }
 

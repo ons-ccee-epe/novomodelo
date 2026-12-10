@@ -26,8 +26,6 @@ use super::travel_time::study_stage_durations;
 use crate::StageIdResolver;
 use crate::resolution::{BoundsEntitySlices, BoundsOverrides, resolve_bounds};
 
-// ── ThermalDiagnostic ─────────────────────────────────────────────────────────
-
 /// A finding of the thermal semantic checks; the variants carry the values its message is
 /// built from, and the `Display` text is the English rendering. A `legacy_format` field is
 /// `true` when the case reads its boundary values from the legacy `initial_conditions.json`

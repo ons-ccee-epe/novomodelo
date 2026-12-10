@@ -807,14 +807,13 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .iter()
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
-            let count = violations.len();
             ctx.record(
                 "penalties.json",
                 None::<&str>,
                 ScenariosDiagnostic::DeficitNotAboveGenerationViolation {
                     max_deficit_cost,
                     generation_violation_cost: worst.1,
-                    hydro_count: count,
+                    hydro_count: violations.len(),
                     worst_hydro_id: worst.0,
                 },
             );
@@ -851,14 +850,13 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .iter()
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
-            let count = violations.len();
             ctx.record(
                 "penalties.json",
                 None::<&str>,
                 ScenariosDiagnostic::FlowViolationNotAboveResource {
                     min_flow_violation_cost: worst.1,
                     max_resource_cost,
-                    hydro_count: count,
+                    hydro_count: violations.len(),
                     worst_hydro_id: worst.0,
                 },
             );
@@ -877,13 +875,12 @@ pub(super) fn check_penalty_ordering(data: &ParsedData, ctx: &mut ValidationCont
             .iter()
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
         {
-            let count = violations.len();
             ctx.record(
                 "system/hydros.json",
                 None::<&str>,
                 ScenariosDiagnostic::SpillageCostNotPositive {
                     spillage_cost: worst.1,
-                    hydro_count: count,
+                    hydro_count: violations.len(),
                     worst_hydro_id: worst.0,
                 },
             );

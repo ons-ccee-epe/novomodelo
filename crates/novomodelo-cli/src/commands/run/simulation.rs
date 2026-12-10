@@ -271,8 +271,7 @@ fn write_skipped_simulation_outputs(
     n_scenarios: u32,
     output_ctx: &OutputContext,
 ) -> Result<(), CliError> {
-    write_skipped_simulation_results(output_dir, n_scenarios, output_ctx)
-        .map_err(CliError::from)?;
+    write_skipped_simulation_results(output_dir, n_scenarios, output_ctx)?;
     write_success_marker(&output_dir.join("simulation")).map_err(CliError::from)
 }
 

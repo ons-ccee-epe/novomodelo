@@ -12,8 +12,7 @@
 use std::path::Path;
 
 use novomodelo_core::System;
-use novomodelo_io::LoadError;
-use novomodelo_io::{load_case, validate_case};
+use novomodelo_io::{LoadError, load_case, validate_case};
 use serde_json::json;
 use tempfile::TempDir;
 

@@ -141,16 +141,16 @@ pub fn discover_historical_windows(
         });
     }
 
-    if valid_windows.len() < forward_passes as usize {
+    let n_windows = valid_windows.len();
+    if n_windows < forward_passes as usize {
         tracing::warn!(
             code = "stochastic.sampling.fewer_windows_than_forward_passes",
-            arg.n_windows = valid_windows.len(),
+            arg.n_windows = n_windows,
             arg.forward_passes = forward_passes,
-            n_windows = valid_windows.len(),
+            n_windows,
             forward_passes,
-            "fewer windows ({}) than forward passes ({forward_passes}): \
-             historical sampling will repeat windows across forward passes",
-            valid_windows.len()
+            "fewer windows ({n_windows}) than forward passes ({forward_passes}): \
+             historical sampling will repeat windows across forward passes"
         );
     }
 

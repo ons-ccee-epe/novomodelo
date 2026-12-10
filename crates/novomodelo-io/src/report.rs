@@ -9,7 +9,7 @@
 //! ```
 //! use novomodelo_io::validation::ValidationContext;
 //! use novomodelo_io::validation::diagnostic::{ReferentialDiagnostic, StructuralDiagnostic};
-//! use novomodelo_io::{generate_report};
+//! use novomodelo_io::generate_report;
 //!
 //! let mut ctx = ValidationContext::new();
 //! ctx.record(
