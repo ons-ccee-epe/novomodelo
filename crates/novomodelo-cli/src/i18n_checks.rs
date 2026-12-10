@@ -178,6 +178,8 @@ fn progress_cases() -> Vec<Case> {
         constant!(LP_AVG_LABEL),
         constant!(TRAINING_BAR_STARTING),
         constant!(BAR_DONE),
+        constant!(TRAINING_LOG_LABEL),
+        constant!(SIMULATION_LOG_LABEL),
         method!(simulation_bar_starting(4, 8)),
         method!(iteration_status(1.5e7, 2.5e7, 9.0, 80, 100)),
         method!(training_bar_finished(105.0, 106.0)),

@@ -75,6 +75,8 @@ impl ProgressText for PtBr {
     const LP_AVG_LABEL: &'static str = "PL média: ";
     const TRAINING_BAR_STARTING: &'static str = "iniciando...";
     const BAR_DONE: &'static str = "concluído";
+    const TRAINING_LOG_LABEL: &'static str = "Treinamento ";
+    const SIMULATION_LOG_LABEL: &'static str = "Simulação   ";
 
     fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String {
         let rank_word = plural(ranks, "processo", "processos");
@@ -120,7 +122,10 @@ impl ProgressText for PtBr {
 
     fn training_log_starting(&self, max_iterations: u64) -> String {
         let iteration_word = plural(max_iterations, "iteração", "iterações");
-        format!("Treinamento iniciando... (máx {max_iterations} {iteration_word})")
+        format!(
+            "{}iniciando... (máx {max_iterations} {iteration_word})",
+            Self::TRAINING_LOG_LABEL
+        )
     }
 
     fn simulation_log_starting(
@@ -133,12 +138,16 @@ impl ProgressText for PtBr {
         let rank_word = plural(ranks, "processo", "processos");
         let thread_word = plural(threads_per_rank, "thread", "threads");
         format!(
-            "Simulação   iniciando... ({n_scenarios} {scenario_word} em {ranks} {rank_word} \u{d7} {threads_per_rank} {thread_word})"
+            "{}iniciando... ({n_scenarios} {scenario_word} em {ranks} {rank_word} \u{d7} {threads_per_rank} {thread_word})",
+            Self::SIMULATION_LOG_LABEL
         )
     }
 
     fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String {
-        format!("Treinamento {iteration}/{max_iterations} iter")
+        format!(
+            "{}{iteration}/{max_iterations} iter",
+            Self::TRAINING_LOG_LABEL
+        )
     }
 
     fn training_log_line(
@@ -163,7 +172,8 @@ impl ProgressText for PtBr {
     ) -> String {
         let scenario_word = plural(scenarios_total, "cenário", "cenários");
         format!(
-            "Simulação   {scenarios_complete}/{scenarios_total} {scenario_word}  {avg_lp}  {time_cell}"
+            "{}{scenarios_complete}/{scenarios_total} {scenario_word}  {avg_lp}  {time_cell}",
+            Self::SIMULATION_LOG_LABEL
         )
     }
 }

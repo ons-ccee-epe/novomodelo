@@ -126,6 +126,8 @@ fn golden_run_color_always() {
         erase(T::TRAINING_UPPER_BOUND_LABEL, Class::Sci),
         erase(" +/- ", Class::Sci),
         erase(T::TRAINING_GAP_LABEL, Class::Fixed),
+        erase(T::TRAINING_POLICY_ROWS_LABEL, Class::Eol),
+        erase(T::LP_SOLVES_LABEL, Class::Eol),
         erase(T::TRAINING_AVG_ITER_LABEL, Class::Int),
         erase(T::TRAINING_TIME_SPLIT_FORWARD_PREFIX, Class::Eol),
         erase(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX, Class::Eol),

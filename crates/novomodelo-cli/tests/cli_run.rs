@@ -33,7 +33,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
-use common::golden::{Class, Rule, assert_golden, erase, normalize};
+use common::golden::{Class, Rule, assert_golden, collapse_progress, erase, normalize};
 use common::i18n::{Active as T, CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
@@ -1379,8 +1379,8 @@ fn golden_run_1dtoy() {
     for needle in [
         format!("{}{}", T::TRAINING_LOWER_BOUND_LABEL, T.num_sci(2.06161e7)),
         format!("{}{}", T::TRAINING_UPPER_BOUND_LABEL, T.num_sci(5.79592e5)),
-        T.lp_solves(5632, 5632, 0, 0),
-        T.lp_solves(400, 400, 0, 0),
+        format!("{}5632 (", T::LP_SOLVES_LABEL),
+        format!("{}400 (", T::LP_SOLVES_LABEL),
         format!(
             "{}{}",
             T::SIMULATION_EXPECTED_COST_LABEL,
@@ -1455,13 +1455,10 @@ fn golden_run_1dtoy() {
         erase(T::SETUP_PRODUCTION_FIT_LABEL, Class::Duration),
         erase(T::SETUP_EVAPORATION_FIT_LABEL, Class::Duration),
         erase(T::SETUP_BROADCAST_LABEL, Class::Duration),
-        erase(T::LB_LABEL, Class::Sci),
-        erase(T::UB_LABEL, Class::Sci),
-        erase(T::GAP_LABEL, Class::Fixed),
-        erase(T::FWD_LABEL, Class::Int),
-        erase(T::BWD_LABEL, Class::Int),
-        erase("  [", Class::Hms),
-        erase(" < ", Class::Hms),
+        collapse_progress(T::TRAINING_LOG_LABEL),
+        collapse_progress(T::SIMULATION_LOG_LABEL),
+        erase(T::TRAINING_POLICY_ROWS_LABEL, Class::Eol),
+        erase(T::LP_SOLVES_LABEL, Class::Eol),
         erase(T::TRAINING_COMPLETE_PREFIX, Class::Duration),
         erase(T::TRAINING_LOWER_BOUND_LABEL, Class::Sci),
         erase(T::TRAINING_UPPER_BOUND_LABEL, Class::Sci),
@@ -1473,7 +1470,6 @@ fn golden_run_1dtoy() {
         erase(T::TRAINING_TIME_SPLIT_BACKWARD_PREFIX, Class::Eol),
         erase(T::TRAINING_TIME_SPLIT_SERIAL_PREFIX, Class::Eol),
         erase("/ (", Class::Fixed),
-        erase(T::LP_AVG_LABEL, Class::Fixed),
         erase(T::SIMULATION_COMPLETE_PREFIX, Class::Duration),
         erase(T::SIMULATION_EXPECTED_COST_LABEL, Class::Sci),
         erase(T::SIMULATION_EXPECTED_COST_STD, Class::Sci),

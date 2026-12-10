@@ -1,11 +1,13 @@
 //! Whole-stream golden comparison for the CLI output tests: a byte-exact check
 //! against `tests/goldens/<locale>/<name>` plus token masks for values that vary
-//! between runs. Std and `console` only, so a bin unit test can `#[path]`-include it.
+//! between runs. A missing `.stdout` or `.stderr` golden stands for an empty stream.
+//! Std and `console` only, so a bin unit test can `#[path]`-include it.
 
 #![allow(clippy::panic)]
 
 use std::borrow::Cow;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 const LOCALE_DIR: &str = if cfg!(feature = "pt-br") {
@@ -44,6 +46,10 @@ pub enum Rule {
         anchor: Cow<'static, str>,
         class: Class,
     },
+    /// Replaces each run of consecutive `<label><n>/<total>` lines with one
+    /// `<label><PROGRESS>` line, so the golden does not pin the run's length;
+    /// at least one such line must occur.
+    CollapseProgress { label: Cow<'static, str> },
 }
 
 /// Builds a [`Rule::Erase`] from the full label as the line prints it, indent
@@ -52,6 +58,13 @@ pub fn erase(anchor: impl Into<Cow<'static, str>>, class: Class) -> Rule {
     Rule::Erase {
         anchor: anchor.into(),
         class,
+    }
+}
+
+/// Builds a [`Rule::CollapseProgress`] from the log-mode line label.
+pub fn collapse_progress(label: impl Into<Cow<'static, str>>) -> Rule {
+    Rule::CollapseProgress {
+        label: label.into(),
     }
 }
 
@@ -69,6 +82,7 @@ pub fn normalize(text: &str, rules: &[Rule]) -> String {
             text.replace(expected.as_str(), placeholder)
         }
         Rule::Erase { anchor, class } => erase_tokens(&text, anchor, class),
+        Rule::CollapseProgress { label } => collapse_progress_lines(&text, label),
     })
 }
 
@@ -117,6 +131,9 @@ fn assert_against(dir: &str, rel: &str, actual: &str) {
         .join(dir)
         .join(rel);
     let problem = match fs::read_to_string(&golden) {
+        Err(err) if err.kind() == ErrorKind::NotFound && is_stream(rel) && actual.is_empty() => {
+            return;
+        }
         Ok(expected) => match compare(&expected, actual) {
             None => return,
             Some((line, golden_line, actual_line)) => format!(
@@ -135,6 +152,10 @@ fn assert_against(dir: &str, rel: &str, actual: &str) {
         written.display(),
         golden.display(),
     );
+}
+
+fn is_stream(rel: &str) -> bool {
+    rel.ends_with(".stdout") || rel.ends_with(".stderr")
 }
 
 fn write_actual(dir: &str, rel: &str, actual: &str) -> PathBuf {
@@ -176,6 +197,35 @@ fn erase_tokens(text: &str, anchor: &str, class: &Class) -> String {
         cursor = end + len;
     }
     out.push_str(&text[cursor..]);
+    out
+}
+
+fn collapse_progress_lines(text: &str, label: &str) -> String {
+    let is_progress = |line: &str| {
+        line.strip_prefix(label)
+            .and_then(skip_digits)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut in_run = false;
+    let mut runs = 0;
+    for line in text.split_inclusive('\n') {
+        if is_progress(line) {
+            if !in_run {
+                runs += 1;
+                out.push_str(label);
+                out.push_str("<PROGRESS>\n");
+            }
+            in_run = true;
+        } else {
+            out.push_str(line);
+            in_run = false;
+        }
+    }
+    assert!(
+        runs > 0,
+        "CollapseProgress label {label:?} starts no `<n>/<total>` line in the text"
+    );
     out
 }
 

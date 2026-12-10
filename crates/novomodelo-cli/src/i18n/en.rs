@@ -47,6 +47,8 @@ impl ProgressText for En {
     const LP_AVG_LABEL: &'static str = "LP: ";
     const TRAINING_BAR_STARTING: &'static str = "starting...";
     const BAR_DONE: &'static str = "done";
+    const TRAINING_LOG_LABEL: &'static str = "Training   ";
+    const SIMULATION_LOG_LABEL: &'static str = "Simulation ";
 
     fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String {
         format!("starting... ({ranks} ranks \u{d7} {threads_per_rank} threads)")
@@ -89,7 +91,10 @@ impl ProgressText for En {
     }
 
     fn training_log_starting(&self, max_iterations: u64) -> String {
-        format!("Training   starting... (max {max_iterations} iterations)")
+        format!(
+            "{}starting... (max {max_iterations} iterations)",
+            Self::TRAINING_LOG_LABEL
+        )
     }
 
     fn simulation_log_starting(
@@ -99,12 +104,16 @@ impl ProgressText for En {
         threads_per_rank: u32,
     ) -> String {
         format!(
-            "Simulation starting... ({n_scenarios} scenarios across {ranks} ranks \u{d7} {threads_per_rank} threads)"
+            "{}starting... ({n_scenarios} scenarios across {ranks} ranks \u{d7} {threads_per_rank} threads)",
+            Self::SIMULATION_LOG_LABEL
         )
     }
 
     fn training_log_prefix(&self, iteration: u64, max_iterations: u64) -> String {
-        format!("Training   {iteration}/{max_iterations} iter")
+        format!(
+            "{}{iteration}/{max_iterations} iter",
+            Self::TRAINING_LOG_LABEL
+        )
     }
 
     fn training_log_line(
@@ -128,7 +137,8 @@ impl ProgressText for En {
         time_cell: impl Display,
     ) -> String {
         format!(
-            "Simulation {scenarios_complete}/{scenarios_total} scenarios  {avg_lp}  {time_cell}"
+            "{}{scenarios_complete}/{scenarios_total} scenarios  {avg_lp}  {time_cell}",
+            Self::SIMULATION_LOG_LABEL
         )
     }
 }

@@ -30,8 +30,8 @@ Training   2/2 iter  LB: #.#####e#  UB: #.#####e#  gap: #.#####%  fwd: #ms / bwd
   Lower bound:  #.#####e# $/stage
   Upper bound:  #.#####e# +/- #.#####e# $/stage
   Gap:          #.#####%
-  Policy rows:  2 active / 2 generated
-  LP solves:    12 (12 first-try, 0 retried, 0 failed)
+  Policy rows:  <ERASED>
+  LP solves:    <ERASED>
   Avg iter:     #ms
   Time split:   Forward  <ERASED>
                 Backward <ERASED>

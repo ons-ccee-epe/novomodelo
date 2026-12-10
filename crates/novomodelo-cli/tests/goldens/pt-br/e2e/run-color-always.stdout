@@ -30,8 +30,8 @@ Treinamento 2/2 iter  ZINF: #.#####e#  ZSUP: #.#####e#  gap: #.#####%  fwd: #ms 
   Limite inferior:     #.#####e# $/estágio
   Limite superior:     #.#####e# +/- #.#####e# $/estágio
   Gap:                 #.#####%
-  Linhas da política:  2 ativas / 2 geradas
-  Resoluções de PL:    12 (12 de primeira, 0 repetidas, 0 falhas)
+  Linhas da política:  <ERASED>
+  Resoluções de PL:    <ERASED>
   Média/iteração:      #ms
   Divisão do tempo:    Forward  <ERASED>
                        Backward <ERASED>

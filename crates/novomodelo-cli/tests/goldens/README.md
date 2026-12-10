@@ -12,15 +12,17 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
 
 - `unit/` holds output of a line builder called directly, as `<name>.txt`.
 - `e2e/` holds output of a spawned binary, one `<name>.stdout` and one `<name>.stderr`
-  per run, plus a `<name>.manifest` for a file tree the run writes.
+  per run, plus a `<name>.manifest` for a file tree the run writes. A stream that must
+  stay empty has no file: a missing `.stdout` or `.stderr` golden passes only for empty
+  output.
 - `assert_golden("e2e/<name>.stdout", &text)` reads `goldens/en/...` in the default build
   and `goldens/pt-br/...` with `--features pt-br`; `assert_neutral(...)` reads
   `goldens/neutral/...` in both.
 
 ## Oracles
 
-- `en`: the frozen differential oracle of base `1da78c4e`. Its bytes are the output the
-  default binary must keep producing.
+- `en`: the output the default binary produces. A byte change in it is a change of the
+  terminal output a user sees, so it is either a regression or a deliberate edit.
 - `pt-br`: characterization of the Portuguese build, reviewed line by line against the
   translation glossary. Independence comes from that review, not from a second
   implementation.
@@ -29,16 +31,25 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
 
 ## Blessing
 
-A missing golden or a mismatch fails the test. The helper never writes under `goldens/`;
-it writes the actual output to `target/golden-actual/<en|pt-br|neutral>/<name>` and
-prints the command that blesses it.
+A mismatch, or a missing golden for non-empty output, fails the test. The helper never
+writes under `goldens/`; it writes the actual output to
+`target/golden-actual/<en|pt-br|neutral>/<name>` and prints the command that blesses it.
 
 1. Run the test and read the panic message (first differing line, both sides).
 2. Review `target/golden-actual/...` against the intended output.
 3. Copy it into place with the printed `cp` command.
 
-Once the English capture is complete, English and neutral goldens are never re-blessed:
-a byte change in them is a regression of the default binary.
+Bless a golden only for a deliberate output change, in the commit that makes it. A text
+change reaches both locales, and the default test run reads only `en/` and `neutral/`,
+so run both before committing:
+
+```bash
+cargo test -p novomodelo-cli
+cargo test -p novomodelo-cli --features pt-br
+```
+
+A `neutral/` golden is a machine-readable contract (`validate --json`, the `init` tree):
+change it only together with its consumers.
 
 ## Masks
 
@@ -54,6 +65,7 @@ list passed to `normalize` before the comparison. No rule is a blanket digit pat
 | `Erase { anchor, class: Hms }` | `Elapsed: 00:01:02` | `Elapsed: ##:##:##` |
 | `Erase { anchor, class: Duration }` | `in 1.2s (5 iterations` | `in <DURATION> (5 iterations` |
 | `Erase { anchor, class: Eol }` | `  Host:      node-1` | `  Host:      <ERASED>` |
+| `CollapseProgress { label }` | `Training   1/128 iter …` ×128 | `Training   <PROGRESS>` |
 
 - `Substitute` replaces every occurrence of a known value and fails when the value is
   absent, so a version or path that silently changed is caught.
@@ -62,8 +74,14 @@ list passed to `normalize` before the comparison. No rule is a blanket digit pat
   after it does not parse as its class.
 - `Fixed` erases an optional leading sign together with the number, because a value such
   as a gap changes sign between solver backends; `Sci` keeps its sign.
+- `CollapseProgress` folds each run of consecutive `<label><n>/<total>` lines into one
+  line and fails when there is none, so a run golden does not pin the iteration or
+  scenario count.
 - `Duration` matches exactly `<digits>ms`, `<digits>.<digits>s`, `<digits>m <digits>s` or
   `<digits>h <digits>m`, so a following space, `(` or ANSI escape survives.
+- Counts that follow from the algorithm rather than the input (`Policy rows`,
+  `LP solves`) are erased with `Eol`; a behavioural assertion in the same test pins the
+  value that matters.
 - A text-bearing anchor is the full printed label, indent and padding included
   (`  Lower bound:  `), taken from the catalog constant that holds that exact value, so
   translated output keeps matching its anchors.

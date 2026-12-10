@@ -8,7 +8,7 @@ use std::process::Command;
 
 mod common;
 
-use common::golden::{Class, Rule, assert_golden, compare, erase, normalize};
+use common::golden::{Class, Rule, assert_golden, collapse_progress, compare, erase, normalize};
 use common::i18n::{Active as T, CommandText, ErrorText, SummaryText};
 
 fn novomodelo() -> Command {
@@ -590,6 +590,33 @@ fn golden_harness_substitute_missing_panics() {
 #[should_panic(expected = "occurs nowhere in the text")]
 fn golden_harness_erase_absent_anchor_panics() {
     normalize("a: 1", &[erase("b: ", Class::Int)]);
+}
+
+#[test]
+fn golden_harness_collapse_progress_folds_each_run() {
+    let text =
+        "Run   starting...\nRun   1/3 a\nRun   2/3 b\nRun   3/3 c\nRun   done\nRun   1/1 d\n";
+    assert_eq!(
+        normalize(text, &[collapse_progress("Run   ")]),
+        "Run   starting...\nRun   <PROGRESS>\nRun   done\nRun   <PROGRESS>\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "starts no `<n>/<total>` line")]
+fn golden_harness_collapse_progress_absent_panics() {
+    normalize("Run   starting...\n", &[collapse_progress("Run   ")]);
+}
+
+#[test]
+fn golden_harness_missing_stream_golden_means_empty() {
+    assert_golden("e2e/golden-harness-absent.stderr", "");
+}
+
+#[test]
+#[should_panic(expected = "cannot read the golden")]
+fn golden_harness_missing_stream_golden_rejects_output() {
+    assert_golden("e2e/golden-harness-absent.stderr", "unexpected\n");
 }
 
 #[test]
