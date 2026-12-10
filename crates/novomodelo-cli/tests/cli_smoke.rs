@@ -217,26 +217,6 @@ fn golden_run_missing_case() {
     assert_golden("e2e/run-missing-case.stderr", &stderr);
 }
 
-#[test]
-fn golden_clap_threads_zero() {
-    let output = common::novomodelo_scrubbed()
-        .args([
-            "--color",
-            "never",
-            "run",
-            "--threads",
-            "0",
-            "/nonexistent/novomodelo-golden-case",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert_golden("e2e/clap-threads-zero.stdout", &stdout);
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_golden("e2e/clap-threads-zero.stderr", &stderr);
-}
-
 fn assert_stream_goldens(
     color_never: bool,
     args: &[&str],
@@ -258,6 +238,22 @@ fn assert_stream_goldens(
     assert_golden(&format!("e2e/{name}.stdout"), &stdout);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_golden(&format!("e2e/{name}.stderr"), &stderr);
+}
+
+#[test]
+fn golden_clap_threads_zero() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads",
+            "0",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-zero",
+    );
 }
 
 fn assert_help_golden(args: &[&str], name: &str) {
