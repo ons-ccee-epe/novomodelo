@@ -9,7 +9,7 @@ use novomodelo_io::Config;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::config::{
     BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, InflowResidualDistribution,
-    PhaseSolverProfileConfig,
+    InflowTruncationLevel, PhaseSolverProfileConfig,
 };
 use novomodelo_sddp::{
     BoundaryStateRequirements, CutSelectionStrategy, InflowNonNegativityMethod, StoppingMode,
@@ -110,6 +110,7 @@ pub(crate) struct BroadcastConfig {
     pub(crate) io_channel_capacity: u32,
     pub(crate) policy_path: String,
     pub(crate) inflow_method: InflowNonNegativityMethod,
+    pub(crate) inflow_truncation_level: InflowTruncationLevel,
     pub(crate) inflow_residual: InflowResidualDistribution,
     pub(crate) cut_selection: Option<CutSelectionStrategy>,
     pub(crate) cut_activity_tolerance: f64,
@@ -206,6 +207,7 @@ impl BroadcastConfig {
             io_channel_capacity: params.io_channel_capacity,
             policy_path: params.policy_path,
             inflow_method: params.inflow_method,
+            inflow_truncation_level: params.inflow_truncation_level,
             inflow_residual: params.inflow_residual,
             cut_selection: params.cut_selection,
             cut_activity_tolerance: params.cut_activity_tolerance,

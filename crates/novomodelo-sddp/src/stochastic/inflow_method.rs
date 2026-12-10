@@ -125,6 +125,7 @@ mod tests {
     fn test_inflow_method_conversion_none() {
         let cfg = InflowNonNegativityConfig {
             method: CfgMethod::None,
+            ..InflowNonNegativityConfig::default()
         };
         assert_eq!(
             InflowNonNegativityMethod::from(&cfg),
@@ -136,6 +137,7 @@ mod tests {
     fn test_inflow_method_conversion_penalty() {
         let cfg = InflowNonNegativityConfig {
             method: CfgMethod::Penalty,
+            ..InflowNonNegativityConfig::default()
         };
         assert_eq!(
             InflowNonNegativityMethod::from(&cfg),
@@ -147,6 +149,7 @@ mod tests {
     fn test_inflow_method_conversion_truncation() {
         let cfg = InflowNonNegativityConfig {
             method: CfgMethod::Truncation,
+            ..InflowNonNegativityConfig::default()
         };
         assert_eq!(
             InflowNonNegativityMethod::from(&cfg),
@@ -158,6 +161,7 @@ mod tests {
     fn test_inflow_method_conversion_truncation_with_penalty() {
         let cfg = InflowNonNegativityConfig {
             method: CfgMethod::TruncationWithPenalty,
+            ..InflowNonNegativityConfig::default()
         };
         assert_eq!(
             InflowNonNegativityMethod::from(&cfg),

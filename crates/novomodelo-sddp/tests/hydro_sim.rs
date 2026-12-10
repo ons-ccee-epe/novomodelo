@@ -1822,6 +1822,7 @@ mod transit_seed_output {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
@@ -2156,6 +2157,7 @@ mod transit_seed_round_trip {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
@@ -2682,6 +2684,7 @@ mod diversion_outflow_bounds {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
@@ -3154,6 +3157,7 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 // Unscaled: the priced `theta` and the propagated cut
@@ -3914,6 +3918,7 @@ mod generic_slack_penalty_basis {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -4238,6 +4243,7 @@ mod deficit_cost_follows_lp {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::None,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,

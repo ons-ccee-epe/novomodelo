@@ -35,6 +35,10 @@ pub struct StudyDimensions {
     /// the study steps from a month-long season to a quarter-long one
     /// (`derive_downstream_par_order`); zero otherwise.
     pub downstream_par_order: usize,
+    /// `(hydro, downstream hydro)` index pairs, upstream before downstream, along
+    /// which a truncation method lifts the natural inflow instead of the incremental
+    /// one; empty unless `truncation_level` is `"natural"` under a truncation method.
+    pub natural_inflow_cascade: Box<[(usize, Option<usize>)]>,
 }
 
 impl Default for StudyDimensions {
@@ -44,6 +48,7 @@ impl Default for StudyDimensions {
             inflow_method: InflowNonNegativityMethod::None,
             anticipated_plants: AnticipatedPlants::default(),
             downstream_par_order: 0,
+            natural_inflow_cascade: Box::default(),
         }
     }
 }

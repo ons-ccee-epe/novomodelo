@@ -767,7 +767,10 @@ solve patches them to `[l*, l*]` at
 cost 0 under `truncation` or to `[0, l*]` at `c_inf·T` (the hydro's
 `inflow_nonnegativity_cost` times the stage hours) under
 `truncation_with_penalty`, with `l* = max(−ẑ, 0)` written as `+0.0` when
-`ẑ ≥ 0`. `realize_inflow` writes the physical bounds and
+`ẑ ≥ 0`. At `truncation_level: "natural"` (a non-empty
+`StudyDimensions::natural_inflow_cascade`) `l* = max(−(ẑ + u), 0)`, with `u` the
+corrected natural inflow `ẑ + l* + u` of the plants directly upstream, summed
+upstream-first in the same solve; `ẑ` and its lag stay raw. `realize_inflow` writes the physical bounds and
 `apply_inflow_slack_col_bounds` applies them divided by `col_scale`,
 identically at every solve site (forward, enumerated forward, backward per
 opening, simulation, lower bound) through the one opening phase,
@@ -793,6 +796,9 @@ Wrong-but-compiling alternatives:
 - differentiating `l*` in the chain rule: the fixed slack's reduced cost is
   added to the lag coefficient, so the cut is no longer the subgradient at the
   frozen correction.
+- summing the raw upstream `ẑ` into `u` at the natural level: an upstream
+  plant's correction then does not reach its downstream plant, which is lifted
+  again for water its upstream correction already supplied.
 
 Known limitation (Larroyd et al. (2022), the paper's §2.5): `l*` depends on the
 trial state, so a cut taken with the correction frozen at `l*(x̂_k, ω)` can
@@ -830,6 +836,12 @@ Read: `stochastic/noise.rs` (`realize_inflow`, `apply_inflow_slack_col_bounds`),
 (`ẑ` is never clamped; bounds `[l*, l*]` — forbids clamping η),
 `test_realize_inflow_truncation_with_penalty_caps_the_correction`
 (bounds `[0, l*]` — forbids an unbounded slack),
+`natural_truncation_passes_the_corrected_upstream_inflow_downstream` (forbids
+summing the raw upstream `ẑ`),
+`natural_truncation_keeps_a_negative_incremental_inflow_the_upstream_covers`,
+`natural_truncation_lifts_only_the_natural_shortfall`,
+`natural_truncation_sums_every_upstream_plant`,
+`natural_truncation_with_penalty_caps_at_the_natural_shortfall`,
 `truncation_slack_bound_is_divided_by_col_scale` (forbids an unscaled bound
 write) and `inflow_slack_index_buffer_rebuilds_on_start_change_at_equal_length`
 (the patch addresses the current stage's slack columns), all in

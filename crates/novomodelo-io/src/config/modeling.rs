@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// - `"truncation"` — the PAR(p) value stays raw: it is the incremental inflow, and the
 ///   inflow lags of later stages are built from it (aggregated over the lag's period when
 ///   the period spans several stages). A per-hydro correction fixed at `max(−r, 0)`, at no
-///   cost, lifts the local inflow to zero.
+///   cost, lifts the local inflow to zero (`truncation_level` sets which inflow).
 /// - `"penalty"` — an unbounded correction priced by
 ///   `penalties.json → hydro.inflow_nonnegativity_cost`.
 /// - `"truncation_with_penalty"` — the PAR(p) value stays raw; a correction between 0 and
@@ -77,14 +77,43 @@ pub struct InflowNonNegativityConfig {
     /// `penalties.json → hydro.inflow_nonnegativity_cost` (default 1000.0 when absent);
     /// under `"truncation"` it has no cost.
     pub method: InflowNonNegativityMethod,
+
+    /// Inflow the two truncation methods keep non-negative: `"incremental"` or
+    /// `"natural"`.
+    ///
+    /// Default: `"incremental"`. Ignored under `"none"` and `"penalty"`.
+    pub truncation_level: InflowTruncationLevel,
 }
 
 impl Default for InflowNonNegativityConfig {
     fn default() -> Self {
         Self {
             method: InflowNonNegativityMethod::TruncationWithPenalty,
+            truncation_level: InflowTruncationLevel::Incremental,
         }
     }
+}
+
+/// Inflow the truncation methods keep non-negative.
+///
+/// Accepted values in `config.json → modeling.inflow_non_negativity.truncation_level`:
+///
+/// - `"incremental"` — each hydro's incremental inflow `r`: the correction bound is
+///   `max(−r, 0)`.
+/// - `"natural"` — each hydro's natural inflow: its incremental inflow plus the
+///   corrected natural inflow of the plants directly upstream in the same stage. The
+///   correction bound is `max(−(r + u), 0)`, with `u` that upstream sum, so a negative
+///   incremental inflow the upstream inflow covers (a diversion or a consumptive use
+///   carried as negative incremental inflow) is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum InflowTruncationLevel {
+    /// The incremental inflow is kept non-negative.
+    #[default]
+    Incremental,
+    /// The natural inflow (incremental plus corrected upstream natural) is kept non-negative.
+    Natural,
 }
 
 /// Distribution of the PAR(p) inflow residual.

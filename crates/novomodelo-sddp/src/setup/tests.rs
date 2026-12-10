@@ -373,6 +373,7 @@ fn minimal_config(forward_passes: u32, max_iterations: u32) -> Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: CfgInflowMethod::Penalty,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
@@ -2029,6 +2030,66 @@ fn inflow_method_reflects_config() {
     );
 }
 
+/// `truncation_level: "natural"` builds the cascade only under a truncation method;
+/// the default level, and a non-truncating method, leave it empty.
+#[test]
+fn natural_truncation_level_builds_the_cascade_only_under_truncation() {
+    use novomodelo_io::config::InflowTruncationLevel;
+
+    let system = minimal_system(2);
+    let cascade_for = |method, truncation_level| {
+        let mut config = minimal_config(1, 10);
+        config.modeling.inflow_non_negativity = InflowNonNegativityConfig {
+            method,
+            truncation_level,
+        };
+        setup_with_config(&system, &config)
+            .inputs
+            .stage_data
+            .study_dims
+            .natural_inflow_cascade
+            .to_vec()
+    };
+    for method in [
+        CfgInflowMethod::Truncation,
+        CfgInflowMethod::TruncationWithPenalty,
+    ] {
+        assert_eq!(
+            cascade_for(method, InflowTruncationLevel::Natural),
+            vec![(0, None)],
+            "{method:?}"
+        );
+        assert!(cascade_for(method, InflowTruncationLevel::Incremental).is_empty());
+    }
+    assert!(cascade_for(CfgInflowMethod::Penalty, InflowTruncationLevel::Natural).is_empty());
+}
+
+/// The cascade pairs are `system.hydros()` indices in topological order: hydros 1 and
+/// 2 (indices 0 and 1, declared after their downstream plant) both feed hydro 3.
+#[test]
+fn natural_inflow_cascade_lists_hydro_indices_upstream_first() {
+    let bus = builders::make_bus(EntityId(0), BusSpec::default());
+    let hydro = |id, downstream: Option<i32>| {
+        builders::make_hydro(
+            EntityId(id),
+            HydroSpec {
+                downstream_id: downstream.map(EntityId),
+                ..HydroSpec::default()
+            },
+        )
+    };
+    let system = SystemBuilder::new()
+        .buses(vec![bus])
+        .hydros(vec![hydro(3, None), hydro(2, Some(3)), hydro(1, Some(3))])
+        .build()
+        .expect("valid system");
+
+    assert_eq!(
+        super::natural_inflow_cascade(&system).to_vec(),
+        vec![(0, Some(2)), (1, Some(2)), (2, None)]
+    );
+}
+
 #[test]
 fn cut_selection_none_when_disabled() {
     let system = minimal_system(2);
@@ -2591,6 +2652,7 @@ fn study_params_from_config_defaults() {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: CfgInflowMethod::None,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
@@ -2692,6 +2754,7 @@ fn study_params_from_config_explicit() {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: CfgInflowMethod::Penalty,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
@@ -2779,6 +2842,7 @@ fn minimal_prepare_config() -> novomodelo_io::Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: CfgInflowMethod::None,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,

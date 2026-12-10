@@ -40,6 +40,7 @@ use novomodelo_core::temporal::StageStateConfig;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
+    InflowTruncationLevel,
 };
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
@@ -1515,7 +1516,20 @@ pub(crate) fn build_study_dimensions(
         inflow_method,
         anticipated_plants,
         downstream_par_order,
+        natural_inflow_cascade: Box::default(),
     }
+}
+
+/// `(hydro, downstream hydro)` index pairs of every hydro, in the cascade's
+/// topological order, indices into `system.hydros()`.
+pub(crate) fn natural_inflow_cascade(system: &System) -> Box<[(usize, Option<usize>)]> {
+    let index_of = |id: EntityId| system.hydros().iter().position(|h| h.id == id);
+    let cascade = system.cascade();
+    cascade
+        .topological_order()
+        .iter()
+        .filter_map(|&id| index_of(id).map(|h| (h, cascade.downstream(id).and_then(index_of))))
+        .collect()
 }
 
 /// The first (canonical-order) anticipated plant whose `LeadTime` resolution
@@ -2117,12 +2131,17 @@ fn resolve_stage_data(
         stochastic.par(),
         system.policy_graph().season_map.as_ref(),
     );
-    let study_dims = build_study_dimensions(
+    let mut study_dims = build_study_dimensions(
         system,
         config.inflow_method,
         layout.anticipated_plants,
         downstream_par_order,
     );
+    if config.inflow_method.truncates()
+        && config.inflow_truncation_level == InflowTruncationLevel::Natural
+    {
+        study_dims.natural_inflow_cascade = natural_inflow_cascade(system);
+    }
 
     let time_value = TimeValue::from_system(system, &study_dims.anticipated_plants, thermal);
     let hydro_cell_index = HydroCellIndex::build(system.hydros());

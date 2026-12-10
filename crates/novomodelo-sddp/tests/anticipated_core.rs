@@ -42,6 +42,7 @@ fn build_config(iterations: usize) -> Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: CfgInflowMethod::Penalty,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
 
@@ -336,6 +337,7 @@ mod anticipated_backward_cut {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 
@@ -946,6 +948,7 @@ mod hm_distribute_conservation {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(COST_SCALE_FACTOR),
@@ -2685,6 +2688,7 @@ mod anticipated_forward_pass {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 
@@ -3187,6 +3191,7 @@ mod anticipated_closed_form_lb_k1_single_thermal {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 
@@ -3550,6 +3555,7 @@ mod lead_time_single_decider_end_to_end {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 
@@ -4757,6 +4763,7 @@ mod anticipated_convergence_slow {
             io_channel_capacity: 0,
             policy_path: String::new(),
             inflow_method,
+            inflow_truncation_level: novomodelo_io::config::InflowTruncationLevel::Incremental,
             inflow_residual: InflowResidualDistribution::Normal,
             cut_selection: None,
             cut_activity_tolerance: 0.0,
@@ -5586,6 +5593,7 @@ mod a1c_stage_count_mode_anchor {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
 
@@ -6777,6 +6785,7 @@ mod anticipated_no_boundary_fixed_value_inertness {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
@@ -7038,6 +7047,7 @@ mod fixed_delivery_output {
             modeling: ModelingConfig {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::Penalty,
+                    ..InflowNonNegativityConfig::default()
                 },
                 inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,

@@ -677,7 +677,10 @@ fn config_with(method: InflowNonNegativityMethod) -> Config {
     Config {
         schema: None,
         modeling: ModelingConfig {
-            inflow_non_negativity: InflowNonNegativityConfig { method },
+            inflow_non_negativity: InflowNonNegativityConfig {
+                method,
+                ..InflowNonNegativityConfig::default()
+            },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: Some(1.0),
         },

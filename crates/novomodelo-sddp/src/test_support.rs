@@ -1401,6 +1401,7 @@ pub fn study_dims_for(dims: &GeometryDims) -> StudyDimensions {
         },
         anticipated_plants: dims.anticipated_plants.clone(),
         downstream_par_order: 0,
+        natural_inflow_cascade: Box::default(),
     }
 }
 
@@ -2995,6 +2996,7 @@ pub(crate) fn k_fan_config(forward_passes: u32, max_iterations: u32) -> Config {
         modeling: ModelingConfig {
             inflow_non_negativity: InflowNonNegativityConfig {
                 method: InflowNonNegativityMethod::None,
+                ..InflowNonNegativityConfig::default()
             },
             inflow_residual: InflowResidualConfig::default(),
             cost_scale_factor: None,
