@@ -1,0 +1,7 @@
+error: unexpected argument '--outpt' found
+
+  tip: a similar argument exists: '--output'
+
+Usage: novomodelo run --output <DIR> <CASE_DIR>
+
+For more information, try '--help'.

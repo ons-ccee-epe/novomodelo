@@ -1,0 +1,3 @@
+[1m[31merror:[0m invalid value '[33m0[0m' for '[1m--threads <THREADS>[0m': 0 is not in 1..=4294967295
+
+For more information, try '[1m--help[0m'.

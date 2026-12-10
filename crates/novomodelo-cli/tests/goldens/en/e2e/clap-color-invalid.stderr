@@ -1,0 +1,4 @@
+error: invalid value 'bogus' for '--color <COLOR>'
+  [possible values: auto, always, never]
+
+For more information, try '--help'.

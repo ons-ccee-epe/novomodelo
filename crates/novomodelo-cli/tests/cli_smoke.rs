@@ -361,6 +361,137 @@ fn golden_help_color() {
 }
 
 #[test]
+fn golden_clap_threads_zero_color() {
+    assert_stream_goldens(
+        false,
+        &["run", "--threads", "0", "x"],
+        &[("CLICOLOR_FORCE", "1")],
+        2,
+        "clap-threads-zero-color",
+    );
+}
+
+#[test]
+fn golden_clap_color_invalid() {
+    assert_stream_goldens(
+        false,
+        &["--color", "bogus", "validate", "x"],
+        &[],
+        2,
+        "clap-color-invalid",
+    );
+}
+
+#[test]
+fn golden_clap_color_similar() {
+    assert_stream_goldens(
+        false,
+        &["--color", "alwys", "validate", "x"],
+        &[],
+        2,
+        "clap-color-similar",
+    );
+}
+
+#[test]
+fn golden_clap_missing_value() {
+    assert_stream_goldens(
+        false,
+        &["run", "x", "--output"],
+        &[],
+        2,
+        "clap-missing-value",
+    );
+}
+
+#[test]
+fn golden_clap_unknown_argument() {
+    assert_stream_goldens(
+        false,
+        &["run", "--bogus", "x"],
+        &[],
+        2,
+        "clap-unknown-argument",
+    );
+}
+
+#[test]
+fn golden_clap_unknown_argument_similar() {
+    assert_stream_goldens(
+        false,
+        &["run", "--outpt", "d", "x"],
+        &[],
+        2,
+        "clap-unknown-argument-similar",
+    );
+}
+
+#[test]
+fn golden_clap_unknown_argument_subcommand_tip() {
+    assert_stream_goldens(
+        false,
+        &["--comm-backend", "x", "run", "a"],
+        &[],
+        2,
+        "clap-unknown-argument-subcommand-tip",
+    );
+}
+
+#[test]
+fn golden_clap_unexpected_positional() {
+    assert_stream_goldens(
+        false,
+        &["validate", "a", "b"],
+        &[],
+        2,
+        "clap-unexpected-positional",
+    );
+}
+
+#[test]
+fn golden_clap_unknown_subcommand() {
+    assert_stream_goldens(false, &["bogus"], &[], 2, "clap-unknown-subcommand");
+}
+
+#[test]
+fn golden_clap_unknown_subcommand_similar() {
+    assert_stream_goldens(
+        false,
+        &["valdate", "x"],
+        &[],
+        2,
+        "clap-unknown-subcommand-similar",
+    );
+}
+
+#[test]
+fn golden_clap_missing_required() {
+    assert_stream_goldens(false, &["init"], &[], 2, "clap-missing-required");
+}
+
+#[test]
+fn golden_clap_argument_conflict() {
+    assert_stream_goldens(
+        false,
+        &["init", "--list", "--template", "a"],
+        &[],
+        2,
+        "clap-argument-conflict",
+    );
+}
+
+#[test]
+fn golden_clap_argument_repeated() {
+    assert_stream_goldens(
+        false,
+        &["--color", "never", "--color", "always", "version"],
+        &[],
+        2,
+        "clap-argument-repeated",
+    );
+}
+
+#[test]
 fn golden_harness_erase_classes() {
     assert_eq!(
         normalize(

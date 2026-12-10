@@ -1,0 +1,5 @@
+error: the argument '--list' cannot be used with '--template <NAME>'
+
+Usage: novomodelo init --list [DIRECTORY]
+
+For more information, try '--help'.

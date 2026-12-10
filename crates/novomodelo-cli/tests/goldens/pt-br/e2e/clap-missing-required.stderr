@@ -1,0 +1,7 @@
+error: the following required arguments were not provided:
+  --template <NAME>
+  <DIRECTORY>
+
+Usage: novomodelo init --template <NAME> <DIRECTORY>
+
+For more information, try '--help'.
