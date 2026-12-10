@@ -455,6 +455,17 @@ fn error_cases() -> Vec<Case> {
         method!(broadcast_length_conversion_error("overflow")),
         method!(broadcast_data_error("peer lost")),
         method!(broadcast_deserialization_error("truncated")),
+        constant!(PARSE_TIP_LABEL),
+        method!(parse_invalid_value("'bogus'", "'--color <COLOR>'")),
+        method!(parse_missing_value("'--output <DIR>'")),
+        method!(parse_value_validation(
+            "'0'",
+            "'--threads <THREADS>'",
+            "0 is not in 1..=4294967295"
+        )),
+        method!(parse_possible_values("auto, always, never")),
+        method!(parse_similar_values(1, "'always'")),
+        method!(parse_try_help("'--help'")),
     ]
 }
 

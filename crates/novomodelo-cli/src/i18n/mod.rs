@@ -345,6 +345,20 @@ pub trait ErrorText {
     fn broadcast_length_conversion_error(&self, err: impl Display) -> String;
     fn broadcast_data_error(&self, err: impl Display) -> String;
     fn broadcast_deserialization_error(&self, err: impl Display) -> String;
+
+    /// Parse-error pieces arrive already quoted and styled; a locale orders words around them and never styles.
+    const PARSE_TIP_LABEL: &'static str;
+    fn parse_invalid_value(&self, value: impl Display, arg: impl Display) -> String;
+    fn parse_missing_value(&self, arg: impl Display) -> String;
+    fn parse_value_validation(
+        &self,
+        value: impl Display,
+        arg: impl Display,
+        detail: impl Display,
+    ) -> String;
+    fn parse_possible_values(&self, list: impl Display) -> String;
+    fn parse_similar_values(&self, count: usize, list: impl Display) -> String;
+    fn parse_try_help(&self, flag: impl Display) -> String;
 }
 
 /// A tracing field value captured for a coded library warning.

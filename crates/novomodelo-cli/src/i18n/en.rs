@@ -907,6 +907,41 @@ impl ErrorText for En {
     fn broadcast_deserialization_error(&self, err: impl Display) -> String {
         format!("deserialization error: {err}")
     }
+
+    const PARSE_TIP_LABEL: &'static str = "tip:";
+
+    fn parse_invalid_value(&self, value: impl Display, arg: impl Display) -> String {
+        format!("invalid value {value} for {arg}")
+    }
+
+    fn parse_missing_value(&self, arg: impl Display) -> String {
+        format!("a value is required for {arg} but none was supplied")
+    }
+
+    fn parse_value_validation(
+        &self,
+        value: impl Display,
+        arg: impl Display,
+        detail: impl Display,
+    ) -> String {
+        format!("invalid value {value} for {arg}: {detail}")
+    }
+
+    fn parse_possible_values(&self, list: impl Display) -> String {
+        format!("[possible values: {list}]")
+    }
+
+    fn parse_similar_values(&self, count: usize, list: impl Display) -> String {
+        if count == 1 {
+            format!("a similar value exists: {list}")
+        } else {
+            format!("some similar values exist: {list}")
+        }
+    }
+
+    fn parse_try_help(&self, flag: impl Display) -> String {
+        format!("For more information, try {flag}.")
+    }
 }
 
 impl DiagnosticText for En {

@@ -14,6 +14,7 @@ mod help;
 mod i18n;
 #[cfg(test)]
 mod i18n_checks;
+mod parse_error;
 mod progress;
 mod summary;
 mod templates;
@@ -115,9 +116,9 @@ enum Command {
 
 fn main() {
     let cli = help::command()
-        .try_get_matches()
+        .try_get_matches_from_mut(std::env::args_os())
         .and_then(|matches| Cli::from_arg_matches(&matches))
-        .unwrap_or_else(|err| err.exit());
+        .unwrap_or_else(|err| parse_error::exit(err));
 
     resolve_color(cli.color);
 

@@ -1240,6 +1240,42 @@ impl ErrorText for PtBr {
     fn broadcast_deserialization_error(&self, err: impl Display) -> String {
         format!("erro de desserialização: {err}")
     }
+
+    const PARSE_TIP_LABEL: &'static str = "dica:";
+
+    fn parse_invalid_value(&self, value: impl Display, arg: impl Display) -> String {
+        format!("valor {value} inválido para {arg}")
+    }
+
+    fn parse_missing_value(&self, arg: impl Display) -> String {
+        format!("é necessário um valor para {arg}, mas nenhum foi informado")
+    }
+
+    fn parse_value_validation(
+        &self,
+        value: impl Display,
+        arg: impl Display,
+        detail: impl Display,
+    ) -> String {
+        format!("valor {value} inválido para {arg}: {detail}")
+    }
+
+    fn parse_possible_values(&self, list: impl Display) -> String {
+        format!("[valores possíveis: {list}]")
+    }
+
+    fn parse_similar_values(&self, count: usize, list: impl Display) -> String {
+        let text = plural(
+            count,
+            "existe um valor semelhante",
+            "existem alguns valores semelhantes",
+        );
+        format!("{text}: {list}")
+    }
+
+    fn parse_try_help(&self, flag: impl Display) -> String {
+        format!("Para mais informações, tente {flag}.")
+    }
 }
 
 #[cfg_attr(
