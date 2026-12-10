@@ -84,6 +84,8 @@ struct Cli {
         long,
         global = true,
         default_value = "auto",
+        hide_default_value = <Active as HelpText>::WRITES_VALUE_LISTS,
+        hide_possible_values = <Active as HelpText>::WRITES_VALUE_LISTS,
         help = <Active as HelpText>::COLOR_HELP,
         long_help = <Active as HelpText>::COLOR_LONG_HELP
     )]

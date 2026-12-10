@@ -11,13 +11,13 @@ Opções:
           Controla a saída colorida ANSI no stdout e no stderr.
           
           `always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
-
-          Possible values:
+          
+          Valores possíveis:
           - auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)
           - always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY
           - never:  Nunca emite sequências de escape de cor ANSI
           
-          [default: auto]
+          [padrão: auto]
 
       --json
           Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos

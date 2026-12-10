@@ -472,6 +472,8 @@ pub trait CommandText {
 
 /// Text of the clap help surfaces.
 pub trait HelpText {
+    /// Whether the locale writes the default and possible values into the help text; the arguments that render them then hide clap's English labels.
+    const WRITES_VALUE_LISTS: bool;
     const ABOUT: &'static str;
     const COLOR_HELP: &'static str;
     const COLOR_LONG_HELP: &'static str;
@@ -488,6 +490,7 @@ pub trait HelpText {
     const RUN_QUIET_HELP: &'static str;
     const RUN_THREADS_HELP: &'static str;
     const RUN_COMM_BACKEND_HELP: &'static str;
+    const RUN_COMM_BACKEND_LONG_HELP: &'static str;
     const COMM_BACKEND_AUTO_HELP: &'static str;
     const COMM_BACKEND_LOCAL_HELP: &'static str;
     const COMM_BACKEND_MPI_HELP: &'static str;

@@ -41,6 +41,7 @@ pub struct ExportArgs {
     #[arg(
         long,
         default_value = ".",
+        hide_default_value = <T as HelpText>::WRITES_VALUE_LISTS,
         help = <T as HelpText>::SCHEMA_OUTPUT_DIR_HELP,
         long_help = <T as HelpText>::SCHEMA_OUTPUT_DIR_LONG_HELP
     )]

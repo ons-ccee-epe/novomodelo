@@ -7,5 +7,5 @@ Comandos:
   help    Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)
 
 Opções:
-      --color <COLOR>  Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
+      --color <COLOR>  Controla a saída colorida ANSI no stdout e no stderr [padrão: auto] [valores possíveis: auto, always, never]
   -h, --help           Imprime a ajuda (veja mais com '--help')

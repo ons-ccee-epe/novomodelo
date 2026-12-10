@@ -1054,6 +1054,7 @@ impl CommandText for En {
 }
 
 impl HelpText for En {
+    const WRITES_VALUE_LISTS: bool = false;
     const ABOUT: &'static str = "Power system optimization in Rust";
     const COLOR_HELP: &'static str = "Control ANSI color output on stdout and stderr";
     const COLOR_LONG_HELP: &'static str = "Control ANSI color output on stdout and stderr.\n\n`always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.";
@@ -1077,6 +1078,7 @@ impl HelpText for En {
     const RUN_THREADS_HELP: &'static str =
         "Worker threads per MPI rank for parallel scenario processing. Defaults to 1 when omitted";
     const RUN_COMM_BACKEND_HELP: &'static str = "Communication backend. `auto` (default) selects `mpi` when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`) and `local` otherwise; `local` forces single-process; `mpi` forces the MPI backend (requires the binary to be built with the `mpi` feature and launched under an MPI launcher)";
+    const RUN_COMM_BACKEND_LONG_HELP: &'static str = Self::RUN_COMM_BACKEND_HELP;
     const COMM_BACKEND_AUTO_HELP: &'static str = "Auto-detect (default): the MPI backend when launched under an MPI launcher (`mpiexec`/`mpirun`/`srun`), otherwise the local backend";
     const COMM_BACKEND_LOCAL_HELP: &'static str = "Single-process local backend";
     const COMM_BACKEND_MPI_HELP: &'static str =

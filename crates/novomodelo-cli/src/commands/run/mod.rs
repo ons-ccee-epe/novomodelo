@@ -96,7 +96,10 @@ pub struct RunArgs {
         long,
         value_enum,
         default_value_t = CommBackendArg::Auto,
-        help = <T as HelpText>::RUN_COMM_BACKEND_HELP
+        hide_default_value = <T as HelpText>::WRITES_VALUE_LISTS,
+        hide_possible_values = <T as HelpText>::WRITES_VALUE_LISTS,
+        help = <T as HelpText>::RUN_COMM_BACKEND_HELP,
+        long_help = <T as HelpText>::RUN_COMM_BACKEND_LONG_HELP
     )]
     pub comm_backend: CommBackendArg,
 }

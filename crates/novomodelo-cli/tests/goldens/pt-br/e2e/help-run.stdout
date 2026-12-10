@@ -11,13 +11,13 @@ Opções:
           Controla a saída colorida ANSI no stdout e no stderr.
           
           `always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
-
-          Possible values:
+          
+          Valores possíveis:
           - auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)
           - always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY
           - never:  Nunca emite sequências de escape de cor ANSI
           
-          [default: auto]
+          [padrão: auto]
 
       --output <DIR>
           Diretório de saída dos resultados (padrão: `<CASE_DIR>/output/`)
@@ -29,14 +29,14 @@ Opções:
           Threads de trabalho por processo MPI para o processamento paralelo de cenários. O padrão é 1 quando omitido
 
       --comm-backend <COMM_BACKEND>
-          Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI)
-
-          Possible values:
+          Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI).
+          
+          Valores possíveis:
           - auto:  Detecção automática (padrão): o backend MPI quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local
           - local: Backend local de processo único
           - mpi:   Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`
           
-          [default: auto]
+          [padrão: auto]
 
   -h, --help
           Imprime a ajuda (veja um resumo com '-h')

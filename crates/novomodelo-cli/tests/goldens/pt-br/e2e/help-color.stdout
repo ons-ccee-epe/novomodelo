@@ -15,13 +15,13 @@ Otimização de sistemas elétricos em Rust
           Controla a saída colorida ANSI no stdout e no stderr.
           
           `always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
-
-          Possible values:
-          - [1mauto[0m:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)
-          - [1malways[0m: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY
-          - [1mnever[0m:  Nunca emite sequências de escape de cor ANSI
           
-          [default: auto]
+          Valores possíveis:
+          - auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)
+          - always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY
+          - never:  Nunca emite sequências de escape de cor ANSI
+          
+          [padrão: auto]
 
   [1m-h[0m, [1m--help[0m
           Imprime a ajuda (veja um resumo com '-h')

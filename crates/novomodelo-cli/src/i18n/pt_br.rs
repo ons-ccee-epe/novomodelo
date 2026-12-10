@@ -4076,9 +4076,10 @@ impl CommandText for PtBr {
 }
 
 impl HelpText for PtBr {
+    const WRITES_VALUE_LISTS: bool = true;
     const ABOUT: &'static str = "Otimização de sistemas elétricos em Rust";
-    const COLOR_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr";
-    const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.";
+    const COLOR_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr [padrão: auto] [valores possíveis: auto, always, never]";
+    const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.\n\nValores possíveis:\n- auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)\n- always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY\n- never:  Nunca emite sequências de escape de cor ANSI\n\n[padrão: auto]";
     const COLOR_AUTO_HELP: &'static str =
         "Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)";
     const COLOR_ALWAYS_HELP: &'static str =
@@ -4101,7 +4102,8 @@ impl HelpText for PtBr {
     const RUN_QUIET_HELP: &'static str =
         "Suprime o banner e as barras de progresso. Os erros continuam indo para o stderr";
     const RUN_THREADS_HELP: &'static str = "Threads de trabalho por processo MPI para o processamento paralelo de cenários. O padrão é 1 quando omitido";
-    const RUN_COMM_BACKEND_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI)";
+    const RUN_COMM_BACKEND_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI) [padrão: auto] [valores possíveis: auto, local, mpi]";
+    const RUN_COMM_BACKEND_LONG_HELP: &'static str = "Backend de comunicação. `auto` (padrão) seleciona `mpi` quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local` caso contrário; `local` força o processo único; `mpi` força o backend MPI (requer que o binário tenha sido compilado com a feature `mpi` e iniciado sob um lançador MPI).\n\nValores possíveis:\n- auto:  Detecção automática (padrão): o backend MPI quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local\n- local: Backend local de processo único\n- mpi:   Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`\n\n[padrão: auto]";
     const COMM_BACKEND_AUTO_HELP: &'static str = "Detecção automática (padrão): o backend MPI quando iniciado sob um lançador MPI (`mpiexec`/`mpirun`/`srun`); caso contrário, o backend local";
     const COMM_BACKEND_LOCAL_HELP: &'static str = "Backend local de processo único";
     const COMM_BACKEND_MPI_HELP: &'static str =
@@ -4119,8 +4121,8 @@ impl HelpText for PtBr {
     const SCHEMA_EXPORT_ABOUT: &'static str =
         "Exporta os arquivos JSON Schema de todos os tipos de entrada para um diretório";
     const SCHEMA_OUTPUT_DIR_HELP: &'static str =
-        "Diretório em que os arquivos de esquema serão gravados";
-    const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Diretório em que os arquivos de esquema serão gravados.\n\nO diretório é criado se não existir. Os arquivos de esquema existentes são sobrescritos sem pedir confirmação (os esquemas são gerados, não editados à mão).";
+        "Diretório em que os arquivos de esquema serão gravados [padrão: .]";
+    const SCHEMA_OUTPUT_DIR_LONG_HELP: &'static str = "Diretório em que os arquivos de esquema serão gravados.\n\nO diretório é criado se não existir. Os arquivos de esquema existentes são sobrescritos sem pedir confirmação (os esquemas são gerados, não editados à mão).\n\n[padrão: .]";
     const USAGE_HEADING: &'static str = "Uso";
     const ARGUMENTS_HEADING: &'static str = "Argumentos";
     const OPTIONS_HEADING: &'static str = "Opções";

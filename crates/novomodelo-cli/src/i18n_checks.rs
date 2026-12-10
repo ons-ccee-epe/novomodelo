@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
@@ -13,6 +14,8 @@ use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::StochasticError;
 
+use crate::ColorWhen;
+use crate::commands::run::CommBackendArg;
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 use crate::i18n::{
@@ -541,6 +544,7 @@ fn command_cases() -> Vec<Case> {
 
 fn help_cases() -> Vec<Case> {
     vec![
+        constant!(WRITES_VALUE_LISTS),
         constant!(ABOUT),
         constant!(COLOR_HELP),
         constant!(COLOR_LONG_HELP),
@@ -557,6 +561,7 @@ fn help_cases() -> Vec<Case> {
         constant!(RUN_QUIET_HELP),
         constant!(RUN_THREADS_HELP),
         constant!(RUN_COMM_BACKEND_HELP),
+        constant!(RUN_COMM_BACKEND_LONG_HELP),
         constant!(COMM_BACKEND_AUTO_HELP),
         constant!(COMM_BACKEND_LOCAL_HELP),
         constant!(COMM_BACKEND_MPI_HELP),
@@ -1491,6 +1496,68 @@ fn version_labels_align_in_both_locales() {
             widths.iter().all(|&w| w == widths[0]),
             "version labels {labels:?} have widths {widths:?}"
         );
+    }
+}
+
+#[test]
+fn pt_br_value_lists_name_every_value() {
+    fn names<E: ValueEnum>() -> Vec<String> {
+        E::value_variants()
+            .iter()
+            .filter_map(ValueEnum::to_possible_value)
+            .map(|value| value.get_name().to_owned())
+            .collect()
+    }
+    fn default_of(command: &clap::Command, id: &str) -> String {
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .expect("the argument exists");
+        arg.get_default_values()[0].to_string_lossy().into_owned()
+    }
+
+    let root = crate::help::command();
+    let run = root.find_subcommand("run").expect("run subcommand");
+    let export = root
+        .find_subcommand("schema")
+        .and_then(|schema| schema.find_subcommand("export"))
+        .expect("schema export subcommand");
+    let args = [
+        (
+            default_of(&root, "color"),
+            names::<ColorWhen>(),
+            PtBr::COLOR_HELP,
+            PtBr::COLOR_LONG_HELP,
+        ),
+        (
+            default_of(run, "comm_backend"),
+            names::<CommBackendArg>(),
+            PtBr::RUN_COMM_BACKEND_HELP,
+            PtBr::RUN_COMM_BACKEND_LONG_HELP,
+        ),
+        (
+            default_of(export, "output_dir"),
+            Vec::new(),
+            PtBr::SCHEMA_OUTPUT_DIR_HELP,
+            PtBr::SCHEMA_OUTPUT_DIR_LONG_HELP,
+        ),
+    ];
+    for (default, values, short, long) in args {
+        let default_label = format!("[padrão: {default}]");
+        assert!(
+            short.contains(&default_label),
+            "{short}: no {default_label}"
+        );
+        assert!(long.contains(&default_label), "{long}: no {default_label}");
+        if values.is_empty() {
+            continue;
+        }
+        let list = format!("[valores possíveis: {}]", values.join(", "));
+        assert!(short.contains(&list), "{short}: no {list}");
+        for value in &values {
+            let line = format!("- {value}:");
+            assert!(long.contains(&line), "{long}: no `{line}` line");
+        }
     }
 }
 

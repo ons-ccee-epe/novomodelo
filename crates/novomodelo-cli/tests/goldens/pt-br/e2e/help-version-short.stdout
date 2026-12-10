@@ -3,5 +3,5 @@ Imprime a versão, o backend do solver e as informações de compilação
 Uso: novomodelo version [OPTIONS]
 
 Opções:
-      --color <COLOR>  Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
+      --color <COLOR>  Controla a saída colorida ANSI no stdout e no stderr [padrão: auto] [valores possíveis: auto, always, never]
   -h, --help           Imprime a ajuda (veja mais com '--help')
