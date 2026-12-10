@@ -1,4 +1,4 @@
-Load a case directory, train a policy, and run simulation
+Carrega um diretório do caso, treina uma política e executa a simulação
 
 Usage: novomodelo run [OPTIONS] <CASE_DIR>
 
@@ -6,7 +6,7 @@ Arguments:
   <CASE_DIR>  Path to the case directory containing the input data files
 
 Options:
-      --color <COLOR>                Control ANSI color output on stdout and stderr [default: auto] [possible values: auto, always, never]
+      --color <COLOR>                Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
       --output <DIR>                 Output directory for results (defaults to `<CASE_DIR>/output/`)
       --quiet                        Suppress the banner and progress bars. Errors still go to stderr
       --threads <THREADS>            Worker threads per MPI rank for parallel scenario processing. Defaults to 1 when omitted

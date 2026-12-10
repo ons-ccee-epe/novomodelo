@@ -470,6 +470,21 @@ pub trait CommandText {
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String;
 }
 
+/// Text of the clap help surfaces.
+pub trait HelpText {
+    const ABOUT: &'static str;
+    const COLOR_HELP: &'static str;
+    const COLOR_LONG_HELP: &'static str;
+    const COLOR_AUTO_HELP: &'static str;
+    const COLOR_ALWAYS_HELP: &'static str;
+    const COLOR_NEVER_HELP: &'static str;
+    const INIT_ABOUT: &'static str;
+    const RUN_ABOUT: &'static str;
+    const VALIDATE_ABOUT: &'static str;
+    const SCHEMA_ABOUT: &'static str;
+    const VERSION_ABOUT: &'static str;
+}
+
 #[cfg(not(feature = "pt-br"))]
 pub use en::En as Active;
 #[cfg(feature = "pt-br")]

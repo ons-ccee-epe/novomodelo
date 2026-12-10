@@ -34,16 +34,17 @@ use commands::{
     version,
 };
 use error::{CliError, ExitCode};
+use i18n::{Active, HelpText};
 use tracing_fields::LibraryFields;
 
 /// Color output mode for stdout and stderr (no environment variable override).
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub(crate) enum ColorWhen {
-    /// Enable color on each of stdout and stderr that is a TTY (default).
+    #[value(help = <Active as HelpText>::COLOR_AUTO_HELP)]
     Auto,
-    /// Always emit ANSI color escapes, even on a stream that is not a TTY.
+    #[value(help = <Active as HelpText>::COLOR_ALWAYS_HELP)]
     Always,
-    /// Never emit ANSI color escapes.
+    #[value(help = <Active as HelpText>::COLOR_NEVER_HELP)]
     Never,
 }
 
@@ -69,14 +70,15 @@ pub(crate) fn mark_non_root_rank() {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "novomodelo", about = "Power system optimization in Rust")]
+#[command(name = "novomodelo", about = <Active as HelpText>::ABOUT)]
 struct Cli {
-    /// Control ANSI color output on stdout and stderr.
-    ///
-    /// `always` forces color on (useful under `mpiexec` which pipes output through
-    /// a non-TTY). `never` disables all color. `auto` lets the terminal detection
-    /// decide.
-    #[arg(long, global = true, default_value = "auto")]
+    #[arg(
+        long,
+        global = true,
+        default_value = "auto",
+        help = <Active as HelpText>::COLOR_HELP,
+        long_help = <Active as HelpText>::COLOR_LONG_HELP
+    )]
     color: ColorWhen,
 
     #[command(subcommand)]
@@ -85,15 +87,15 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Scaffold a new case directory from an embedded template.
+    #[command(about = <Active as HelpText>::INIT_ABOUT, long_about = None)]
     Init(InitArgs),
-    /// Load a case directory, train a policy, and run simulation.
+    #[command(about = <Active as HelpText>::RUN_ABOUT)]
     Run(RunArgs),
-    /// Validate a case directory and print a structured diagnostic report.
+    #[command(about = <Active as HelpText>::VALIDATE_ABOUT)]
     Validate(ValidateArgs),
-    /// Manage JSON Schema files for case directory input types.
+    #[command(about = <Active as HelpText>::SCHEMA_ABOUT)]
     Schema(SchemaArgs),
-    /// Print version, solver backend, and build information.
+    #[command(about = <Active as HelpText>::VERSION_ABOUT)]
     Version,
 }
 

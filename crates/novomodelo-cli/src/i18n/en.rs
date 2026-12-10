@@ -10,7 +10,8 @@ use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
 
 use super::{
-    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText, WarningValue,
+    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, ProgressText, SummaryText,
+    WarningValue,
 };
 
 /// The English locale.
@@ -1050,4 +1051,21 @@ impl CommandText for En {
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String {
         format!("Boundary policy: inflow-lag depth {depth}")
     }
+}
+
+impl HelpText for En {
+    const ABOUT: &'static str = "Power system optimization in Rust";
+    const COLOR_HELP: &'static str = "Control ANSI color output on stdout and stderr";
+    const COLOR_LONG_HELP: &'static str = "Control ANSI color output on stdout and stderr.\n\n`always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.";
+    const COLOR_AUTO_HELP: &'static str =
+        "Enable color on each of stdout and stderr that is a TTY (default)";
+    const COLOR_ALWAYS_HELP: &'static str =
+        "Always emit ANSI color escapes, even on a stream that is not a TTY";
+    const COLOR_NEVER_HELP: &'static str = "Never emit ANSI color escapes";
+    const INIT_ABOUT: &'static str = "Scaffold a new case directory from an embedded template";
+    const RUN_ABOUT: &'static str = "Load a case directory, train a policy, and run simulation";
+    const VALIDATE_ABOUT: &'static str =
+        "Validate a case directory and print a structured diagnostic report";
+    const SCHEMA_ABOUT: &'static str = "Manage JSON Schema files for case directory input types";
+    const VERSION_ABOUT: &'static str = "Print version, solver backend, and build information";
 }

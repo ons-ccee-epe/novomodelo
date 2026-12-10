@@ -16,7 +16,8 @@ use novomodelo_stochastic::StochasticError;
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 use crate::i18n::{
-    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText, WarningValue,
+    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, ProgressText, SummaryText,
+    WarningValue,
 };
 
 struct Case {
@@ -52,6 +53,7 @@ const COVERED_TRAITS: &[&str] = &[
     "ErrorText",
     "DiagnosticText",
     "CommandText",
+    "HelpText",
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
@@ -537,6 +539,22 @@ fn command_cases() -> Vec<Case> {
     ]
 }
 
+fn help_cases() -> Vec<Case> {
+    vec![
+        constant!(ABOUT),
+        constant!(COLOR_HELP),
+        constant!(COLOR_LONG_HELP),
+        constant!(COLOR_AUTO_HELP),
+        constant!(COLOR_ALWAYS_HELP),
+        constant!(COLOR_NEVER_HELP),
+        constant!(INIT_ABOUT),
+        constant!(RUN_ABOUT),
+        constant!(VALIDATE_ABOUT),
+        constant!(SCHEMA_ABOUT),
+        constant!(VERSION_ABOUT),
+    ]
+}
+
 fn summary_cases() -> Vec<Case> {
     [
         execution_cases(),
@@ -561,6 +579,7 @@ fn cases_for(trait_name: &str) -> Vec<Case> {
         "ErrorText" => Some(error_cases()),
         "DiagnosticText" => Some(diagnostic_cases()),
         "CommandText" => Some(command_cases()),
+        "HelpText" => Some(help_cases()),
         _ => None,
     }
     .expect("every covered trait has a case helper")

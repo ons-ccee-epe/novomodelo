@@ -1,4 +1,4 @@
-Validate a case directory and print a structured diagnostic report
+Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
 
 Usage: novomodelo validate [OPTIONS] <CASE_DIR>
 
@@ -8,14 +8,14 @@ Arguments:
 
 Options:
       --color <COLOR>
-          Control ANSI color output on stdout and stderr.
+          Controla a saída colorida ANSI no stdout e no stderr.
           
-          `always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.
+          `always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.
 
           Possible values:
-          - auto:   Enable color on each of stdout and stderr that is a TTY (default)
-          - always: Always emit ANSI color escapes, even on a stream that is not a TTY
-          - never:  Never emit ANSI color escapes
+          - auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)
+          - always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY
+          - never:  Nunca emite sequências de escape de cor ANSI
           
           [default: auto]
 

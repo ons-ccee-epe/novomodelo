@@ -1,4 +1,4 @@
-Scaffold a new case directory from an embedded template
+Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
 
 Usage: novomodelo init [OPTIONS] [DIRECTORY]
 
@@ -6,7 +6,7 @@ Arguments:
   [DIRECTORY]  Target directory where template files will be written
 
 Options:
-      --color <COLOR>    Control ANSI color output on stdout and stderr [default: auto] [possible values: auto, always, never]
+      --color <COLOR>    Controla a saída colorida ANSI no stdout e no stderr [default: auto] [possible values: auto, always, never]
       --template <NAME>  Template name to scaffold (e.g. `1dtoy`)
       --list             List all available templates and exit
       --force            Overwrite existing files in the target directory

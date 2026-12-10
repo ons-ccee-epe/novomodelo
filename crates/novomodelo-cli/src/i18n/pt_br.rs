@@ -23,8 +23,8 @@ use novomodelo_stochastic::StochasticError;
 
 use super::en::En;
 use super::{
-    CommandText, DiagnosticText, ErrorText, NumberText, ProgressText, SummaryText, WarningValue,
-    localized_description,
+    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, ProgressText, SummaryText,
+    WarningValue, localized_description,
 };
 
 /// The Brazilian Portuguese locale.
@@ -4073,4 +4073,25 @@ impl CommandText for PtBr {
     fn boundary_inflow_lag_depth(&self, depth: u32) -> String {
         format!("Política de fronteira: profundidade de defasagem de afluência {depth}")
     }
+}
+
+impl HelpText for PtBr {
+    const ABOUT: &'static str = "Otimização de sistemas elétricos em Rust";
+    const COLOR_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr";
+    const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.";
+    const COLOR_AUTO_HELP: &'static str =
+        "Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)";
+    const COLOR_ALWAYS_HELP: &'static str =
+        "Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY";
+    const COLOR_NEVER_HELP: &'static str = "Nunca emite sequências de escape de cor ANSI";
+    const INIT_ABOUT: &'static str =
+        "Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido";
+    const RUN_ABOUT: &'static str =
+        "Carrega um diretório do caso, treina uma política e executa a simulação";
+    const VALIDATE_ABOUT: &'static str =
+        "Valida um diretório do caso e imprime um relatório de diagnóstico estruturado";
+    const SCHEMA_ABOUT: &'static str =
+        "Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso";
+    const VERSION_ABOUT: &'static str =
+        "Imprime a versão, o backend do solver e as informações de compilação";
 }
