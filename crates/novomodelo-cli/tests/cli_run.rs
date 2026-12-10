@@ -2816,6 +2816,7 @@ fn a_failed_run_keeps_the_last_whole_checkpoint() {
 mod mpi {
     use std::process::Command;
 
+    use super::common::i18n::{DiagnosticText, WarningValue};
     use super::common::mpiexec;
     use super::common::varying_external_deck::write_varying_external_deck;
     use super::*;
@@ -2967,10 +2968,23 @@ mod mpi {
         );
         write_varying_external_deck(case.path());
         let case_path = case.path().to_str().unwrap();
+        let clamp_warning = T
+            .library_warning(
+                "stochastic.tree.external_scenarios_below_branching_factor",
+                &[
+                    ("raw_scenarios", WarningValue::UInt(3)),
+                    ("branching_factor", WarningValue::UInt(5)),
+                ],
+            )
+            .unwrap_or_else(|| {
+                "External scenarios: 3 raw scenarios < branching_factor 5; \
+                 opening tree clamped to 3 openings"
+                    .to_string()
+            });
         let clamp_warnings = |stderr: &[u8]| {
             String::from_utf8_lossy(stderr)
                 .lines()
-                .filter(|line| line.contains("External scenarios: 3 raw scenarios"))
+                .filter(|line| line.contains(&clamp_warning))
                 .count()
         };
 
