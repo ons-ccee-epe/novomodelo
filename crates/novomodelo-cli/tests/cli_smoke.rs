@@ -237,17 +237,31 @@ fn golden_clap_threads_zero() {
     assert_golden("e2e/clap-threads-zero.stderr", &stderr);
 }
 
-fn assert_help_golden(args: &[&str], name: &str) {
-    let output = common::novomodelo_scrubbed()
-        .args(["--color", "never"])
+fn assert_stream_goldens(
+    color_never: bool,
+    args: &[&str],
+    env: &[(&str, &str)],
+    expected_exit: i32,
+    name: &str,
+) {
+    let mut command = common::novomodelo_scrubbed();
+    if color_never {
+        command.args(["--color", "never"]);
+    }
+    let output = command
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(expected_exit));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_golden(&format!("e2e/{name}.stdout"), &stdout);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_golden(&format!("e2e/{name}.stderr"), &stderr);
+}
+
+fn assert_help_golden(args: &[&str], name: &str) {
+    assert_stream_goldens(true, args, &[], 0, name);
 }
 
 #[test]
@@ -268,6 +282,82 @@ fn golden_help_run() {
 #[test]
 fn golden_help_validate() {
     assert_help_golden(&["validate", "--help"], "help-validate");
+}
+
+#[test]
+fn golden_help_schema() {
+    assert_help_golden(&["schema", "--help"], "help-schema");
+}
+
+#[test]
+fn golden_help_schema_export() {
+    assert_help_golden(&["schema", "export", "--help"], "help-schema-export");
+}
+
+#[test]
+fn golden_help_version() {
+    assert_help_golden(&["version", "--help"], "help-version");
+}
+
+#[test]
+fn golden_help_short() {
+    assert_help_golden(&["-h"], "help-short");
+}
+
+#[test]
+fn golden_help_init_short() {
+    assert_help_golden(&["init", "-h"], "help-init-short");
+}
+
+#[test]
+fn golden_help_run_short() {
+    assert_help_golden(&["run", "-h"], "help-run-short");
+}
+
+#[test]
+fn golden_help_validate_short() {
+    assert_help_golden(&["validate", "-h"], "help-validate-short");
+}
+
+#[test]
+fn golden_help_schema_short() {
+    assert_help_golden(&["schema", "-h"], "help-schema-short");
+}
+
+#[test]
+fn golden_help_schema_export_short() {
+    assert_help_golden(&["schema", "export", "-h"], "help-schema-export-short");
+}
+
+#[test]
+fn golden_help_version_short() {
+    assert_help_golden(&["version", "-h"], "help-version-short");
+}
+
+#[test]
+fn golden_help_subcommand() {
+    assert_help_golden(&["help"], "help-subcommand");
+}
+
+#[test]
+fn golden_help_help() {
+    assert_help_golden(&["help", "help"], "help-help");
+}
+
+#[test]
+fn golden_help_no_args() {
+    assert_stream_goldens(false, &[], &[], 2, "no-args");
+}
+
+#[test]
+fn golden_help_color() {
+    assert_stream_goldens(
+        false,
+        &["--help"],
+        &[("CLICOLOR_FORCE", "1")],
+        0,
+        "help-color",
+    );
 }
 
 #[test]

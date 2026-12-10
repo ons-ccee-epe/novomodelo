@@ -1,0 +1,19 @@
+Print version, solver backend, and build information
+
+Usage: novomodelo version [OPTIONS]
+
+Options:
+      --color <COLOR>
+          Control ANSI color output on stdout and stderr.
+          
+          `always` forces color on (useful under `mpiexec` which pipes output through a non-TTY). `never` disables all color. `auto` lets the terminal detection decide.
+
+          Possible values:
+          - auto:   Enable color on each of stdout and stderr that is a TTY (default)
+          - always: Always emit ANSI color escapes, even on a stream that is not a TTY
+          - never:  Never emit ANSI color escapes
+          
+          [default: auto]
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -1,0 +1,13 @@
+Scaffold a new case directory from an embedded template
+
+Usage: novomodelo init [OPTIONS] [DIRECTORY]
+
+Arguments:
+  [DIRECTORY]  Target directory where template files will be written
+
+Options:
+      --color <COLOR>    Control ANSI color output on stdout and stderr [default: auto] [possible values: auto, always, never]
+      --template <NAME>  Template name to scaffold (e.g. `1dtoy`)
+      --list             List all available templates and exit
+      --force            Overwrite existing files in the target directory
+  -h, --help             Print help (see more with '--help')

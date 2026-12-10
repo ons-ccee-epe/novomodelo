@@ -1,0 +1,7 @@
+Print version, solver backend, and build information
+
+Usage: novomodelo version [OPTIONS]
+
+Options:
+      --color <COLOR>  Control ANSI color output on stdout and stderr [default: auto] [possible values: auto, always, never]
+  -h, --help           Print help (see more with '--help')
