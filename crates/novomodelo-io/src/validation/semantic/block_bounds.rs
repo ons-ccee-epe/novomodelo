@@ -360,6 +360,7 @@ fn write_block_id_on_stage_level_column(
     )
 }
 
+// RATIONALE: one arm per variant keeps each message beside its fields; a new variant must add its text here.
 #[allow(clippy::too_many_lines)]
 impl fmt::Display for BlockBoundsDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

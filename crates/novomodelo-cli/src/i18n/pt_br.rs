@@ -1573,10 +1573,8 @@ impl PtBr {
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per hydro diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per hydro diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn hydro(d: &HydroDiagnostic) -> String {
         match d {
             HydroDiagnostic::CascadeCycle { hydro_ids } => format!(
@@ -1951,10 +1949,8 @@ impl PtBr {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per stages diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per stages diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn stages(d: &StagesDiagnostic) -> String {
         match d {
             StagesDiagnostic::TransitionSourceNotAStage { source_id } => format!(
@@ -2232,10 +2228,8 @@ impl PtBr {
         format!("{count} {word}")
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per thermal diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per thermal diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn thermal(d: &ThermalDiagnostic) -> String {
         match d {
             ThermalDiagnostic::GenerationBoundsInverted {
@@ -2574,10 +2568,8 @@ impl PtBr {
         )
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per block-bounds diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per block-bounds diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn block_bounds(d: &BlockBoundsDiagnostic) -> String {
         match d {
             BlockBoundsDiagnostic::BlockIdOutOfRange {
@@ -2809,10 +2801,8 @@ impl PtBr {
             .join(", ")
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per scenarios diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per scenarios diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn scenarios(d: &ScenariosDiagnostic) -> String {
         match d {
             ScenariosDiagnostic::DeficitNotAboveGenerationViolation {
@@ -3435,10 +3425,8 @@ impl PtBr {
         }
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one arm per constraints diagnostic variant, so a new variant fails to compile here"
-    )]
+    // RATIONALE: one arm per constraints diagnostic variant, so a new variant fails to compile here.
+    #[allow(clippy::too_many_lines)]
     fn constraints(d: &ConstraintsDiagnostic) -> String {
         match d {
             ConstraintsDiagnostic::BlockReferenceOutOfRange {

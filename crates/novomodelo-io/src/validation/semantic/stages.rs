@@ -231,6 +231,7 @@ impl StagesDiagnostic {
     /// One finding per variant, named by the variant.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
+    // RATIONALE: one sample per diagnostic variant; the list grows with the enum by design.
     #[allow(clippy::too_many_lines)]
     pub fn samples() -> Vec<(&'static str, Self)> {
         vec![
@@ -371,6 +372,7 @@ impl StagesDiagnostic {
     }
 }
 
+// RATIONALE: one arm per variant keeps each message beside its fields; a new variant must add its text here.
 #[allow(clippy::too_many_lines)]
 impl fmt::Display for StagesDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

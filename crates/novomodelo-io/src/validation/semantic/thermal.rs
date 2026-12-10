@@ -317,6 +317,7 @@ impl ThermalDiagnostic {
     /// One finding per variant, named by the variant.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
+    // RATIONALE: one sample per diagnostic variant; the list grows with the enum by design.
     #[allow(clippy::too_many_lines)]
     pub fn samples() -> Vec<(&'static str, Self)> {
         let window_start = crate::test_support::date(2024, 1, 1);
@@ -538,6 +539,7 @@ fn post_study_stages(legacy_format: bool, stages: &[(usize, i32)]) -> String {
     }
 }
 
+// RATIONALE: one arm per variant keeps each message beside its fields; a new variant must add its text here.
 #[allow(clippy::too_many_lines)]
 impl fmt::Display for ThermalDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

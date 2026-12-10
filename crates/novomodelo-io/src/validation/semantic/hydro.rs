@@ -450,6 +450,7 @@ impl HydroDiagnostic {
     /// One finding per variant, named by the variant.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
+    // RATIONALE: one sample per diagnostic variant; the list grows with the enum by design.
     #[allow(clippy::too_many_lines)]
     pub fn samples() -> Vec<(&'static str, Self)> {
         vec![
@@ -777,6 +778,7 @@ fn stage_label(stage_id: Option<i32>) -> String {
     stage_id.map_or_else(|| "all".to_string(), |s| s.to_string())
 }
 
+// RATIONALE: one arm per variant keeps each message beside its fields; a new variant must add its text here.
 #[allow(clippy::too_many_lines)]
 impl fmt::Display for HydroDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
