@@ -1,7 +1,7 @@
-error: unexpected argument '--bogus' found
+erro: argumento '--bogus' inesperado
 
-  tip: to pass '--bogus' as a value, use '-- --bogus'
+  dica: para passar '--bogus' como valor, use '-- --bogus'
 
-Usage: novomodelo run [OPTIONS] <CASE_DIR>
+Uso: novomodelo run [OPTIONS] <CASE_DIR>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

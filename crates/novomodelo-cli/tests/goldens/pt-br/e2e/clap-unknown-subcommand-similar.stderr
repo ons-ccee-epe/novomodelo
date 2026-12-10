@@ -1,7 +1,7 @@
-error: unrecognized subcommand 'valdate'
+erro: subcomando 'valdate' não reconhecido
 
-  tip: a similar subcommand exists: 'validate'
+  dica: existe um subcomando semelhante: 'validate'
 
-Usage: novomodelo [OPTIONS] <COMMAND>
+Uso: novomodelo [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

@@ -1,7 +1,7 @@
-error: unexpected argument '--outpt' found
+erro: argumento '--outpt' inesperado
 
-  tip: a similar argument exists: '--output'
+  dica: existe um argumento semelhante: '--output'
 
-Usage: novomodelo run --output <DIR> <CASE_DIR>
+Uso: novomodelo run --output <DIR> <CASE_DIR>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

@@ -1,4 +1,4 @@
-//! Re-renders clap's value parse errors through the locale catalog.
+//! Re-renders clap's parse errors through the locale catalog.
 
 use std::fmt::Write as _;
 
@@ -6,9 +6,11 @@ use clap::builder::styling::Style;
 use clap::builder::{StyledStr, Styles};
 use clap::error::{ContextKind, ContextValue, Error, ErrorFormatter, ErrorKind};
 
-use crate::i18n::{Active, ErrorText};
+use crate::i18n::{Active, ErrorText, HelpText};
 
 const TAB: &str = "  ";
+
+type MessageAndTips = (String, Vec<String>);
 
 /// Only [`exit`] applies it, after `render` has recognised the error, so the default is never printed.
 struct CatalogFormatter;
@@ -19,7 +21,7 @@ impl ErrorFormatter for CatalogFormatter {
     }
 }
 
-/// Exits like `clap::Error::exit`; a recognised value error prints in the locale, any other prints in clap's English.
+/// Exits like `clap::Error::exit`; a recognised error prints in the locale, any other prints in clap's English.
 pub(crate) fn exit(err: clap::Error) -> ! {
     if render(&err).is_some() {
         err.apply::<CatalogFormatter>().exit()
@@ -38,31 +40,53 @@ fn string<F: ErrorFormatter>(err: &Error<F>, kind: ContextKind) -> Option<&str> 
     }
 }
 
-/// `None` for any error that is not a value error carrying exactly the context this renders.
-fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
-    let only_rendered = err.context().all(|(kind, _)| {
-        matches!(
-            kind,
-            ContextKind::InvalidArg
-                | ContextKind::InvalidValue
-                | ContextKind::ValidValue
-                | ContextKind::SuggestedValue
-        )
-    });
-    if !only_rendered {
-        return None;
-    }
-    let arg = string(err, ContextKind::InvalidArg)?;
-    let value = string(err, ContextKind::InvalidValue)?;
-    let styles = Styles::default();
-    let (label, valid, invalid, literal) = (
-        styles.get_error(),
+fn only<F: ErrorFormatter>(err: &Error<F>, allowed: &[ContextKind]) -> Option<()> {
+    err.context()
+        .all(|(kind, _)| allowed.contains(&kind))
+        .then_some(())
+}
+
+fn push_similar<F: ErrorFormatter>(
+    err: &Error<F>,
+    kind: ContextKind,
+    valid: &Style,
+    tips: &mut Vec<String>,
+    text: impl FnOnce(usize, String) -> String,
+) -> Option<()> {
+    let values = match err.get(kind) {
+        None => return Some(()),
+        Some(ContextValue::String(value)) => std::slice::from_ref(value),
+        Some(ContextValue::Strings(values)) if !values.is_empty() => values.as_slice(),
+        Some(_) => return None,
+    };
+    let list = values
+        .iter()
+        .map(|value| quoted(valid, value))
+        .collect::<Vec<_>>()
+        .join(", ");
+    tips.push(text(values.len(), list));
+    Some(())
+}
+
+fn value_error<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidArg,
+            ContextKind::InvalidValue,
+            ContextKind::ValidValue,
+            ContextKind::SuggestedValue,
+        ],
+    )?;
+    let (valid, invalid, literal) = (
         styles.get_valid(),
         styles.get_invalid(),
         styles.get_literal(),
     );
+    let arg = string(err, ContextKind::InvalidArg)?;
+    let value = string(err, ContextKind::InvalidValue)?;
 
-    let message = match err.kind() {
+    let mut message = match err.kind() {
         ErrorKind::ValueValidation => {
             let (value, arg) = (quoted(invalid, value), quoted(literal, arg));
             match std::error::Error::source(err) {
@@ -78,15 +102,6 @@ fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
         }
         _ => return None,
     };
-    let similar = match err.get(ContextKind::SuggestedValue) {
-        None => None,
-        Some(ContextValue::String(value)) => Some(std::slice::from_ref(value)),
-        Some(ContextValue::Strings(values)) => Some(values.as_slice()),
-        Some(_) => return None,
-    };
-
-    let mut out = StyledStr::new();
-    let _ = write!(out, "{label}{}{label:#} {message}", Active::ERROR_LABEL);
     if err.kind() == ErrorKind::InvalidValue
         && let Some(ContextValue::Strings(values)) = err.get(ContextKind::ValidValue)
         && !values.is_empty()
@@ -96,20 +111,167 @@ fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
             .map(|value| format!("{valid}{value}{valid:#}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let _ = write!(out, "\n{TAB}{}", Active.parse_possible_values(list));
+        let _ = write!(message, "\n{TAB}{}", Active.parse_possible_values(list));
     }
-    if let Some(values) = similar {
-        let list = values
-            .iter()
-            .map(|value| quoted(valid, value))
-            .collect::<Vec<_>>()
-            .join(", ");
+    let mut tips = Vec::new();
+    push_similar(
+        err,
+        ContextKind::SuggestedValue,
+        valid,
+        &mut tips,
+        |count, list| Active.parse_similar_values(count, list),
+    )?;
+    Some((message, tips))
+}
+
+fn unknown_argument<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidArg,
+            ContextKind::SuggestedArg,
+            ContextKind::Suggested,
+            ContextKind::Usage,
+        ],
+    )?;
+    let (valid, invalid) = (styles.get_valid(), styles.get_invalid());
+    let arg = string(err, ContextKind::InvalidArg)?;
+    let mut tips = Vec::new();
+    push_similar(
+        err,
+        ContextKind::SuggestedArg,
+        valid,
+        &mut tips,
+        |count, list| Active.parse_similar_arguments(count, list),
+    )?;
+    match err.get(ContextKind::Suggested) {
+        None => {}
+        Some(ContextValue::StyledStrs(suggestions)) => {
+            for suggestion in suggestions {
+                if suggestion.to_string() != format!("to pass '{arg}' as a value, use '-- {arg}'") {
+                    return None;
+                }
+                tips.push(Active.parse_trailing_value_tip(
+                    quoted(invalid, arg),
+                    quoted(valid, &format!("-- {arg}")),
+                ));
+            }
+        }
+        Some(_) => return None,
+    }
+    Some((Active.parse_unknown_argument(quoted(invalid, arg)), tips))
+}
+
+fn invalid_subcommand<F: ErrorFormatter>(
+    err: &Error<F>,
+    styles: &Styles,
+) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidSubcommand,
+            ContextKind::SuggestedSubcommand,
+            ContextKind::Suggested,
+            ContextKind::Usage,
+        ],
+    )?;
+    let name = string(err, ContextKind::InvalidSubcommand)?;
+    let mut tips = Vec::new();
+    push_similar(
+        err,
+        ContextKind::SuggestedSubcommand,
+        styles.get_valid(),
+        &mut tips,
+        |count, list| Active.parse_similar_subcommands(count, list),
+    )?;
+    match err.get(ContextKind::Suggested) {
+        None => {}
+        Some(ContextValue::StyledStrs(suggestions)) if suggestions.is_empty() => {}
+        Some(_) => return None,
+    }
+    Some((
+        Active.parse_unknown_subcommand(quoted(styles.get_invalid(), name)),
+        tips,
+    ))
+}
+
+fn missing_required<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
+    only(err, &[ContextKind::InvalidArg, ContextKind::Usage])?;
+    let Some(ContextValue::Strings(args)) = err.get(ContextKind::InvalidArg) else {
+        return None;
+    };
+    let valid = styles.get_valid();
+    let mut message = Active::PARSE_MISSING_REQUIRED.to_owned();
+    for arg in args {
+        let _ = write!(message, "\n{TAB}{valid}{arg}{valid:#}");
+    }
+    Some((message, Vec::new()))
+}
+
+fn argument_conflict<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidArg,
+            ContextKind::PriorArg,
+            ContextKind::Usage,
+        ],
+    )?;
+    let invalid = styles.get_invalid();
+    let arg = string(err, ContextKind::InvalidArg)?;
+    let prior = string(err, ContextKind::PriorArg)?;
+    let message = if arg == prior {
+        Active.parse_argument_repeated(quoted(invalid, arg))
+    } else {
+        Active.parse_argument_conflict(quoted(invalid, arg), quoted(invalid, prior))
+    };
+    Some((message, Vec::new()))
+}
+
+/// clap bakes its styled English `Usage:` title into `ContextKind::Usage`; `None` when the usage does not start with it.
+fn retitled(usage: &StyledStr) -> Option<String> {
+    let styles = Styles::default();
+    let title = styles.get_usage();
+    let ansi = usage.ansi().to_string();
+    let rest = ansi.strip_prefix(&format!("{title}Usage:{title:#} "))?;
+    Some(format!(
+        "{title}{}:{title:#} {rest}",
+        <Active as HelpText>::USAGE_HEADING
+    ))
+}
+
+/// `None` for any error whose kind or context this does not render.
+fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
+    let styles = Styles::default();
+    let (label, valid, literal) = (styles.get_error(), styles.get_valid(), styles.get_literal());
+    let (message, tips) = match err.kind() {
+        ErrorKind::ValueValidation | ErrorKind::InvalidValue => value_error(err, &styles)?,
+        ErrorKind::UnknownArgument => unknown_argument(err, &styles)?,
+        ErrorKind::InvalidSubcommand => invalid_subcommand(err, &styles)?,
+        ErrorKind::MissingRequiredArgument => missing_required(err, &styles)?,
+        ErrorKind::ArgumentConflict => argument_conflict(err, &styles)?,
+        _ => return None,
+    };
+    let usage = match err.get(ContextKind::Usage) {
+        None => None,
+        Some(ContextValue::StyledStr(usage)) => Some(retitled(usage)?),
+        Some(_) => return None,
+    };
+
+    let mut out = StyledStr::new();
+    let _ = write!(out, "{label}{}{label:#} {message}", Active::ERROR_LABEL);
+    if !tips.is_empty() {
+        out.push_str("\n");
+    }
+    for tip in tips {
         let _ = write!(
             out,
-            "\n\n{TAB}{valid}{}{valid:#} {}",
-            Active::PARSE_TIP_LABEL,
-            Active.parse_similar_values(values.len(), list)
+            "\n{TAB}{valid}{}{valid:#} {tip}",
+            Active::PARSE_TIP_LABEL
         );
+    }
+    if let Some(usage) = usage {
+        let _ = write!(out, "\n\n{usage}");
     }
     let _ = write!(
         out,
@@ -122,6 +284,7 @@ fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
 #[cfg(test)]
 mod tests {
     use clap::ColorChoice;
+    use clap::builder::StyledStr;
     use clap::error::{ContextKind, ContextValue, ErrorKind};
 
     use super::{CatalogFormatter, render};
@@ -148,16 +311,32 @@ mod tests {
     #[test]
     #[cfg_attr(feature = "pt-br", ignore = "compares against clap's English")]
     fn catalog_parse_errors_match_clap_in_english() {
-        let argvs: [&[&str]; 4] = [
+        let argvs: [&[&str]; 12] = [
             &["run", "--threads", "0", "x"],
             &["--color", "bogus", "validate", "x"],
             &["--color", "alwys", "validate", "x"],
             &["run", "x", "--output"],
+            &["run", "--bogus", "x"],
+            &["run", "--outpt", "d", "x"],
+            &["validate", "a", "b"],
+            &["bogus"],
+            &["valdate", "x"],
+            &["init"],
+            &["init", "--list", "--template", "a"],
+            &["--color", "never", "--color", "always", "version"],
         ];
+        let fallback: [&[&str]; 1] = [&["--comm-backend", "x", "run", "a"]];
         for color in [ColorChoice::Auto, ColorChoice::Always] {
-            for args in argvs {
+            for args in argvs.iter().chain(&fallback) {
+                let err = parse(color, args);
+                let rendered = render(&err).is_some();
+                assert_eq!(rendered, !fallback.contains(args), "{args:?} rendered");
                 let clap_text = parse(color, args).render();
-                let catalog_text = parse(color, args).apply::<CatalogFormatter>().render();
+                let catalog_text = if rendered {
+                    err.apply::<CatalogFormatter>().render()
+                } else {
+                    err.render()
+                };
                 assert_eq!(
                     catalog_text.to_string(),
                     clap_text.to_string(),
@@ -193,10 +372,22 @@ mod tests {
             ContextKind::Usage,
             ContextValue::StyledStr("Usage: novomodelo".into()),
         );
+        let mut untitled_usage = parse(ColorChoice::Auto, &["bogus"]);
+        untitled_usage.insert(
+            ContextKind::Usage,
+            ContextValue::StyledStr(StyledStr::from("Usage: novomodelo")),
+        );
+        let mut several_priors = parse(ColorChoice::Auto, &["init", "--list", "--template", "a"]);
+        several_priors.insert(
+            ContextKind::PriorArg,
+            ContextValue::Strings(vec!["--template <NAME>".into(), "<DIRECTORY>".into()]),
+        );
         for err in [
-            parse(ColorChoice::Auto, &["run", "--bogus", "x"]),
+            parse(ColorChoice::Auto, &["--comm-backend", "x", "run", "a"]),
             color_similar_values(ContextValue::Bool(true)),
             with_usage,
+            untitled_usage,
+            several_priors,
         ] {
             assert!(render(&err).is_none(), "{:?}", err.kind());
         }

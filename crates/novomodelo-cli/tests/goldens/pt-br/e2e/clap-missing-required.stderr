@@ -1,7 +1,7 @@
-error: the following required arguments were not provided:
+erro: os seguintes argumentos obrigatórios não foram informados:
   --template <NAME>
   <DIRECTORY>
 
-Usage: novomodelo init --template <NAME> <DIRECTORY>
+Uso: novomodelo init --template <NAME> <DIRECTORY>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

@@ -466,6 +466,14 @@ fn error_cases() -> Vec<Case> {
         method!(parse_possible_values("auto, always, never")),
         method!(parse_similar_values(1, "'always'")),
         method!(parse_try_help("'--help'")),
+        constant!(PARSE_MISSING_REQUIRED),
+        method!(parse_unknown_argument("'--bogus'")),
+        method!(parse_unknown_subcommand("'bogus'")),
+        method!(parse_argument_conflict("'--list'", "'--template <NAME>'")),
+        method!(parse_argument_repeated("'--color <COLOR>'")),
+        method!(parse_similar_arguments(1, "'--output'")),
+        method!(parse_similar_subcommands(1, "'validate'")),
+        method!(parse_trailing_value_tip("'--bogus'", "'-- --bogus'")),
     ]
 }
 

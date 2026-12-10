@@ -1,5 +1,5 @@
-error: the argument '--color <COLOR>' cannot be used multiple times
+erro: o argumento '--color <COLOR>' não pode ser usado mais de uma vez
 
-Usage: novomodelo [OPTIONS] <COMMAND>
+Uso: novomodelo [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

@@ -1,5 +1,5 @@
-error: unrecognized subcommand 'bogus'
+erro: subcomando 'bogus' não reconhecido
 
-Usage: novomodelo [OPTIONS] <COMMAND>
+Uso: novomodelo [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

@@ -1,5 +1,5 @@
-error: the argument '--list' cannot be used with '--template <NAME>'
+erro: o argumento '--list' não pode ser usado com '--template <NAME>'
 
-Usage: novomodelo init --list [DIRECTORY]
+Uso: novomodelo init --list [DIRECTORY]
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

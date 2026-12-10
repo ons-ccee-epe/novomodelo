@@ -359,6 +359,14 @@ pub trait ErrorText {
     fn parse_possible_values(&self, list: impl Display) -> String;
     fn parse_similar_values(&self, count: usize, list: impl Display) -> String;
     fn parse_try_help(&self, flag: impl Display) -> String;
+    const PARSE_MISSING_REQUIRED: &'static str;
+    fn parse_unknown_argument(&self, arg: impl Display) -> String;
+    fn parse_unknown_subcommand(&self, name: impl Display) -> String;
+    fn parse_argument_conflict(&self, arg: impl Display, prior: impl Display) -> String;
+    fn parse_argument_repeated(&self, arg: impl Display) -> String;
+    fn parse_similar_arguments(&self, count: usize, list: impl Display) -> String;
+    fn parse_similar_subcommands(&self, count: usize, list: impl Display) -> String;
+    fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String;
 }
 
 /// A tracing field value captured for a coded library warning.

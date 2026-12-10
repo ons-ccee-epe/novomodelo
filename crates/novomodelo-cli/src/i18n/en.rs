@@ -942,6 +942,45 @@ impl ErrorText for En {
     fn parse_try_help(&self, flag: impl Display) -> String {
         format!("For more information, try {flag}.")
     }
+
+    const PARSE_MISSING_REQUIRED: &'static str =
+        "the following required arguments were not provided:";
+
+    fn parse_unknown_argument(&self, arg: impl Display) -> String {
+        format!("unexpected argument {arg} found")
+    }
+
+    fn parse_unknown_subcommand(&self, name: impl Display) -> String {
+        format!("unrecognized subcommand {name}")
+    }
+
+    fn parse_argument_conflict(&self, arg: impl Display, prior: impl Display) -> String {
+        format!("the argument {arg} cannot be used with {prior}")
+    }
+
+    fn parse_argument_repeated(&self, arg: impl Display) -> String {
+        format!("the argument {arg} cannot be used multiple times")
+    }
+
+    fn parse_similar_arguments(&self, count: usize, list: impl Display) -> String {
+        if count == 1 {
+            format!("a similar argument exists: {list}")
+        } else {
+            format!("some similar arguments exist: {list}")
+        }
+    }
+
+    fn parse_similar_subcommands(&self, count: usize, list: impl Display) -> String {
+        if count == 1 {
+            format!("a similar subcommand exists: {list}")
+        } else {
+            format!("some similar subcommands exist: {list}")
+        }
+    }
+
+    fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String {
+        format!("to pass {arg} as a value, use {suggestion}")
+    }
 }
 
 impl DiagnosticText for En {

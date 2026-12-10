@@ -1276,6 +1276,47 @@ impl ErrorText for PtBr {
     fn parse_try_help(&self, flag: impl Display) -> String {
         format!("Para mais informações, tente {flag}.")
     }
+
+    const PARSE_MISSING_REQUIRED: &'static str =
+        "os seguintes argumentos obrigatórios não foram informados:";
+
+    fn parse_unknown_argument(&self, arg: impl Display) -> String {
+        format!("argumento {arg} inesperado")
+    }
+
+    fn parse_unknown_subcommand(&self, name: impl Display) -> String {
+        format!("subcomando {name} não reconhecido")
+    }
+
+    fn parse_argument_conflict(&self, arg: impl Display, prior: impl Display) -> String {
+        format!("o argumento {arg} não pode ser usado com {prior}")
+    }
+
+    fn parse_argument_repeated(&self, arg: impl Display) -> String {
+        format!("o argumento {arg} não pode ser usado mais de uma vez")
+    }
+
+    fn parse_similar_arguments(&self, count: usize, list: impl Display) -> String {
+        let text = plural(
+            count,
+            "existe um argumento semelhante",
+            "existem alguns argumentos semelhantes",
+        );
+        format!("{text}: {list}")
+    }
+
+    fn parse_similar_subcommands(&self, count: usize, list: impl Display) -> String {
+        let text = plural(
+            count,
+            "existe um subcomando semelhante",
+            "existem alguns subcomandos semelhantes",
+        );
+        format!("{text}: {list}")
+    }
+
+    fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String {
+        format!("para passar {arg} como valor, use {suggestion}")
+    }
 }
 
 #[cfg_attr(
