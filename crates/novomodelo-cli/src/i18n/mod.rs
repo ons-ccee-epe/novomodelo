@@ -507,6 +507,8 @@ pub trait HelpText {
     const COMMANDS_HEADING: &'static str;
     const HELP_FLAG_HELP: &'static str;
     const HELP_FLAG_LONG_HELP: &'static str;
+    const HELP_SUBCOMMAND_ABOUT: &'static str;
+    const HELP_SUBCOMMAND_ARG_HELP: &'static str;
 }
 
 #[cfg(not(feature = "pt-br"))]

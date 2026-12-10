@@ -8,7 +8,7 @@ Otimização de sistemas elétricos em Rust
   [1mvalidate[0m  Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
   [1mschema[0m    Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso
   [1mversion[0m   Imprime a versão, o backend do solver e as informações de compilação
-  [1mhelp[0m      Print this message or the help of the given subcommand(s)
+  [1mhelp[0m      Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)
 
 [1m[4mOpções:[0m
       [1m--color[0m <COLOR>

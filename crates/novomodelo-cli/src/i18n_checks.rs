@@ -576,6 +576,8 @@ fn help_cases() -> Vec<Case> {
         constant!(COMMANDS_HEADING),
         constant!(HELP_FLAG_HELP),
         constant!(HELP_FLAG_LONG_HELP),
+        constant!(HELP_SUBCOMMAND_ABOUT),
+        constant!(HELP_SUBCOMMAND_ARG_HELP),
     ]
 }
 

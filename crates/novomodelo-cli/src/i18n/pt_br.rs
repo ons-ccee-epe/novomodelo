@@ -4127,4 +4127,7 @@ impl HelpText for PtBr {
     const COMMANDS_HEADING: &'static str = "Comandos";
     const HELP_FLAG_HELP: &'static str = "Imprime a ajuda (veja mais com '--help')";
     const HELP_FLAG_LONG_HELP: &'static str = "Imprime a ajuda (veja um resumo com '-h')";
+    const HELP_SUBCOMMAND_ABOUT: &'static str =
+        "Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)";
+    const HELP_SUBCOMMAND_ARG_HELP: &'static str = "Imprime a ajuda do(s) subcomando(s)";
 }

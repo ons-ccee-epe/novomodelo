@@ -1099,4 +1099,7 @@ impl HelpText for En {
     const COMMANDS_HEADING: &'static str = "Commands";
     const HELP_FLAG_HELP: &'static str = "Print help (see more with '--help')";
     const HELP_FLAG_LONG_HELP: &'static str = "Print help (see a summary with '-h')";
+    const HELP_SUBCOMMAND_ABOUT: &'static str =
+        "Print this message or the help of the given subcommand(s)";
+    const HELP_SUBCOMMAND_ARG_HELP: &'static str = "Print help for the subcommand(s)";
 }

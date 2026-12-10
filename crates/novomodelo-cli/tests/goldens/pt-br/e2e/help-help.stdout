@@ -1,6 +1,6 @@
-Print this message or the help of the given subcommand(s)
+Imprime esta mensagem ou a ajuda do(s) subcomando(s) informado(s)
 
-Usage: novomodelo help [COMMAND]...
+Uso: novomodelo help [COMMAND]...
 
-Arguments:
-  [COMMAND]...  Print help for the subcommand(s)
+Argumentos:
+  [COMMAND]...  Imprime a ajuda do(s) subcomando(s)
