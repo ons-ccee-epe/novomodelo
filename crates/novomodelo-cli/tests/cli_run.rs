@@ -3035,6 +3035,7 @@ mod mpi {
         use std::process::{Command, ExitStatus};
 
         use novomodelo_sddp::SimulationError;
+        use novomodelo_sddp::simulation::assign_scenarios;
         use tempfile::TempDir;
 
         use crate::common::i18n::{Active as T, ErrorText};
@@ -3176,6 +3177,8 @@ mod mpi {
 
         #[test]
         fn exit_code_of_an_infeasible_simulation_lp_under_two_and_four_ranks() {
+            const NUM_SCENARIOS: u32 = 2000;
+
             let case = TempDir::new().unwrap();
             copy_dir_recursive(
                 &case_dir("deterministic/d13-generic-constraint"),
@@ -3187,6 +3190,8 @@ mod mpi {
             rewrite_json(&case.path().join("config.json"), |config| {
                 config["training"]["enabled"] = serde_json::json!(false);
                 config["simulation"]["enabled"] = serde_json::json!(true);
+                config["simulation"]["selection"] =
+                    serde_json::json!({"method": "sampled", "num_scenarios": NUM_SCENARIOS});
             });
 
             for ranks in [2, 4] {
@@ -3194,16 +3199,17 @@ mod mpi {
                 assert_eq!(run.status.code(), Some(3), "launcher code\n{run}");
                 for (&rank, &code) in &run.requested {
                     assert_eq!(code, 3, "MPI_Abort code of rank {rank}\n{run}");
-                }
-                if !run.requested.is_empty() {
+                    let first_scenario =
+                        assign_scenarios(NUM_SCENARIOS, rank, ranks as usize).start;
                     assert!(
                         run.stderr
                             .contains(&T.simulation_error(&SimulationError::LpInfeasible {
-                                scenario_id: 1000,
+                                scenario_id: first_scenario,
                                 stage_id: 0,
                                 solver_message: "LP infeasible".to_string(),
                             })),
-                        "a rank aborted without its simulation infeasibility diagnostic\n{run}"
+                        "rank {rank} aborted without the infeasibility diagnostic of its first \
+                         scenario {first_scenario}\n{run}"
                     );
                 }
             }
