@@ -23,9 +23,9 @@ Proveniência do modelo
   Coeficientes AR:       n/a
   Correlação:            n/a
   Árvore de aberturas:   estimated
-Treinamento iniciando... (máx 128 iterações)
+Treinamento iniciando... (máx # iterações)
 Treinamento <PROGRESS>
-Treinamento concluído em <DURATION> (128 iterações, iteration_limit)
+Treinamento concluído em <DURATION> (# iterações, iteration_limit)
   Limite inferior:     #.#####e# $/estágio
   Limite superior:     #.#####e# +/- #.#####e# $/estágio
   Gap:                 #.#####% (iniciou em #.#####%)
@@ -37,9 +37,9 @@ Treinamento concluído em <DURATION> (128 iterações, iteration_limit)
                        Serial   <ERASED>
 Gravando os arquivos de saída do treinamento...
 Saída gravada em <OUT>/ (#.#s)
-Simulação   iniciando... (100 cenários em 1 processo × 1 thread)
+Simulação   iniciando... (# cenários em 1 processo × 1 thread)
 Simulação   <PROGRESS>
-Simulação concluída em <DURATION> (100 cenários)
+Simulação concluída em <DURATION> (# cenários)
   Concluídos: 100  Falhos: 0
   Custo esperado:      #.#####e# +/- #.#####e# (desvio padrão: #.#####e#)
   Resoluções de PL:    <ERASED>

@@ -61,6 +61,15 @@ pub fn erase(anchor: impl Into<Cow<'static, str>>, class: Class) -> Rule {
     }
 }
 
+/// Builds a [`Rule::Erase`] of the count a line prints: `rendered` is the line as the
+/// catalog renders it with `count`, and the anchor is the text before that count.
+pub fn erase_count(rendered: &str, count: u64) -> Rule {
+    let Some((anchor, _)) = rendered.split_once(&count.to_string()) else {
+        panic!("erase_count: {rendered:?} does not print the count {count}");
+    };
+    erase(anchor.to_owned(), Class::Int)
+}
+
 /// Builds a [`Rule::CollapseProgress`] from the log-mode line label.
 pub fn collapse_progress(label: impl Into<Cow<'static, str>>) -> Rule {
     Rule::CollapseProgress {

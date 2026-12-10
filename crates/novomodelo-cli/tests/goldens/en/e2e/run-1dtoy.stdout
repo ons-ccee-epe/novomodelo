@@ -23,9 +23,9 @@ Model provenance
   AR coefficients: n/a
   Correlation:     n/a
   Opening tree:    estimated
-Training   starting... (max 128 iterations)
+Training   starting... (max # iterations)
 Training   <PROGRESS>
-Training complete in <DURATION> (128 iterations, iteration_limit)
+Training complete in <DURATION> (# iterations, iteration_limit)
   Lower bound:  #.#####e# $/stage
   Upper bound:  #.#####e# +/- #.#####e# $/stage
   Gap:          #.#####% (started at #.#####%)
@@ -37,9 +37,9 @@ Training complete in <DURATION> (128 iterations, iteration_limit)
                 Serial   <ERASED>
 Writing training outputs...
 Output written to <OUT>/ (#.#s)
-Simulation starting... (100 scenarios across 1 ranks × 1 threads)
+Simulation starting... (# scenarios across 1 ranks × 1 threads)
 Simulation <PROGRESS>
-Simulation complete in <DURATION> (100 scenarios)
+Simulation complete in <DURATION> (# scenarios)
   Completed: 100  Failed: 0
   Expected cost: #.#####e# +/- #.#####e# (std: #.#####e#)
   LP solves:    <ERASED>

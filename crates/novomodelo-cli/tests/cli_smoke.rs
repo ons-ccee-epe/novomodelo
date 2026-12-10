@@ -8,7 +8,9 @@ use std::process::Command;
 
 mod common;
 
-use common::golden::{Class, Rule, assert_golden, collapse_progress, compare, erase, normalize};
+use common::golden::{
+    Class, Rule, assert_golden, collapse_progress, compare, erase, erase_count, normalize,
+};
 use common::i18n::{Active as T, CommandText, ErrorText, SummaryText};
 
 fn novomodelo() -> Command {
@@ -606,6 +608,23 @@ fn golden_harness_collapse_progress_folds_each_run() {
 #[should_panic(expected = "starts no `<n>/<total>` line")]
 fn golden_harness_collapse_progress_absent_panics() {
     normalize("Run   starting...\n", &[collapse_progress("Run   ")]);
+}
+
+#[test]
+fn golden_harness_erase_count_masks_the_count_after_its_text() {
+    assert_eq!(
+        normalize(
+            "Run (max 128 iterations)\n",
+            &[erase_count("Run (max 7 iterations)", 7)]
+        ),
+        "Run (max # iterations)\n"
+    );
+}
+
+#[test]
+#[should_panic(expected = "does not print the count")]
+fn golden_harness_erase_count_absent_count_panics() {
+    erase_count("Run (max iterations)", 7);
 }
 
 #[test]

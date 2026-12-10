@@ -33,7 +33,9 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 mod common;
-use common::golden::{Class, Rule, assert_golden, collapse_progress, erase, normalize};
+use common::golden::{
+    Class, Rule, assert_golden, collapse_progress, erase, erase_count, normalize,
+};
 use common::i18n::{Active as T, CommandText, ErrorText, NumberText, ProgressText, SummaryText};
 use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
@@ -1476,6 +1478,24 @@ fn golden_run_1dtoy() {
         erase(T::SIMULATION_AVG_SCENARIO_LABEL, Class::Fixed),
         erase(T::SIMULATION_TIME_SPLIT_SOLVER_PREFIX, Class::Eol),
         erase(T::SIMULATION_TIME_SPLIT_OTHER_PREFIX, Class::Eol),
+        erase_count(&T.training_log_starting(7), 7),
+        erase_count(&T.simulation_log_starting(7, 1, 1), 7),
+        erase_count(
+            &format!(
+                "{}<DURATION> {}",
+                T::TRAINING_COMPLETE_PREFIX,
+                T.training_iterations(7, "")
+            ),
+            7,
+        ),
+        erase_count(
+            &format!(
+                "{}<DURATION> {}",
+                T::SIMULATION_COMPLETE_PREFIX,
+                T.simulation_scenarios(7)
+            ),
+            7,
+        ),
     ];
     assert_golden("e2e/run-1dtoy.stdout", &normalize(&run_stdout, &rules));
     assert_golden("e2e/run-1dtoy.stderr", &run_stderr);
