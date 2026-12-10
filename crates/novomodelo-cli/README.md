@@ -74,7 +74,8 @@ cargo build -p novomodelo-cli --release --features pt-br
 ```
 
 The resulting binary prints progress, summaries, run messages, `init`, `validate`,
-`schema` and `version` text, and CLI error messages in Brazilian Portuguese.
+`schema` and `version` text, validation findings, library error messages and
+library warnings in Brazilian Portuguese.
 
 Nothing else changes. Files written to disk, `validate --json` stdout, and the
 case files `init` generates are identical to the English build. There is no
@@ -83,9 +84,22 @@ Published release binaries are English.
 
 ### Text that stays in English
 
-- Library diagnostics, errors and warnings, including validation reports.
+- Free-form details inside translated error and finding messages, printed as
+  received: parse and schema error messages, configuration and simulation
+  setup messages, stochastic-model error details, the descriptions of
+  non-validation constraint errors, the defect text of an invalid bus-deficit
+  curve, the message for a stage that cannot be resolved, and the entity family
+  that some block-bounds findings name (for example `Hydro unit group N`).
+- Season-cycle names (`Monthly`, `Weekly`, `Custom`), printed as identifiers.
+- Parts of some library warnings: the method list in the warning for an
+  out-of-sample noise method that is not implemented (joined with `or`), the
+  named fields printed after the Portuguese sentence, and the `grupo(s)` form
+  of the partially-resolved-groups warning.
+- The `validate` warnings about a loaded policy and about inflow residuals, and
+  the boundary reconciliation summary lines.
+- Library `info` and `debug` events.
 - Tracing level labels and field names.
-- Solver, serde and operating-system messages.
+- Solver, serde, postcard and operating-system messages.
 - Rust panic messages.
 - `--help` text and command-line parse errors.
 - Identifiers: command and flag names, file and directory paths, JSON keys and
