@@ -13,8 +13,8 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
 - `unit/` holds output of a line builder called directly, as `<name>.txt`.
 - `e2e/` holds output of a spawned binary, one `<name>.stdout` and one `<name>.stderr`
   per run, plus a `<name>.manifest` for a file tree the run writes. A stream that must
-  stay empty has no file: a missing `.stdout` or `.stderr` golden passes only for empty
-  output.
+  stay empty has no file and is listed in `EMPTY_STREAMS` in `tests/common/golden.rs`;
+  a missing golden that is not listed fails, so a misspelled name cannot pass as empty.
 - `assert_golden("e2e/<name>.stdout", &text)` reads `goldens/en/...` in the default build
   and `goldens/pt-br/...` with `--features pt-br`; `assert_neutral(...)` reads
   `goldens/neutral/...` in both.
@@ -31,7 +31,9 @@ goldens/{en,pt-br,neutral}/{unit,e2e}/<name>.{txt,stdout,stderr,manifest}
 
 ## Blessing
 
-A mismatch, or a missing golden for non-empty output, fails the test. The helper never
+A mismatch, or a missing golden not listed in `EMPTY_STREAMS`, fails the test. When a
+stream turns empty, delete its golden and add it to the list; when it starts printing,
+remove it from the list and bless the golden. The helper never
 writes under `goldens/`; it writes the actual output to
 `target/golden-actual/<en|pt-br|neutral>/<name>` and prints the command that blesses it.
 

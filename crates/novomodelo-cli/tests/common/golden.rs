@@ -1,6 +1,6 @@
 //! Whole-stream golden comparison for the CLI output tests: a byte-exact check
 //! against `tests/goldens/<locale>/<name>` plus token masks for values that vary
-//! between runs. A missing `.stdout` or `.stderr` golden stands for an empty stream.
+//! between runs. A stream listed in [`EMPTY_STREAMS`] has no golden and must print nothing.
 //! Std and `console` only, so a bin unit test can `#[path]`-include it.
 
 #![allow(clippy::panic)]
@@ -16,6 +16,53 @@ const LOCALE_DIR: &str = if cfg!(feature = "pt-br") {
     "en"
 };
 const NEUTRAL_DIR: &str = "neutral";
+
+/// The `.stdout` and `.stderr` goldens kept as no file because the run prints nothing on
+/// that stream; any other missing golden fails, so a misspelled name cannot pass as empty.
+pub const EMPTY_STREAMS: &[&str] = &[
+    "e2e/clap-argument-conflict.stdout",
+    "e2e/clap-argument-repeated.stdout",
+    "e2e/clap-color-invalid.stdout",
+    "e2e/clap-color-similar.stdout",
+    "e2e/clap-missing-required.stdout",
+    "e2e/clap-missing-value.stdout",
+    "e2e/clap-threads-zero-color.stdout",
+    "e2e/clap-threads-zero.stdout",
+    "e2e/clap-unexpected-positional.stdout",
+    "e2e/clap-unknown-argument-similar.stdout",
+    "e2e/clap-unknown-argument-subcommand-tip.stdout",
+    "e2e/clap-unknown-argument.stdout",
+    "e2e/clap-unknown-subcommand-similar.stdout",
+    "e2e/clap-unknown-subcommand.stdout",
+    "e2e/help-color.stderr",
+    "e2e/help-help.stderr",
+    "e2e/help-init-short.stderr",
+    "e2e/help-init.stderr",
+    "e2e/help-run-short.stderr",
+    "e2e/help-run.stderr",
+    "e2e/help-schema-export-short.stderr",
+    "e2e/help-schema-export.stderr",
+    "e2e/help-schema-short.stderr",
+    "e2e/help-schema.stderr",
+    "e2e/help-short.stderr",
+    "e2e/help-subcommand.stderr",
+    "e2e/help-validate-short.stderr",
+    "e2e/help-validate.stderr",
+    "e2e/help-version-short.stderr",
+    "e2e/help-version.stderr",
+    "e2e/help.stderr",
+    "e2e/init-1dtoy.stdout",
+    "e2e/init-list.stderr",
+    "e2e/no-args.stdout",
+    "e2e/run-1dtoy.stderr",
+    "e2e/run-color-always.stderr",
+    "e2e/schema-export.stdout",
+    "e2e/validate-error-color.stderr",
+    "e2e/validate-error.stderr",
+    "e2e/validate-json-error.stderr",
+    "e2e/validate-json-missing-case.stdout",
+    "e2e/version.stderr",
+];
 
 /// Shape of the token a [`Rule::Erase`] anchor is followed by.
 #[derive(Debug)]
@@ -140,8 +187,11 @@ fn assert_against(dir: &str, rel: &str, actual: &str) {
         .join(dir)
         .join(rel);
     let problem = match fs::read_to_string(&golden) {
-        Err(err) if err.kind() == ErrorKind::NotFound && is_stream(rel) && actual.is_empty() => {
-            return;
+        Err(err) if err.kind() == ErrorKind::NotFound && EMPTY_STREAMS.contains(&rel) => {
+            if actual.is_empty() {
+                return;
+            }
+            format!("{rel} is listed in EMPTY_STREAMS but the output is not empty")
         }
         Ok(expected) => match compare(&expected, actual) {
             None => return,
@@ -149,6 +199,9 @@ fn assert_against(dir: &str, rel: &str, actual: &str) {
                 "first difference at line {line}:\n  golden: {golden_line:?}\n  actual: {actual_line:?}"
             ),
         },
+        Err(err) if err.kind() == ErrorKind::NotFound && actual.is_empty() => format!(
+            "cannot read the golden: {err}; an empty stream without a golden must be listed in EMPTY_STREAMS"
+        ),
         Err(err) => format!("cannot read the golden: {err}"),
     };
     let written = write_actual(dir, rel, actual);
@@ -161,10 +214,6 @@ fn assert_against(dir: &str, rel: &str, actual: &str) {
         written.display(),
         golden.display(),
     );
-}
-
-fn is_stream(rel: &str) -> bool {
-    rel.ends_with(".stdout") || rel.ends_with(".stderr")
 }
 
 fn write_actual(dir: &str, rel: &str, actual: &str) -> PathBuf {

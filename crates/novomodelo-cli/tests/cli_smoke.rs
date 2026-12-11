@@ -9,7 +9,8 @@ use std::process::Command;
 mod common;
 
 use common::golden::{
-    Class, Rule, assert_golden, collapse_progress, compare, erase, erase_count, normalize,
+    Class, EMPTY_STREAMS, Rule, assert_golden, collapse_progress, compare, erase, erase_count,
+    normalize,
 };
 use common::i18n::{Active as T, CommandText, ErrorText, SummaryText};
 
@@ -628,14 +629,37 @@ fn golden_harness_erase_count_absent_count_panics() {
 }
 
 #[test]
-fn golden_harness_missing_stream_golden_means_empty() {
-    assert_golden("e2e/golden-harness-absent.stderr", "");
+fn golden_harness_listed_empty_stream_passes_without_a_golden() {
+    assert_golden("e2e/version.stderr", "");
 }
 
 #[test]
-#[should_panic(expected = "cannot read the golden")]
-fn golden_harness_missing_stream_golden_rejects_output() {
-    assert_golden("e2e/golden-harness-absent.stderr", "unexpected\n");
+#[should_panic(expected = "listed in EMPTY_STREAMS but the output is not empty")]
+fn golden_harness_listed_empty_stream_rejects_output() {
+    assert_golden("e2e/version.stderr", "unexpected\n");
+}
+
+#[test]
+#[should_panic(expected = "must be listed in EMPTY_STREAMS")]
+fn golden_harness_unlisted_missing_stream_golden_fails() {
+    assert_golden("e2e/golden-harness-unlisted.stderr", "");
+}
+
+#[test]
+fn golden_harness_empty_streams_have_no_golden_file() {
+    let goldens = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    for rel in EMPTY_STREAMS {
+        assert!(
+            rel.ends_with(".stdout") || rel.ends_with(".stderr"),
+            "{rel} in EMPTY_STREAMS is not a stream golden"
+        );
+        for dir in ["en", "pt-br", "neutral"] {
+            assert!(
+                !goldens.join(dir).join(rel).exists(),
+                "{rel} is in EMPTY_STREAMS but goldens/{dir}/{rel} exists"
+            );
+        }
+    }
 }
 
 #[test]
