@@ -1,0 +1,7 @@
+erro: argumento 'run' inesperado
+
+  dica: o subcomando 'run' existe; para usá-lo, remova o '--' antes dele
+
+Uso: novomodelo [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.

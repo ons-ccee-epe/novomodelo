@@ -1,0 +1,3 @@
+erro: valor '99999999999999999999' inválido para '--threads <THREADS>': número grande demais
+
+Para mais informações, tente '--help'.

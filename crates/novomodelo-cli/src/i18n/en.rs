@@ -645,6 +645,8 @@ impl ErrorText for En {
     const PEER_FAILURE_MESSAGE: &'static str =
         "rank 0 failed to write the run outputs; failing on every rank in lockstep";
     const PEER_FAILURE_CONTEXT: &'static str = "rank 0";
+    const TRACING_WARN_LABEL: &'static str = " WARN";
+    const TRACING_ERROR_LABEL: &'static str = "ERROR";
 
     fn io_error(&self, context: impl Display, source: impl Display) -> String {
         format!("I/O error in {context}: {source}")
@@ -995,6 +997,40 @@ impl ErrorText for En {
     fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String {
         format!("to pass {arg} as a value, use {suggestion}")
     }
+
+    fn parse_integer_error(&self, err: &std::num::ParseIntError) -> String {
+        err.to_string()
+    }
+
+    fn parse_out_of_range(&self, value: i64, min: i64, max: i64) -> String {
+        format!("{value} is not in {min}..={max}")
+    }
+
+    fn parse_subcommand_argument_tip(&self, usage: impl Display) -> String {
+        format!("{usage} exists")
+    }
+
+    fn parse_double_dash_tip(&self, subcommand: impl Display, dashes: impl Display) -> String {
+        format!("subcommand {subcommand} exists; to use it, remove the {dashes} before it")
+    }
+
+    fn parse_missing_subcommand(&self, name: impl Display) -> String {
+        format!("{name} requires a subcommand but one was not provided")
+    }
+
+    fn parse_subcommand_values(&self, list: impl Display) -> String {
+        format!("[subcommands: {list}]")
+    }
+
+    fn parse_unexpected_value(&self, value: impl Display, arg: impl Display) -> String {
+        format!("unexpected value {value} for {arg} found; no more were expected")
+    }
+
+    fn parse_argument_conflicts(&self, arg: impl Display) -> String {
+        format!("the argument {arg} cannot be used with:")
+    }
+
+    const PARSE_INVALID_UTF8: &'static str = "invalid UTF-8 was detected in one or more arguments";
 }
 
 impl DiagnosticText for En {

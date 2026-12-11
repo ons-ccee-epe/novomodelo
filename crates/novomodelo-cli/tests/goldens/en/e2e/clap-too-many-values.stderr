@@ -1,0 +1,5 @@
+error: unexpected value 'yes' for '--quiet' found; no more were expected
+
+Usage: novomodelo run --quiet <CASE_DIR>
+
+For more information, try '--help'.

@@ -1,0 +1,3 @@
+erro: valor '-5' inválido para '--threads <THREADS>': -5 é menor que o mínimo, 1
+
+Para mais informações, tente '--help'.

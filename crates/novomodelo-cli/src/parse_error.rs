@@ -148,13 +148,26 @@ fn unknown_argument<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Optio
         None => {}
         Some(ContextValue::StyledStrs(suggestions)) => {
             for suggestion in suggestions {
-                if suggestion.to_string() != format!("to pass '{arg}' as a value, use '-- {arg}'") {
+                let plain = suggestion.to_string();
+                if plain == format!("to pass '{arg}' as a value, use '-- {arg}'") {
+                    tips.push(Active.parse_trailing_value_tip(
+                        quoted(invalid, arg),
+                        quoted(valid, &format!("-- {arg}")),
+                    ));
+                } else if plain
+                    == format!("subcommand '{arg}' exists; to use it, remove the '--' before it")
+                {
+                    tips.push(
+                        Active.parse_double_dash_tip(quoted(valid, arg), quoted(invalid, "--")),
+                    );
+                } else if let Some(inner) = plain
+                    .strip_prefix('\'')
+                    .and_then(|rest| rest.strip_suffix("' exists"))
+                {
+                    tips.push(Active.parse_subcommand_argument_tip(quoted(valid, inner)));
+                } else {
                     return None;
                 }
-                tips.push(Active.parse_trailing_value_tip(
-                    quoted(invalid, arg),
-                    quoted(valid, &format!("-- {arg}")),
-                ));
             }
         }
         Some(_) => return None,
@@ -208,6 +221,54 @@ fn missing_required<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Optio
     Some((message, Vec::new()))
 }
 
+fn missing_subcommand<F: ErrorFormatter>(
+    err: &Error<F>,
+    styles: &Styles,
+) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidSubcommand,
+            ContextKind::ValidSubcommand,
+            ContextKind::Usage,
+        ],
+    )?;
+    let valid = styles.get_valid();
+    let name = string(err, ContextKind::InvalidSubcommand)?;
+    let mut message = Active.parse_missing_subcommand(quoted(styles.get_invalid(), name));
+    match err.get(ContextKind::ValidSubcommand) {
+        None => {}
+        Some(ContextValue::Strings(names)) if !names.is_empty() => {
+            let list = names
+                .iter()
+                .map(|name| format!("{valid}{name}{valid:#}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = write!(message, "\n{TAB}{}", Active.parse_subcommand_values(list));
+        }
+        Some(_) => return None,
+    }
+    Some((message, Vec::new()))
+}
+
+fn too_many_values<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
+    only(
+        err,
+        &[
+            ContextKind::InvalidArg,
+            ContextKind::InvalidValue,
+            ContextKind::Usage,
+        ],
+    )?;
+    let arg = string(err, ContextKind::InvalidArg)?;
+    let value = string(err, ContextKind::InvalidValue)?;
+    let message = Active.parse_unexpected_value(
+        quoted(styles.get_invalid(), value),
+        quoted(styles.get_literal(), arg),
+    );
+    Some((message, Vec::new()))
+}
+
 fn argument_conflict<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Option<MessageAndTips> {
     only(
         err,
@@ -219,11 +280,21 @@ fn argument_conflict<F: ErrorFormatter>(err: &Error<F>, styles: &Styles) -> Opti
     )?;
     let invalid = styles.get_invalid();
     let arg = string(err, ContextKind::InvalidArg)?;
-    let prior = string(err, ContextKind::PriorArg)?;
-    let message = if arg == prior {
-        Active.parse_argument_repeated(quoted(invalid, arg))
-    } else {
-        Active.parse_argument_conflict(quoted(invalid, arg), quoted(invalid, prior))
+    let message = match err.get(ContextKind::PriorArg)? {
+        ContextValue::String(prior) if arg == prior => {
+            Active.parse_argument_repeated(quoted(invalid, arg))
+        }
+        ContextValue::String(prior) => {
+            Active.parse_argument_conflict(quoted(invalid, arg), quoted(invalid, prior))
+        }
+        ContextValue::Strings(priors) if !priors.is_empty() => {
+            let mut message = Active.parse_argument_conflicts(quoted(invalid, arg));
+            for prior in priors {
+                let _ = write!(message, "\n{TAB}{invalid}{prior}{invalid:#}");
+            }
+            message
+        }
+        _ => return None,
     };
     Some((message, Vec::new()))
 }
@@ -250,6 +321,12 @@ fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
         ErrorKind::InvalidSubcommand => invalid_subcommand(err, &styles)?,
         ErrorKind::MissingRequiredArgument => missing_required(err, &styles)?,
         ErrorKind::ArgumentConflict => argument_conflict(err, &styles)?,
+        ErrorKind::MissingSubcommand => missing_subcommand(err, &styles)?,
+        ErrorKind::TooManyValues => too_many_values(err, &styles)?,
+        ErrorKind::InvalidUtf8 => {
+            only(err, &[ContextKind::Usage])?;
+            (Active::PARSE_INVALID_UTF8.to_owned(), Vec::new())
+        }
         _ => return None,
     };
     let usage = match err.get(ContextKind::Usage) {
@@ -283,6 +360,9 @@ fn render<F: ErrorFormatter>(err: &Error<F>) -> Option<StyledStr> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::ffi::OsStr;
+
     use clap::ColorChoice;
     use clap::builder::StyledStr;
     use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -294,6 +374,16 @@ mod tests {
         help::command()
             .color(color)
             .try_get_matches_from_mut(std::iter::once("novomodelo").chain(args.iter().copied()))
+            .unwrap_err()
+    }
+
+    #[cfg(unix)]
+    fn parse_os(color: ColorChoice, args: &[&OsStr]) -> clap::Error {
+        help::command()
+            .color(color)
+            .try_get_matches_from_mut(
+                std::iter::once(OsStr::new("novomodelo")).chain(args.iter().copied()),
+            )
             .unwrap_err()
     }
 
@@ -311,7 +401,7 @@ mod tests {
     #[test]
     #[cfg_attr(feature = "pt-br", ignore = "compares against clap's English")]
     fn catalog_parse_errors_match_clap_in_english() {
-        let argvs: [&[&str]; 12] = [
+        let argvs: [&[&str]; 17] = [
             &["run", "--threads", "0", "x"],
             &["--color", "bogus", "validate", "x"],
             &["--color", "alwys", "validate", "x"],
@@ -324,19 +414,18 @@ mod tests {
             &["init"],
             &["init", "--list", "--template", "a"],
             &["--color", "never", "--color", "always", "version"],
+            &["--comm-backend", "x", "run", "a"],
+            &["--", "run", "x"],
+            &["--color", "never"],
+            &["run", "--quiet=yes", "x"],
+            &["init", "--list", "--template", "a", "x"],
         ];
-        let fallback: [&[&str]; 1] = [&["--comm-backend", "x", "run", "a"]];
         for color in [ColorChoice::Auto, ColorChoice::Always] {
-            for args in argvs.iter().chain(&fallback) {
+            for args in argvs {
                 let err = parse(color, args);
-                let rendered = render(&err).is_some();
-                assert_eq!(rendered, !fallback.contains(args), "{args:?} rendered");
+                assert!(render(&err).is_some(), "{args:?} rendered");
                 let clap_text = parse(color, args).render();
-                let catalog_text = if rendered {
-                    err.apply::<CatalogFormatter>().render()
-                } else {
-                    err.render()
-                };
+                let catalog_text = err.apply::<CatalogFormatter>().render();
                 assert_eq!(
                     catalog_text.to_string(),
                     clap_text.to_string(),
@@ -348,6 +437,38 @@ mod tests {
                     "{args:?} {color:?} ansi"
                 );
             }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(feature = "pt-br", ignore = "compares against clap's English")]
+    fn catalog_invalid_utf8_matches_clap_in_english() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let invalid = OsStr::from_bytes(&[0xff]);
+        let args = [
+            OsStr::new("init"),
+            OsStr::new("x"),
+            OsStr::new("--template"),
+            invalid,
+        ];
+        for color in [ColorChoice::Auto, ColorChoice::Always] {
+            let err = parse_os(color, &args);
+            assert_eq!(err.kind(), ErrorKind::InvalidUtf8);
+            assert!(render(&err).is_some(), "{color:?} rendered");
+            let clap_text = parse_os(color, &args).render();
+            let catalog_text = err.apply::<CatalogFormatter>().render();
+            assert_eq!(
+                catalog_text.to_string(),
+                clap_text.to_string(),
+                "{color:?} plain"
+            );
+            assert_eq!(
+                catalog_text.ansi().to_string(),
+                clap_text.ansi().to_string(),
+                "{color:?} ansi"
+            );
         }
     }
 
@@ -377,17 +498,28 @@ mod tests {
             ContextKind::Usage,
             ContextValue::StyledStr(StyledStr::from("Usage: novomodelo")),
         );
-        let mut several_priors = parse(ColorChoice::Auto, &["init", "--list", "--template", "a"]);
-        several_priors.insert(
-            ContextKind::PriorArg,
-            ContextValue::Strings(vec!["--template <NAME>".into(), "<DIRECTORY>".into()]),
+        let mut flag_prior = parse(ColorChoice::Auto, &["init", "--list", "--template", "a"]);
+        flag_prior.insert(ContextKind::PriorArg, ContextValue::Bool(true));
+        let mut suggested_arg = parse(ColorChoice::Auto, &["--color", "never"]);
+        suggested_arg.insert(
+            ContextKind::SuggestedArg,
+            ContextValue::String("--help".into()),
+        );
+        let mut unknown_tip = parse(ColorChoice::Auto, &["run", "--bogus", "x"]);
+        unknown_tip.insert(
+            ContextKind::Suggested,
+            ContextValue::StyledStrs(vec![StyledStr::from("some other tip")]),
         );
         for err in [
-            parse(ColorChoice::Auto, &["--comm-backend", "x", "run", "a"]),
+            unknown_tip,
             color_similar_values(ContextValue::Bool(true)),
             with_usage,
             untitled_usage,
-            several_priors,
+            flag_prior,
+            suggested_arg,
+            clap::Error::new(ErrorKind::NoEquals).with_cmd(&help::command()),
+            clap::Error::new(ErrorKind::TooFewValues).with_cmd(&help::command()),
+            clap::Error::new(ErrorKind::WrongNumberOfValues).with_cmd(&help::command()),
         ] {
             assert!(render(&err).is_none(), "{:?}", err.kind());
         }

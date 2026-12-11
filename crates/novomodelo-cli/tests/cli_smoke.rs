@@ -220,9 +220,9 @@ fn golden_run_missing_case() {
     assert_golden("e2e/run-missing-case.stderr", &stderr);
 }
 
-fn assert_stream_goldens(
+fn assert_stream_goldens<A: AsRef<std::ffi::OsStr>>(
     color_never: bool,
-    args: &[&str],
+    args: &[A],
     env: &[(&str, &str)],
     expected_exit: i32,
     name: &str,
@@ -256,6 +256,96 @@ fn golden_clap_threads_zero() {
         &[],
         2,
         "clap-threads-zero",
+    );
+}
+
+#[test]
+fn golden_clap_threads_not_a_number() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads",
+            "abc",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-not-a-number",
+    );
+}
+
+#[test]
+fn golden_clap_threads_empty() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads",
+            "",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-empty",
+    );
+}
+
+#[test]
+fn golden_clap_threads_too_large() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads",
+            "99999999999999999999",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-too-large",
+    );
+}
+
+#[test]
+fn golden_clap_threads_above_max() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads",
+            "4294967296",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-above-max",
+    );
+}
+
+#[test]
+fn golden_clap_threads_negative() {
+    assert_stream_goldens(
+        true,
+        &["run", "--threads=-5", "/nonexistent/novomodelo-golden-case"],
+        &[],
+        2,
+        "clap-threads-negative",
+    );
+}
+
+#[test]
+fn golden_clap_threads_too_small() {
+    assert_stream_goldens(
+        true,
+        &[
+            "run",
+            "--threads=-99999999999999999999",
+            "/nonexistent/novomodelo-golden-case",
+        ],
+        &[],
+        2,
+        "clap-threads-too-small",
     );
 }
 
@@ -345,7 +435,7 @@ fn golden_help_help() {
 
 #[test]
 fn golden_help_no_args() {
-    assert_stream_goldens(false, &[], &[], 2, "no-args");
+    assert_stream_goldens::<&str>(false, &[], &[], 2, "no-args");
 }
 
 #[test]
@@ -487,6 +577,81 @@ fn golden_clap_argument_repeated() {
         &[],
         2,
         "clap-argument-repeated",
+    );
+}
+
+#[test]
+fn golden_clap_unknown_argument_double_dash() {
+    assert_stream_goldens(
+        false,
+        &["--", "run", "x"],
+        &[],
+        2,
+        "clap-unknown-argument-double-dash",
+    );
+}
+
+#[test]
+fn golden_clap_missing_subcommand() {
+    assert_stream_goldens(
+        false,
+        &["--color", "never"],
+        &[],
+        2,
+        "clap-missing-subcommand",
+    );
+}
+
+#[test]
+fn golden_clap_missing_subcommand_schema() {
+    assert_stream_goldens(
+        false,
+        &["schema", "--color", "never"],
+        &[],
+        2,
+        "clap-missing-subcommand-schema",
+    );
+}
+
+#[test]
+fn golden_clap_too_many_values() {
+    assert_stream_goldens(
+        false,
+        &["run", "--quiet=yes", "x"],
+        &[],
+        2,
+        "clap-too-many-values",
+    );
+}
+
+#[test]
+fn golden_clap_argument_conflicts() {
+    assert_stream_goldens(
+        false,
+        &["init", "--list", "--template", "a", "x"],
+        &[],
+        2,
+        "clap-argument-conflicts",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn golden_clap_invalid_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    assert_stream_goldens(
+        false,
+        &[
+            OsStr::new("init"),
+            OsStr::new("x"),
+            OsStr::new("--template"),
+            OsStr::from_bytes(b"\xff"),
+        ],
+        &[],
+        2,
+        "clap-invalid-utf8",
     );
 }
 

@@ -19,13 +19,19 @@ mod progress;
 mod summary;
 mod templates;
 mod tracing_fields;
+mod tracing_level;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{FromArgMatches, Parser, Subcommand, ValueEnum};
-use tracing::Level;
+use tracing::{Level, Subscriber};
 use tracing_subscriber::{
-    Layer, filter::dynamic_filter_fn, layer::SubscriberExt, util::SubscriberInitExt,
+    Layer,
+    filter::dynamic_filter_fn,
+    fmt::{self, MakeWriter},
+    layer::SubscriberExt,
+    registry::LookupSpan,
+    util::SubscriberInitExt,
 };
 
 use commands::{
@@ -38,6 +44,7 @@ use commands::{
 use error::{CliError, ExitCode};
 use i18n::{Active, HelpText};
 use tracing_fields::LibraryFields;
+use tracing_level::LevelLabels;
 
 /// Color output mode for stdout and stderr (no environment variable override).
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -114,6 +121,17 @@ enum Command {
     Version,
 }
 
+fn stderr_layer<S, W>(writer: W) -> fmt::Layer<S, LibraryFields, LevelLabels, W>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'w> MakeWriter<'w> + 'static,
+{
+    fmt::layer()
+        .with_writer(writer)
+        .event_format(LevelLabels::new())
+        .fmt_fields(LibraryFields)
+}
+
 fn main() {
     let cli = help::command()
         .try_get_matches_from_mut(std::env::args_os())
@@ -127,11 +145,7 @@ fn main() {
     // A subscriber can only install once, so a failed init must not stop the command.
     let _ = tracing_subscriber::registry()
         .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(std::io::stderr)
-                .with_target(false)
-                .without_time()
-                .fmt_fields(LibraryFields)
+            stderr_layer(std::io::stderr)
                 .with_filter(env_filter)
                 // The rank is set after this install, so the predicate must run per
                 // event; a statically cached callsite interest would outlive the flag.
@@ -172,9 +186,84 @@ mod golden;
 
 #[cfg(test)]
 mod tests {
-    use tracing::Level;
+    use std::io;
+    use std::sync::{Arc, Mutex};
 
-    use super::{ColorWhen, keeps_event, resolve_color};
+    use tracing::{Dispatch, Level, debug, error, info, trace, warn};
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::{ColorWhen, LibraryFields, keeps_event, resolve_color, stderr_layer};
+
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn render_levels(build: impl FnOnce(Captured) -> Dispatch) -> String {
+        let captured = Captured::default();
+        tracing::dispatcher::with_default(&build(captured.clone()), || {
+            error!("level label");
+            error!(hydro_id = 3, "level label");
+            warn!("level label");
+            warn!(hydro_id = 3, "level label");
+            info!("level label");
+            info!(hydro_id = 3, "level label");
+            debug!("level label");
+            debug!(hydro_id = 3, "level label");
+            trace!("level label");
+            trace!(hydro_id = 3, "level label");
+        });
+        String::from_utf8(captured.0.lock().unwrap().clone()).unwrap()
+    }
+
+    fn labelled(ansi: bool) -> String {
+        render_levels(|sink| {
+            Dispatch::new(
+                tracing_subscriber::registry()
+                    .with(stderr_layer(move || sink.clone()).with_ansi(ansi)),
+            )
+        })
+    }
+
+    fn stock(ansi: bool) -> String {
+        render_levels(|sink| {
+            Dispatch::new(
+                tracing_subscriber::registry().with(
+                    tracing_subscriber::fmt::layer()
+                        .with_writer(move || sink.clone())
+                        .with_target(false)
+                        .without_time()
+                        .fmt_fields(LibraryFields)
+                        .with_ansi(ansi),
+                ),
+            )
+        })
+    }
+
+    #[test]
+    fn tracing_level_labels_match_golden() {
+        let text = format!("{}{}", labelled(true), labelled(false));
+        crate::golden::assert_golden("unit/tracing-levels.txt", &text);
+    }
+
+    #[test]
+    #[cfg_attr(
+        feature = "pt-br",
+        ignore = "compares against tracing-subscriber's English labels"
+    )]
+    fn tracing_level_labels_match_stock_format() {
+        for ansi in [true, false] {
+            assert_eq!(labelled(ansi), stock(ansi), "ansi = {ansi}");
+        }
+    }
 
     #[test]
     fn non_root_ranks_keep_only_errors() {

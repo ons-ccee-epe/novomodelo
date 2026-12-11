@@ -1,0 +1,3 @@
+error: invalid value '4294967296' for '--threads <THREADS>': 4294967296 is not in 1..=4294967295
+
+For more information, try '--help'.

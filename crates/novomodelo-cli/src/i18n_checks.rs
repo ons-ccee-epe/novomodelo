@@ -364,6 +364,8 @@ fn error_cases() -> Vec<Case> {
         constant!(REPORT_HINT),
         constant!(PEER_FAILURE_MESSAGE),
         constant!(PEER_FAILURE_CONTEXT),
+        constant!(TRACING_WARN_LABEL),
+        constant!(TRACING_ERROR_LABEL),
         method!(io_error("system/hydros.json", "not found")),
         method!(backend_error(&BackendError::InvalidBackend {
             requested: "foobar".to_string(),
@@ -484,6 +486,15 @@ fn error_cases() -> Vec<Case> {
         method!(parse_similar_arguments(1, "'--output'")),
         method!(parse_similar_subcommands(1, "'validate'")),
         method!(parse_trailing_value_tip("'--bogus'", "'-- --bogus'")),
+        method!(parse_integer_error(&"abc".parse::<i64>().unwrap_err())),
+        method!(parse_out_of_range(0, 1, 4_294_967_295)),
+        method!(parse_subcommand_argument_tip("'run --comm-backend'")),
+        method!(parse_double_dash_tip("'run'", "'--'")),
+        method!(parse_missing_subcommand("'novomodelo'")),
+        method!(parse_subcommand_values("init, run")),
+        method!(parse_unexpected_value("'yes'", "'--quiet'")),
+        method!(parse_argument_conflicts("'--list'")),
+        constant!(PARSE_INVALID_UTF8),
     ]
 }
 

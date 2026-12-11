@@ -87,7 +87,7 @@ pub struct RunArgs {
 
     #[arg(
         long,
-        value_parser = clap::value_parser!(u32).range(1..),
+        value_parser = parse_threads,
         help = <T as HelpText>::RUN_THREADS_HELP
     )]
     pub threads: Option<u32>,
@@ -102,6 +102,14 @@ pub struct RunArgs {
         long_help = <T as HelpText>::RUN_COMM_BACKEND_LONG_HELP
     )]
     pub comm_backend: CommBackendArg,
+}
+
+fn parse_threads(value: &str) -> Result<u32, String> {
+    let parsed: i64 = value.parse().map_err(|err| T.parse_integer_error(&err))?;
+    u32::try_from(parsed)
+        .ok()
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| T.parse_out_of_range(parsed, 1, i64::from(u32::MAX)))
 }
 
 /// Shared context for execute phases (communicator, output, topology, etc.).
@@ -438,7 +446,7 @@ fn host_layouts(topology: &ExecutionTopology) -> Vec<HostLayout> {
 )]
 mod tests {
     use super::setup::resolve_thread_count;
-    use super::{RunOutcome, check_stats_overflow, host_layouts};
+    use super::{RunOutcome, check_stats_overflow, host_layouts, parse_threads};
     use crate::i18n::en::En;
     use crate::i18n::{Active as T, CommandText, ErrorText};
     use novomodelo_comm::{BackendKind, ExecutionTopology, HostInfo};
@@ -509,6 +517,65 @@ mod tests {
     fn test_resolve_thread_count_default() {
         assert_eq!(resolve_thread_count(None), 1);
         assert_eq!(resolve_thread_count(Some(1)), 1);
+    }
+
+    #[test]
+    #[cfg_attr(feature = "pt-br", ignore = "compares against clap's English")]
+    fn threads_parser_matches_clap_ranged_parser() {
+        fn command(parser: impl Into<clap::builder::ValueParser>) -> clap::Command {
+            clap::Command::new("x")
+                .color(clap::ColorChoice::Always)
+                .arg(
+                    clap::Arg::new("threads")
+                        .long("threads")
+                        .value_name("THREADS")
+                        .value_parser(parser),
+                )
+        }
+
+        let inputs = [
+            "",
+            "abc",
+            "0",
+            "1",
+            "+5",
+            "-0",
+            "-5",
+            "4294967295",
+            "4294967296",
+            "9223372036854775807",
+            "9223372036854775808",
+            "-9223372036854775808",
+            "-9223372036854775809",
+            " 5",
+            "٣",
+        ];
+        for input in inputs {
+            let argv = ["x".to_string(), format!("--threads={input}")];
+            let clap_result =
+                command(clap::value_parser!(u32).range(1..)).try_get_matches_from(&argv);
+            let ours = command(parse_threads).try_get_matches_from(&argv);
+            match (clap_result, ours) {
+                (Ok(clap_matches), Ok(our_matches)) => assert_eq!(
+                    our_matches.get_one::<u32>("threads"),
+                    clap_matches.get_one::<u32>("threads"),
+                    "{input:?}"
+                ),
+                (Err(clap_err), Err(our_err)) => {
+                    assert_eq!(
+                        our_err.render().to_string(),
+                        clap_err.render().to_string(),
+                        "{input:?} plain"
+                    );
+                    assert_eq!(
+                        our_err.render().ansi().to_string(),
+                        clap_err.render().ansi().to_string(),
+                        "{input:?} ansi"
+                    );
+                }
+                (clap_result, ours) => panic!("{input:?}: clap {clap_result:?}, ours {ours:?}"),
+            }
+        }
     }
 
     #[test]

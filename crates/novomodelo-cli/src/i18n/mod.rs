@@ -265,6 +265,8 @@ pub trait ErrorText {
     const REPORT_HINT: &'static str;
     const PEER_FAILURE_MESSAGE: &'static str;
     const PEER_FAILURE_CONTEXT: &'static str;
+    const TRACING_WARN_LABEL: &'static str;
+    const TRACING_ERROR_LABEL: &'static str;
     fn io_error(&self, context: impl Display, source: impl Display) -> String;
     fn backend_error(&self, err: &BackendError) -> String;
     fn comm_error(&self, err: &CommError) -> String;
@@ -369,6 +371,15 @@ pub trait ErrorText {
     fn parse_similar_arguments(&self, count: usize, list: impl Display) -> String;
     fn parse_similar_subcommands(&self, count: usize, list: impl Display) -> String;
     fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String;
+    fn parse_integer_error(&self, err: &std::num::ParseIntError) -> String;
+    fn parse_out_of_range(&self, value: i64, min: i64, max: i64) -> String;
+    fn parse_subcommand_argument_tip(&self, usage: impl Display) -> String;
+    fn parse_double_dash_tip(&self, subcommand: impl Display, dashes: impl Display) -> String;
+    fn parse_missing_subcommand(&self, name: impl Display) -> String;
+    fn parse_subcommand_values(&self, list: impl Display) -> String;
+    fn parse_unexpected_value(&self, value: impl Display, arg: impl Display) -> String;
+    fn parse_argument_conflicts(&self, arg: impl Display) -> String;
+    const PARSE_INVALID_UTF8: &'static str;
 }
 
 /// A tracing field value captured for a coded library warning.

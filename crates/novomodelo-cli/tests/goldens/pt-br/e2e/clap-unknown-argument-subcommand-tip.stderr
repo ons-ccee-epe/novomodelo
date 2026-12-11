@@ -1,7 +1,7 @@
-error: unexpected argument '--comm-backend' found
+erro: argumento '--comm-backend' inesperado
 
-  tip: 'run --comm-backend' exists
+  dica: 'run --comm-backend' existe
 
-Usage: novomodelo [OPTIONS] <COMMAND>
+Uso: novomodelo [OPTIONS] <COMMAND>
 
-For more information, try '--help'.
+Para mais informações, tente '--help'.

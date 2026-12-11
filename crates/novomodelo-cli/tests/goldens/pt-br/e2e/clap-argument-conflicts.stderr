@@ -1,0 +1,7 @@
+erro: o argumento '--list' não pode ser usado com:
+  --template <NAME>
+  [DIRECTORY]
+
+Uso: novomodelo init --list [DIRECTORY]
+
+Para mais informações, tente '--help'.

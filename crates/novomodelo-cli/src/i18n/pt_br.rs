@@ -2,6 +2,7 @@
 //! `novomodelo-docs/.claude/rules/glossario-traducao-ptbr.md`, section `Mensagens do terminal`.
 
 use std::fmt::Display;
+use std::num::IntErrorKind;
 
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_io::config::InflowNonNegativityMethod;
@@ -682,6 +683,8 @@ impl ErrorText for PtBr {
         "relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues";
     const PEER_FAILURE_MESSAGE: &'static str = "o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia";
     const PEER_FAILURE_CONTEXT: &'static str = "processo 0";
+    const TRACING_WARN_LABEL: &'static str = "AVISO";
+    const TRACING_ERROR_LABEL: &'static str = " ERRO";
 
     fn io_error(&self, context: impl Display, source: impl Display) -> String {
         format!("erro de E/S em {context}: {source}")
@@ -1331,6 +1334,51 @@ impl ErrorText for PtBr {
     fn parse_trailing_value_tip(&self, arg: impl Display, suggestion: impl Display) -> String {
         format!("para passar {arg} como valor, use {suggestion}")
     }
+
+    fn parse_integer_error(&self, err: &std::num::ParseIntError) -> String {
+        match err.kind() {
+            IntErrorKind::Empty => "o valor está vazio".to_string(),
+            IntErrorKind::InvalidDigit => "não é um número inteiro".to_string(),
+            IntErrorKind::PosOverflow => "número grande demais".to_string(),
+            IntErrorKind::NegOverflow => "número pequeno demais".to_string(),
+            _ => err.to_string(),
+        }
+    }
+
+    fn parse_out_of_range(&self, value: i64, min: i64, max: i64) -> String {
+        if value < min {
+            format!("{value} é menor que o mínimo, {min}")
+        } else {
+            format!("{value} é maior que o máximo, {max}")
+        }
+    }
+
+    fn parse_subcommand_argument_tip(&self, usage: impl Display) -> String {
+        format!("{usage} existe")
+    }
+
+    fn parse_double_dash_tip(&self, subcommand: impl Display, dashes: impl Display) -> String {
+        format!("o subcomando {subcommand} existe; para usá-lo, remova o {dashes} antes dele")
+    }
+
+    fn parse_missing_subcommand(&self, name: impl Display) -> String {
+        format!("{name} requer um subcomando, mas nenhum foi informado")
+    }
+
+    fn parse_subcommand_values(&self, list: impl Display) -> String {
+        format!("[subcomandos: {list}]")
+    }
+
+    fn parse_unexpected_value(&self, value: impl Display, arg: impl Display) -> String {
+        format!("valor {value} inesperado para {arg}; nenhum outro era esperado")
+    }
+
+    fn parse_argument_conflicts(&self, arg: impl Display) -> String {
+        format!("o argumento {arg} não pode ser usado com:")
+    }
+
+    const PARSE_INVALID_UTF8: &'static str =
+        "foi detectado UTF-8 inválido em um ou mais argumentos";
 }
 
 #[cfg_attr(
