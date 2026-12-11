@@ -425,25 +425,29 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
         let _ = stdout.write_line(&line);
     }
     if let Some(boundary) = &validated.boundary {
-        let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
-        let reconciliation = boundary.cuts.report();
-        let _ = stdout.write_line(&reconciliation.summary_line());
-        if let Some(line) = reconciliation.dropped_source_line() {
-            let _ = stdout.write_line(
-                &style(format!("boundary reconciliation: {line}"))
-                    .yellow()
-                    .to_string(),
-            );
-        }
-        for line in reconciliation.par_order_difference_lines() {
-            let _ = stdout.write_line(&line);
-        }
-        for line in reconciliation.detail_lines() {
-            tracing::debug!("{line}");
-        }
+        print_boundary_reconciliation(&stdout, boundary);
     }
 
     Ok(())
+}
+
+fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliation) {
+    let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
+    let reconciliation = boundary.cuts.report();
+    let _ = stdout.write_line(&reconciliation.summary_line());
+    if let Some(line) = reconciliation.dropped_source_line() {
+        let _ = stdout.write_line(
+            &style(format!("boundary reconciliation: {line}"))
+                .yellow()
+                .to_string(),
+        );
+    }
+    for line in reconciliation.par_order_difference_lines() {
+        let _ = stdout.write_line(&line);
+    }
+    for line in reconciliation.detail_lines() {
+        tracing::debug!("{line}");
+    }
 }
 
 #[cfg(test)]
