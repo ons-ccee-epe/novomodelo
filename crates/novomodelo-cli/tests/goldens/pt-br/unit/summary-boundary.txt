@@ -2,14 +2,16 @@
 Política de fronteira
   Cortes carregados: 10000 (política precificada em 2031-12-01)
   Origem:            /case/boundary
-  Reconciliação:     2184 copiados, 7 replicados, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão, 2 descartados
+  Reconciliação:     2184 copiados, 7 mapeados por data, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão
+  Dropped:        2 source slot(s) price entities this study does not model (transit-bucket: 2)
 
 # case: par-order-differences
 Política de fronteira
   Cortes carregados: 10000 (política precificada em 2031-12-01)
   Origem:            /case/boundary
-  Reconciliação:     2184 copiados, 7 replicados, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão, 2 descartados
-  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: external)
+  Reconciliação:     2184 copiados, 7 mapeados por data, 3 preenchidos a partir do armazenamento, 5 definidos como 0.0 por padrão
+  Dropped:        2 source slot(s) price entities this study does not model (transit-bucket: 2)
+  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded unchanged (destination inflow scheme: out_of_sample)
     hydro 1 season 0: source order 4, destination order 2
     hydro 3 season 1: source order 3, destination order 1
 

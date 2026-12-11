@@ -398,13 +398,12 @@ impl SummaryText for PtBr {
     fn boundary_tally(
         &self,
         copied: usize,
-        fanned_out: usize,
+        mapped_by_date: usize,
         filled_from_storage: usize,
         defaulted_to_zero: usize,
-        dropped: usize,
     ) -> String {
         format!(
-            "{copied} copiados, {fanned_out} replicados, {filled_from_storage} preenchidos a partir do armazenamento, {defaulted_to_zero} definidos como 0.0 por padrão, {dropped} descartados"
+            "{copied} copiados, {mapped_by_date} mapeados por data, {filled_from_storage} preenchidos a partir do armazenamento, {defaulted_to_zero} definidos como 0.0 por padrão"
         )
     }
 

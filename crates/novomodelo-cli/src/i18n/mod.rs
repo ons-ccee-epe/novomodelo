@@ -156,14 +156,12 @@ pub trait SummaryText {
     fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String;
     fn boundary_source(&self, path: impl Display) -> String;
     fn boundary_reconciliation(&self, detail: impl Display) -> String;
-    /// Wording is independent of the line `validate` prints for dropped source slots.
     fn boundary_tally(
         &self,
         copied: usize,
-        fanned_out: usize,
+        mapped_by_date: usize,
         filled_from_storage: usize,
         defaulted_to_zero: usize,
-        dropped: usize,
     ) -> String;
 
     const TRAINING_COMPLETE_PREFIX: &'static str;

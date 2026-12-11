@@ -16,6 +16,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors, warnings, `--help` text and command-line parse errors in
   Portuguese. The default build is unchanged.
 
+## [0.23.2] - 2026-12-08
+
+### Changed
+
+- `policy.boundary.path` needs only the source run's `manifest.bin` and the
+  `cuts/` file priced at the study's end date; `states/` and `basis/` are no
+  longer read. A missing file is named with what to copy.
+- The boundary summary of `novomodelo run` and `novomodelo validate` lists the
+  source-study ids whose cut coefficients are dropped on a line of its own. It
+  hides PAR-order differences under the `external` inflow scheme;
+  `novomodelo validate --json` still reports both.
+
 ## [0.23.1] - 2026-12-06
 
 ### Changed
@@ -2266,7 +2278,8 @@ target_bus)`.
 
 <!-- next-url -->
 
-[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...HEAD
+[Unreleased]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.2...HEAD
+[0.23.2]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.1...v0.23.2
 [0.23.1]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.23.0...v0.23.1
 [0.23.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/ons-ccee-epe/novomodelo/compare/v0.21.0...v0.22.0

@@ -367,13 +367,12 @@ impl SummaryText for En {
     fn boundary_tally(
         &self,
         copied: usize,
-        fanned_out: usize,
+        mapped_by_date: usize,
         filled_from_storage: usize,
         defaulted_to_zero: usize,
-        dropped: usize,
     ) -> String {
         format!(
-            "{copied} copied, {fanned_out} fanned out, {filled_from_storage} filled from storage, {defaulted_to_zero} defaulted to 0.0, {dropped} dropped"
+            "{copied} copied, {mapped_by_date} mapped by date, {filled_from_storage} filled from storage, {defaulted_to_zero} defaulted to 0.0"
         )
     }
 
