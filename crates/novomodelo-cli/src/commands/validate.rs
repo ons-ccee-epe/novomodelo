@@ -38,7 +38,8 @@ use serde::Serialize;
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
 use crate::i18n::{
-    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, localized_description,
+    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, SummaryText,
+    localized_description,
 };
 
 /// Arguments for the `novomodelo validate` subcommand.
@@ -434,10 +435,10 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
 fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliation) {
     let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
     let reconciliation = boundary.cuts.report();
-    let _ = stdout.write_line(&reconciliation.summary_line());
+    let _ = stdout.write_line(&boundary_reconciliation_line(reconciliation));
     if let Some(line) = reconciliation.dropped_source_line() {
         let _ = stdout.write_line(
-            &style(format!("boundary reconciliation: {line}"))
+            &style(T.validate_boundary_reconciliation(line))
                 .yellow()
                 .to_string(),
         );
@@ -448,6 +449,19 @@ fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliatio
     for line in reconciliation.detail_lines() {
         tracing::debug!("{line}");
     }
+}
+
+fn boundary_reconciliation_line(report: &BoundaryReconciliationReport) -> String {
+    if !report.reconciled {
+        return T.validate_boundary_reconciliation(T::VALIDATE_BOUNDARY_DIMENSION_ONLY);
+    }
+    let totals = report.tally_totals();
+    T.validate_boundary_reconciliation(T.boundary_tally(
+        totals.copy,
+        totals.fan_out,
+        totals.filled_from_storage,
+        totals.default_zero,
+    ))
 }
 
 #[cfg(test)]
@@ -869,5 +883,28 @@ mod tests {
             ),
         )];
         crate::golden::assert_golden("unit/validate-prep-error-lines.txt", &render_cases(&cases));
+    }
+
+    #[cfg(not(feature = "pt-br"))]
+    #[test]
+    fn english_boundary_reconciliation_line_matches_the_library_summary_line() {
+        let reconciled = BoundaryReconciliationReport {
+            reconciled: true,
+            storage: novomodelo_sddp::FamilyTally {
+                copy: 2184,
+                fan_out: 7,
+                filled_from_storage: 3,
+                default_zero: 5,
+                dropped_source: 2,
+                ..novomodelo_sddp::FamilyTally::default()
+            },
+            ..BoundaryReconciliationReport::default()
+        };
+        for report in [BoundaryReconciliationReport::default(), reconciled] {
+            assert_eq!(
+                super::boundary_reconciliation_line(&report),
+                report.summary_line()
+            );
+        }
     }
 }

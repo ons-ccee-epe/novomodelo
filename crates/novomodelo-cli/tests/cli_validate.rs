@@ -1522,7 +1522,7 @@ fn boundary_report_summary_prints_and_exits_0() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     let date_pos = stdout.find(&T.validate_boundary_priced("2024-03-01"));
-    let summary_pos = stdout.find("boundary reconciliation:");
+    let summary_pos = stdout.find(&T.validate_boundary_reconciliation(""));
     assert!(
         date_pos.is_some() && summary_pos.is_some() && date_pos < summary_pos,
         "boundary date line must precede the reconciliation summary: {stdout}"
@@ -1587,7 +1587,9 @@ fn boundary_relative_path_resolves_against_case_dir_not_output_dir() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .success()
-        .stdout(predicate::str::contains("boundary reconciliation:"));
+        .stdout(predicate::str::contains(
+            T.validate_boundary_reconciliation(""),
+        ));
 }
 
 /// `--json` emits a single, parseable JSON object carrying the per-family
@@ -1803,7 +1805,7 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
     );
     assert!(
         stdout.lines().any(|line| {
-            line.starts_with("boundary reconciliation: ")
+            line.starts_with(&T.validate_boundary_reconciliation(""))
                 && line.contains("source-study ids: storage 1")
         }),
         "stdout={stdout:?}"

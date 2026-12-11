@@ -441,6 +441,8 @@ pub trait CommandText {
         lines: usize,
     ) -> String;
     fn validate_boundary_priced(&self, boundary_date: impl Display) -> String;
+    const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str;
+    fn validate_boundary_reconciliation(&self, detail: impl Display) -> String;
 
     const BANNER_TAGLINE: &'static str;
 

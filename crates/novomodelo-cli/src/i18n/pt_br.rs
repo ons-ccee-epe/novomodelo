@@ -4047,6 +4047,13 @@ impl CommandText for PtBr {
         format!("política de fronteira precificada em {boundary_date}")
     }
 
+    const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str =
+        "carga apenas das dimensões (manifesto de entidades ausente); sem contagem por família";
+
+    fn validate_boundary_reconciliation(&self, detail: impl Display) -> String {
+        format!("reconciliação da política de fronteira: {detail}")
+    }
+
     const BANNER_TAGLINE: &'static str = "Sistemas elétricos em Rust";
 
     const VERSION_SOLVER_LABEL: &'static str = "solver:      ";

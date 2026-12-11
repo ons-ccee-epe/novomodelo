@@ -96,11 +96,10 @@ Published release binaries are English.
   out-of-sample noise method that is not implemented (joined with `or`), the
   named fields printed after the Portuguese sentence, and the `grupo(s)` form
   of the partially-resolved-groups warning.
-- The `validate` warnings about a loaded policy and about inflow residuals, and
-  the boundary reconciliation lines `validate` prints after the translated
-  boundary date (tally, dropped source slots, PAR-order differences).
-- The boundary summary's detail lines from the library: the dropped source
-  slots after the translated label, and the PAR-order differences.
+- The `validate` warnings about a loaded policy and about inflow residuals.
+- The boundary detail text from the library, in `run` and `validate`: the
+  dropped source slots after the translated label or prefix, and the PAR-order
+  differences.
 - Library `info` and `debug` events.
 - Tracing level labels and field names.
 - Solver, serde, postcard and operating-system messages.

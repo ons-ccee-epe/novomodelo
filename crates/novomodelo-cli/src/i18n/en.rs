@@ -1035,6 +1035,13 @@ impl CommandText for En {
         format!("boundary policy priced at {boundary_date}")
     }
 
+    const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str =
+        "dimension-only load (entity manifest absent); no per-family tally";
+
+    fn validate_boundary_reconciliation(&self, detail: impl Display) -> String {
+        format!("boundary reconciliation: {detail}")
+    }
+
     const BANNER_TAGLINE: &'static str = "Power systems in Rust";
 
     const VERSION_SOLVER_LABEL: &'static str = "solver: ";

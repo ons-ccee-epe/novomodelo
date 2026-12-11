@@ -523,6 +523,8 @@ fn command_cases() -> Vec<Case> {
     vec![
         method!(validate_valid_case(1, 2, 3, 4)),
         method!(validate_boundary_priced("2031-12-01")),
+        constant!(VALIDATE_BOUNDARY_DIMENSION_ONLY),
+        method!(validate_boundary_reconciliation("2184 copied")),
         constant!(BANNER_TAGLINE),
         constant!(VERSION_SOLVER_LABEL),
         constant!(VERSION_COMM_LABEL),
