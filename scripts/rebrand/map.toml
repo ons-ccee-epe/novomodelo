@@ -44,6 +44,17 @@ pattern = '(?s)## Origin and credits\n.*?(?=\n## )'
 files = ["README.md"]
 pattern = '(?s)### Upstream reference\n.*?(?=\n## )'
 
+# The Portuguese verb "cobrir" ("não cobre", "cobrem") in the pt-BR terminal
+# text. Lowercase, between spaces: a leftover name is "Cobre", "cobre-rs" or
+# "cobre_*", and stays a finding.
+[[keep_span]]
+files = [
+  "crates/novomodelo-cli/src/i18n/pt_br.rs",
+  "crates/novomodelo-cli/tests/goldens/pt-br/*",
+  "crates/novomodelo-cli/tests/refusal_parity.rs",
+]
+pattern = '(?<= )cobrem?(?= )'
+
 # Address rules, tried before the name rule. At a given position the first
 # listed rule that matches wins, so specific addresses come before general ones.
 # Each rule takes exactly one action:
