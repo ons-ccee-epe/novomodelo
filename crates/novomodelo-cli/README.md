@@ -97,7 +97,8 @@ Published release binaries are English.
   named fields printed after the Portuguese sentence, and the `grupo(s)` form
   of the partially-resolved-groups warning.
 - The `validate` warnings about a loaded policy and about inflow residuals, and
-  the boundary reconciliation summary lines.
+  the boundary summary's detail lines from the library: the dropped source
+  slots after the translated label, and the PAR-order differences.
 - Library `info` and `debug` events.
 - Tracing level labels and field names.
 - Solver, serde, postcard and operating-system messages.

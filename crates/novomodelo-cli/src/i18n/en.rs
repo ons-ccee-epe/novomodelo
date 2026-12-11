@@ -347,6 +347,7 @@ impl SummaryText for En {
     const BOUNDARY_CUTS_LOADED_LABEL: &'static str = "  Cuts loaded:    ";
     const BOUNDARY_SOURCE_LABEL: &'static str = "  Source:         ";
     const BOUNDARY_RECONCILIATION_LABEL: &'static str = "  Reconciliation: ";
+    const BOUNDARY_DROPPED_LABEL: &'static str = "  Dropped:        ";
     const BOUNDARY_DIMENSION_ONLY: &'static str = "dimension-only load (entity manifest absent)";
 
     fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String {
@@ -362,6 +363,10 @@ impl SummaryText for En {
 
     fn boundary_reconciliation(&self, detail: impl Display) -> String {
         format!("{}{detail}", Self::BOUNDARY_RECONCILIATION_LABEL)
+    }
+
+    fn boundary_dropped(&self, detail: impl Display) -> String {
+        format!("{}{detail}", Self::BOUNDARY_DROPPED_LABEL)
     }
 
     fn boundary_tally(

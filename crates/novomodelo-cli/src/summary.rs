@@ -242,10 +242,7 @@ fn boundary_summary_lines(
         T.boundary_reconciliation(format_boundary_reconciliation_row(report)),
     ];
     if let Some(line) = report.dropped_source_line() {
-        lines.push(format!(
-            "  Dropped:        {}",
-            console::style(line).yellow()
-        ));
+        lines.push(T.boundary_dropped(console::style(line).yellow()));
     }
     lines.extend(
         report
@@ -2175,7 +2172,7 @@ mod tests {
             lines[3].starts_with(T::BOUNDARY_RECONCILIATION_LABEL),
             "{lines:?}"
         );
-        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
+        assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
         assert!(
             lines[4].contains(&report.dropped_source_line().unwrap()),
             "{lines:?}"
@@ -2195,7 +2192,9 @@ mod tests {
             &without_drop,
         );
         assert!(
-            lines.iter().all(|line| !line.contains("Dropped:")),
+            lines
+                .iter()
+                .all(|line| !line.starts_with(T::BOUNDARY_DROPPED_LABEL)),
             "{lines:?}"
         );
     }
@@ -2254,7 +2253,7 @@ mod tests {
             lines[3].starts_with(T::BOUNDARY_RECONCILIATION_LABEL),
             "{lines:?}"
         );
-        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
+        assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
         assert_eq!(
             lines[5],
             "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \

@@ -268,10 +268,12 @@ fn boundary_cases() -> Vec<Case> {
         constant!(BOUNDARY_CUTS_LOADED_LABEL),
         constant!(BOUNDARY_SOURCE_LABEL),
         constant!(BOUNDARY_RECONCILIATION_LABEL),
+        constant!(BOUNDARY_DROPPED_LABEL),
         constant!(BOUNDARY_DIMENSION_ONLY),
         method!(boundary_cuts_loaded(10_000, "2031-12-01")),
         method!(boundary_source("/case/boundary")),
         method!(boundary_reconciliation("2184 copied")),
+        method!(boundary_dropped("2 source slot(s)")),
         method!(boundary_tally(2184, 7, 3, 5)),
     ]
 }

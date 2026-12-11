@@ -377,6 +377,7 @@ impl SummaryText for PtBr {
     const BOUNDARY_CUTS_LOADED_LABEL: &'static str = "  Cortes carregados: ";
     const BOUNDARY_SOURCE_LABEL: &'static str = "  Origem:            ";
     const BOUNDARY_RECONCILIATION_LABEL: &'static str = "  Reconciliação:     ";
+    const BOUNDARY_DROPPED_LABEL: &'static str = "  Descartados:       ";
     const BOUNDARY_DIMENSION_ONLY: &'static str =
         "carga apenas das dimensões (manifesto de entidades ausente)";
 
@@ -393,6 +394,10 @@ impl SummaryText for PtBr {
 
     fn boundary_reconciliation(&self, detail: impl Display) -> String {
         format!("{}{detail}", Self::BOUNDARY_RECONCILIATION_LABEL)
+    }
+
+    fn boundary_dropped(&self, detail: impl Display) -> String {
+        format!("{}{detail}", Self::BOUNDARY_DROPPED_LABEL)
     }
 
     fn boundary_tally(

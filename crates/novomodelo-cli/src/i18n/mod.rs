@@ -152,10 +152,12 @@ pub trait SummaryText {
     const BOUNDARY_CUTS_LOADED_LABEL: &'static str;
     const BOUNDARY_SOURCE_LABEL: &'static str;
     const BOUNDARY_RECONCILIATION_LABEL: &'static str;
+    const BOUNDARY_DROPPED_LABEL: &'static str;
     const BOUNDARY_DIMENSION_ONLY: &'static str;
     fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String;
     fn boundary_source(&self, path: impl Display) -> String;
     fn boundary_reconciliation(&self, detail: impl Display) -> String;
+    fn boundary_dropped(&self, detail: impl Display) -> String;
     fn boundary_tally(
         &self,
         copied: usize,
