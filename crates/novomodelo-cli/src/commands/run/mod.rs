@@ -564,8 +564,6 @@ mod tests {
         assert_eq!(row.iteration, None);
     }
 
-    // ── overflow guard tests ──────────────────────────────────────────────────
-
     fn delta_with_field(field: &str, value: u64) -> SolverStatsDelta {
         let mut d = SolverStatsDelta::default();
         match field {

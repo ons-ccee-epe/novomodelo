@@ -12,9 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `cargo build -p novomodelo-cli --release --features pt-br` builds a
-  `novomodelo` binary that prints progress, summaries, validation findings,
-  errors, warnings, `--help` text and command-line parse errors in
-  Portuguese. The default build is unchanged.
+  `novomodelo` binary whose terminal messages, `--help` text included, are
+  in Portuguese. The default build is unchanged.
 
 ## [0.23.2] - 2026-12-08
 

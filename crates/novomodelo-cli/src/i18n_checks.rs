@@ -162,6 +162,12 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
+fn is_identical_allowed(name: &str) -> bool {
+    IDENTICAL_ALLOWED
+        .iter()
+        .any(|(allowed, _)| *allowed == name)
+}
+
 fn number_cases() -> Vec<Case> {
     vec![method!(num_sci(1.5e6)), method!(num_fixed(2.5, 1))]
 }
@@ -671,7 +677,7 @@ fn pt_br_differs_from_en() {
         .iter()
         .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
     for (trait_name, case) in covered {
-        if IDENTICAL_ALLOWED.iter().any(|(name, _)| *name == case.name) {
+        if is_identical_allowed(case.name) {
             continue;
         }
         assert_ne!(
@@ -1067,10 +1073,7 @@ fn pt_br_io_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.output_error(&err), PtBr.output_error(&err)));
     for (name, en, pt) in load.chain(output) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(
@@ -1159,10 +1162,7 @@ fn pt_br_comm_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.backend_error(&err), PtBr.backend_error(&err)));
     for (name, en, pt) in comm.chain(backend) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(
@@ -1458,10 +1458,7 @@ fn pt_br_sddp_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.stochastic_error(&err), PtBr.stochastic_error(&err)));
     for (name, en, pt) in sddp.chain(simulation).chain(stochastic) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(

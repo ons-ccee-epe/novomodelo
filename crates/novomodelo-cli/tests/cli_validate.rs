@@ -1800,7 +1800,7 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
         "stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
-        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        !stdout.contains(T::WARNING_LABEL) && !stderr.contains(T::WARNING_LABEL),
         "the dropped ids are not a warning: stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
