@@ -1,0 +1,35 @@
+# case: thermal
+Thermal 3: thermal_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: hydro
+Hydro 3: hydro_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: line
+Line 3: line_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: pumping
+Pumping 3: pumping_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: contract
+Contract 3: contract_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: hydro-unit-group
+Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: generic-constraint
+GenericConstraint 3: generic_constraint_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: bus
+Bus 3: penalty_overrides_bus row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: non-controllable-source
+NonControllableSource 3: penalty_overrides_ncs row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+
+# case: season-cycle-monthly
+the study supplies 2 inflow annual component row(s) under a Monthly season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component
+
+# case: season-cycle-weekly
+the study supplies 2 inflow annual component row(s) under a Weekly season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component
+
+# case: season-cycle-custom
+the study supplies 2 inflow annual component row(s) under a Custom season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component

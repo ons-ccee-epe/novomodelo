@@ -377,11 +377,24 @@ mod tests {
     use crate::i18n::en::En;
     use crate::i18n::localized_description;
     use novomodelo_comm::CommError;
+    use novomodelo_io::schema_reason::common::CommonReason;
     use novomodelo_io::validation::ValidationContext;
     use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
+    use novomodelo_io::{ConstraintReason, SchemaReason};
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_stochastic::StochasticError;
     use std::collections::BTreeSet;
+
+    fn non_positive_voltage() -> LoadError {
+        LoadError::SchemaError {
+            path: std::path::PathBuf::from("system/buses.json"),
+            field: "voltage".to_string(),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                name: "voltage",
+                value: -1.0,
+            })),
+        }
+    }
 
     fn expected_exit_code(class: ErrorClass) -> i32 {
         match class {
@@ -649,7 +662,7 @@ mod tests {
     #[test]
     fn from_load_error_constraint_maps_to_validation() {
         let load_err = LoadError::ConstraintError {
-            description: "hydro cascade contains a cycle".to_string(),
+            reason: ConstraintReason::SchemaPhaseIncomplete,
             entries: Vec::new(),
         };
         let cli_err = CliError::from(load_err);
@@ -662,14 +675,7 @@ mod tests {
 
     #[test]
     fn from_load_error_schema_maps_to_validation() {
-        use std::path::PathBuf;
-
-        let load_err = LoadError::SchemaError {
-            path: PathBuf::from("system/buses.json"),
-            field: "voltage".to_string(),
-            message: "must be positive".to_string(),
-        };
-        let cli_err = CliError::from(load_err);
+        let cli_err = CliError::from(non_positive_voltage());
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
             "LoadError::SchemaError must map to CliError::Validation, got: {cli_err:?}"
@@ -679,7 +685,10 @@ mod tests {
 
     #[test]
     fn from_load_error_parse_maps_to_validation() {
-        let load_err = LoadError::parse("stages.json", "unexpected end of input");
+        let load_err = LoadError::json(
+            "stages.json",
+            &serde::de::Error::custom("unexpected end of input"),
+        );
         let cli_err = CliError::from(load_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -705,19 +714,12 @@ mod tests {
                 file: "system/buses.json",
             },
         );
-        let Err(LoadError::ConstraintError {
-            description,
-            entries,
-        }) = ctx.into_result()
-        else {
+        let Err(LoadError::ConstraintError { reason, entries }) = ctx.into_result() else {
             unreachable!("an error finding fails the context");
         };
-        let validate_render = localized_description(&T, &description, &entries);
+        let validate_render = localized_description(&T, &reason, &entries);
 
-        let cli_err = CliError::from(LoadError::ConstraintError {
-            description,
-            entries,
-        });
+        let cli_err = CliError::from(LoadError::ConstraintError { reason, entries });
 
         let CliError::Validation { report, .. } = cli_err else {
             unreachable!("a constraint violation maps to CliError::Validation");
@@ -850,14 +852,13 @@ mod tests {
                 dimension: "row index",
                 value: i32::MAX as usize + 1,
             },
-            Io(LoadError::parse("config.json", "unexpected end of input")),
-            Io(LoadError::SchemaError {
-                path: PathBuf::from("system/buses.json"),
-                field: "voltage".to_string(),
-                message: "must be positive".to_string(),
-            }),
+            Io(LoadError::json(
+                "config.json",
+                &serde::de::Error::custom("unexpected end of input"),
+            )),
+            Io(non_positive_voltage()),
             Io(LoadError::ConstraintError {
-                description: "cycle".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
             }),
             PolicySoftwareMismatch {

@@ -61,7 +61,10 @@ use simulation::DEFAULT_NUM_SCENARIOS;
 
 use novomodelo_core::scenario::{HistoricalYears, SamplingScheme, ScenarioSource};
 
-use crate::LoadError;
+use crate::error::extract_field_from_serde_msg;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::config::ConfigReason;
+use crate::{JsonSyntaxError, LoadError};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -141,27 +144,16 @@ pub fn parse_config(path: &Path) -> Result<Config, LoadError> {
             LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: extract_field_from_serde_msg(&msg),
-                message: msg,
+                reason: SchemaReason::Deserializer(JsonSyntaxError::from_serde_json(&e)),
             }
         } else {
-            LoadError::parse(path, msg)
+            LoadError::json(path, &e)
         }
     })?;
 
     validate_config(&config, path)?;
 
     Ok(config)
-}
-
-/// Extract a field-name hint (the first backtick-quoted identifier) from a
-/// `serde_json` error message, or `"<unknown>"` when none is present.
-fn extract_field_from_serde_msg(msg: &str) -> String {
-    if let Some(start) = msg.find('`')
-        && let Some(end) = msg[start + 1..].find('`')
-    {
-        return msg[start + 1..start + 1 + end].to_string();
-    }
-    "<unknown>".to_string()
 }
 
 /// Post-deserialization validation that `training.selection` resolves a
@@ -172,7 +164,7 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "training.selection".to_string(),
-            message: "a forward-pass count is required via training.selection".to_string(),
+            reason: SchemaReason::Config(ConfigReason::ForwardPassCountMissing),
         });
     }
 
@@ -180,7 +172,7 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "training.stopping_rules".to_string(),
-            message: "required field is missing".to_string(),
+            reason: SchemaReason::Config(ConfigReason::RequiredFieldMissing),
         });
     };
 
@@ -191,7 +183,7 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "training.stopping_rules".to_string(),
-            message: "must contain an iteration_limit rule".to_string(),
+            reason: SchemaReason::Config(ConfigReason::IterationLimitRuleMissing),
         });
     }
 
@@ -227,7 +219,7 @@ fn convert_class_scheme_cfg(class: Option<&RawClassConfigEntry>) -> SamplingSche
 /// when `raw` is `None`.
 fn convert_scenario_source_config(
     raw: Option<&RawScenarioSourceConfig>,
-    section: &str,
+    section: &'static str,
     path: &Path,
 ) -> Result<ScenarioSource, LoadError> {
     let Some(r) = raw else {
@@ -259,7 +251,7 @@ fn convert_scenario_source_config(
 /// `training` section is rejected.
 fn validate_openings_cfg(
     openings: Option<&Openings>,
-    section: &str,
+    section: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     if openings.is_none() {
@@ -270,10 +262,7 @@ fn validate_openings_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.openings"),
-            message: format!(
-                "openings is only valid under training.scenario_source, not \
-                 {section}.scenario_source"
-            ),
+            reason: SchemaReason::Config(ConfigReason::OpeningsOutsideTraining { section }),
         });
     }
 
@@ -294,8 +283,7 @@ fn validate_scenario_source_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.historical_years"),
-            message: "historical_years is specified but no class uses the 'historical' scheme"
-                .to_string(),
+            reason: SchemaReason::Config(ConfigReason::HistoricalYearsUnused),
         });
     }
 
@@ -303,7 +291,7 @@ fn validate_scenario_source_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.load.scheme"),
-            message: "historical scheme is only valid for the inflow class".to_string(),
+            reason: SchemaReason::Config(ConfigReason::HistoricalSchemeNotInflow),
         });
     }
 
@@ -311,7 +299,7 @@ fn validate_scenario_source_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.ncs.scheme"),
-            message: "historical scheme is only valid for the inflow class".to_string(),
+            reason: SchemaReason::Config(ConfigReason::HistoricalSchemeNotInflow),
         });
     }
 
@@ -327,8 +315,7 @@ fn validate_scenario_source_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.seed"),
-            message: "seed is required when any class uses out_of_sample or external scheme"
-                .to_string(),
+            reason: SchemaReason::Config(ConfigReason::SeedRequired),
         });
     }
 
@@ -338,7 +325,7 @@ fn validate_scenario_source_cfg(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("{section}.scenario_source.historical_years"),
-            message: format!("range 'from' ({from}) must be <= 'to' ({to})"),
+            reason: SchemaReason::Config(ConfigReason::RangeFromAfterTo { from, to }),
         });
     }
 
@@ -430,18 +417,16 @@ impl Config {
             return Ok(None);
         }
 
-        let refuse_interval = |found: &str| LoadError::SchemaError {
+        let refuse_interval = |found: Option<u32>| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "policy.checkpointing.interval_iterations".to_string(),
-            message: format!(
-                "must be at least 1 when policy.checkpointing.enabled is true; got {found}"
-            ),
+            reason: SchemaReason::Config(ConfigReason::CheckpointIntervalZero { found }),
         };
         let Some(n) = checkpointing.interval_iterations else {
-            return Err(refuse_interval("no value"));
+            return Err(refuse_interval(None));
         };
         let Some(interval) = NonZeroU64::new(u64::from(n)) else {
-            return Err(refuse_interval("0"));
+            return Err(refuse_interval(Some(0)));
         };
 
         Ok(Some(CheckpointSchedule {
@@ -551,7 +536,7 @@ impl Config {
             return Err(LoadError::SchemaError {
                 path: PathBuf::from("<config_overrides>"),
                 field: "<root>".to_string(),
-                message: "base config must be a JSON object".to_string(),
+                reason: SchemaReason::Config(ConfigReason::OverrideBaseNotObject),
             });
         }
 
@@ -565,7 +550,7 @@ impl Config {
             LoadError::SchemaError {
                 path: PathBuf::from("<config_overrides>"),
                 field: extract_field_from_serde_msg(&msg),
-                message: msg,
+                reason: SchemaReason::Deserializer(JsonSyntaxError::from_serde_json(&e)),
             }
         })?;
 
@@ -586,7 +571,9 @@ impl Config {
             return Err(LoadError::SchemaError {
                 path: PathBuf::from("<config_overrides>"),
                 field: dotted_key.to_string(),
-                message: format!("override key has an empty path segment: `{dotted_key}`"),
+                reason: SchemaReason::Config(ConfigReason::OverrideKeyEmptySegment {
+                    key: dotted_key.to_string(),
+                }),
             });
         }
 
@@ -735,9 +722,10 @@ mod tests {
 
     #[test]
     fn stopping_rules_without_an_iteration_limit_rule_are_rejected_at_load() {
-        fn assert_refused(result: Result<Config, LoadError>, case: &str) {
+        fn assert_refused(result: &Result<Config, LoadError>, case: &str) {
             match result {
-                Err(LoadError::SchemaError { field, message, .. }) => {
+                Err(err @ LoadError::SchemaError { field, .. }) => {
+                    let message = err.schema_message().unwrap();
                     assert_eq!(field, "training.stopping_rules", "case: {case}");
                     assert!(
                         message.contains("iteration_limit"),
@@ -756,12 +744,12 @@ mod tests {
             let f = write_config(&format!(
                 r#"{{"training": {{"selection": {{"method": "sampled", "forward_passes": 1}}, "stopping_rules": {rules}}}}}"#
             ));
-            assert_refused(parse_config(f.path()), rules);
+            assert_refused(&parse_config(f.path()), rules);
         }
 
         let overrides = override_map(&[("training.stopping_rules", serde_json::json!([]))]);
         assert_refused(
-            Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides),
+            &Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides),
             "override to []",
         );
     }
@@ -1235,7 +1223,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("unknown variant"),
                     "message should contain 'unknown variant', got: {message}"
@@ -1258,7 +1247,8 @@ mod tests {
         let err = parse_minimal_with_estimation(Some(r#"{"correlation_target": "inflows"}"#))
             .unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("unknown field") && message.contains("correlation_target"),
                     "unexpected message: {message}"
@@ -1286,7 +1276,8 @@ mod tests {
             parse_minimal_with_estimation(Some(r#"{"history_years": {"from": 2024, "to": 1931}}"#))
                 .unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "estimation.history_years");
                 assert!(message.contains("must be <= 'to'"), "{message}");
             }
@@ -1458,7 +1449,8 @@ mod tests {
         ));
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, field, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("historical scheme is only valid for the inflow class"),
                     "unexpected message: {message}"
@@ -1476,7 +1468,8 @@ mod tests {
             write_with_training_scenario_source(r#"{"seed": 1, "ncs": {"scheme": "historical"}}"#);
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, field, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("historical scheme is only valid for the inflow class"),
                     "unexpected message: {message}"
@@ -1494,7 +1487,8 @@ mod tests {
         let f = write_with_training_scenario_source(r#"{"inflow": {"scheme": "antithetic"}}"#);
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("in_sample")
                         && message.contains("out_of_sample")
@@ -1529,7 +1523,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("any") && message.contains("all"),
                     "message should name the accepted set, got: {message}"
@@ -1545,7 +1540,8 @@ mod tests {
         let f = write_with_training_scenario_source(r#"{"inflow": {"scheme": "out_of_sample"}}"#);
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, field, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("seed is required"),
                     "unexpected message: {message}"
@@ -1582,7 +1578,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, field, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "training.scenario_source.seed");
                 assert!(
                     message.contains("out_of_sample or external"),
@@ -1630,7 +1627,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains(
                         "historical_years is specified but no class uses the 'historical' scheme"
@@ -1650,7 +1648,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, field, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("must be <= 'to'"),
                     "unexpected message: {message}"
@@ -1684,7 +1683,8 @@ mod tests {
         let f = write_with_training_scenario_source(r#"{"openings": {"source": "external"}}"#);
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("unknown variant"),
                     "unexpected message: {message}"
@@ -1732,7 +1732,8 @@ mod tests {
         );
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "simulation.scenario_source.openings");
                 assert!(
                     message.contains("only valid under training.scenario_source"),
@@ -1766,7 +1767,8 @@ mod tests {
             ));
             let err = parse_config(f.path()).unwrap_err();
             match &err {
-                LoadError::ParseError { message, .. } => {
+                LoadError::ParseError { detail, .. } => {
+                    let message = detail.to_string();
                     assert!(
                         message.contains("unknown field") && message.contains("moment_matching"),
                         "{source}: unexpected message: {message}"
@@ -1782,7 +1784,8 @@ mod tests {
         let f = write_with_training_scenario_source(r#"{"openings": {}}"#);
         let err = parse_config(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("`source`"),
                     "unexpected message: {message}"
@@ -2185,7 +2188,8 @@ mod tests {
 
         let err = Config::with_overrides(&base, &overrides).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, path, .. } => {
+            LoadError::SchemaError { path, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("unknown field"),
                     "message should contain 'unknown field', got: {message}"
@@ -2240,11 +2244,8 @@ mod tests {
 
         let err = Config::with_overrides(&base, &overrides).unwrap_err();
         match &err {
-            LoadError::SchemaError {
-                field,
-                message,
-                path,
-            } => {
+            LoadError::SchemaError { field, path, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("simulation.scenario_source.load.scheme"),
                     "unexpected field: {field}"
@@ -2298,7 +2299,8 @@ mod tests {
 
         let err = Config::with_overrides(&base, &overrides).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "<root>");
                 assert!(message.contains("must be a JSON object"));
             }
@@ -2369,9 +2371,11 @@ mod tests {
         let err =
             Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { path, message, .. }
+            matches!(&err, LoadError::SchemaError { path, .. }
                 if path == std::path::Path::new("<config_overrides>")
-                    && message.contains(REMOVED_TIE_TOLERANCE_MESSAGE)),
+                    && err
+                        .schema_message()
+                        .is_some_and(|message| message.contains(REMOVED_TIE_TOLERANCE_MESSAGE))),
             "expected the removed-key SchemaError on the override path, got: {err:?}"
         );
     }
@@ -2461,9 +2465,11 @@ mod tests {
         let err =
             Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { path, message, .. }
+            matches!(&err, LoadError::SchemaError { path, .. }
                 if path == std::path::Path::new("<config_overrides>")
-                    && message.contains(ZERO_LOOKBACK_MESSAGE)),
+                    && err
+                        .schema_message()
+                        .is_some_and(|message| message.contains(ZERO_LOOKBACK_MESSAGE))),
             "expected the zero-count SchemaError on the override path, got: {err:?}"
         );
     }
@@ -2474,8 +2480,11 @@ mod tests {
         let err =
             Config::with_overrides(&base_value(OVERRIDE_BASE_CONFIG), &overrides).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { field, message, .. }
-                if field == "simulation.cut_set" && message.contains("unknown variant `every`")),
+            matches!(&err, LoadError::SchemaError { field, .. }
+                if field == "simulation.cut_set"
+                    && err
+                        .schema_message()
+                        .is_some_and(|message| message.contains("unknown variant `every`"))),
             "expected the unknown-value SchemaError naming the key, got: {err:?}"
         );
     }
@@ -2493,11 +2502,11 @@ mod tests {
         Config::with_overrides(&base, &override_map(&[])).expect("check_frequency = 1 must load");
         let err = Config::with_overrides(&base, &overrides).unwrap_err();
         assert!(
-            matches!(&err, LoadError::SchemaError { path, message, .. }
+            matches!(&err, LoadError::SchemaError { path, .. }
             if path == std::path::Path::new("<config_overrides>")
-                && message.contains(
+                && err.schema_message().is_some_and(|message| message.contains(
                     "training.cut_selection.selection.check_frequency must be >= 1 (got 0)"
-                )),
+                ))),
             "expected the zero-count SchemaError on the override path, got: {err:?}"
         );
     }
@@ -2532,11 +2541,12 @@ mod tests {
 
         for err in [via_overrides, via_file] {
             match &err {
-                LoadError::SchemaError { field, message, .. } => {
+                LoadError::SchemaError { field, .. } => {
+                    let message = err.schema_message().unwrap();
                     assert_eq!(field, "policy.checkpointing.interval_iterations");
                     assert_eq!(
                         message,
-                        &format!(
+                        format!(
                             "must be at least 1 when policy.checkpointing.enabled is true; \
                              got {found}"
                         )
@@ -2616,11 +2626,11 @@ mod tests {
     #[test]
     fn policy_path_naming_the_output_directory_or_above_is_refused_at_config_load() {
         for policy_path in ["", ".", "./", "..", "../..", "a/..", "/"] {
-            match parse_with_policy_path(policy_path) {
-                Err(LoadError::SchemaError { field, message, .. }) => {
+            match &parse_with_policy_path(policy_path) {
+                Err(err @ LoadError::SchemaError { field, .. }) => {
                     assert_eq!(field, "policy.path");
                     assert_eq!(
-                        message,
+                        err.schema_message().unwrap(),
                         format!(
                             "{policy_path:?} names the output directory or one of its \
                              ancestors, which a checkpoint write would replace; choose another \
@@ -2677,15 +2687,11 @@ mod tests {
     }
 
     fn policy_dir_refusal(policy_path: &str, output_dir: &Path, intent: PolicyDirIntent) -> String {
-        match check_policy_dir(policy_path, output_dir, intent) {
-            Err(LoadError::SchemaError {
-                path,
-                field,
-                message,
-            }) => {
+        match &check_policy_dir(policy_path, output_dir, intent) {
+            Err(err @ LoadError::SchemaError { path, field, .. }) => {
                 assert_eq!(path, Path::new("config.json"));
                 assert_eq!(field, "policy.path");
-                message
+                err.schema_message().unwrap()
             }
             other => panic!("expected a policy.path refusal for {policy_path:?}, got: {other:?}"),
         }
@@ -2888,10 +2894,10 @@ mod tests {
             result
         };
         let refusal_through_link =
-            |target: &Path, intent: PolicyDirIntent| match check_through_link(target, intent) {
-                Err(LoadError::SchemaError { field, message, .. }) => {
+            |target: &Path, intent: PolicyDirIntent| match &check_through_link(target, intent) {
+                Err(err @ LoadError::SchemaError { field, .. }) => {
                     assert_eq!(field, "policy.path");
-                    message
+                    err.schema_message().unwrap()
                 }
                 other => panic!("expected a policy.path refusal through {target:?}, got {other:?}"),
             };

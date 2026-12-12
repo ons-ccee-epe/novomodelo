@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use crate::LoadError;
 use crate::output::policy::{check_checkpoint_replaceable, checkpoint_target};
 use crate::output::{Clearing, OutputError, cleared_output_dirs};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::config::{ClearedDirRelation, ConfigReason};
 
 /// Policy initialization mode (`config.json → policy.mode`).
 ///
@@ -167,17 +169,22 @@ impl PolicyConfig {
                     source,
                 })
         };
-        let to_load_error = |err: OutputError| match err {
-            OutputError::IoError { path, source } => LoadError::IoError { path, source },
-            other => LoadError::SchemaError {
-                path: config_path.to_path_buf(),
-                field: "policy.path".to_string(),
-                message: other.to_string(),
-            },
-        };
-
         let out = absolute(output_dir, output_dir)?;
         let link = output_dir.join(&self.path);
+        let to_load_error = |err: OutputError| match err {
+            OutputError::IoError { path, source } => LoadError::IoError { path, source },
+            OutputError::ForeignEntry { dir, entry } => LoadError::SchemaError {
+                path: config_path.to_path_buf(),
+                field: "policy.path".to_string(),
+                reason: SchemaReason::Config(ConfigReason::CheckpointForeignEntry { dir, entry }),
+            },
+            err @ (OutputError::SerializationError { .. }
+            | OutputError::SchemaError { .. }
+            | OutputError::ManifestError { .. }) => LoadError::IoError {
+                path: link.clone(),
+                source: std::io::Error::other(err),
+            },
+        };
         check_against_output_dir(config_path, &self.path, &absolute(&link, output_dir)?, &out)?;
 
         let target = checkpoint_target(&link).map_err(to_load_error)?;
@@ -207,11 +214,11 @@ fn check_against_output_dir(
     for (cleared_dir, clearing) in cleared_output_dirs() {
         let cleared = normalize_lexically(&out.join(&cleared_dir));
         let relation = if dir == cleared {
-            "names"
+            ClearedDirRelation::Names
         } else if cleared.starts_with(dir) {
-            "contains"
+            ClearedDirRelation::Contains
         } else if clearing == Clearing::WholeTree && dir.starts_with(&cleared) {
-            "lies inside"
+            ClearedDirRelation::LiesInside
         } else {
             continue;
         };
@@ -252,17 +259,16 @@ fn output_dir_or_ancestor_refusal(config_path: &Path, value: &str) -> LoadError 
     LoadError::SchemaError {
         path: config_path.to_path_buf(),
         field: "policy.path".to_string(),
-        message: format!(
-            "{value:?} names the output directory or one of its ancestors, which a \
-             checkpoint write would replace; choose another directory, such as \"./policy\""
-        ),
+        reason: SchemaReason::Config(ConfigReason::PolicyPathCoversOutputDir {
+            value: value.to_string(),
+        }),
     }
 }
 
 fn cleared_dir_refusal(
     config_path: &Path,
     value: &str,
-    relation: &str,
+    relation: ClearedDirRelation,
     cleared_dir: &Path,
     clearing: Clearing,
 ) -> LoadError {
@@ -272,22 +278,23 @@ fn cleared_dir_refusal(
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/");
-    let message = match clearing {
-        Clearing::WholeTree => format!(
-            "{value:?} {relation} {cleared_dir}, which a run removes whole before writing its \
-             outputs; choose a directory that neither contains nor lies inside it, such as \
-             \"./policy\""
-        ),
-        Clearing::NamedFiles => format!(
-            "{value:?} {relation} {cleared_dir}, which holds files a run writes and a checkpoint \
-             write would replace; choose a directory that neither names nor contains it, such \
-             as \"./policy\""
-        ),
+    let value = value.to_string();
+    let reason = match clearing {
+        Clearing::WholeTree => ConfigReason::PolicyPathInRemovedDir {
+            value,
+            relation,
+            cleared_dir,
+        },
+        Clearing::NamedFiles => ConfigReason::PolicyPathInWrittenDir {
+            value,
+            relation,
+            cleared_dir,
+        },
     };
     LoadError::SchemaError {
         path: config_path.to_path_buf(),
         field: "policy.path".to_string(),
-        message,
+        reason: SchemaReason::Config(reason),
     }
 }
 

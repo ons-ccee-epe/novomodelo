@@ -104,6 +104,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::boundary::checks::{reject_duplicate_window_starts, reject_negative_window_values};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::legacy::LegacyReason;
 use crate::windowed_history::{WindowedRecord, parse_iso_date, validate_windowed_records};
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
@@ -258,7 +261,7 @@ pub(crate) fn parse_initial_conditions(path: &Path) -> Result<InitialConditions,
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawInitialConditions =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -414,7 +417,7 @@ fn parse_past_defluence_windows(
 
 fn validate_non_negative(
     entries: &[RawHydroStorage],
-    array_name: &str,
+    array_name: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     for (i, entry) in entries.iter().enumerate() {
@@ -422,7 +425,10 @@ fn validate_non_negative(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{array_name}[{i}].value_hm3"),
-                message: format!("value_hm3 must be >= 0.0, got {}", entry.value_hm3),
+                reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                    name: "value_hm3".to_owned(),
+                    value: entry.value_hm3,
+                })),
             });
         }
     }
@@ -431,7 +437,7 @@ fn validate_non_negative(
 
 fn validate_no_duplicates(
     entries: &[RawHydroStorage],
-    array_name: &str,
+    array_name: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     let mut seen: HashSet<i32> = HashSet::new();
@@ -440,7 +446,10 @@ fn validate_no_duplicates(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{array_name}[{i}].hydro_id"),
-                message: format!("duplicate hydro_id {} in {array_name}", entry.hydro_id),
+                reason: SchemaReason::Legacy(LegacyReason::DuplicateHydroId {
+                    hydro_id: entry.hydro_id,
+                    array: array_name,
+                }),
             });
         }
     }
@@ -455,11 +464,9 @@ fn validate_mutual_exclusion(raw: &RawInitialConditions, path: &Path) -> Result<
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("filling_storage[{i}].hydro_id"),
-                message: format!(
-                    "hydro_id {} appears in both storage and filling_storage; \
-                     a hydro must appear in exactly one of the two arrays",
-                    entry.hydro_id
-                ),
+                reason: SchemaReason::Legacy(LegacyReason::HydroInBothArrays {
+                    hydro_id: entry.hydro_id,
+                }),
             });
         }
     }
@@ -622,7 +629,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("value_hm3"),
                     "field should contain 'value_hm3', got: {field}"
@@ -650,7 +658,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("value_hm3"),
                     "field should contain 'value_hm3', got: {field}"
@@ -681,7 +690,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("storage"),
                     "field should mention 'storage', got: {field}"
@@ -710,7 +720,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("filling_storage"),
                     "field should mention 'filling_storage', got: {field}"
@@ -742,7 +753,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("filling_storage"),
                     "field should mention 'filling_storage', got: {field}"
@@ -979,7 +991,7 @@ mod tests {
 
     /// Given a `recent_observations` entry where `end_date == start_date`,
     /// `parse_initial_conditions` returns `Err(LoadError::SchemaError)` with
-    /// `message` containing "`end_date` must be after `start_date`".
+    /// a reason containing "`end_date` must be after `start_date`".
     #[test]
     fn test_recent_observations_end_date_equals_start_date() {
         let json = r#"{
@@ -992,7 +1004,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("end_date must be after start_date"),
                     "message should contain 'end_date must be after start_date', got: {message}"
@@ -1008,7 +1021,7 @@ mod tests {
 
     /// Given a `recent_observations` entry where `end_date < start_date`,
     /// `parse_initial_conditions` returns `Err(LoadError::SchemaError)` with
-    /// `message` containing "`end_date` must be after `start_date`".
+    /// a reason containing "`end_date` must be after `start_date`".
     #[test]
     fn test_recent_observations_end_date_before_start_date() {
         let json = r#"{
@@ -1021,7 +1034,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("end_date must be after start_date"),
                     "message should contain 'end_date must be after start_date', got: {message}"
@@ -1056,7 +1070,7 @@ mod tests {
 
     /// Given two `recent_observations` entries for the same hydro with
     /// overlapping date ranges, `parse_initial_conditions` returns
-    /// `Err(LoadError::SchemaError)` with `message` containing "overlapping".
+    /// `Err(LoadError::SchemaError)` with a reason containing "overlapping".
     #[test]
     fn test_recent_observations_overlapping_ranges() {
         let json = r#"{
@@ -1070,7 +1084,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("overlapping"),
                     "message should contain 'overlapping', got: {message}"
@@ -1270,7 +1285,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("past_anticipated_commitments["),
                     "field should contain 'past_anticipated_commitments[', got: {field}"
@@ -1316,7 +1332,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("end_date must be after start_date"),
                     "message should contain 'end_date must be after start_date', got: {message}"
@@ -1345,7 +1362,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("overlapping"),
                     "message should contain 'overlapping', got: {message}"
@@ -1420,7 +1438,7 @@ mod tests {
 
     /// Given two `past_defluences` windows for the same hydro with overlapping
     /// date ranges, `parse_initial_conditions` returns `Err(LoadError::SchemaError)`
-    /// with `message` containing "overlapping".
+    /// with a reason containing "overlapping".
     #[test]
     fn test_past_defluences_overlapping_windows_rejected() {
         let json = r#"{
@@ -1434,7 +1452,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("overlapping"),
                     "message should contain 'overlapping', got: {message}"
@@ -1446,7 +1465,7 @@ mod tests {
 
     /// Given a `past_defluences` window where `end_date <= start_date`,
     /// `parse_initial_conditions` returns `Err(LoadError::SchemaError)` with
-    /// `message` containing "`end_date` must be after `start_date`".
+    /// a reason containing "`end_date` must be after `start_date`".
     #[test]
     fn test_past_defluences_end_before_start_rejected() {
         let json = r#"{
@@ -1459,7 +1478,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { message, .. } => {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("end_date must be after start_date"),
                     "message should contain 'end_date must be after start_date', got: {message}"
@@ -1514,7 +1534,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("past_inflows"),
                     "message should name the unknown 'past_inflows' field, got: {message}"
@@ -1542,7 +1563,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_initial_conditions(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("future_anticipated_deliveries"),
                     "message should name the unknown 'future_anticipated_deliveries' field, \

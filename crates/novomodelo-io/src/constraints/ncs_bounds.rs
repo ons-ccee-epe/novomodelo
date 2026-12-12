@@ -26,6 +26,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::constraints::ConstraintsReason;
 
 // ── Row type ─────────────────────────────────────────────────────────────────
 
@@ -111,8 +113,10 @@ pub fn parse_ncs_bounds(path: &Path) -> Result<Vec<NcsBoundsRow>, LoadError> {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("ncs_bounds[{row_idx}].available_generation_mw"),
-                    message: format!(
-                        "value must be finite and >= 0.0, got {available_generation_mw}"
+                    reason: SchemaReason::Constraints(
+                        ConstraintsReason::ValueNotFiniteNonNegative {
+                            value: available_generation_mw,
+                        },
                     ),
                 });
             }
@@ -203,7 +207,8 @@ mod tests {
         let tmp = write_ncs_bounds_parquet(&[0], &[0], &[-50.0]);
         let err = parse_ncs_bounds(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("available_generation_mw"), "field: {field}");
                 assert!(message.contains("-50"), "message: {message}");
             }

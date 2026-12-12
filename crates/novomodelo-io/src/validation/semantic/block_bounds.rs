@@ -24,16 +24,56 @@ use super::super::{
 };
 use super::envelope_tolerance;
 
+/// The entity type of an overridden entity; the `Display` text is the English name, and
+/// `GenericConstraint` names the generic-constraint file family.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BoundFamily {
+    /// A thermal plant.
+    Thermal,
+    /// A hydro plant.
+    Hydro,
+    /// A transmission line.
+    Line,
+    /// A pumping station.
+    Pumping,
+    /// An energy contract.
+    Contract,
+    /// A hydro unit group.
+    HydroUnitGroup,
+    /// A generic constraint.
+    GenericConstraint,
+    /// A bus.
+    Bus,
+    /// A non-controllable source.
+    NonControllableSource,
+}
+
+impl fmt::Display for BoundFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Thermal => "Thermal",
+            Self::Hydro => "Hydro",
+            Self::Line => "Line",
+            Self::Pumping => "Pumping",
+            Self::Contract => "Contract",
+            Self::HydroUnitGroup => "Hydro unit group",
+            Self::GenericConstraint => "GenericConstraint",
+            Self::Bus => "Bus",
+            Self::NonControllableSource => "NonControllableSource",
+        })
+    }
+}
+
 /// A finding of the bound-override checks; the variants carry the values its message is
 /// built from, and the `Display` text is the English rendering. A `family` field is the
-/// entity type of the overridden entity and a `row_label` field the name of the override
-/// table, both verbatim identifiers; a `group_id` field is `Some` for a hydro unit group row.
+/// [`BoundFamily`] of the overridden entity and a `row_label` field the name of the override
+/// table, a verbatim identifier; a `group_id` field is `Some` for a hydro unit group row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockBoundsDiagnostic {
     /// An override row's `block_id` is negative or not below the stage's block count.
     BlockIdOutOfRange {
         /// Entity type of the row.
-        family: &'static str,
+        family: BoundFamily,
         /// Entity id of the row.
         entity_id: i32,
         /// Hydro unit group id, for a group row.
@@ -50,7 +90,7 @@ pub enum BlockBoundsDiagnostic {
     /// An override row's `stage_id` is not a study stage.
     StageUnknown {
         /// Entity type of the row.
-        family: &'static str,
+        family: BoundFamily,
         /// Entity id of the row.
         entity_id: i32,
         /// Hydro unit group id, for a group row.
@@ -74,7 +114,7 @@ pub enum BlockBoundsDiagnostic {
     /// Two override rows set one column for one `(entity, stage, block)` key.
     ColumnDuplicate {
         /// Entity type of the rows.
-        family: &'static str,
+        family: BoundFamily,
         /// Entity id of the rows.
         entity_id: i32,
         /// Hydro unit group id, for group rows.
@@ -224,7 +264,7 @@ impl BlockBoundsDiagnostic {
             (
                 "BlockIdOutOfRange",
                 Self::BlockIdOutOfRange {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -236,7 +276,7 @@ impl BlockBoundsDiagnostic {
             (
                 "StageUnknown",
                 Self::StageUnknown {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -255,7 +295,7 @@ impl BlockBoundsDiagnostic {
             (
                 "ColumnDuplicate",
                 Self::ColumnDuplicate {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -532,95 +572,94 @@ impl fmt::Display for BlockBoundsDiagnostic {
     }
 }
 
-/// Per-family constants the rejection messages need: the capitalized family
-/// name, the row's id-field name, the row-kind label, and the source Parquet
-/// path.
+/// Per-family constants the rejection messages need: the [`BoundFamily`], the
+/// row's id-field name, the row-kind label, and the source Parquet path.
 struct FamilyMeta {
-    family: &'static str,
+    family: BoundFamily,
     entity_label: &'static str,
     row_label: &'static str,
     file: &'static str,
 }
 
 const THERMAL: FamilyMeta = FamilyMeta {
-    family: "Thermal",
+    family: BoundFamily::Thermal,
     entity_label: "thermal_id",
     row_label: "thermal_bounds",
     file: "constraints/thermal_bounds.parquet",
 };
 
 const HYDRO: FamilyMeta = FamilyMeta {
-    family: "Hydro",
+    family: BoundFamily::Hydro,
     entity_label: "hydro_id",
     row_label: "hydro_bounds",
     file: "constraints/hydro_bounds.parquet",
 };
 
 const LINE: FamilyMeta = FamilyMeta {
-    family: "Line",
+    family: BoundFamily::Line,
     entity_label: "line_id",
     row_label: "line_bounds",
     file: "constraints/line_bounds.parquet",
 };
 
 const PUMPING: FamilyMeta = FamilyMeta {
-    family: "Pumping",
+    family: BoundFamily::Pumping,
     entity_label: "pumping_station_id",
     row_label: "pumping_bounds",
     file: "constraints/pumping_bounds.parquet",
 };
 
 const CONTRACT: FamilyMeta = FamilyMeta {
-    family: "Contract",
+    family: BoundFamily::Contract,
     entity_label: "contract_id",
     row_label: "contract_bounds",
     file: "constraints/contract_bounds.parquet",
 };
 
 const HYDRO_UNIT_GROUP: FamilyMeta = FamilyMeta {
-    family: "Hydro unit group",
+    family: BoundFamily::HydroUnitGroup,
     entity_label: "hydro_id",
     row_label: "hydro_unit_group_bounds",
     file: "constraints/hydro_unit_group_bounds.parquet",
 };
 
 const GENERIC_CONSTRAINT: FamilyMeta = FamilyMeta {
-    family: "GenericConstraint",
+    family: BoundFamily::GenericConstraint,
     entity_label: "constraint_id",
     row_label: "generic_constraint_bounds",
     file: "constraints/generic_constraint_bounds.parquet",
 };
 
 const BUS_DEFICIT: FamilyMeta = FamilyMeta {
-    family: "Bus",
+    family: BoundFamily::Bus,
     entity_label: "bus_id",
     row_label: "penalty_overrides_bus_deficit",
     file: "constraints/penalty_overrides_bus_deficit.parquet",
 };
 
 const BUS_PENALTY: FamilyMeta = FamilyMeta {
-    family: "Bus",
+    family: BoundFamily::Bus,
     entity_label: "bus_id",
     row_label: "penalty_overrides_bus",
     file: "constraints/penalty_overrides_bus.parquet",
 };
 
 const LINE_PENALTY: FamilyMeta = FamilyMeta {
-    family: "Line",
+    family: BoundFamily::Line,
     entity_label: "line_id",
     row_label: "penalty_overrides_line",
     file: "constraints/penalty_overrides_line.parquet",
 };
 
 const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
-    family: "Hydro",
+    family: BoundFamily::Hydro,
     entity_label: "hydro_id",
     row_label: "penalty_overrides_hydro",
     file: "constraints/penalty_overrides_hydro.parquet",
 };
 
 const NCS_PENALTY: FamilyMeta = FamilyMeta {
-    family: "NonControllableSource",
+    family: BoundFamily::NonControllableSource,
     entity_label: "ncs_id",
     row_label: "penalty_overrides_ncs",
     file: "constraints/penalty_overrides_ncs.parquet",
@@ -4077,13 +4116,13 @@ mod tests {
 
     #[test]
     fn block_bounds_display_matches_the_pre_migration_text() {
-        use super::BlockBoundsDiagnostic as D;
+        use super::{BlockBoundsDiagnostic as D, BoundFamily};
 
         let storage_tail = "but storage bounds are stage-level and have no per-block variable; remove the block_id or move the value to a stage-wide row";
         let table: Vec<(D, &str, String)> = vec![
             (
                 D::BlockIdOutOfRange {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -4096,7 +4135,7 @@ mod tests {
             ),
             (
                 D::BlockIdOutOfRange {
-                    family: "Hydro unit group",
+                    family: BoundFamily::HydroUnitGroup,
                     entity_id: 3,
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",
@@ -4109,7 +4148,7 @@ mod tests {
             ),
             (
                 D::StageUnknown {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -4120,7 +4159,7 @@ mod tests {
             ),
             (
                 D::StageUnknown {
-                    family: "Hydro unit group",
+                    family: BoundFamily::HydroUnitGroup,
                     entity_id: 3,
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",
@@ -4151,7 +4190,7 @@ mod tests {
             ),
             (
                 D::ColumnDuplicate {
-                    family: "Thermal",
+                    family: BoundFamily::Thermal,
                     entity_id: 3,
                     group_id: None,
                     row_label: "thermal_bounds",
@@ -4164,7 +4203,7 @@ mod tests {
             ),
             (
                 D::ColumnDuplicate {
-                    family: "Hydro unit group",
+                    family: BoundFamily::HydroUnitGroup,
                     entity_id: 3,
                     group_id: Some(2),
                     row_label: "hydro_unit_group_bounds",

@@ -1,0 +1,28 @@
+# case: negative-storage
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] system/hydros.json: campo hydros[0].reservoir.max_storage_hm3: max_storage_hm3 deve ser >= 0; recebido -5
+
+# case: unknown-enum-value
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] config.json: campo bogus: dado inválido na linha 30, coluna 23: unknown variant `bogus`, expected `sampled` or `enumerated`
+
+# case: empty-stopping-rules
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [SchemaViolation] config.json: campo training.stopping_rules: deve conter um critério de parada iteration_limit
+
+# case: truncated-json
+Validação: 1 erro, 0 avisos em <CASE>
+erro: [ParseError] system/hydros.json: erro de análise sintática: fim inesperado do arquivo na linha 2, coluna 38: EOF while parsing a string
+
+# case: setup-refusal
+Validação: 1 erro, 0 avisos em <CASE>
+erro: config.json: erro de validação da configuração: modeling.inflow_residual.distribution = "lognormal_3p" does not support training.selection.method = "enumerated"
+
+# case: stochastic-error
+Validação: 1 erro, 0 avisos em <CASE>
+erro: scenarios/: erro estocástico: dados insuficientes: no valid historical windows found: ensure that inflow history covers the required seasons for at least one starting year
+
+# case: policy-load-warning
+Caso válido: 1 barramento, 1 UHE, 2 UTE, 0 linhas
+Validação: 0 erros, 1 aviso em <CASE>
+aviso: <CASE>/output/./policy: stored bases not used: 4 of 4 do not fit the current LP (first: node 0, 17 columns, the LP has 16); a stored basis is used only when its column count equals the LP's, its row count equals the LP's template rows plus its recorded cut rows, its basic count equals its row count, and every recorded cut-row slot holds a loaded cut; the policy was trained on a different LP

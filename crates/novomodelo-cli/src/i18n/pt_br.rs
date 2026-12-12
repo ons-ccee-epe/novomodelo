@@ -4,9 +4,10 @@
 use std::fmt::Display;
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::SeasonCycleType;
 use novomodelo_io::config::InflowNonNegativityMethod;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
     CorrelationDiagnostic, Diagnostic, DimensionalDiagnostic, HydroDiagnostic,
     InflowSeedingDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
     ProductivityResolutionDiagnostic, PumpingDiagnostic, ReferentialDiagnostic,
@@ -16,15 +17,15 @@ use novomodelo_io::validation::diagnostic::{
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
-use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+use novomodelo_io::{ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
 
 use super::en::En;
 use super::{
-    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, ProgressText, SummaryText,
-    WarningValue, localized_description,
+    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, PayloadText, ProgressText,
+    SummaryText, WarningValue, localized_description,
 };
 
 /// The Brazilian Portuguese locale.
@@ -970,23 +971,26 @@ impl ErrorText for PtBr {
             LoadError::IoError { path, source } => {
                 format!("erro de E/S ao ler {}: {source}", path.display())
             }
-            LoadError::ParseError { path, message } => {
-                format!("erro de análise sintática em {}: {message}", path.display())
-            }
+            LoadError::ParseError { path, detail } => format!(
+                "erro de análise sintática em {}: {}",
+                path.display(),
+                self.parse_detail(detail)
+            ),
             LoadError::SchemaError {
                 path,
                 field,
-                message,
+                reason,
             } => format!(
-                "erro de esquema em {}, campo {field}: {message}",
-                path.display()
+                "erro de esquema em {}, campo {field}: {}",
+                path.display(),
+                self.schema_reason(reason)
             ),
-            LoadError::ConstraintError {
-                description,
-                entries,
-            } => format!(
+            LoadError::ConstraintError { reason, entries } => format!(
                 "violação de restrição: {}",
-                localized_description(self, description, entries)
+                match reason {
+                    ConstraintReason::Findings => localized_description(self, reason, entries),
+                    other => self.constraint_reason(other),
+                }
             ),
         }
     }
@@ -1431,18 +1435,17 @@ impl PtBr {
         }
     }
 
-    fn schema(d: &SchemaDiagnostic) -> String {
+    fn schema(&self, d: &SchemaDiagnostic) -> String {
         match d {
             SchemaDiagnostic::FileUnreadable { os_message } => {
                 format!("erro de E/S ao ler o arquivo: {os_message}")
             }
-            SchemaDiagnostic::FileUnparsable { parser_message } => {
-                format!("erro de análise sintática: {parser_message}")
+            SchemaDiagnostic::FileUnparsable { detail } => {
+                format!("erro de análise sintática: {}", self.parse_detail(detail))
             }
-            SchemaDiagnostic::FileNonconforming {
-                field,
-                parser_message,
-            } => format!("campo {field}: {parser_message}"),
+            SchemaDiagnostic::FileNonconforming { field, reason } => {
+                format!("campo {field}: {}", self.schema_reason(reason))
+            }
             SchemaDiagnostic::FileConstraintViolated { detail } => detail.clone(),
         }
     }
@@ -2645,6 +2648,20 @@ impl PtBr {
         )
     }
 
+    fn bound_family(family: BoundFamily) -> &'static str {
+        match family {
+            BoundFamily::Thermal => "Usina termelétrica",
+            BoundFamily::Hydro => "Usina hidrelétrica",
+            BoundFamily::Line => "Linha",
+            BoundFamily::Pumping => "Usina elevatória",
+            BoundFamily::Contract => "Contrato de energia",
+            BoundFamily::HydroUnitGroup => "Grupo de unidades geradoras",
+            BoundFamily::GenericConstraint => "GenericConstraint",
+            BoundFamily::Bus => "Barramento",
+            BoundFamily::NonControllableSource => "Fonte não despachável",
+        }
+    }
+
     fn block_id_on_stage_level_column(
         hydro_id: i32,
         stage_id: i32,
@@ -2672,9 +2689,10 @@ impl PtBr {
                 block_id,
                 block_count,
             } => format!(
-                "{family} {entity_id}{}: a linha de {row_label} em stage_id={stage_id} tem \
+                "{} {entity_id}{}: a linha de {row_label} em stage_id={stage_id} tem \
                  block_id={block_id}, mas o estágio {stage_id} declara apenas {block_count} {} \
                  (intervalo válido: 0..{block_count})",
+                Self::bound_family(*family),
                 Self::group_id_message_clause(*group_id),
                 plural(*block_count, "patamar", "patamares")
             ),
@@ -2685,8 +2703,9 @@ impl PtBr {
                 row_label,
                 stage_id,
             } => format!(
-                "{family} {entity_id}{}: a substituição de {row_label} nomeia \
+                "{} {entity_id}{}: a substituição de {row_label} nomeia \
                  stage_id={stage_id}, que não é um estágio do estudo declarado",
+                Self::bound_family(*family),
                 Self::group_id_message_clause(*group_id)
             ),
             BlockBoundsDiagnostic::BusDeficitSegmentDuplicate {
@@ -2708,8 +2727,9 @@ impl PtBr {
                 stage_id,
                 block_id,
             } => format!(
-                "{family} {entity_id}{}: {row_label} define {column} duas vezes para \
+                "{} {entity_id}{}: {row_label} define {column} duas vezes para \
                  stage_id={stage_id}, {}",
+                Self::bound_family(*family),
                 Self::group_id_message_clause(*group_id),
                 Self::block_scope(*block_id)
             ),
@@ -2861,8 +2881,9 @@ impl PtBr {
                 let segment =
                     segment_index.map_or_else(String::new, |j| format!("segment_index={j}: "));
                 format!(
-                    "{}: {segment}{defect}",
-                    Self::bus_deficit_key_site(*bus_id, *stage_id, *block_id)
+                    "{}: {segment}{}",
+                    Self::bus_deficit_key_site(*bus_id, *stage_id, *block_id),
+                    super::payload_pt_br::deficit_curve_defect(defect)
                 )
             }
         }
@@ -3026,7 +3047,9 @@ impl PtBr {
                  external_{class}_scenarios.parquet foi encontrado; o esquema external exige o \
                  arquivo de cenários correspondente"
             ),
-            ScenariosDiagnostic::ExternalStageUnresolved { message } => message.clone(),
+            ScenariosDiagnostic::ExternalStageUnresolved { error } => {
+                super::payload_pt_br::stage_resolve_error(error)
+            }
             ScenariosDiagnostic::ExternalDuplicateRow {
                 class,
                 stage_id,
@@ -3222,6 +3245,14 @@ impl PtBr {
             .join(", ")
     }
 
+    fn season_cycle(c: SeasonCycleType) -> &'static str {
+        match c {
+            SeasonCycleType::Monthly => "mensal",
+            SeasonCycleType::Weekly => "semanal",
+            SeasonCycleType::Custom => "personalizado",
+        }
+    }
+
     fn negative_inflow_treatment(method: InflowNonNegativityMethod) -> &'static str {
         match method {
             InflowNonNegativityMethod::None => {
@@ -3264,10 +3295,12 @@ impl PtBr {
                 cycle_type,
             } => format!(
                 "o estudo fornece {annual_component_row_count} {} de componente anual de \
-                 afluência sob um ciclo sazonal {cycle_type:?}; o modelo PAR(p)-A (a extensão \
+                 afluência sob um ciclo sazonal {}; o modelo PAR(p)-A (a extensão \
                  anual, de memória longa) é exclusivo do ciclo mensal por projeto — declare um \
-                 ciclo sazonal Monthly ou remova o componente anual",
-                plural(*annual_component_row_count, "linha", "linhas")
+                 ciclo sazonal mensal (`cycle_type` igual a `monthly` em `season_definitions` \
+                 de 'stages.json') ou remova o componente anual",
+                plural(*annual_component_row_count, "linha", "linhas"),
+                Self::season_cycle(*cycle_type)
             ),
             InflowSeedingDiagnostic::ReadSlotUncovered {
                 slot,
@@ -3988,7 +4021,7 @@ impl DiagnosticText for PtBr {
     fn diagnostic(&self, diagnostic: &Diagnostic) -> String {
         match diagnostic {
             Diagnostic::Structural(d) => Self::structural(d),
-            Diagnostic::Schema(d) => Self::schema(d),
+            Diagnostic::Schema(d) => self.schema(d),
             Diagnostic::Dimensional(d) => Self::dimensional(d),
             Diagnostic::ProductivityResolution(d) => Self::productivity_resolution(d),
             Diagnostic::ScalarParameters(d) => Self::scalar_parameters(d),

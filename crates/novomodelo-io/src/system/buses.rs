@@ -53,6 +53,9 @@ use std::path::Path;
 use super::parse_operational_start_date;
 use crate::LoadError;
 use crate::deficit_curve::check_deficit_curve;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::penalties::PenaltiesReason;
 
 /// Root object of `buses.json`.
 #[derive(Deserialize)]
@@ -134,8 +137,7 @@ pub fn parse_buses(
 ) -> Result<Vec<Bus>, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
-    let raw: RawBusFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+    let raw: RawBusFile = serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_buses(&raw, path)?;
 
@@ -159,7 +161,10 @@ fn validate_no_duplicate_bus_ids(buses: &[RawBus], path: &Path) -> Result<(), Lo
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("buses[{i}].id"),
-                message: format!("duplicate id {} in buses array", bus.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: bus.id,
+                    array: "buses",
+                })),
             });
         }
     }
@@ -175,7 +180,9 @@ fn validate_deficit_segments(
         LoadError::SchemaError {
             path: path.to_path_buf(),
             field: defect.field_path(&format!("buses[{bus_index}].deficit_segments")),
-            message: defect.message,
+            reason: SchemaReason::Penalties(PenaltiesReason::DeficitCurve {
+                defect: defect.defect,
+            }),
         }
     })
 }
@@ -315,7 +322,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("buses[1].id"),
                     "field should contain 'buses[1].id', got: {field}"
@@ -383,7 +391,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("deficit_segments[0].cost"),
                     "field should contain deficit_segments[0].cost, got: {field}"
@@ -417,7 +426,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("depth_mw"),
                     "field should contain 'depth_mw', got: {field}"
@@ -451,7 +461,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("deficit_segments[1].cost"),
                     "field should name the non-monotonic segment, got: {field}"
@@ -484,7 +495,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "buses[0].deficit_segments[0].depth_mw");
                 assert!(
                     message.contains(">= 0.0, got -5"),
@@ -515,7 +527,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "buses[0].deficit_segments[1].depth_mw");
                 assert_eq!(
                     message,
@@ -602,7 +615,8 @@ mod tests {
         let global = make_global();
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("buses[0].operational_start_date"),
                     "field should name the offending field, got: {field}"

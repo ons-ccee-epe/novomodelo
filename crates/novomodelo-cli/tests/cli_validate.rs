@@ -13,10 +13,11 @@ use arrow::record_batch::RecordBatch;
 use assert_cmd::prelude::*;
 use novomodelo_core::EntityId;
 use novomodelo_io::output::write_inflow_seasonal_stats;
+use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, HydroDiagnostic, PostStudyFormatDiagnostic, StructuralDiagnostic,
 };
-use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME};
+use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME, SchemaReason};
 use novomodelo_sddp::SddpError;
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::test_support::decks::committed_decks;
@@ -28,7 +29,9 @@ use tempfile::TempDir;
 
 mod common;
 use common::golden::{Rule, assert_golden, assert_neutral, normalize};
-use common::i18n::{Active as T, CommandText, DiagnosticText, ErrorText, ProgressText};
+use common::i18n::{
+    Active as T, CommandText, DiagnosticText, ErrorText, PayloadText, ProgressText,
+};
 use common::{
     PENALTIES_JSON, copy_dir_recursive, snapshot_files, write_supplied_opening_tree_case,
 };
@@ -821,7 +824,9 @@ fn validate_prints_the_budget_below_forward_passes_warning_once() {
 /// config stays valid so the failure is unambiguously the simulation source.
 #[test]
 fn invalid_simulation_scenario_source_fails_validate_and_run() {
-    const MSG: &str = "historical scheme is only valid for the inflow class";
+    let msg = T.schema_reason(&SchemaReason::Config(
+        ConfigReason::HistoricalSchemeNotInflow,
+    ));
 
     let dir = TempDir::new().unwrap();
     make_valid_case(&dir);
@@ -836,13 +841,13 @@ fn invalid_simulation_scenario_source_fails_validate_and_run() {
         .args(["validate", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stdout(predicate::str::contains(MSG));
+        .stdout(predicate::str::contains(msg.as_str()));
 
     novomodelo()
         .args(["run", dir.path().to_str().unwrap()])
         .assert()
         .failure()
-        .stderr(predicate::str::contains(MSG));
+        .stderr(predicate::str::contains(msg.as_str()));
 }
 
 #[test]
@@ -1775,10 +1780,9 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     assert!(value["report"]["straddling_slots"].is_array());
 }
 
-/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
-/// which is information, not a warning: the exit code stays 0.
-#[test]
-fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+/// A target case whose boundary policy is a one-hydro-larger source; the source directory is
+/// returned so it outlives the validate run.
+fn superset_boundary_case() -> (TempDir, TempDir) {
     let target_dir = TempDir::new().unwrap();
     write_boundary_case(target_dir.path(), 0);
     run_case(target_dir.path());
@@ -1788,6 +1792,14 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
     run_case(source_dir.path());
 
     append_boundary_policy(target_dir.path(), &source_dir.path().join("output/policy"));
+    (target_dir, source_dir)
+}
+
+/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
+/// which is information, not a warning: the exit code stays 0.
+#[test]
+fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+    let (target_dir, _source_dir) = superset_boundary_case();
 
     let output = novomodelo()
         .args(["validate", target_dir.path().to_str().unwrap()])
@@ -1810,6 +1822,22 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
         }),
         "stdout={stdout:?}"
     );
+}
+
+#[test]
+fn payload_probe_boundary_matches_golden() {
+    let (target_dir, source_dir) = superset_boundary_case();
+    let target = target_dir.path().to_str().unwrap();
+
+    let (code, stdout, stderr) = run_scrubbed(&["--color", "never", "validate", target]);
+    assert_eq!(code, Some(0), "stdout={stdout:?} stderr={stderr:?}");
+    for dir in [target_dir.path(), source_dir.path()] {
+        assert!(
+            !stdout.contains(dir.to_str().unwrap()),
+            "the boundary stdout must not carry a case path: stdout={stdout:?}"
+        );
+    }
+    assert_golden("e2e/payload-probe-boundary.stdout", &stdout);
 }
 
 /// The same superset under `policy.boundary.strict = true` is a reject:

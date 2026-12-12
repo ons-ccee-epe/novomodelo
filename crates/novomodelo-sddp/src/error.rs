@@ -288,13 +288,28 @@ impl From<FphaFittingError> for SddpError {
 mod tests {
     use super::{ErrorClass, SddpError};
     use novomodelo_comm::CommError;
-    use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+    use novomodelo_core::{EntityId, ValidationError};
+    use novomodelo_io::schema_reason::common::CommonReason;
+    use novomodelo_io::{
+        ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason,
+    };
     use novomodelo_solver::SolverError;
     use novomodelo_stochastic::StochasticError;
     use std::path::PathBuf;
 
     use crate::SimulationError;
     use crate::fpha_fitting::FphaFittingError;
+
+    fn non_positive_voltage() -> LoadError {
+        LoadError::SchemaError {
+            path: PathBuf::from("system/buses.json"),
+            field: "voltage".to_string(),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                name: "voltage",
+                value: -1.0,
+            })),
+        }
+    }
 
     fn assert_send_sync_static<E: std::error::Error + Send + Sync + 'static>() {}
 
@@ -338,7 +353,9 @@ mod tests {
     #[test]
     fn display_io_variant_contains_io_and_underlying_message() {
         let inner = LoadError::ConstraintError {
-            description: "hydro cascade contains a cycle".to_string(),
+            reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
+                cycle_ids: vec![EntityId(1), EntityId(2)],
+            }]),
             entries: Vec::new(),
         };
         let err = SddpError::Io(inner);
@@ -499,12 +516,7 @@ mod tests {
 
     #[test]
     fn from_load_error() {
-        let inner = LoadError::SchemaError {
-            path: PathBuf::from("system/buses.json"),
-            field: "voltage".to_string(),
-            message: "must be positive".to_string(),
-        };
-        let err: SddpError = inner.into();
+        let err: SddpError = non_positive_voltage().into();
         assert!(matches!(err, SddpError::Io(_)));
     }
 
@@ -543,7 +555,7 @@ mod tests {
                 context: "no data".to_string(),
             }),
             SddpError::Io(LoadError::ConstraintError {
-                description: "cycle".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
             }),
             SddpError::Validation("bad config".to_string()),
@@ -577,7 +589,7 @@ mod tests {
                 reason: "bad value".to_string(),
             }),
             SddpError::Io(LoadError::ConstraintError {
-                description: "test".to_string(),
+                reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
             }),
             SddpError::Validation("test validation".to_string()),
@@ -659,23 +671,19 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Io(LoadError::ParseError {
-                    path: PathBuf::from("config.json"),
-                    message: "unexpected end of input".to_string(),
-                }),
+                SddpError::Io(LoadError::json(
+                    "config.json",
+                    &serde::de::Error::custom("unexpected end of input"),
+                )),
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Io(LoadError::SchemaError {
-                    path: PathBuf::from("system/buses.json"),
-                    field: "voltage".to_string(),
-                    message: "must be positive".to_string(),
-                }),
+                SddpError::Io(non_positive_voltage()),
                 ErrorClass::InvalidInput,
             ),
             (
                 SddpError::Io(LoadError::ConstraintError {
-                    description: "cycle".to_string(),
+                    reason: ConstraintReason::SchemaPhaseIncomplete,
                     entries: Vec::new(),
                 }),
                 ErrorClass::InvalidInput,

@@ -39,7 +39,7 @@ pub mod structural;
 
 use std::path::PathBuf;
 
-use crate::LoadError;
+use crate::{ConstraintReason, LoadError};
 
 use self::diagnostic::Diagnostic;
 
@@ -241,9 +241,9 @@ impl ValidationContext {
     /// # Errors
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
-    /// were collected.  The `description` field contains all error messages
-    /// joined by newlines, formatted as `[ErrorKind] file (entity): message`, and
-    /// `entries` carries the error findings themselves.
+    /// were collected.  Its text is all error messages joined by newlines, formatted as
+    /// `[ErrorKind] file (entity): message`, and `entries` carries the error findings
+    /// themselves.
     ///
     /// # Examples
     ///
@@ -273,13 +273,8 @@ impl ValidationContext {
         if entries.is_empty() {
             return Ok(());
         }
-        let description = entries
-            .iter()
-            .map(|e| e.line(e.message()))
-            .collect::<Vec<_>>()
-            .join("\n");
         Err(LoadError::ConstraintError {
-            description,
+            reason: ConstraintReason::Findings,
             entries,
         })
     }
@@ -294,6 +289,8 @@ mod tests {
         ReferentialDiagnostic, SchemaDiagnostic, SobolDiagnostic, StructuralDiagnostic,
     };
     use super::*;
+    use crate::schema_reason::common::CommonReason;
+    use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
 
     #[test]
     fn test_context_empty() {
@@ -327,7 +324,9 @@ mod tests {
             "stages.json",
             None::<&str>,
             SchemaDiagnostic::FileUnparsable {
-                parser_message: "malformed JSON".to_owned(),
+                detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+                    &serde::de::Error::custom("malformed JSON"),
+                )),
             },
         );
         ctx.record(
@@ -335,7 +334,7 @@ mod tests {
             Some("bus_42"),
             SchemaDiagnostic::FileNonconforming {
                 field: "bus_id".to_owned(),
-                parser_message: "missing field".to_owned(),
+                reason: SchemaReason::Common(Box::new(CommonReason::ValueNull)),
             },
         );
         assert!(
@@ -478,14 +477,14 @@ mod tests {
                 file: "system/buses.json",
             },
         );
-        let LoadError::ConstraintError {
-            description,
-            entries,
-        } = ctx.into_result().unwrap_err()
-        else {
+        let err = ctx.into_result().unwrap_err();
+        let LoadError::ConstraintError { reason, entries } = &err else {
             unreachable!("into_result fails only with a ConstraintError");
         };
+        assert!(matches!(reason, ConstraintReason::Findings));
         assert_eq!(entries.len(), 2);
+        let text = err.to_string();
+        let description = text.strip_prefix("constraint violation: ").unwrap();
         assert_eq!(
             description,
             "[FileNotFound] system/hydros.json (hydro_042): required file \

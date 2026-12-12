@@ -50,6 +50,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::column::RetiredColumnInstruction;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 /// A single row from `scenarios/inflow_ar_coefficients.parquet`.
 ///
@@ -89,7 +92,7 @@ static INFLOW_AR_COEFFICIENTS_COLUMNS: ParquetColumns = ParquetColumns {
     known: &["hydro_id", "stage_id", "lag", "coefficient"],
     retired: &[(
         "residual_std_ratio",
-        "it is derived from the AR coefficients at load; remove the column",
+        RetiredColumnInstruction::DerivedResidualStdRatio,
     )],
 };
 
@@ -142,7 +145,7 @@ pub fn parse_inflow_ar_coefficients(path: &Path) -> Result<Vec<InflowArCoefficie
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("inflow_ar_coefficients[{row_idx}].lag"),
-                    message: format!("lag must be >= 1 (1-based), got {lag}"),
+                    reason: SchemaReason::Scenarios(ScenariosReason::LagBelowOne { lag }),
                 });
             }
 
@@ -273,14 +276,14 @@ mod tests {
         let err = parse_inflow_ar_coefficients(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("lag"),
                     "field should contain 'lag', got: {field}"
                 );
-                assert!(
-                    message.contains('1'),
-                    "message should mention >= 1, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "lag must be >= 1 (1-based), got 0"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -307,14 +310,14 @@ mod tests {
         let err = parse_inflow_ar_coefficients(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("coefficient"),
                     "field should contain 'coefficient', got: {field}"
                 );
-                assert!(
-                    message.contains("missing required column"),
-                    "message should mention missing column, got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "missing required column \"coefficient\""
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -354,7 +357,12 @@ mod tests {
         );
         let tmp = write_parquet(&batch);
         match parse_inflow_ar_coefficients(tmp.path()) {
-            Err(LoadError::SchemaError { field, message, .. }) => (field, message),
+            Err(err @ LoadError::SchemaError { .. }) => {
+                let LoadError::SchemaError { field, .. } = &err else {
+                    unreachable!("matched as a SchemaError above");
+                };
+                (field.clone(), err.schema_message().unwrap())
+            }
             other => panic!("a file with column {extra} must be refused, got: {other:?}"),
         }
     }

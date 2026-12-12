@@ -157,22 +157,23 @@ pub fn make_stats_batch(
 }
 
 /// Assert that `err` is a [`LoadError::SchemaError`] whose `field` contains
-/// `field_substr`, and — when given — whose `message` contains
+/// `field_substr`, and — when given — whose reason text contains
 /// `message_substr`.
 fn assert_schema_error_shape(err: &LoadError, field_substr: &str, message_substr: Option<&str>) {
     assert!(
         matches!(err, LoadError::SchemaError { .. }),
         "expected SchemaError, got: {err:?}"
     );
-    if let LoadError::SchemaError { field, message, .. } = err {
+    if let LoadError::SchemaError { field, .. } = err {
         assert!(
             field.contains(field_substr),
             "field should contain '{field_substr}', got: {field}"
         );
         if let Some(expected) = message_substr {
+            let message = err.schema_message();
             assert!(
-                message.contains(expected),
-                "message should mention '{expected}', got: {message}"
+                message.as_deref().is_some_and(|m| m.contains(expected)),
+                "message should mention '{expected}', got: {message:?}"
             );
         }
     }
@@ -226,7 +227,7 @@ pub fn assert_stats_happy_path<T>(
 }
 
 /// Assert that `parse` rejects a batch missing `mean_column`: a
-/// [`LoadError::SchemaError`] whose `field` names it and whose `message`
+/// [`LoadError::SchemaError`] whose `field` names it and whose reason text
 /// says the column is missing.
 ///
 /// # Panics

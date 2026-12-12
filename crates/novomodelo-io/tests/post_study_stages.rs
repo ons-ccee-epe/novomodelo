@@ -1662,7 +1662,11 @@ fn assert_twins_agree(legacy_dir: &Path, current_dir: &Path) {
 fn assert_twins_rejected_alike(legacy_dir: &Path, current_dir: &Path) -> String {
     fn rejection(dir: &Path, label: &str) -> String {
         match validate_case(dir) {
-            Err(LoadError::ConstraintError { description, .. }) => description,
+            Err(err @ LoadError::ConstraintError { .. }) => err
+                .to_string()
+                .strip_prefix("constraint violation: ")
+                .unwrap()
+                .to_owned(),
             Err(other) => panic!("the {label} deck must fail with a ConstraintError, got: {other}"),
             Ok(_) => panic!("the {label} deck must be rejected"),
         }

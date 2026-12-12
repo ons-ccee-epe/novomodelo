@@ -70,7 +70,11 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::parse_operational_start_date;
-use crate::LoadError;
+use crate::error::extract_field_from_serde_msg;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::hydros::HydrosReason;
+use crate::{JsonSyntaxError, LoadError};
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -537,10 +541,10 @@ pub fn parse_hydros(
             LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: extract_field_from_serde_msg(&msg),
-                message: msg,
+                reason: SchemaReason::Deserializer(JsonSyntaxError::from_serde_json(&e)),
             }
         } else {
-            LoadError::parse(path, msg)
+            LoadError::json(path, &e)
         }
     })?;
 
@@ -590,7 +594,7 @@ fn validate_unit_groups(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].unit_groups"),
-            message: "unit_groups is required: declare at least one group with id, name, bus_id, min/max_generation_mw and min/max_turbined_m3s".to_string(),
+            reason: SchemaReason::Hydros(HydrosReason::UnitGroupsRequired),
         });
     };
     for (j, group) in groups.iter().enumerate() {
@@ -598,20 +602,20 @@ fn validate_unit_groups(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{hydro_index}].unit_groups[{j}].min_turbined_m3s"),
-                message: format!(
-                    "min_turbined_m3s must be >= 0, got {}",
-                    group.min_turbined_m3s
-                ),
+                reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                    name: "min_turbined_m3s",
+                    value: group.min_turbined_m3s,
+                }),
             });
         }
         if group.max_turbined_m3s < 0.0 {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{hydro_index}].unit_groups[{j}].max_turbined_m3s"),
-                message: format!(
-                    "max_turbined_m3s must be >= 0, got {}",
-                    group.max_turbined_m3s
-                ),
+                reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                    name: "max_turbined_m3s",
+                    value: group.max_turbined_m3s,
+                }),
             });
         }
     }
@@ -625,7 +629,10 @@ fn validate_no_duplicate_hydro_ids(hydros: &[RawHydro], path: &Path) -> Result<(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{i}].id"),
-                message: format!("duplicate id {} in hydros array", hydro.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: hydro.id,
+                    array: "hydros",
+                })),
             });
         }
     }
@@ -641,30 +648,30 @@ fn validate_reservoir(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].reservoir.min_storage_hm3"),
-            message: format!(
-                "min_storage_hm3 must be >= 0, got {}",
-                reservoir.min_storage_hm3
-            ),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "min_storage_hm3",
+                value: reservoir.min_storage_hm3,
+            }),
         });
     }
     if reservoir.max_storage_hm3 < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].reservoir.max_storage_hm3"),
-            message: format!(
-                "max_storage_hm3 must be >= 0, got {}",
-                reservoir.max_storage_hm3
-            ),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "max_storage_hm3",
+                value: reservoir.max_storage_hm3,
+            }),
         });
     }
     if reservoir.min_storage_hm3 > reservoir.max_storage_hm3 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].reservoir"),
-            message: format!(
-                "min_storage_hm3 ({}) must be <= max_storage_hm3 ({})",
-                reservoir.min_storage_hm3, reservoir.max_storage_hm3
-            ),
+            reason: SchemaReason::Hydros(HydrosReason::StorageBoundsInverted {
+                min: reservoir.min_storage_hm3,
+                max: reservoir.max_storage_hm3,
+            }),
         });
     }
     Ok(())
@@ -679,10 +686,10 @@ fn validate_outflow(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].outflow.min_outflow_m3s"),
-            message: format!(
-                "min_outflow_m3s must be >= 0, got {}",
-                outflow.min_outflow_m3s
-            ),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "min_outflow_m3s",
+                value: outflow.min_outflow_m3s,
+            }),
         });
     }
     Ok(())
@@ -706,7 +713,7 @@ fn validate_spillage(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{hydro_index}].spillage.{key}"),
-                message: format!("{key} must be >= 0, got {value}"),
+                reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero { name: key, value }),
             });
         }
     }
@@ -724,7 +731,10 @@ fn validate_diversion(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].diversion.max_flow_m3s"),
-            message: format!("max_flow_m3s must be >= 0, got {max_flow}"),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "max_flow_m3s",
+                value: max_flow,
+            }),
         });
     }
     Ok(())
@@ -786,7 +796,7 @@ fn validate_penalty_overrides(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{hydro_index}].penalties.{key}"),
-                message: format!("{key} must be >= 0, got {value}"),
+                reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero { name: key, value }),
             });
         }
     }
@@ -803,17 +813,20 @@ fn validate_tailrace_flow(
         return Ok(());
     };
     let prefix = format!("hydros[{hydro_index}].tailrace_flow");
-    let schema_error = |field: String, message: String| LoadError::SchemaError {
+    let schema_error = |field: String, reason: SchemaReason| LoadError::SchemaError {
         path: path.to_path_buf(),
         field,
-        message,
+        reason,
     };
     if let Some(own) = flow.own_outflow_factor
         && (!own.is_finite() || own < 0.0)
     {
         return Err(schema_error(
             format!("{prefix}.own_outflow_factor"),
-            format!("own_outflow_factor must be finite and >= 0, got {own}"),
+            SchemaReason::Hydros(HydrosReason::MustBeFiniteAtLeastZero {
+                name: "own_outflow_factor",
+                value: own,
+            }),
         ));
     }
     for (list_name, list) in [
@@ -829,25 +842,25 @@ fn validate_tailrace_flow(
             if !influence.factor.is_finite() || influence.factor < 0.0 {
                 return Err(schema_error(
                     format!("{entry}.factor"),
-                    format!("factor must be finite and >= 0, got {}", influence.factor),
+                    SchemaReason::Hydros(HydrosReason::MustBeFiniteAtLeastZero {
+                        name: "factor",
+                        value: influence.factor,
+                    }),
                 ));
             }
             if !seen.insert(influence.hydro_id) {
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
-                    format!(
-                        "hydro {} is listed more than once in {list_name}",
-                        influence.hydro_id
-                    ),
+                    SchemaReason::Hydros(HydrosReason::InfluenceListedTwice {
+                        hydro_id: influence.hydro_id,
+                        list: list_name,
+                    }),
                 ));
             }
             if list_name == "outflow_influences" && influence.hydro_id == hydro_id {
                 return Err(schema_error(
                     format!("{entry}.hydro_id"),
-                    format!(
-                        "hydro {hydro_id} lists itself in outflow_influences; a hydro's own \
-                         outflow is set by own_outflow_factor, not by listing itself"
-                    ),
+                    SchemaReason::Hydros(HydrosReason::InfluenceListsItself { hydro_id }),
                 ));
             }
         }
@@ -866,32 +879,44 @@ fn validate_generation(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].generation.min_turbined_m3s"),
-            message: format!("min_turbined_m3s must be >= 0, got {min_turbined}"),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "min_turbined_m3s",
+                value: min_turbined,
+            }),
         });
     }
     if max_turbined < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].generation.max_turbined_m3s"),
-            message: format!("max_turbined_m3s must be >= 0, got {max_turbined}"),
+            reason: SchemaReason::Hydros(HydrosReason::MustBeAtLeastZero {
+                name: "max_turbined_m3s",
+                value: max_turbined,
+            }),
         });
     }
     if max_turbined < min_turbined {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].generation.max_turbined_m3s"),
-            message: format!(
-                "max_turbined_m3s ({max_turbined}) must be >= min_turbined_m3s ({min_turbined})"
-            ),
+            reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                upper: "max_turbined_m3s",
+                upper_value: max_turbined,
+                lower: "min_turbined_m3s",
+                lower_value: min_turbined,
+            })),
         });
     }
     if max_gen < min_gen {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].generation.max_generation_mw"),
-            message: format!(
-                "max_generation_mw ({max_gen}) must be >= min_generation_mw ({min_gen})"
-            ),
+            reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                upper: "max_generation_mw",
+                upper_value: max_gen,
+                lower: "min_generation_mw",
+                lower_value: min_gen,
+            })),
         });
     }
     Ok(())
@@ -909,9 +934,10 @@ fn validate_evaporation(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{hydro_index}].evaporation.coefficients_mm"),
-            message: format!(
-                "evaporation coefficients_mm must have exactly 12 elements (one per calendar month), got {len}"
-            ),
+            reason: SchemaReason::Hydros(HydrosReason::EvaporationArrayLength {
+                array: "coefficients_mm",
+                len,
+            }),
         });
     }
 
@@ -921,9 +947,10 @@ fn validate_evaporation(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("hydros[{hydro_index}].evaporation.reference_volumes_hm3"),
-                message: format!(
-                    "evaporation reference_volumes_hm3 must have exactly 12 elements (one per calendar month), got {ref_len}"
-                ),
+                reason: SchemaReason::Hydros(HydrosReason::EvaporationArrayLength {
+                    array: "reference_volumes_hm3",
+                    len: ref_len,
+                }),
             });
         }
         for (month, &vol) in ref_vols.iter().enumerate() {
@@ -931,27 +958,32 @@ fn validate_evaporation(
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("hydros[{hydro_index}].evaporation.reference_volumes_hm3"),
-                    message: format!(
-                        "evaporation reference_volumes_hm3[{month}] must be finite, got {vol}"
-                    ),
+                    reason: SchemaReason::Hydros(HydrosReason::ReferenceVolumeNotFinite {
+                        month,
+                        value: vol,
+                    }),
                 });
             }
             if vol < min_storage_hm3 {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("hydros[{hydro_index}].evaporation.reference_volumes_hm3"),
-                    message: format!(
-                        "evaporation reference_volumes_hm3[{month}] ({vol}) must be >= min_storage_hm3 ({min_storage_hm3})"
-                    ),
+                    reason: SchemaReason::Hydros(HydrosReason::ReferenceVolumeBelowMin {
+                        month,
+                        value: vol,
+                        min_storage: min_storage_hm3,
+                    }),
                 });
             }
             if vol > max_storage_hm3 {
                 return Err(LoadError::SchemaError {
                     path: path.to_path_buf(),
                     field: format!("hydros[{hydro_index}].evaporation.reference_volumes_hm3"),
-                    message: format!(
-                        "evaporation reference_volumes_hm3[{month}] ({vol}) must be <= max_storage_hm3 ({max_storage_hm3})"
-                    ),
+                    reason: SchemaReason::Hydros(HydrosReason::ReferenceVolumeAboveMax {
+                        month,
+                        value: vol,
+                        max_storage: max_storage_hm3,
+                    }),
                 });
             }
         }
@@ -1177,24 +1209,6 @@ fn convert_penalty_overrides(raw: RawHydroPenaltyOverrides) -> HydroPenaltyOverr
         evaporation_violation_neg_cost: None,
         inflow_nonnegativity_cost: raw.inflow_nonnegativity_cost,
     }
-}
-
-/// Extract a field name hint from a `serde_json` error message.
-///
-/// Mirrors the implementation in `config/mod.rs`. `serde_json` error messages follow
-/// patterns such as:
-/// - `"unknown variant 'foo', expected one of …"`
-/// - `"missing field 'xyz' at line 1 column 2"`
-///
-/// This helper extracts the identifier between backticks, returning a best-effort
-/// field name or `"<unknown>"` when no match is found.
-fn extract_field_from_serde_msg(msg: &str) -> String {
-    if let Some(start) = msg.find('`')
-        && let Some(end) = msg[start + 1..].find('`')
-    {
-        return msg[start + 1..start + 1 + end].to_string();
-    }
-    "<unknown>".to_string()
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -1814,7 +1828,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("hydros[1].id"),
                     "field should contain 'hydros[1].id', got: {field}"
@@ -1852,7 +1867,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("reservoir"),
                     "field should contain 'reservoir', got: {field}"
@@ -1941,7 +1957,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_generation_mw"),
                     "field should contain 'max_generation_mw', got: {field}"
@@ -2416,7 +2433,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("coefficients_mm"),
                     "field should contain 'coefficients_mm', got: {field}"
@@ -2765,7 +2783,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2795,7 +2814,8 @@ mod tests {
         let path = Path::new("hydros.json");
         let err = validate_evaporation(&evap, 0, path, 1000.0, 20000.0).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2838,7 +2858,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -2881,7 +2902,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("reference_volumes_hm3"),
                     "field should contain 'reference_volumes_hm3', got: {field}"
@@ -3057,7 +3079,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "hydros[0].unit_groups");
                 assert!(
                     message.contains("unit_groups is required"),
@@ -3091,7 +3114,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "hydros[0].unit_groups");
                 assert!(
                     message.contains("unit_groups is required"),
@@ -3194,7 +3218,8 @@ mod tests {
         let global = make_global();
         let err = parse_hydros(f.path(), &global).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "hydros[0].unit_groups");
                 assert!(
                     message.contains("unit_groups"),

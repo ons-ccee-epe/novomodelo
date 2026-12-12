@@ -5,13 +5,18 @@
 use std::fmt::{self, Display};
 
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::ValidationError;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::{LoadError, OutputError, ValidationEntry};
+use novomodelo_io::{
+    ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, ValidationEntry,
+};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
 
 pub mod en;
+pub mod payload_en;
+pub mod payload_pt_br;
 pub mod pt_br;
 
 /// Rendering of numbers in terminal text.
@@ -408,15 +413,15 @@ pub trait DiagnosticText {
     fn library_warning(&self, code: &str, args: &[(&'static str, WarningValue)]) -> Option<String>;
 }
 
-/// The error description with each finding rendered through the catalog; `description` itself
+/// The error description with each finding rendered through the catalog; the reason's own text
 /// when the error carries no findings.
 pub fn localized_description(
     text: &impl DiagnosticText,
-    description: &str,
+    reason: &ConstraintReason,
     entries: &[ValidationEntry],
 ) -> String {
     if entries.is_empty() {
-        return description.to_owned();
+        return reason.to_string();
     }
     entries
         .iter()
@@ -538,6 +543,21 @@ pub trait HelpText {
     const HELP_FLAG_LONG_HELP: &'static str;
     const HELP_SUBCOMMAND_ABOUT: &'static str;
     const HELP_SUBCOMMAND_ARG_HELP: &'static str;
+}
+
+/// Text of the typed payloads that the io library hands to the CLI to render.
+pub trait PayloadText {
+    /// The reason an input or report could not be parsed or serialized; serde and Parquet reader text stays verbatim.
+    fn parse_detail(&self, detail: &ParseDetail) -> String;
+
+    /// The reason a case file failed schema validation; serde text stays verbatim.
+    fn schema_reason(&self, reason: &SchemaReason) -> String;
+
+    /// A system-construction check that failed; entity types, field names and the filling reason stay verbatim.
+    fn core_validation_error(&self, err: &ValidationError) -> String;
+
+    /// Why a load or estimation step raised a constraint error; ids, file names and field paths stay verbatim, and the findings reason renders nothing because the error's entries carry the text.
+    fn constraint_reason(&self, reason: &ConstraintReason) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

@@ -22,7 +22,7 @@ use novomodelo_core::{
 };
 
 use crate::{
-    LoadError,
+    LoadError, ParseDetail, SchemaReason,
     boundary::{assemble::assemble_boundary, file::parse_boundary_conditions_file},
     config::{Config, parse_config},
     constraints::{
@@ -86,15 +86,15 @@ pub enum SchemaDiagnostic {
     },
     /// A case file could not be parsed.
     FileUnparsable {
-        /// The parser's message.
-        parser_message: String,
+        /// The classified parse failure.
+        detail: ParseDetail,
     },
     /// A case file parsed but a field does not conform to its schema.
     FileNonconforming {
         /// Dot-separated field path within the file.
         field: String,
-        /// The parser's description of the violation.
-        parser_message: String,
+        /// Why the field violates its schema.
+        reason: SchemaReason,
     },
     /// A case file breaks a semantic constraint reported by a parser.
     FileConstraintViolated {
@@ -130,14 +130,18 @@ impl SchemaDiagnostic {
             (
                 "FileUnparsable",
                 Self::FileUnparsable {
-                    parser_message: "unexpected token".to_owned(),
+                    detail: ParseDetail::Json(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("unexpected token"),
+                    )),
                 },
             ),
             (
                 "FileNonconforming",
                 Self::FileNonconforming {
                     field: "hydros[3].bus_id".to_owned(),
-                    parser_message: "duplicate id".to_owned(),
+                    reason: SchemaReason::Deserializer(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("duplicate id"),
+                    )),
                 },
             ),
             (
@@ -154,13 +158,8 @@ impl fmt::Display for SchemaDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::FileUnreadable { os_message } => f.write_str(os_message),
-            Self::FileUnparsable { parser_message } => {
-                write!(f, "parse error: {parser_message}")
-            }
-            Self::FileNonconforming {
-                field,
-                parser_message,
-            } => write!(f, "field {field}: {parser_message}"),
+            Self::FileUnparsable { detail } => write!(f, "parse error: {detail}"),
+            Self::FileNonconforming { field, reason } => write!(f, "field {field}: {reason}"),
             Self::FileConstraintViolated { detail } => f.write_str(detail),
         }
     }
@@ -346,22 +345,22 @@ fn map_load_error(err: &LoadError, relative_path: &str, ctx: &mut ValidationCont
                 },
             );
         }
-        LoadError::ParseError { message, .. } => {
+        LoadError::ParseError { detail, .. } => {
             ctx.record(
                 relative_path,
                 None::<&str>,
                 SchemaDiagnostic::FileUnparsable {
-                    parser_message: message.clone(),
+                    detail: detail.clone(),
                 },
             );
         }
-        LoadError::SchemaError { field, message, .. } => {
+        LoadError::SchemaError { field, reason, .. } => {
             ctx.record(
                 relative_path,
                 None::<&str>,
                 SchemaDiagnostic::FileNonconforming {
                     field: field.clone(),
-                    parser_message: message.clone(),
+                    reason: reason.clone(),
                 },
             );
         }
@@ -1036,6 +1035,12 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
+    fn duplicate_id_reason() -> SchemaReason {
+        SchemaReason::Deserializer(crate::JsonSyntaxError::from_serde_json(
+            &serde::de::Error::custom("duplicate id"),
+        ))
+    }
+
     #[test]
     fn test_valid_case_returns_some_and_no_errors() {
         let dir = TempDir::new().unwrap();
@@ -1290,7 +1295,7 @@ mod tests {
     #[test]
     fn test_map_load_error_parse_error() {
         let mut ctx = ValidationContext::new();
-        let err = LoadError::parse("stages.json", "unexpected token");
+        let err = LoadError::json("stages.json", &serde::de::Error::custom("unexpected token"));
         map_load_error(&err, "stages.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
         assert_eq!(ctx.errors()[0].kind, ErrorKind::ParseError);
@@ -1309,7 +1314,7 @@ mod tests {
         let err = LoadError::SchemaError {
             path: std::path::PathBuf::from("system/buses.json"),
             field: "id".to_string(),
-            message: "duplicate id".to_string(),
+            reason: duplicate_id_reason(),
         };
         map_load_error(&err, "system/buses.json", &mut ctx);
         assert_eq!(ctx.errors().len(), 1);
@@ -1324,9 +1329,11 @@ mod tests {
 
     #[test]
     fn schema_display_matches_the_pre_migration_text() {
+        use crate::ConstraintReason;
         use SchemaDiagnostic::{
             FileConstraintViolated, FileNonconforming, FileUnparsable, FileUnreadable,
         };
+        use novomodelo_core::ValidationError;
 
         let table: [(SchemaDiagnostic, &str, &str); 4] = [
             (
@@ -1338,7 +1345,9 @@ mod tests {
             ),
             (
                 FileUnparsable {
-                    parser_message: "unexpected token".to_owned(),
+                    detail: ParseDetail::Json(crate::JsonSyntaxError::from_serde_json(
+                        &serde::de::Error::custom("unexpected token"),
+                    )),
                 },
                 "schema.2",
                 "parse error: unexpected token",
@@ -1346,7 +1355,7 @@ mod tests {
             (
                 FileNonconforming {
                     field: "hydros[3].bus_id".to_owned(),
-                    parser_message: "duplicate id".to_owned(),
+                    reason: duplicate_id_reason(),
                 },
                 "schema.3",
                 "field hydros[3].bus_id: duplicate id",
@@ -1376,14 +1385,16 @@ mod tests {
                 "system/hydros.json",
                 std::io::Error::new(std::io::ErrorKind::NotFound, "not found"),
             ),
-            LoadError::parse("stages.json", "unexpected token"),
+            LoadError::json("stages.json", &serde::de::Error::custom("unexpected token")),
             LoadError::SchemaError {
                 path: std::path::PathBuf::from("system/buses.json"),
                 field: "id".to_string(),
-                message: "duplicate id".to_string(),
+                reason: duplicate_id_reason(),
             },
             LoadError::ConstraintError {
-                description: "cascade has a cycle".to_string(),
+                reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
+                    cycle_ids: vec![EntityId(1), EntityId(2)],
+                }]),
                 entries: Vec::new(),
             },
         ];
@@ -1398,7 +1409,7 @@ mod tests {
                 "not found",
                 "parse error: unexpected token",
                 "field id: duplicate id",
-                "constraint violation: cascade has a cycle",
+                "constraint violation: hydro cascade contains a cycle: [1, 2]",
             ]
         );
     }

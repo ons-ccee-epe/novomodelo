@@ -1,5 +1,101 @@
 //! Single owner of the rules a deficit-segment curve must satisfy.
 
+use std::fmt;
+
+/// A rule a deficit-segment curve breaks; `Display` is the English text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeficitCurveDefect {
+    /// The curve has no segments.
+    EmptyCurve,
+    /// A segment cost that is not strictly positive.
+    SegmentCostNotPositive {
+        /// The offending cost.
+        cost: f64,
+    },
+    /// The last segment has a finite depth instead of `null`.
+    LastSegmentCapped,
+    /// A segment cost that does not exceed the previous segment's.
+    CostsNotIncreasing {
+        /// Index of the segment whose cost is too low.
+        index: usize,
+        /// That segment's cost.
+        cost: f64,
+        /// Index of the preceding segment.
+        previous_index: usize,
+        /// The preceding segment's cost.
+        previous_cost: f64,
+    },
+    /// A segment other than the last with a `null` depth.
+    UncappedBeforeLast,
+    /// A segment depth that is NaN or infinite.
+    DepthNotFinite {
+        /// The offending depth.
+        depth: f64,
+    },
+    /// A segment depth below zero.
+    DepthNegative {
+        /// The offending depth.
+        depth: f64,
+    },
+}
+
+impl fmt::Display for DeficitCurveDefect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyCurve => f.write_str("deficit_segments must not be empty"),
+            Self::SegmentCostNotPositive { cost } => {
+                write!(f, "penalty value must be > 0.0, got {cost}")
+            }
+            Self::LastSegmentCapped => f.write_str(
+                "the last deficit segment must have depth_mw: null (uncapped final segment)",
+            ),
+            Self::CostsNotIncreasing {
+                index,
+                cost,
+                previous_index,
+                previous_cost,
+            } => write!(
+                f,
+                "deficit segment costs must be monotonically increasing: \
+                 segment[{index}].cost ({cost}) must be > segment[{previous_index}].cost ({previous_cost})"
+            ),
+            Self::UncappedBeforeLast => {
+                f.write_str("only the last deficit segment may have depth_mw: null")
+            }
+            Self::DepthNotFinite { depth } => write!(f, "depth_mw must be finite, got {depth}"),
+            Self::DepthNegative { depth } => write!(f, "depth_mw must be >= 0.0, got {depth}"),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl DeficitCurveDefect {
+    /// One defect per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        vec![
+            ("EmptyCurve", Self::EmptyCurve),
+            (
+                "SegmentCostNotPositive",
+                Self::SegmentCostNotPositive { cost: 0.0 },
+            ),
+            ("LastSegmentCapped", Self::LastSegmentCapped),
+            (
+                "CostsNotIncreasing",
+                Self::CostsNotIncreasing {
+                    index: 1,
+                    cost: 500.0,
+                    previous_index: 0,
+                    previous_cost: 5000.0,
+                },
+            ),
+            ("UncappedBeforeLast", Self::UncappedBeforeLast),
+            ("DepthNotFinite", Self::DepthNotFinite { depth: f64::NAN }),
+            ("DepthNegative", Self::DepthNegative { depth: -5.0 }),
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SegmentField {
     DepthMw,
@@ -24,14 +120,14 @@ pub(crate) enum CurveLocation {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CurveDefect {
     pub(crate) location: CurveLocation,
-    pub(crate) message: String,
+    pub(crate) defect: DeficitCurveDefect,
 }
 
 impl CurveDefect {
-    fn segment(index: usize, field: SegmentField, message: String) -> Self {
+    fn segment(index: usize, field: SegmentField, defect: DeficitCurveDefect) -> Self {
         Self {
             location: CurveLocation::Segment(index, field),
-            message,
+            defect,
         }
     }
 
@@ -60,7 +156,7 @@ where
     if len == 0 {
         return Err(CurveDefect {
             location: CurveLocation::Curve,
-            message: "deficit_segments must not be empty".to_string(),
+            defect: DeficitCurveDefect::EmptyCurve,
         });
     }
     let last = len - 1;
@@ -70,7 +166,7 @@ where
         return Err(CurveDefect::segment(
             j,
             SegmentField::Cost,
-            format!("penalty value must be > 0.0, got {cost}"),
+            DeficitCurveDefect::SegmentCostNotPositive { cost },
         ));
     }
 
@@ -82,8 +178,7 @@ where
         return Err(CurveDefect::segment(
             last,
             SegmentField::DepthMw,
-            "the last deficit segment must have depth_mw: null (uncapped final segment)"
-                .to_string(),
+            DeficitCurveDefect::LastSegmentCapped,
         ));
     }
 
@@ -94,22 +189,24 @@ where
             return Err(CurveDefect::segment(
                 j,
                 SegmentField::Cost,
-                format!(
-                    "deficit segment costs must be monotonically increasing: \
-                     segment[{j}].cost ({curr_cost}) must be > segment[{i}].cost ({prev_cost})"
-                ),
+                DeficitCurveDefect::CostsNotIncreasing {
+                    index: j,
+                    cost: curr_cost,
+                    previous_index: i,
+                    previous_cost: prev_cost,
+                },
             ));
         }
     }
 
     for (j, (depth, _)) in segments.take(last).enumerate() {
-        let message = match depth {
-            None => "only the last deficit segment may have depth_mw: null".to_string(),
-            Some(d) if !d.is_finite() => format!("depth_mw must be finite, got {d}"),
-            Some(d) if d < 0.0 => format!("depth_mw must be >= 0.0, got {d}"),
+        let defect = match depth {
+            None => DeficitCurveDefect::UncappedBeforeLast,
+            Some(d) if !d.is_finite() => DeficitCurveDefect::DepthNotFinite { depth: d },
+            Some(d) if d < 0.0 => DeficitCurveDefect::DepthNegative { depth: d },
             Some(_) => continue,
         };
-        return Err(CurveDefect::segment(j, SegmentField::DepthMw, message));
+        return Err(CurveDefect::segment(j, SegmentField::DepthMw, defect));
     }
 
     Ok(())
@@ -126,21 +223,72 @@ pub(crate) fn indices_cover_curve(distinct_sorted_indices: &[i32], n_segments: u
 
 #[cfg(test)]
 mod tests {
+    use super::DeficitCurveDefect::{
+        CostsNotIncreasing, DepthNegative, DepthNotFinite, EmptyCurve, LastSegmentCapped,
+        SegmentCostNotPositive, UncappedBeforeLast,
+    };
     use super::{
-        CurveDefect, CurveLocation, SegmentField, check_deficit_curve, indices_cover_curve,
+        CurveDefect, CurveLocation, DeficitCurveDefect, SegmentField, check_deficit_curve,
+        indices_cover_curve,
     };
 
-    fn refused(location: CurveLocation, message: &str) -> Result<(), CurveDefect> {
-        Err(CurveDefect {
-            location,
-            message: message.to_string(),
-        })
+    fn refused(location: CurveLocation, message: &str) -> Result<(), (CurveLocation, String)> {
+        Err((location, message.to_string()))
+    }
+
+    fn check<I>(segments: I) -> Result<(), (CurveLocation, String)>
+    where
+        I: IntoIterator<Item = (Option<f64>, f64)>,
+        I::IntoIter: ExactSizeIterator + Clone,
+    {
+        check_deficit_curve(segments).map_err(|found| (found.location, found.defect.to_string()))
+    }
+
+    #[test]
+    fn display_matches_the_pre_migration_text() {
+        let table: [(DeficitCurveDefect, &str); 7] = [
+            (EmptyCurve, "deficit_segments must not be empty"),
+            (
+                SegmentCostNotPositive { cost: 0.0 },
+                "penalty value must be > 0.0, got 0",
+            ),
+            (
+                LastSegmentCapped,
+                "the last deficit segment must have depth_mw: null (uncapped final segment)",
+            ),
+            (
+                CostsNotIncreasing {
+                    index: 1,
+                    cost: 500.0,
+                    previous_index: 0,
+                    previous_cost: 5000.0,
+                },
+                "deficit segment costs must be monotonically increasing: \
+                 segment[1].cost (500) must be > segment[0].cost (5000)",
+            ),
+            (
+                UncappedBeforeLast,
+                "only the last deficit segment may have depth_mw: null",
+            ),
+            (
+                DepthNotFinite { depth: f64::NAN },
+                "depth_mw must be finite, got NaN",
+            ),
+            (
+                DepthNegative { depth: -5.0 },
+                "depth_mw must be >= 0.0, got -5",
+            ),
+        ];
+        assert_eq!(table.len(), DeficitCurveDefect::samples().len());
+        for (defect, expected) in table {
+            assert_eq!(defect.to_string(), expected);
+        }
     }
 
     #[test]
     fn empty_curve_is_refused() {
         assert_eq!(
-            check_deficit_curve(Vec::<(Option<f64>, f64)>::new()),
+            check(Vec::<(Option<f64>, f64)>::new()),
             refused(CurveLocation::Curve, "deficit_segments must not be empty"),
         );
     }
@@ -148,21 +296,21 @@ mod tests {
     #[test]
     fn cost_defects_take_precedence_over_depth_defects() {
         assert_eq!(
-            check_deficit_curve([(Some(-5.0), 0.0), (None, 5000.0)]),
+            check([(Some(-5.0), 0.0), (None, 5000.0)]),
             refused(
                 CurveLocation::Segment(0, SegmentField::Cost),
                 "penalty value must be > 0.0, got 0",
             ),
         );
         assert_eq!(
-            check_deficit_curve([(Some(-5.0), 500.0), (Some(1.0), 5000.0)]),
+            check([(Some(-5.0), 500.0), (Some(1.0), 5000.0)]),
             refused(
                 CurveLocation::Segment(1, SegmentField::DepthMw),
                 "the last deficit segment must have depth_mw: null (uncapped final segment)",
             ),
         );
         assert_eq!(
-            check_deficit_curve([(Some(-5.0), 5000.0), (None, 500.0)]),
+            check([(Some(-5.0), 5000.0), (None, 500.0)]),
             refused(
                 CurveLocation::Segment(1, SegmentField::Cost),
                 "deficit segment costs must be monotonically increasing: \
@@ -174,7 +322,7 @@ mod tests {
     #[test]
     fn non_last_null_depth_is_refused() {
         assert_eq!(
-            check_deficit_curve([(Some(10.0), 100.0), (None, 200.0), (None, 300.0)]),
+            check([(Some(10.0), 100.0), (None, 200.0), (None, 300.0)]),
             refused(
                 CurveLocation::Segment(1, SegmentField::DepthMw),
                 "only the last deficit segment may have depth_mw: null",
@@ -186,7 +334,7 @@ mod tests {
     fn non_finite_depth_is_refused() {
         for (depth, shown) in [(f64::NAN, "NaN"), (f64::INFINITY, "inf")] {
             assert_eq!(
-                check_deficit_curve([(Some(depth), 500.0), (None, 5000.0)]),
+                check([(Some(depth), 500.0), (None, 5000.0)]),
                 refused(
                     CurveLocation::Segment(0, SegmentField::DepthMw),
                     &format!("depth_mw must be finite, got {shown}"),
@@ -198,7 +346,7 @@ mod tests {
     #[test]
     fn negative_depth_is_refused() {
         assert_eq!(
-            check_deficit_curve([(Some(-5.0), 500.0), (None, 5000.0)]),
+            check([(Some(-5.0), 500.0), (None, 5000.0)]),
             refused(
                 CurveLocation::Segment(0, SegmentField::DepthMw),
                 "depth_mw must be >= 0.0, got -5",
@@ -208,10 +356,7 @@ mod tests {
 
     #[test]
     fn zero_depth_is_accepted() {
-        assert_eq!(
-            check_deficit_curve([(Some(0.0), 500.0), (None, 5000.0)]),
-            Ok(()),
-        );
+        assert_eq!(check([(Some(0.0), 500.0), (None, 5000.0)]), Ok(()),);
     }
 
     #[test]
@@ -233,11 +378,11 @@ mod tests {
     fn field_path_renders_curve_and_segment_locations() {
         let curve = CurveDefect {
             location: CurveLocation::Curve,
-            message: String::new(),
+            defect: EmptyCurve,
         };
         let segment = CurveDefect {
             location: CurveLocation::Segment(2, SegmentField::Cost),
-            message: String::new(),
+            defect: EmptyCurve,
         };
         assert_eq!(
             curve.field_path("bus.deficit_segments"),

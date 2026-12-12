@@ -2639,7 +2639,7 @@ mod tests {
 
     fn schema_fault(json: &str) -> (String, String) {
         match load_generic(json).err() {
-            Some(LoadError::SchemaError { field, message, .. }) => (field, message),
+            Some(LoadError::SchemaError { field, reason, .. }) => (field, reason.to_string()),
             other => panic!("expected a SchemaError, got: {other:?}"),
         }
     }

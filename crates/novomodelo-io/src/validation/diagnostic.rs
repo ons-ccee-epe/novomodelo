@@ -15,7 +15,7 @@ pub use super::referential::ReferentialDiagnostic;
 pub use super::scalar_parameters::ScalarParametersDiagnostic;
 pub use super::schema::SchemaDiagnostic;
 pub use super::semantic::{
-    BlockBoundsDiagnostic, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, BusDeficitOverridesDiagnostic, ConstraintsDiagnostic,
     CorrelationDiagnostic, HydroDiagnostic, InflowSeedingDiagnostic, PostStudyCalendarDiagnostic,
     PostStudyFormatDiagnostic, PumpingDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
     SobolDiagnostic, StagesDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,

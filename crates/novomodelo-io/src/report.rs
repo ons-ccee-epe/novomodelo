@@ -104,8 +104,7 @@ impl ValidationReport {
     /// assert!(json.contains("warnings"));
     /// ```
     pub fn to_json(&self) -> Result<String, LoadError> {
-        serde_json::to_string_pretty(self)
-            .map_err(|e| LoadError::parse("<report>", format!("JSON serialization failed: {e}")))
+        serde_json::to_string_pretty(self).map_err(|e| LoadError::report_serialization(&e))
     }
 }
 
@@ -123,7 +122,7 @@ impl ValidationReport {
 /// use novomodelo_io::validation::diagnostic::{
 ///     ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
 /// };
-/// use novomodelo_io::generate_report;
+/// use novomodelo_io::{JsonSyntaxError, ParseDetail, generate_report};
 ///
 /// let mut ctx = ValidationContext::new();
 /// ctx.record(
@@ -137,7 +136,9 @@ impl ValidationReport {
 ///     "stages.json",
 ///     None::<&str>,
 ///     SchemaDiagnostic::FileUnparsable {
-///         parser_message: "unexpected token".to_owned(),
+///         detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+///             &serde::de::Error::custom("unexpected token"),
+///         )),
 ///     },
 /// );
 /// ctx.record(
@@ -201,6 +202,7 @@ mod tests {
     use crate::validation::diagnostic::{
         ReferentialDiagnostic, SchemaDiagnostic, StructuralDiagnostic,
     };
+    use crate::{JsonSyntaxError, ParseDetail};
 
     fn make_context_with_errors_and_warnings() -> ValidationContext {
         let mut ctx = ValidationContext::new();
@@ -215,7 +217,9 @@ mod tests {
             "stages.json",
             Some("stage_001"),
             SchemaDiagnostic::FileUnparsable {
-                parser_message: "unexpected token at line 42".to_owned(),
+                detail: ParseDetail::Json(JsonSyntaxError::from_serde_json(
+                    &serde::de::Error::custom("unexpected token at line 42"),
+                )),
             },
         );
         ctx.record(

@@ -152,7 +152,7 @@ pub(crate) enum RunError {
     /// stage/iteration/scenario) without losing the message text.
     Sddp {
         /// The typed SDDP error.
-        error: SddpError,
+        error: Box<SddpError>,
         /// The verbatim descriptive message (preserved so `match=` assertions pass).
         message: String,
     },
@@ -199,7 +199,7 @@ pub(crate) enum PhaseError {
     /// A typed SDDP failure carried verbatim with its descriptive message.
     Sddp {
         /// The typed SDDP error.
-        error: SddpError,
+        error: Box<SddpError>,
         /// The verbatim descriptive message.
         message: String,
     },
@@ -430,7 +430,7 @@ pub(crate) fn run_training_phase_py(
         )
         .map_err(|e| PhaseError::Sddp {
             message: format!("{TRAINING_ERROR_PREFIX}: {e}"),
-            error: e,
+            error: Box::new(e),
         })?;
 
     let events: Vec<_> = event_rx.try_iter().collect();
@@ -496,7 +496,7 @@ pub(crate) fn run_training_phase_py_streaming(
     let drain_result = drain_handle.join();
     let training_outcome = training_outcome.map_err(|e| PhaseError::Sddp {
         message: format!("{TRAINING_ERROR_PREFIX}: {e}"),
-        error: e,
+        error: Box::new(e),
     })?;
     let (events, captured_pyerr) =
         drain_result.map_err(|_| format!("{INTERNAL_ERROR_PREFIX}: drain thread panicked"))?;
@@ -738,7 +738,7 @@ pub(crate) fn run_simulation_phase_py(
             let message = format!("{SIMULATION_ERROR_PREFIX}: {e}");
             PhaseError::Sddp {
                 message,
-                error: SddpError::from(e),
+                error: Box::new(SddpError::from(e)),
             }
         });
     drop(result_tx);
@@ -925,7 +925,7 @@ fn setup_phase_error(err: SddpError, phase_prefix: Option<&str>) -> PhaseError {
     };
     PhaseError::Sddp {
         message,
-        error: err,
+        error: Box::new(err),
     }
 }
 
@@ -941,7 +941,7 @@ fn boundary_phase_error(err: SddpError) -> PhaseError {
     };
     PhaseError::Sddp {
         message: format!("{prefix}: {err}"),
-        error: err,
+        error: Box::new(err),
     }
 }
 
@@ -1788,10 +1788,9 @@ mod tests {
         let validation = SddpError::Validation("no terminal pool".to_string());
         let expected = format!("{BOUNDARY_CUT_ERROR_PREFIX}: {validation}");
         match boundary_phase_error(validation) {
-            PhaseError::Sddp {
-                message,
-                error: SddpError::Validation(_),
-            } => assert_eq!(message, expected),
+            PhaseError::Sddp { message, error } if matches!(*error, SddpError::Validation(_)) => {
+                assert_eq!(message, expected);
+            }
             other => panic!("expected a typed Validation, got {other:?}"),
         }
 
@@ -1801,10 +1800,11 @@ mod tests {
         };
         let expected = format!("{POLICY_VALIDATION_ERROR_PREFIX}: {mismatch}");
         match boundary_phase_error(mismatch) {
-            PhaseError::Sddp {
-                message,
-                error: SddpError::PolicySoftwareMismatch { .. },
-            } => assert_eq!(message, expected),
+            PhaseError::Sddp { message, error }
+                if matches!(*error, SddpError::PolicySoftwareMismatch { .. }) =>
+            {
+                assert_eq!(message, expected);
+            }
             other => panic!("expected a typed PolicySoftwareMismatch, got {other:?}"),
         }
     }

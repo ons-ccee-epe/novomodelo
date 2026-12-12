@@ -85,6 +85,9 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::constraints::ConstraintsReason;
 
 fn optional_value(col: Option<&Float64Array>, row: usize) -> Option<f64> {
     col.filter(|c| !c.is_null(row)).map(|c| c.value(row))
@@ -299,19 +302,18 @@ fn validate_optional_bounded(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{file_label}[{row_idx}].{column}"),
-                message: format!("value must be finite, got {v}"),
+                reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite { value: v })),
             });
         }
-        let (rejected, bound) = if allow_zero {
-            (v < 0.0, ">=")
-        } else {
-            (v <= 0.0, ">")
-        };
+        let rejected = if allow_zero { v < 0.0 } else { v <= 0.0 };
         if rejected {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{file_label}[{row_idx}].{column}"),
-                message: format!("value must be {bound} 0.0, got {v}"),
+                reason: SchemaReason::Constraints(ConstraintsReason::ValueBelowZero {
+                    allow_zero,
+                    value: v,
+                }),
             });
         }
     }
@@ -955,7 +957,8 @@ mod tests {
         let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("excess_cost"),
                     "field should contain 'excess_cost', got: {field}"
@@ -977,7 +980,8 @@ mod tests {
         let err = parse_penalty_overrides_bus(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("excess_cost"),
                     "field should contain 'excess_cost', got: {field}"
@@ -1087,7 +1091,8 @@ mod tests {
         let err = parse_penalty_overrides_line(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("exchange_cost"),
                     "field should contain 'exchange_cost', got: {field}"
@@ -1109,7 +1114,8 @@ mod tests {
         let err = parse_penalty_overrides_line(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("exchange_cost"),
                     "field should contain 'exchange_cost', got: {field}"
@@ -1347,7 +1353,8 @@ mod tests {
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("spillage_cost"),
                     "field should contain 'spillage_cost', got: {field}"
@@ -1382,7 +1389,8 @@ mod tests {
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("evaporation_violation_cost"),
                     "field should contain 'evaporation_violation_cost', got: {field}"
@@ -1510,7 +1518,8 @@ mod tests {
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("inflow_nonnegativity_cost"),
                     "field should contain 'inflow_nonnegativity_cost', got: {field}"
@@ -1553,7 +1562,8 @@ mod tests {
             "error should name fpha_violation_cost, got: {err}"
         );
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "penalty_overrides_hydro[2].fpha_violation_cost");
                 assert!(
                     message.contains("must be > 0.0"),
@@ -1711,7 +1721,8 @@ mod tests {
         let err = parse_penalty_overrides_ncs(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("curtailment_cost"),
                     "field should contain 'curtailment_cost', got: {field}"
@@ -1763,7 +1774,8 @@ mod tests {
         let tmp = write_parquet(&make_single_hydro_column_batch("turbined_cost", -0.01));
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("turbined_cost"), "got field: {field}");
                 assert!(message.contains("must be >= 0.0"), "got: {message}");
             }
@@ -1783,7 +1795,8 @@ mod tests {
         let tmp = write_parquet(&make_single_hydro_column_batch("diversion_cost", -0.01));
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("diversion_cost"), "got field: {field}");
                 assert!(message.contains("must be >= 0.0"), "got: {message}");
             }
@@ -1796,7 +1809,8 @@ mod tests {
         let tmp = write_parquet(&make_single_hydro_column_batch("spillage_cost", 0.0));
         let err = parse_penalty_overrides_hydro(tmp.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(field.contains("spillage_cost"), "got field: {field}");
                 assert!(message.contains("must be > 0.0"), "got: {message}");
             }
@@ -1812,7 +1826,8 @@ mod tests {
         let err = parse_penalty_overrides_ncs(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("curtailment_cost"),
                     "field should contain 'curtailment_cost', got: {field}"

@@ -11,11 +11,12 @@ use novomodelo_stochastic::par::{
     AnnualParams, ClosureRejection, check_stationarity, check_stationarity_annual,
 };
 
+use crate::StageIdResolver;
 use crate::config::HistoricalYearRange;
 use crate::extensions::{FphaColumnLayout, FphaHyperplaneRow};
 use crate::resolution::{PenaltiesEntitySlices, PenaltiesOverrides, resolve_penalties};
 use crate::scenarios::estimation::estimation_samples;
-use crate::{LoadError, StageIdResolver};
+use crate::stage_resolve::StageResolveError;
 
 use super::super::{
     ValidationContext,
@@ -150,8 +151,8 @@ pub enum ScenariosDiagnostic {
     },
     /// An external-library row carries a `stage_id` that is not a declared study stage.
     ExternalStageUnresolved {
-        /// The message of the stage-id resolver, verbatim.
-        message: String,
+        /// The stage-id resolver's error.
+        error: StageResolveError,
     },
     /// An external library repeats an `(entity, scenario_id)` pair within a stage.
     ExternalDuplicateRow {
@@ -436,7 +437,10 @@ impl ScenariosDiagnostic {
             (
                 "ExternalStageUnresolved",
                 Self::ExternalStageUnresolved {
-                    message: "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]".to_string(),
+                    error: StageResolveError {
+                        stage_id: 5,
+                        declared: vec![0, 1],
+                    },
                 },
             ),
             (
@@ -664,7 +668,7 @@ impl fmt::Display for ScenariosDiagnostic {
                  external_{class}_scenarios.parquet data was found; \
                  external scheme requires corresponding scenario file"
             ),
-            Self::ExternalStageUnresolved { message } => f.write_str(message),
+            Self::ExternalStageUnresolved { error } => fmt::Display::fmt(error, f),
             Self::ExternalDuplicateRow {
                 class,
                 stage_id,
@@ -1542,13 +1546,12 @@ fn extract_class(
         // A2: an out-of-range stage_id is rejected through the shared
         // StageIdResolver constructor, never silently dropped.
         let Some(stage_idx) = resolver.resolve(stage_id) else {
-            emit_resolver_error(
-                ctx,
-                resolver.unresolved_stage_id_error(
-                    file,
-                    format!("{row_label}[{i}].stage_id"),
-                    stage_id,
-                ),
+            ctx.record(
+                file,
+                Some(format!("{row_label}[{i}].stage_id")),
+                ScenariosDiagnostic::ExternalStageUnresolved {
+                    error: resolver.unresolved_stage_id_error(stage_id),
+                },
             );
             continue;
         };
@@ -1624,24 +1627,6 @@ fn extract_class(
         cells,
         entities,
         raw_c,
-    }
-}
-
-/// Feed [`StageIdResolver::unresolved_stage_id_error`] into the
-/// validation context so A2 reports the identical message shape the
-/// `noise_openings.parquet` resolver uses — one message shape, not two.
-fn emit_resolver_error(ctx: &mut ValidationContext, err: LoadError) {
-    if let LoadError::SchemaError {
-        path,
-        field,
-        message,
-    } = err
-    {
-        ctx.record(
-            path,
-            Some(field),
-            ScenariosDiagnostic::ExternalStageUnresolved { message },
-        );
     }
 }
 
@@ -2090,6 +2075,7 @@ mod tests {
             BlockFactor, InflowAnnualComponentRow, InflowArCoefficientRow, InflowHistoryRow,
             InflowSeasonalStatsRow, LoadFactorEntry, LoadSeasonalStatsRow,
         },
+        stage_resolve::StageResolveError,
         stages::{PostStudyCalendars, StagesData},
         validation::{ErrorKind, ValidationContext, ValidationEntry, schema::ParsedData},
     };
@@ -5306,7 +5292,10 @@ mod tests {
             ),
             (
                 D::ExternalStageUnresolved {
-                    message: "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]".to_string(),
+                    error: StageResolveError {
+                        stage_id: 5,
+                        declared: vec![0, 1],
+                    },
                 },
                 "semantic.5b.47",
                 "stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]",

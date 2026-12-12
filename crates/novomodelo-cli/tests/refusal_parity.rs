@@ -21,8 +21,11 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 mod common;
+use common::golden::{Rule, assert_golden, normalize, render_cases};
 use common::i18n::{Active as T, ErrorText};
-use common::{case_dir, copy_dir_recursive, novomodelo, restamp_policy_version};
+use common::{
+    case_dir, copy_dir_recursive, novomodelo, novomodelo_scrubbed, restamp_policy_version,
+};
 
 enum Outcome {
     BracketedRefusal { kind: &'static str },
@@ -109,7 +112,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "overlap within one resolution level",
+        fragment: by_locale(
+            "overlap within one resolution level",
+            "se sobrepõem dentro de um nível de resolução",
+        ),
     },
     ParityRow {
         name: "generic_constraint_repeated_block_argument",
@@ -118,7 +124,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "repeated block argument in variable",
+        fragment: by_locale(
+            "repeated block argument in variable",
+            "argumento de patamar repetido na variável",
+        ),
     },
     ParityRow {
         name: "stage_volume_term_with_a_block_argument",
@@ -127,7 +136,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "does not accept a block argument",
+        fragment: by_locale(
+            "does not accept a block argument",
+            "não aceita argumento de patamar",
+        ),
     },
     ParityRow {
         name: "stage_volume_term_beside_a_per_block_term",
@@ -196,7 +208,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+        fragment: by_locale(
+            "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+            "coluna desconhecida \"max_turbined_m3\"; você quis dizer \"max_turbined_m3s\"?",
+        ),
     },
     ParityRow {
         name: "bus_deficit_override_incomplete_key",
@@ -217,7 +232,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "nomeia o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_current_directory",
@@ -226,7 +244,10 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "nomeia o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_parent_directory",
@@ -235,56 +256,80 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::BracketedRefusal {
             kind: "SchemaViolation",
         },
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "nomeia o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_naming_the_output_directory",
         base_case: "1dtoy",
         mutate: output_directory_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "nomeia o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_path_climbing_back_into_the_output_directory",
         base_case: "1dtoy",
         mutate: climbing_back_into_the_output_directory_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names the output directory or one of its ancestors",
+        fragment: by_locale(
+            "names the output directory or one of its ancestors",
+            "nomeia o diretório de saída ou um de seus ancestrais",
+        ),
     },
     ParityRow {
         name: "policy_directory_holding_an_unrecognized_file",
         base_case: "1dtoy",
         mutate: unrecognized_file_in_the_policy_directory,
         outcome: Outcome::PlainRefusal,
-        fragment: "is not part of a checkpoint",
+        fragment: by_locale(
+            "is not part of a checkpoint",
+            "não faz parte de um checkpoint",
+        ),
     },
     ParityRow {
         name: "policy_path_inside_a_simulation_family_directory",
         base_case: "1dtoy",
         mutate: simulation_family_child_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "lies inside simulation/costs, which a run removes whole",
+        fragment: by_locale(
+            "lies inside simulation/costs, which a run removes whole",
+            "fica dentro de simulation/costs, que uma execução remove por inteiro",
+        ),
     },
     ParityRow {
         name: "policy_path_naming_the_simulation_solver_directory",
         base_case: "1dtoy",
         mutate: simulation_solver_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "names simulation/solver, which holds files a run writes",
+        fragment: by_locale(
+            "names simulation/solver, which holds files a run writes",
+            "nomeia simulation/solver, que contém arquivos que uma execução grava",
+        ),
     },
     ParityRow {
         name: "policy_path_containing_a_cleared_directory",
         base_case: "1dtoy",
         mutate: simulation_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "contains simulation/costs, which a run removes whole",
+        fragment: by_locale(
+            "contains simulation/costs, which a run removes whole",
+            "contém simulation/costs, que uma execução remove por inteiro",
+        ),
     },
     ParityRow {
         name: "policy_path_containing_the_training_solver_directory",
         base_case: "1dtoy",
         mutate: training_policy_path,
         outcome: Outcome::PlainRefusal,
-        fragment: "contains training/solver, which holds files a run writes",
+        fragment: by_locale(
+            "contains training/solver, which holds files a run writes",
+            "contém training/solver, que contém arquivos que uma execução grava",
+        ),
     },
     ParityRow {
         name: "historical_forward_scheme_without_inflow_history",
@@ -302,7 +347,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "field training.stopping_rules: must contain an iteration_limit rule",
-            "campo training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: deve conter um critério de parada iteration_limit",
         ),
     },
     ParityRow {
@@ -314,7 +359,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "field training.stopping_rules: must contain an iteration_limit rule",
-            "campo training.stopping_rules: must contain an iteration_limit rule",
+            "campo training.stopping_rules: deve conter um critério de parada iteration_limit",
         ),
     },
     ParityRow {
@@ -588,6 +633,58 @@ const ROWS: &[ParityRow] = &[
         mutate: boundary_conditions_unknown_field,
         outcome: Outcome::BracketedRefusal { kind: "ParseError" },
         fragment: "unknown field",
+    },
+];
+
+struct Probe {
+    name: &'static str,
+    base_case: &'static str,
+    mutate: fn(&Path),
+    exit_code: i32,
+}
+
+const PROBES: &[Probe] = &[
+    Probe {
+        name: "negative-storage",
+        base_case: "1dtoy",
+        mutate: negative_max_storage,
+        exit_code: 1,
+    },
+    Probe {
+        name: "unknown-enum-value",
+        base_case: "1dtoy",
+        mutate: unknown_selection_method,
+        exit_code: 1,
+    },
+    Probe {
+        name: "empty-stopping-rules",
+        base_case: "deterministic/d01-thermal-dispatch",
+        mutate: empty_stopping_rules,
+        exit_code: 1,
+    },
+    Probe {
+        name: "truncated-json",
+        base_case: "1dtoy",
+        mutate: truncated_hydros_json,
+        exit_code: 1,
+    },
+    Probe {
+        name: "setup-refusal",
+        base_case: "1dtoy",
+        mutate: lognormal_3p_with_enumerated_training,
+        exit_code: 1,
+    },
+    Probe {
+        name: "stochastic-error",
+        base_case: "1dtoy",
+        mutate: historical_forward_scheme,
+        exit_code: 1,
+    },
+    Probe {
+        name: "policy-load-warning",
+        base_case: "1dtoy",
+        mutate: simulation_only_policy_with_unused_stored_bases,
+        exit_code: 0,
     },
 ];
 
@@ -1176,6 +1273,24 @@ fn boundary_conditions_unknown_field(case: &Path) {
     });
 }
 
+fn negative_max_storage(case: &Path) {
+    edit_json(&case.join("system/hydros.json"), |hydros| {
+        hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = json!(-5);
+    });
+}
+
+fn unknown_selection_method(case: &Path) {
+    edit_json(&case.join("config.json"), |config| {
+        config["training"]["selection"]["method"] = json!("bogus");
+    });
+}
+
+fn truncated_hydros_json(case: &Path) {
+    let hydros = case.join("system/hydros.json");
+    let bytes = fs::read(&hydros).unwrap();
+    fs::write(hydros, &bytes[..40]).unwrap();
+}
+
 struct Observed<'a> {
     code: Option<i32>,
     text: &'a str,
@@ -1306,6 +1421,38 @@ fn a_resume_over_the_boundary_it_was_interrupted_over_validates() {
         "{}",
         String::from_utf8_lossy(&validate.stdout)
     );
+}
+
+#[test]
+fn payload_probes_match_golden() {
+    let cases: Vec<(&str, Vec<String>)> = PROBES
+        .iter()
+        .map(|probe| {
+            let dir = TempDir::new().unwrap();
+            copy_dir_recursive(&case_dir(probe.base_case), dir.path());
+            (probe.mutate)(dir.path());
+            let output = novomodelo_scrubbed()
+                .arg("validate")
+                .arg(dir.path())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(probe.exit_code),
+                "{}: {stdout}",
+                probe.name
+            );
+            let mask = Rule::Substitute {
+                expected: dir.path().display().to_string(),
+                placeholder: "<CASE>",
+            };
+            let masked = normalize(&stdout, &[mask]);
+            (probe.name, masked.lines().map(str::to_owned).collect())
+        })
+        .collect();
+
+    assert_golden("e2e/payload-probes.stdout", &render_cases(&cases));
 }
 
 #[test]

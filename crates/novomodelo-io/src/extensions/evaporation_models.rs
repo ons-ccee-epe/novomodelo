@@ -29,6 +29,8 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::parquet_helpers::{ParquetColumns, open_parquet_input};
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
 
 /// A single fitted evaporation-model coefficient row.
 ///
@@ -121,7 +123,9 @@ pub fn parse_evaporation_models(path: &Path) -> Result<Vec<EvaporationModelRow>,
                     return Err(LoadError::SchemaError {
                         path: path.to_path_buf(),
                         field: format!("evaporation_models[{i}].{column}"),
-                        message: format!("value must be finite, got {value}"),
+                        reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite {
+                            value,
+                        })),
                     });
                 }
             }
@@ -151,4 +155,38 @@ pub fn parse_evaporation_models(path: &Path) -> Result<Vec<EvaporationModelRow>,
     });
 
     Ok(rows)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::output::write_evaporation_models;
+
+    #[test]
+    fn non_finite_coefficient_is_rejected_with_its_value() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evaporation_models.parquet");
+        let rows = [EvaporationModelRow {
+            hydro_id: EntityId::from(66),
+            stage_id: None,
+            intercept_m3s: 12.5,
+            volume_slope_m3s_per_hm3: f64::NAN,
+            reference_volume_hm3: 14_500.0,
+            source: "default_midpoint".to_string(),
+        }];
+        write_evaporation_models(&path, &rows).unwrap();
+
+        let err = parse_evaporation_models(&path).unwrap_err();
+
+        assert!(matches!(
+            &err,
+            LoadError::SchemaError { field, .. }
+                if field == "evaporation_models[0].volume_slope_m3s_per_hm3"
+        ));
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "value must be finite, got NaN"
+        );
+    }
 }

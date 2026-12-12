@@ -107,6 +107,9 @@ use serde::Deserialize;
 use crate::LoadError;
 use crate::constraints::reference_cycles::detect_cycles;
 use crate::expression::lower::lower_scalar_body;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::{CommonReason, CycleKind};
+use crate::schema_reason::scalar_parameters::ScalarParametersReason;
 
 // Intermediate types with inline payload fields: `ScalarParameter` cannot be
 // deserialized directly because the JSON places payload fields flat alongside
@@ -307,7 +310,7 @@ pub fn parse_scalar_parameters_json(path: &Path) -> Result<Vec<ScalarParameter>,
     let text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let file: ScalarParametersFile =
-        serde_json::from_str(&text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&text).map_err(|e| LoadError::json(path, &e))?;
 
     let entries = file.scalar_parameters;
     let (converted, name_to_id) = convert_entries(&entries, path)?;
@@ -352,7 +355,9 @@ fn convert_entries<'a>(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].id"),
-                message: format!("duplicate id {}", entry.id),
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::DuplicateParameterId { id: entry.id },
+                ),
             });
         }
 
@@ -360,16 +365,17 @@ fn convert_entries<'a>(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].name"),
-                message: "name must not be empty".to_string(),
+                reason: SchemaReason::ScalarParameters(ScalarParametersReason::EmptyName),
             });
         }
         if entry.name != entry.name.trim() {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].name"),
-                message: format!(
-                    "name must not have leading or trailing whitespace, got {:?}",
-                    entry.name
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::NameHasOuterWhitespace {
+                        name: entry.name.clone(),
+                    },
                 ),
             });
         }
@@ -381,7 +387,9 @@ fn convert_entries<'a>(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].name"),
-                message: format!("duplicate name {:?}", entry.name),
+                reason: SchemaReason::ScalarParameters(ScalarParametersReason::DuplicateName {
+                    name: entry.name.clone(),
+                }),
             });
         }
 
@@ -404,7 +412,7 @@ fn lower_expression_body(
         .map_err(|diagnostic| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].expression"),
-            message: diagnostic.render(body),
+            reason: SchemaReason::Expression(Box::new(diagnostic.render(body))),
         })
 }
 
@@ -435,10 +443,10 @@ fn reject_expression_cycles(params: &[ScalarParameter], path: &Path) -> Result<(
         })
         .collect();
 
-    detect_cycles(&graph, "expression-parameter").map_err(|message| LoadError::SchemaError {
+    detect_cycles(&graph, CycleKind::ExpressionParameter).map_err(|reason| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: "scalar_parameters".to_string(),
-        message,
+        reason: SchemaReason::Common(Box::new(reason)),
     })
 }
 
@@ -457,16 +465,17 @@ fn convert_entry_to_kind<'a>(
         let owners = RawParameterKind::ALL
             .into_iter()
             .filter(|kind| kind.payload_field() == stray)
-            .map(|kind| format!("\"{}\"", kind.as_str()))
-            .collect::<Vec<_>>()
-            .join(" or ");
+            .map(RawParameterKind::as_str)
+            .collect();
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].{}", stray.as_str()),
-            message: format!(
-                "\"{}\" is only valid for kind {owners}, not \"{}\"",
-                stray.as_str(),
-                entry.kind.as_str()
+            reason: SchemaReason::ScalarParameters(
+                ScalarParametersReason::PayloadFieldForOtherKind {
+                    field: stray.as_str(),
+                    owners,
+                    kind: entry.kind.as_str(),
+                },
             ),
         });
     }
@@ -495,7 +504,10 @@ fn expression_body<'a>(
         .ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].expression"),
-            message: "\"expression\" kind requires an \"expression\" field".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+                kind: "expression",
+                field: "expression",
+            }),
         })
 }
 
@@ -509,13 +521,16 @@ fn convert_constant(
     let value = entry.value.ok_or_else(|| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: format!("scalar_parameters[{i}].value"),
-        message: "\"constant\" kind requires a \"value\" field".to_string(),
+        reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+            kind: "constant",
+            field: "value",
+        }),
     })?;
     if !value.is_finite() {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].value"),
-            message: format!("value must be finite, got {value}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::ValueNotFinite { value })),
         });
     }
     Ok(ParameterKind::Constant { value })
@@ -534,14 +549,19 @@ fn convert_per_stage(
         .ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].values"),
-            message: "\"per_stage\" kind requires a \"values\" field".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+                kind: "per_stage",
+                field: "values",
+            }),
         })?;
 
     if pairs.is_empty() {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].values"),
-            message: "\"per_stage\" kind requires at least one entry".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresEntry {
+                kind: "per_stage",
+            }),
         });
     }
 
@@ -553,7 +573,11 @@ fn convert_per_stage(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].values"),
-                message: format!("duplicate stage_id {} in per_stage values", window[0].0),
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::DuplicateStageValue {
+                        stage_id: window[0].0,
+                    },
+                ),
             });
         }
     }
@@ -564,9 +588,11 @@ fn convert_per_stage(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].values"),
-                message: format!(
-                    "per_stage values must have contiguous stage_ids starting at 0; \
-                     expected stage_id {expected_i32} but got {actual}"
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::StageValuesNotContiguous {
+                        expected: expected_i32,
+                        actual,
+                    },
                 ),
             });
         }
@@ -577,7 +603,9 @@ fn convert_per_stage(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].values"),
-                message: format!("value for stage_id {stage_id} must be finite, got {v}"),
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::StageValueNotFinite { stage_id, value: v },
+                ),
             });
         }
     }
@@ -600,14 +628,19 @@ fn convert_seasonal(
         .ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].values"),
-            message: "\"seasonal\" kind requires a \"values\" field".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+                kind: "seasonal",
+                field: "values",
+            }),
         })?;
 
     if pairs.is_empty() {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].values"),
-            message: "\"seasonal\" kind requires at least one entry".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresEntry {
+                kind: "seasonal",
+            }),
         });
     }
 
@@ -619,14 +652,21 @@ fn convert_seasonal(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].values"),
-                message: format!("duplicate season_id {season_id} in seasonal values"),
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::DuplicateSeasonValue { season_id },
+                ),
             });
         }
         if !v.is_finite() {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].values"),
-                message: format!("value for season_id {season_id} must be finite, got {v}"),
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::SeasonValueNotFinite {
+                        season_id,
+                        value: v,
+                    },
+                ),
             });
         }
     }
@@ -645,7 +685,10 @@ fn convert_computed(
     let computed_spec = entry.computed_spec.ok_or_else(|| LoadError::SchemaError {
         path: path.to_path_buf(),
         field: format!("scalar_parameters[{i}].computed_spec"),
-        message: "\"computed\" kind requires a \"computed_spec\" field".to_string(),
+        reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+            kind: "computed",
+            field: "computed_spec",
+        }),
     })?;
     Ok(ParameterKind::Computed { computed_spec })
 }
@@ -664,14 +707,19 @@ fn convert_per_stage_block(
         .ok_or_else(|| LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].block_values"),
-            message: "\"per_stage_block\" kind requires a \"block_values\" field".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresField {
+                kind: "per_stage_block",
+                field: "block_values",
+            }),
         })?;
 
     if triples.is_empty() {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("scalar_parameters[{i}].block_values"),
-            message: "\"per_stage_block\" kind requires at least one entry".to_string(),
+            reason: SchemaReason::ScalarParameters(ScalarParametersReason::KindRequiresEntry {
+                kind: "per_stage_block",
+            }),
         });
     }
 
@@ -683,9 +731,11 @@ fn convert_per_stage_block(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].block_values"),
-                message: format!(
-                    "duplicate (stage_id, block_id) pair ({}, {}) in per_stage_block values",
-                    window[0].0, window[0].1
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::DuplicateStageBlockValue {
+                        stage_id: window[0].0,
+                        block_id: window[0].1,
+                    },
                 ),
             });
         }
@@ -696,8 +746,12 @@ fn convert_per_stage_block(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("scalar_parameters[{i}].block_values"),
-                message: format!(
-                    "value for (stage_id {stage_id}, block_id {block_id}) must be finite, got {v}"
+                reason: SchemaReason::ScalarParameters(
+                    ScalarParametersReason::StageBlockValueNotFinite {
+                        stage_id,
+                        block_id,
+                        value: v,
+                    },
                 ),
             });
         }
@@ -723,8 +777,9 @@ mod tests {
 
     fn schema_error(json: &str) -> (String, String) {
         let tmp = write_json(json);
-        match parse_scalar_parameters_json(tmp.path()).unwrap_err() {
-            LoadError::SchemaError { field, message, .. } => (field, message),
+        let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, .. } => (field.clone(), err.schema_message().unwrap()),
             other => panic!("expected SchemaError, got: {other:?}"),
         }
     }
@@ -803,8 +858,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("duplicate id"),
                     "message should contain 'duplicate id', got: {message}"
@@ -826,8 +882,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("duplicate name"),
                     "message should contain 'duplicate name', got: {message}"
@@ -848,8 +905,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("name"),
                     "field should contain 'name', got: {field}"
@@ -897,8 +955,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("duplicate season_id"),
                     "message should contain 'duplicate season_id', got: {message}"
@@ -920,8 +979,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("contiguous") || message.contains("non-contiguous"),
                     "message should mention contiguity, got: {message}"
@@ -943,8 +1003,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("duplicate stage_id"),
                     "message should contain 'duplicate stage_id', got: {message}"
@@ -977,8 +1038,9 @@ mod tests {
         );
         assert!(result.is_err(), "NaN constant value should be rejected");
         let err = result.unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("finite"),
                     "message should mention 'finite', got: {message}"
@@ -1003,7 +1065,8 @@ mod tests {
         // deny_unknown_fields causes serde_json to return a parse error
         // whose message contains the unknown field name.
         match err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("values_source") || message.contains("unknown field"),
                     "message should mention 'values_source' or 'unknown field', got: {message}"
@@ -1045,8 +1108,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("at least one entry"),
                     "message should mention 'at least one entry', got: {message}"
@@ -1067,8 +1131,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("at least one entry"),
                     "message should mention 'at least one entry', got: {message}"
@@ -1133,8 +1198,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { message, .. } => {
+        match &err {
+            LoadError::SchemaError { .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     message.contains("duplicate"),
                     "message should contain 'duplicate', got: {message}"
@@ -1156,8 +1222,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("block_values"),
                     "field should contain 'block_values', got: {field}"
@@ -1182,8 +1249,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("block_values"),
                     "field should contain 'block_values', got: {field}"
@@ -1209,7 +1277,8 @@ mod tests {
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
         match err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("`bogus`"),
                     "message should name `bogus`, got: {message}"
@@ -1393,6 +1462,96 @@ mod tests {
         assert_eq!(message, "duplicate id 1");
     }
 
+    #[test]
+    fn scalar_parameters_json_site_messages_are_unchanged() {
+        let cases: [(&str, &str, &str); 15] = [
+            (
+                r#"{ "id": 1, "name": "", "kind": "constant", "value": 1.0 }"#,
+                "scalar_parameters[0].name",
+                "name must not be empty",
+            ),
+            (
+                r#"{ "id": 1, "name": " p", "kind": "constant", "value": 1.0 }"#,
+                "scalar_parameters[0].name",
+                r#"name must not have leading or trailing whitespace, got " p""#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "constant", "value": 1.0 },
+                   { "id": 2, "name": "p", "kind": "constant", "value": 1.0 }"#,
+                "scalar_parameters[1].name",
+                r#"duplicate name "p""#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "constant" }"#,
+                "scalar_parameters[0].value",
+                r#""constant" kind requires a "value" field"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage" }"#,
+                "scalar_parameters[0].values",
+                r#""per_stage" kind requires a "values" field"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage", "values": [] }"#,
+                "scalar_parameters[0].values",
+                r#""per_stage" kind requires at least one entry"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage", "values": [[0, 1.0], [0, 2.0]] }"#,
+                "scalar_parameters[0].values",
+                "duplicate stage_id 0 in per_stage values",
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage", "values": [[0, 1.0], [2, 2.0]] }"#,
+                "scalar_parameters[0].values",
+                "per_stage values must have contiguous stage_ids starting at 0; expected \
+                 stage_id 1 but got 2",
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "seasonal" }"#,
+                "scalar_parameters[0].values",
+                r#""seasonal" kind requires a "values" field"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "seasonal", "values": [] }"#,
+                "scalar_parameters[0].values",
+                r#""seasonal" kind requires at least one entry"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "seasonal", "values": [[3, 1.0], [3, 2.0]] }"#,
+                "scalar_parameters[0].values",
+                "duplicate season_id 3 in seasonal values",
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "computed" }"#,
+                "scalar_parameters[0].computed_spec",
+                r#""computed" kind requires a "computed_spec" field"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage_block" }"#,
+                "scalar_parameters[0].block_values",
+                r#""per_stage_block" kind requires a "block_values" field"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage_block", "block_values": [] }"#,
+                "scalar_parameters[0].block_values",
+                r#""per_stage_block" kind requires at least one entry"#,
+            ),
+            (
+                r#"{ "id": 1, "name": "p", "kind": "per_stage_block",
+                     "block_values": [[1, 2, 1.0], [1, 2, 2.0]] }"#,
+                "scalar_parameters[0].block_values",
+                "duplicate (stage_id, block_id) pair (1, 2) in per_stage_block values",
+            ),
+        ];
+        for (entries, expected_field, expected_message) in cases {
+            let (field, message) =
+                schema_error(&format!(r#"{{ "scalar_parameters": [{entries}] }}"#));
+            assert_eq!(field, expected_field);
+            assert_eq!(message, expected_message);
+        }
+    }
+
     // ── kind-to-payload table ──────────────────────────────────────────────────
 
     fn payload_json(field: PayloadField) -> &'static str {
@@ -1429,9 +1588,10 @@ mod tests {
                     .map(|k| format!("\"{}\"", k.as_str()))
                     .collect::<Vec<_>>()
                     .join(" or ");
-                match err {
-                    LoadError::SchemaError { field, message, .. } => {
-                        assert_eq!(field, format!("scalar_parameters[0].{}", foreign.as_str()));
+                match &err {
+                    LoadError::SchemaError { field, .. } => {
+                        let message = err.schema_message().unwrap();
+                        assert_eq!(*field, format!("scalar_parameters[0].{}", foreign.as_str()));
                         assert_eq!(
                             message,
                             format!(
@@ -1475,8 +1635,9 @@ mod tests {
         }"#;
         let tmp = write_json(json);
         let err = parse_scalar_parameters_json(tmp.path()).unwrap_err();
-        match err {
-            LoadError::SchemaError { field, message, .. } => {
+        match &err {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "scalar_parameters[0].values");
                 assert_eq!(
                     message,

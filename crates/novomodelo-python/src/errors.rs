@@ -641,10 +641,10 @@ mod tests {
                 &CASE_IO_ERROR,
             ),
             (
-                SddpError::Io(LoadError::ParseError {
-                    path: "case/config.json".into(),
-                    message: "unexpected token".to_string(),
-                }),
+                SddpError::Io(LoadError::json(
+                    "case/config.json",
+                    &serde_json::from_str::<serde_json::Value>("{").unwrap_err(),
+                )),
                 "hydro model preprocessing error",
                 &VALIDATION_ERROR,
             ),

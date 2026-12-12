@@ -1,14 +1,18 @@
 //! Cross-locale checks of the terminal text catalog.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::validation::diagnostic::{
-    Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
+    StructuralDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
-use novomodelo_io::{LoadError, OutputError};
+use novomodelo_io::{
+    ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
+};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_solver::SolverError;
@@ -19,8 +23,8 @@ use crate::commands::run::CommBackendArg;
 use crate::i18n::en::En;
 use crate::i18n::pt_br::PtBr;
 use crate::i18n::{
-    CommandText, DiagnosticText, ErrorText, HelpText, NumberText, ProgressText, SummaryText,
-    WarningValue,
+    Active, CommandText, DiagnosticText, ErrorText, HelpText, NumberText, PayloadText,
+    ProgressText, SummaryText, WarningValue,
 };
 
 struct Case {
@@ -57,9 +61,19 @@ const COVERED_TRAITS: &[&str] = &[
     "DiagnosticText",
     "CommandText",
     "HelpText",
+    "PayloadText",
+];
+
+const PT_BR_SOURCES: [(&str, &str); 2] = [
+    ("pt_br.rs", include_str!("i18n/pt_br.rs")),
+    ("payload_pt_br.rs", include_str!("i18n/payload_pt_br.rs")),
 ];
 
 const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
+    (
+        "ParseDetail::Parquet",
+        "Arrow and Parquet reader text is external and kept verbatim",
+    ),
     ("num_sci", "both locales share the numeric format"),
     ("num_fixed", "both locales share the numeric format"),
     (
@@ -157,8 +171,16 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
         "carries the library error's full text verbatim",
     ),
     (
-        "scenarios.ExternalStageUnresolved",
-        "carries the stage-id resolver's full text verbatim",
+        "GenericConstraint",
+        "names the generic-constraint file family, kept verbatim",
+    ),
+    (
+        "Findings",
+        "the error's entries carry the text, so the reason renders nothing",
+    ),
+    (
+        "SchemaPhaseIncomplete",
+        "internal text, kept in English in every locale",
     ),
 ];
 
@@ -384,9 +406,9 @@ fn error_cases() -> Vec<Case> {
         )),
         method!(checkpoint_write_prefix(2)),
         method!(lp_infeasible(12, 3, 47)),
-        method!(load_error(&LoadError::parse(
+        method!(load_error(&LoadError::json(
             "stages.json",
-            "unexpected end of input"
+            &serde::de::Error::custom("unexpected end of input")
         ))),
         method!(output_error(&OutputError::serialization(
             "hydros",
@@ -611,6 +633,24 @@ fn help_cases() -> Vec<Case> {
     ]
 }
 
+fn payload_cases() -> Vec<Case> {
+    vec![
+        method!(parse_detail(&ParseDetail::Json(json_syntax_sample()))),
+        method!(schema_reason(&schema_reason_sample("DuplicateId"))),
+        method!(core_validation_error(&core_validation_error_sample(
+            "CascadeCycle"
+        ))),
+        method!(constraint_reason(&ConstraintReason::EstimationStatsMissing)),
+    ]
+}
+
+fn schema_reason_sample(name: &str) -> SchemaReason {
+    SchemaReason::samples()
+        .into_iter()
+        .find_map(|(sample, reason)| (sample == name).then_some(reason))
+        .expect("the sample exists")
+}
+
 fn summary_cases() -> Vec<Case> {
     [
         execution_cases(),
@@ -636,6 +676,7 @@ fn cases_for(trait_name: &str) -> Vec<Case> {
         "DiagnosticText" => Some(diagnostic_cases()),
         "CommandText" => Some(command_cases()),
         "HelpText" => Some(help_cases()),
+        "PayloadText" => Some(payload_cases()),
         _ => None,
     }
     .expect("every covered trait has a case helper")
@@ -701,8 +742,80 @@ fn pt_br_diagnostics_differ_from_en() {
 }
 
 #[test]
+fn payload_lines_match_golden() {
+    let families = [
+        ("thermal", BoundFamily::Thermal, "thermal_bounds", None),
+        ("hydro", BoundFamily::Hydro, "hydro_bounds", None),
+        ("line", BoundFamily::Line, "line_bounds", None),
+        ("pumping", BoundFamily::Pumping, "pumping_bounds", None),
+        ("contract", BoundFamily::Contract, "contract_bounds", None),
+        (
+            "hydro-unit-group",
+            BoundFamily::HydroUnitGroup,
+            "hydro_unit_group_bounds",
+            Some(2),
+        ),
+        (
+            "generic-constraint",
+            BoundFamily::GenericConstraint,
+            "generic_constraint_bounds",
+            None,
+        ),
+        ("bus", BoundFamily::Bus, "penalty_overrides_bus", None),
+        (
+            "non-controllable-source",
+            BoundFamily::NonControllableSource,
+            "penalty_overrides_ncs",
+            None,
+        ),
+    ];
+    let cases: Vec<(&str, Vec<String>)> = families
+        .into_iter()
+        .map(|(name, family, row_label, group_id)| {
+            let diagnostic = Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+                family,
+                entity_id: 3,
+                group_id,
+                row_label,
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            });
+            let token = family.to_string();
+            assert!(
+                !PtBr.diagnostic(&diagnostic).contains(&token)
+                    || IDENTICAL_ALLOWED
+                        .iter()
+                        .any(|(allowed, _)| *allowed == token),
+                "{name}: the Portuguese line keeps the English family token {token}"
+            );
+            (name, vec![Active.diagnostic(&diagnostic)])
+        })
+        .chain(
+            [
+                ("season-cycle-monthly", SeasonCycleType::Monthly),
+                ("season-cycle-weekly", SeasonCycleType::Weekly),
+                ("season-cycle-custom", SeasonCycleType::Custom),
+            ]
+            .into_iter()
+            .map(|(name, cycle_type)| {
+                let diagnostic =
+                    Diagnostic::InflowSeeding(InflowSeedingDiagnostic::AnnualComponentNotMonthly {
+                        annual_component_row_count: 2,
+                        cycle_type,
+                    });
+                (name, vec![Active.diagnostic(&diagnostic)])
+            }),
+        )
+        .collect();
+    crate::golden::assert_golden(
+        "unit/payload-lines.txt",
+        &crate::golden::render_cases(&cases),
+    );
+}
+
+#[test]
 fn pt_br_leak_cases_cover_every_item() {
-    let source = include_str!("i18n/pt_br.rs");
     let mut seen_across_traits = BTreeSet::new();
     for trait_name in COVERED_TRAITS {
         let names: Vec<&str> = cases_for(trait_name).iter().map(|case| case.name).collect();
@@ -712,7 +825,10 @@ fn pt_br_leak_cases_cover_every_item() {
             case_names.len(),
             "{trait_name}: duplicate case names"
         );
-        let item_names = pt_br_item_names(source, trait_name);
+        let item_names: BTreeSet<String> = PT_BR_SOURCES
+            .iter()
+            .flat_map(|(_, source)| pt_br_item_names(source, trait_name))
+            .collect();
         let items: BTreeSet<&str> = item_names.iter().map(String::as_str).collect();
         assert_eq!(
             case_names, items,
@@ -889,19 +1005,20 @@ fn pt_br_translates_every_library_warning_code() {
 
 #[test]
 fn pt_br_delegates_only_number_formatting() {
-    let source = include_str!("i18n/pt_br.rs");
-    let mut in_number_text = false;
-    for (index, line) in source.lines().enumerate() {
-        if line == "impl NumberText for PtBr {" {
-            in_number_text = true;
-        } else if line == "}" {
-            in_number_text = false;
-        } else if !in_number_text {
-            assert!(
-                !line.contains("En.") && !line.contains("En::"),
-                "pt_br.rs:{}: delegation to En outside `impl NumberText for PtBr`",
-                index + 1
-            );
+    for (file, source) in PT_BR_SOURCES {
+        let mut in_number_text = false;
+        for (index, line) in source.lines().enumerate() {
+            if line == "impl NumberText for PtBr {" {
+                in_number_text = true;
+            } else if line == "}" {
+                in_number_text = false;
+            } else if !in_number_text {
+                assert!(
+                    !line.contains("En.") && !line.contains("En::"),
+                    "{file}:{}: delegation to En outside `impl NumberText for PtBr`",
+                    index + 1
+                );
+            }
         }
     }
 }
@@ -1000,20 +1117,25 @@ fn load_error_samples() -> Vec<(&'static str, LoadError)> {
         ),
         (
             "LoadError::ParseError",
-            LoadError::parse("stages.json", "unexpected end of input"),
+            LoadError::json(
+                "stages.json",
+                &serde::de::Error::custom("unexpected end of input"),
+            ),
         ),
         (
             "LoadError::SchemaError",
             LoadError::SchemaError {
                 path: "system/buses.json".into(),
                 field: "voltage".to_string(),
-                message: "must be positive".to_string(),
+                reason: schema_reason_sample("DuplicateId"),
             },
         ),
         (
             "LoadError::ConstraintError",
             LoadError::ConstraintError {
-                description: "hydro cascade contains a cycle".to_string(),
+                reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
+                    cycle_ids: vec![EntityId(1), EntityId(2)],
+                }]),
                 entries: Vec::new(),
             },
         ),
@@ -1078,6 +1200,264 @@ fn pt_br_io_errors_differ_from_en() {
             collapse_whitespace(&pt),
             "{name}: the Portuguese text equals the English text"
         );
+    }
+}
+
+fn json_syntax_sample() -> JsonSyntaxError {
+    let error = serde_json::from_str::<serde_json::Value>(r#"{"a": }"#).unwrap_err();
+    JsonSyntaxError::from_serde_json(&error)
+}
+
+fn parse_detail_samples() -> Vec<(&'static str, ParseDetail)> {
+    let unserializable = serde_json::to_string(&BTreeMap::from([((1, 2), 3)])).unwrap_err();
+    vec![
+        ("ParseDetail::Json", ParseDetail::Json(json_syntax_sample())),
+        (
+            "ParseDetail::Parquet",
+            ParseDetail::Parquet("Parquet error: bad footer".to_owned()),
+        ),
+        (
+            "ParseDetail::ReportSerialization",
+            ParseDetail::ReportSerialization(JsonSyntaxError::from_serde_json(&unserializable)),
+        ),
+    ]
+}
+
+#[test]
+fn pt_br_parse_details_differ_from_en() {
+    for (name, detail) in parse_detail_samples() {
+        let en = En.parse_detail(&detail);
+        assert_eq!(en, detail.to_string(), "{name}: English is not the Display");
+        let pt = PtBr.parse_detail(&detail);
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            assert_eq!(pt, en, "{name}: external text must be kept verbatim");
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_schema_reasons_differ_from_en() {
+    for (name, reason) in SchemaReason::samples() {
+        let en = En.schema_reason(&reason);
+        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+        let pt = PtBr.schema_reason(&reason);
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+        if name.starts_with("Deserializer") {
+            assert!(
+                pt.starts_with("dado inválido"),
+                "{name}: not framed as invalid data: {pt}"
+            );
+        }
+    }
+}
+
+fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
+    vec![
+        (
+            "InvalidReference",
+            ValidationError::InvalidReference {
+                source_entity_type: "Hydro",
+                source_id: EntityId(3),
+                field_name: "bus_id",
+                referenced_id: EntityId(99),
+                expected_type: "Bus",
+            },
+        ),
+        (
+            "DuplicateId",
+            ValidationError::DuplicateId {
+                entity_type: "Thermal",
+                id: EntityId(5),
+            },
+        ),
+        (
+            "CascadeCycle",
+            ValidationError::CascadeCycle {
+                cycle_ids: vec![EntityId(1), EntityId(2), EntityId(3)],
+            },
+        ),
+        (
+            "InvalidFillingConfig",
+            ValidationError::InvalidFillingConfig {
+                hydro_id: EntityId(4),
+                reason: "entry_stage_id is required".to_owned(),
+            },
+        ),
+        (
+            "MissingUnitGroups",
+            ValidationError::MissingUnitGroups {
+                hydro_id: EntityId(7),
+            },
+        ),
+        (
+            "UnsortedModelTable",
+            ValidationError::UnsortedModelTable {
+                table: "inflow_models",
+                position: 2,
+            },
+        ),
+    ]
+}
+
+fn core_validation_error_sample(name: &str) -> ValidationError {
+    core_validation_error_samples()
+        .into_iter()
+        .find_map(|(sample, error)| (sample == name).then_some(error))
+        .expect("the sample exists")
+}
+
+#[test]
+fn core_validation_error_samples_cover_every_variant() {
+    let declared: BTreeSet<String> = include_str!("../../novomodelo-core/src/error.rs")
+        .lines()
+        .skip_while(|line| *line != "pub enum ValidationError {")
+        .skip(1)
+        .take_while(|line| *line != "}")
+        .filter_map(|line| {
+            let name = line.strip_prefix("    ")?;
+            name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
+                name.chars()
+                    .take_while(char::is_ascii_alphanumeric)
+                    .collect()
+            })
+        })
+        .collect();
+    let cases = core_validation_error_samples();
+    for (name, error) in &cases {
+        assert_eq!(
+            format!("{error:?}").split_whitespace().next(),
+            Some(*name),
+            "{name}: the sample builds another variant"
+        );
+    }
+    let sampled: BTreeSet<String> = cases.iter().map(|(name, _)| (*name).to_owned()).collect();
+    assert_eq!(cases.len(), sampled.len(), "duplicate sample names");
+    assert_eq!(
+        declared, sampled,
+        "`ValidationError` variants and samples differ"
+    );
+}
+
+#[test]
+fn pt_br_core_validation_errors_differ_from_en() {
+    for (name, error) in core_validation_error_samples() {
+        let en = En.core_validation_error(&error);
+        assert_eq!(en, error.to_string(), "{name}: English is not the Display");
+        let pt = PtBr.core_validation_error(&error);
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
+    let verbatim: [(&str, &[&str]); 6] = [
+        (
+            "InvalidReference",
+            &["Hydro", "id 3", "'bus_id'", "id 99", "Bus"],
+        ),
+        ("DuplicateId", &["Thermal", ": 5"]),
+        ("CascadeCycle", &["[1, 2, 3]"]),
+        (
+            "InvalidFillingConfig",
+            &["UHE 4", "entry_stage_id is required"],
+        ),
+        ("MissingUnitGroups", &["UHE 7"]),
+        (
+            "UnsortedModelTable",
+            &["inflow_models", "(id, stage_id)", "2"],
+        ),
+    ];
+    for (name, fragments) in verbatim {
+        let pt = PtBr.core_validation_error(&core_validation_error_sample(name));
+        for fragment in fragments {
+            assert!(pt.contains(fragment), "{name}: `{fragment}` not in {pt}");
+        }
+    }
+}
+
+#[test]
+fn pt_br_constraint_reasons_differ_from_en() {
+    for (name, reason) in ConstraintReason::samples() {
+        let en = En.constraint_reason(&reason);
+        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+        let pt = PtBr.constraint_reason(&reason);
+        if IDENTICAL_ALLOWED
+            .iter()
+            .any(|(allowed, _)| *allowed == name)
+        {
+            assert_eq!(pt, en, "{name}: untranslated text must equal the English");
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_json_frame_is_shared_by_parse_and_schema_paths() {
+    let error = json_syntax_sample();
+    assert_eq!(
+        PtBr.parse_detail(&ParseDetail::Json(error.clone())),
+        PtBr.schema_reason(&SchemaReason::Deserializer(error))
+    );
+}
+
+struct FailingReader;
+
+impl std::io::Read for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("disk gone"))
+    }
+}
+
+#[test]
+fn pt_br_json_frame_names_category_and_keeps_serde_detail() {
+    let from_str = |input: &str| serde_json::from_str::<serde_json::Value>(input).unwrap_err();
+    let cases = [
+        (
+            from_str(r#"{"a": }"#),
+            "erro de sintaxe na linha 1, coluna 7: expected value",
+        ),
+        (
+            serde_json::from_str::<u32>(r#""text""#).unwrap_err(),
+            "dado inválido na linha 1, coluna 6: invalid type: string \"text\", expected u32",
+        ),
+        (
+            from_str(r#"{"a": "#),
+            "fim inesperado do arquivo na linha 1, coluna 6: EOF while parsing a value",
+        ),
+        (
+            serde_json::from_reader::<_, serde_json::Value>(FailingReader).unwrap_err(),
+            "erro de E/S: disk gone",
+        ),
+        (
+            serde::de::Error::custom("unexpected end of input"),
+            "dado inválido: unexpected end of input",
+        ),
+    ];
+    for (error, expected) in cases {
+        let detail = ParseDetail::Json(JsonSyntaxError::from_serde_json(&error));
+        assert_eq!(PtBr.parse_detail(&detail), expected);
     }
 }
 
@@ -1212,7 +1592,10 @@ fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
         ),
         (
             "SddpError::Io",
-            SddpError::Io(LoadError::parse("stages.json", "unexpected end of input")),
+            SddpError::Io(LoadError::json(
+                "stages.json",
+                &serde::de::Error::custom("unexpected end of input"),
+            )),
         ),
         (
             "SddpError::Validation",
@@ -1588,9 +1971,10 @@ fn pt_br_value_lists_name_every_value() {
 
 #[test]
 fn pt_br_text_is_precomposed() {
-    let source = include_str!("i18n/pt_br.rs");
-    assert!(
-        !source.chars().any(|c| ('\u{300}'..='\u{36f}').contains(&c)),
-        "pt_br.rs contains a combining accent; write precomposed characters"
-    );
+    for (file, source) in PT_BR_SOURCES {
+        assert!(
+            !source.chars().any(|c| ('\u{300}'..='\u{36f}').contains(&c)),
+            "{file} contains a combining accent; write precomposed characters"
+        );
+    }
 }

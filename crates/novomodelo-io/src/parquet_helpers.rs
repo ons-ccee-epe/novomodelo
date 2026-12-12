@@ -11,6 +11,8 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
 
 /// Compression codecs an input Parquet file may use; an uncompressed file is
 /// also read.
@@ -23,7 +25,7 @@ pub(crate) struct ParquetColumns {
     pub(crate) known: &'static [&'static str],
     /// Columns an earlier layout carried, each with the instruction its refusal
     /// gives in place of a closest-name hint.
-    pub(crate) retired: &'static [(&'static str, &'static str)],
+    pub(crate) retired: &'static [(&'static str, RetiredColumnInstruction)],
 }
 
 /// Single owner of `novomodelo-io`'s parquet open/build error mappings and of
@@ -35,8 +37,8 @@ pub(crate) fn open_parquet_input<'p>(
 ) -> Result<ParquetInput<'p>, LoadError> {
     let file = File::open(path).map_err(|e| LoadError::io(path, e))?;
 
-    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-        .map_err(|e| LoadError::parse(path, e.to_string()))?;
+    let builder =
+        ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| LoadError::parquet(path, e))?;
 
     if let Some(field) = builder
         .schema()
@@ -47,9 +49,7 @@ pub(crate) fn open_parquet_input<'p>(
         return Err(unknown_column_error(field.name(), columns, path));
     }
 
-    let reader = builder
-        .build()
-        .map_err(|e| LoadError::parse(path, e.to_string()))?;
+    let reader = builder.build().map_err(|e| LoadError::parquet(path, e))?;
     Ok(ParquetInput {
         reader,
         path,
@@ -76,7 +76,7 @@ impl<'p> Iterator for ParquetInput<'p> {
                     path: self.path,
                     columns: self.columns,
                 })
-                .map_err(|e| LoadError::parse(self.path, e.to_string())),
+                .map_err(|e| LoadError::parquet(self.path, e)),
         )
     }
 }
@@ -133,7 +133,11 @@ impl InputBatch<'_> {
         self.batch.column_by_name(name)
     }
 
-    fn required<T: Array + 'static>(&self, name: &str, expected: &str) -> Result<&T, LoadError> {
+    fn required<T: Array + 'static>(
+        &self,
+        name: &str,
+        expected: &'static str,
+    ) -> Result<&T, LoadError> {
         let col = self
             .column(name)
             .ok_or_else(|| missing_column_error(name, self.path))?;
@@ -143,7 +147,7 @@ impl InputBatch<'_> {
     fn optional<T: Array + 'static>(
         &self,
         name: &str,
-        expected: &str,
+        expected: &'static str,
     ) -> Result<Option<&T>, LoadError> {
         self.column(name)
             .map(|col| downcast(col, name, self.path, expected))
@@ -155,7 +159,7 @@ fn downcast<'a, T: Array + 'static>(
     col: &'a ArrayRef,
     name: &str,
     path: &Path,
-    expected: &str,
+    expected: &'static str,
 ) -> Result<&'a T, LoadError> {
     col.as_any()
         .downcast_ref::<T>()
@@ -163,22 +167,28 @@ fn downcast<'a, T: Array + 'static>(
 }
 
 fn unknown_column_error(name: &str, columns: &ParquetColumns, path: &Path) -> LoadError {
-    let message = if let Some((_, instruction)) =
+    let reason = if let Some((_, instruction)) =
         columns.retired.iter().find(|(retired, _)| *retired == name)
     {
-        format!("column \"{name}\" is no longer read; {instruction}")
+        ColumnReason::RetiredColumn {
+            name: name.to_string(),
+            instruction: *instruction,
+        }
     } else if let Some(closest) = closest_column(name, columns.known) {
-        format!("unknown column \"{name}\"; did you mean \"{closest}\"?")
+        ColumnReason::UnknownColumnSuggestion {
+            name: name.to_string(),
+            closest,
+        }
     } else {
-        format!(
-            "unknown column \"{name}\"; the columns this file may carry are {}",
-            columns.known.join(", ")
-        )
+        ColumnReason::UnknownColumn {
+            name: name.to_string(),
+            known: columns.known,
+        }
     };
     LoadError::SchemaError {
         path: path.to_path_buf(),
         field: name.to_string(),
-        message,
+        reason: SchemaReason::Column(reason),
     }
 }
 
@@ -219,15 +229,26 @@ fn missing_column_error(name: &str, path: &Path) -> LoadError {
     LoadError::SchemaError {
         path: path.to_path_buf(),
         field: name.to_string(),
-        message: format!("missing required column \"{name}\""),
+        reason: SchemaReason::Column(ColumnReason::MissingColumn {
+            name: name.to_string(),
+        }),
     }
 }
 
-fn wrong_type_error(name: &str, path: &Path, actual: &DataType, expected: &str) -> LoadError {
+fn wrong_type_error(
+    name: &str,
+    path: &Path,
+    actual: &DataType,
+    expected: &'static str,
+) -> LoadError {
     LoadError::SchemaError {
         path: path.to_path_buf(),
         field: name.to_string(),
-        message: format!("column \"{name}\" has type {actual} but {expected} is required"),
+        reason: SchemaReason::Column(ColumnReason::WrongColumnType {
+            name: name.to_string(),
+            actual: actual.to_string(),
+            expected,
+        }),
     }
 }
 
@@ -254,7 +275,10 @@ mod tests {
             "source",
             "max_turbined_m3s",
         ],
-        retired: &[("residual_std_ratio", "remove it")],
+        retired: &[(
+            "residual_std_ratio",
+            RetiredColumnInstruction::DerivedResidualStdRatio,
+        )],
     };
 
     fn make_batch(fields: Vec<Field>, columns: Vec<ArrayRef>) -> RecordBatch {
@@ -289,14 +313,11 @@ mod tests {
     }
 
     fn schema_error(err: LoadError) -> (String, String) {
+        let message = err.schema_message();
         match err {
-            LoadError::SchemaError {
-                path,
-                field,
-                message,
-            } => {
+            LoadError::SchemaError { path, field, .. } => {
                 assert_eq!(path, Path::new("test.parquet"));
-                (field, message)
+                (field, message.unwrap())
             }
             other => panic!("expected SchemaError, got {other:?}"),
         }
@@ -445,16 +466,15 @@ mod tests {
             ],
         );
         let tmp = write_parquet(&batch);
-        let Err(LoadError::SchemaError {
-            path,
-            field,
-            message,
-        }) = open_parquet_input(tmp.path(), &TEST_COLUMNS)
-        else {
+        let Err(err) = open_parquet_input(tmp.path(), &TEST_COLUMNS) else {
             panic!("a file with column {extra} must be refused at open");
         };
+        let message = err.schema_message();
+        let LoadError::SchemaError { path, field, .. } = err else {
+            panic!("a file with column {extra} must be refused with a SchemaError");
+        };
         assert_eq!(path, tmp.path());
-        (field, message)
+        (field, message.unwrap())
     }
 
     #[test]
@@ -493,7 +513,10 @@ mod tests {
         assert_eq!(field, "residual_std_ratio");
         assert_eq!(
             message,
-            "column \"residual_std_ratio\" is no longer read; remove it"
+            format!(
+                "column \"residual_std_ratio\" is no longer read; {}",
+                RetiredColumnInstruction::DerivedResidualStdRatio
+            )
         );
     }
 

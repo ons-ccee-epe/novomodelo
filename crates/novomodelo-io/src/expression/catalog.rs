@@ -4,6 +4,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 use super::parser::{Arg, VariableCall};
+use crate::schema_reason::expression::{DataRead, ExpressionReason};
 
 // ── Line bus-pair addressing ────────────────────────────────────────────────
 
@@ -43,18 +44,17 @@ impl LineBusPairIndex {
         &self,
         source_bus: EntityId,
         target_bus: EntityId,
-    ) -> Result<(EntityId, LinePairOrientation), String> {
+    ) -> Result<(EntityId, LinePairOrientation), ExpressionReason> {
         match self.by_pair.get(&(source_bus, target_bus)) {
             Some(PairLines::One(line_id, orientation)) => Ok((*line_id, *orientation)),
-            Some(PairLines::Several) => Err(format!(
-                "buses {source_bus} and {target_bus} are connected by more than one line, so \
-                 (source_bus={source_bus}, target_bus={target_bus}) does not identify a single \
-                 line; reference the intended line by its id, or sum the lines with a named \
-                 expression"
-            )),
-            None => Err(format!(
-                "no line connects buses source_bus={source_bus} and target_bus={target_bus}"
-            )),
+            Some(PairLines::Several) => Err(ExpressionReason::PairSharedByLines {
+                source_bus,
+                target_bus,
+            }),
+            None => Err(ExpressionReason::NoLineForPair {
+                source_bus,
+                target_bus,
+            }),
         }
     }
 }
@@ -133,8 +133,8 @@ pub(crate) fn token_f64_to_usize(v: f64) -> Option<usize> {
 /// Build a [`VariableRef`] from the parsed variable name, entity ID, optional block
 /// ID, and optional bus selector.
 ///
-/// Returns `Err(String)` if the variable name is not a recognised LP variable name, if a
-/// block argument is provided for a stage-only variable, or if a `bus=` selector is
+/// Returns an [`ExpressionReason`] if the variable name is not a recognised LP variable name, if
+/// a block argument is provided for a stage-only variable, or if a `bus=` selector is
 /// provided for any variable other than `hydro_turbined`/`hydro_generation`.
 // Rationale: one exhaustive match over the LP variable catalog; splitting would scatter the
 // canonical catalog and drop the compile-time exhaustiveness check.
@@ -144,7 +144,7 @@ pub(crate) fn build_variable_ref(
     entity_id: EntityId,
     block_id: Option<usize>,
     bus_id: Option<EntityId>,
-) -> Result<VariableRef, String> {
+) -> Result<VariableRef, ExpressionReason> {
     let variable = match name {
         // Stage-only variables (block_id must be None).
         "hydro_storage" => {
@@ -274,20 +274,15 @@ pub(crate) fn build_variable_ref(
         }),
         "anticipated_decision" => {
             if block_id.is_some() {
-                return Err(format!(
-                    "variable \"anticipated_decision\" is a stage-level scalar and \
-                     does not accept a block_id — write \"anticipated_decision({})\", \
-                     not \"anticipated_decision({}, ...)\"",
-                    entity_id.0, entity_id.0,
-                ));
+                return Err(ExpressionReason::AnticipatedDecisionBlock { entity_id });
             }
             Ok(VariableRef::AnticipatedDecision {
                 thermal_id: entity_id,
             })
         }
-        other => Err(format!(
-            "unknown variable name \"{other}\": not a recognised LP variable name"
-        )),
+        other => Err(ExpressionReason::UnknownVariable {
+            name: other.to_owned(),
+        }),
     }?;
 
     if bus_id.is_some() && !matches!(name, "hydro_turbined" | "hydro_generation") {
@@ -297,11 +292,11 @@ pub(crate) fn build_variable_ref(
     Ok(variable)
 }
 
-fn reject_block_argument(name: &str, block_id: Option<usize>) -> Result<(), String> {
+fn reject_block_argument(name: &str, block_id: Option<usize>) -> Result<(), ExpressionReason> {
     if block_id.is_some() {
-        return Err(format!(
-            "variable \"{name}\" does not accept a block argument"
-        ));
+        return Err(ExpressionReason::BlockArgumentRejected {
+            name: name.to_owned(),
+        });
     }
     Ok(())
 }
@@ -435,21 +430,25 @@ pub(crate) fn is_data_term(name: &str) -> bool {
     matches!(name, "bus_load_value" | "hydro_availability")
 }
 
-fn bus_selector_error(name: &str) -> String {
-    format!(
-        "variable \"{name}\" does not accept a bus selector; only \"hydro_turbined\" and \"hydro_generation\" accept a \"bus=\" argument"
-    )
+fn bus_selector_error(name: &str) -> ExpressionReason {
+    ExpressionReason::BusSelectorRejected {
+        name: name.to_owned(),
+    }
 }
 
-fn entity_id_arg(value: f64, name: &str) -> Result<i32, String> {
-    token_f64_to_i32(value).ok_or_else(|| {
-        format!("entity_id must be a non-negative integer, got {value} in variable \"{name}\"")
+fn entity_id_arg(value: f64, name: &str) -> Result<i32, ExpressionReason> {
+    token_f64_to_i32(value).ok_or_else(|| ExpressionReason::ArgumentNotNonNegativeInteger {
+        argument: "entity_id",
+        value,
+        name: name.to_owned(),
     })
 }
 
-fn block_id_arg(value: f64, name: &str) -> Result<usize, String> {
-    token_f64_to_usize(value).ok_or_else(|| {
-        format!("block_id must be a non-negative integer, got {value} in variable \"{name}\"")
+fn block_id_arg(value: f64, name: &str) -> Result<usize, ExpressionReason> {
+    token_f64_to_usize(value).ok_or_else(|| ExpressionReason::ArgumentNotNonNegativeInteger {
+        argument: "block_id",
+        value,
+        name: name.to_owned(),
     })
 }
 
@@ -460,14 +459,18 @@ struct EntityCall {
     bus: Option<EntityId>,
 }
 
-fn read_entity_call(call: &VariableCall) -> Result<EntityCall, String> {
+fn read_entity_call(call: &VariableCall) -> Result<EntityCall, ExpressionReason> {
     let name = call.name.as_str();
     let Some((first, rest)) = call.args.split_first() else {
-        return Err(format!("variable \"{name}\" has an empty argument list"));
+        return Err(ExpressionReason::EmptyArgumentList {
+            name: name.to_owned(),
+        });
     };
     let entity_id = match first {
         Arg::Named { .. } => {
-            return Err(format!("expected integer entity_id in variable \"{name}\""));
+            return Err(ExpressionReason::EntityIdExpected {
+                name: name.to_owned(),
+            });
         }
         Arg::Positional { value, .. } => EntityId::from(entity_id_arg(*value, name)?),
     };
@@ -478,35 +481,42 @@ fn read_entity_call(call: &VariableCall) -> Result<EntityCall, String> {
         match arg {
             Arg::Positional { value, .. } => {
                 if bus_id.is_some() {
-                    return Err(format!(
-                        "positional block argument must precede the named \"bus=\" argument in variable \"{name}\""
-                    ));
+                    return Err(ExpressionReason::BlockAfterBus {
+                        name: name.to_owned(),
+                    });
                 }
                 if block_id.is_some() {
-                    return Err(format!("repeated block argument in variable \"{name}\""));
+                    return Err(ExpressionReason::RepeatedBlockArgument {
+                        name: name.to_owned(),
+                    });
                 }
                 block_id = Some(block_id_arg(*value, name)?);
             }
             Arg::Named { key, value, .. } if key == "bus" => {
                 if bus_id.is_some() {
-                    return Err(format!("repeated \"bus=\" argument in variable \"{name}\""));
+                    return Err(ExpressionReason::RepeatedBusArgument {
+                        name: name.to_owned(),
+                    });
                 }
                 let bus = token_f64_to_i32(*value).ok_or_else(|| {
-                    format!(
-                        "bus_id must be a non-negative integer, got {value} in variable \"{name}\""
-                    )
+                    ExpressionReason::ArgumentNotNonNegativeInteger {
+                        argument: "bus_id",
+                        value: *value,
+                        name: name.to_owned(),
+                    }
                 })?;
                 bus_id = Some(EntityId::from(bus));
             }
             Arg::Named { key, .. } if key == "source_bus" || key == "target_bus" => {
-                return Err(format!(
-                    "the (source_bus=, target_bus=) pair form is only accepted on \"line_exchange\" or \"line_flow\" as its sole argument, e.g. \"line_exchange(source_bus=3, target_bus=7)\"; it cannot follow a positional argument in \"{name}\""
-                ));
+                return Err(ExpressionReason::PairFormAfterPositional {
+                    name: name.to_owned(),
+                });
             }
             Arg::Named { key, .. } => {
-                return Err(format!(
-                    "unknown named argument \"{key}\" in variable \"{name}\": only \"bus\" is supported"
-                ));
+                return Err(ExpressionReason::UnknownNamedArgument {
+                    key: key.clone(),
+                    name: name.to_owned(),
+                });
             }
         }
     }
@@ -518,7 +528,7 @@ fn read_entity_call(call: &VariableCall) -> Result<EntityCall, String> {
 }
 
 /// A one-entity call of a name that takes no bus selector.
-fn read_entity_call_without_bus(call: &VariableCall) -> Result<EntityCall, String> {
+fn read_entity_call_without_bus(call: &VariableCall) -> Result<EntityCall, ExpressionReason> {
     let entity_call = read_entity_call(call)?;
     if entity_call.bus.is_some() {
         return Err(bus_selector_error(&call.name));
@@ -533,10 +543,12 @@ fn read_entity_call_without_bus(call: &VariableCall) -> Result<EntityCall, Strin
 pub(crate) fn variable_from_call(
     call: &VariableCall,
     line_index: &LineBusPairIndex,
-) -> Result<(VariableRef, LinePairOrientation), String> {
+) -> Result<(VariableRef, LinePairOrientation), ExpressionReason> {
     let name = call.name.as_str();
     if is_data_term(name) {
-        return Err(format!("\"{name}\" is a data term, not an LP variable"));
+        return Err(ExpressionReason::DataTermNotVariable {
+            name: name.to_owned(),
+        });
     }
     if name == "line_flow" {
         return line_pair_from_call(call, line_index);
@@ -558,7 +570,7 @@ pub(crate) fn variable_from_call(
 /// LP variable catalog; `None` for a name the catalog knows. `build_variable_ref` accepts every
 /// catalog name given an entity and no block or bus, except `line_flow`, which only the pair
 /// form carries.
-pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<String> {
+pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<ExpressionReason> {
     let name = call.name.as_str();
     if is_data_term(name)
         || name == "line_flow"
@@ -570,15 +582,17 @@ pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<String> {
 }
 
 /// The data atom a call reads: a name [`is_data_term`] accepts other than `hydro_availability`.
-pub(crate) fn data_atom(call: &VariableCall) -> Result<DataAtom, String> {
+pub(crate) fn data_atom(call: &VariableCall) -> Result<DataAtom, ExpressionReason> {
     let name = call.name.as_str();
     match name {
         "bus_load_value" => bus_load_value(call),
-        _ => Err(format!("\"{name}\" is not a data term")),
+        _ => Err(ExpressionReason::NotADataTerm {
+            name: name.to_owned(),
+        }),
     }
 }
 
-fn bus_load_value(call: &VariableCall) -> Result<DataAtom, String> {
+fn bus_load_value(call: &VariableCall) -> Result<DataAtom, ExpressionReason> {
     let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
     Ok(DataAtom::BusLoadValue {
         bus_id: entity,
@@ -587,7 +601,7 @@ fn bus_load_value(call: &VariableCall) -> Result<DataAtom, String> {
 }
 
 /// The plant capacity a `hydro_availability` call reads.
-pub(crate) fn availability_atom(call: &VariableCall) -> Result<AvailabilityAtom, String> {
+pub(crate) fn availability_atom(call: &VariableCall) -> Result<AvailabilityAtom, ExpressionReason> {
     let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
     Ok(AvailabilityAtom {
         hydro_id: entity,
@@ -599,16 +613,16 @@ pub(crate) fn availability_atom(call: &VariableCall) -> Result<AvailabilityAtom,
 pub(crate) fn data_param(
     call: &VariableCall,
     data_ids: Option<&DataIds>,
-) -> Result<EntityId, String> {
+) -> Result<EntityId, ExpressionReason> {
     let name = call.name.as_str();
     let capacity = name == "hydro_availability";
-    let data_ids = data_ids.ok_or_else(|| {
-        let read = if capacity {
-            "a plant capacity"
+    let data_ids = data_ids.ok_or_else(|| ExpressionReason::ScalarParameterCannotRead {
+        name: name.to_owned(),
+        read: if capacity {
+            DataRead::PlantCapacity
         } else {
-            "scenario data"
-        };
-        format!("\"{name}\" reads {read}, which a scalar parameter cannot read")
+            DataRead::ScenarioData
+        },
     })?;
     let id = if capacity {
         data_ids.capacities.get(&availability_atom(call)?)
@@ -616,7 +630,9 @@ pub(crate) fn data_param(
         data_ids.atoms.get(&data_atom(call)?)
     };
     id.copied()
-        .ok_or_else(|| format!("data term \"{name}\" has no parameter id"))
+        .ok_or_else(|| ExpressionReason::DataTermWithoutId {
+            name: name.to_owned(),
+        })
 }
 
 /// The pair form: `line_exchange` is the net flow of the line, signed by the pair's orientation;
@@ -625,12 +641,12 @@ pub(crate) fn data_param(
 fn line_pair_from_call(
     call: &VariableCall,
     line_index: &LineBusPairIndex,
-) -> Result<(VariableRef, LinePairOrientation), String> {
+) -> Result<(VariableRef, LinePairOrientation), ExpressionReason> {
     let name = call.name.as_str();
     if !matches!(name, "line_exchange" | "line_flow") {
-        return Err(format!(
-            "the (source_bus=, target_bus=) pair form addresses a line by its endpoint buses and is only accepted on \"line_exchange\" or \"line_flow\", not \"{name}\""
-        ));
+        return Err(ExpressionReason::PairFormNotAccepted {
+            name: name.to_owned(),
+        });
     }
     let (source_bus, target_bus) = read_bus_pair(call)?;
     let (line_id, orientation) = line_index.resolve(source_bus, target_bus)?;
@@ -649,33 +665,44 @@ fn line_pair_from_call(
     ))
 }
 
-fn read_bus_pair(call: &VariableCall) -> Result<(EntityId, EntityId), String> {
+fn read_bus_pair(call: &VariableCall) -> Result<(EntityId, EntityId), ExpressionReason> {
     let name = call.name.as_str();
     let mut source_bus: Option<EntityId> = None;
     let mut target_bus: Option<EntityId> = None;
     for arg in &call.args {
         let (slot, key, value) = match arg {
-            Arg::Named { key, value, .. } if key == "source_bus" => (&mut source_bus, key, value),
-            Arg::Named { key, value, .. } if key == "target_bus" => (&mut target_bus, key, value),
+            Arg::Named { key, value, .. } if key == "source_bus" => {
+                (&mut source_bus, "source_bus", value)
+            }
+            Arg::Named { key, value, .. } if key == "target_bus" => {
+                (&mut target_bus, "target_bus", value)
+            }
             _ => {
-                return Err(format!(
-                    "expected \"source_bus\" or \"target_bus\" in \"{name}\" pair form; write \"{name}(source_bus=X, target_bus=Y)\""
-                ));
+                return Err(ExpressionReason::PairFormKeyExpected {
+                    name: name.to_owned(),
+                });
             }
         };
         let bus = token_f64_to_i32(*value).ok_or_else(|| {
-            format!("{key} must be a non-negative integer, got {value} in \"{name}\"")
+            ExpressionReason::PairBusNotNonNegativeInteger {
+                key,
+                value: *value,
+                name: name.to_owned(),
+            }
         })?;
         if slot.is_some() {
-            return Err(format!("repeated \"{key}=\" argument in \"{name}\""));
+            return Err(ExpressionReason::RepeatedPairArgument {
+                key,
+                name: name.to_owned(),
+            });
         }
         *slot = Some(EntityId::from(bus));
     }
 
     let (Some(source_bus), Some(target_bus)) = (source_bus, target_bus) else {
-        return Err(format!(
-            "the \"{name}\" pair form requires both \"source_bus=\" and \"target_bus=\"; write \"{name}(source_bus=X, target_bus=Y)\""
-        ));
+        return Err(ExpressionReason::PairFormIncomplete {
+            name: name.to_owned(),
+        });
     };
     Ok((source_bus, target_bus))
 }
@@ -699,6 +726,10 @@ mod tests {
     use super::*;
     use crate::expression::parser::{ExprKind, parse};
     use crate::test_support::make_line;
+
+    fn text<T>(result: Result<T, ExpressionReason>) -> Result<T, String> {
+        result.map_err(|reason| reason.to_string())
+    }
 
     /// Build a one-line index: a line `id` connecting `source_bus_id`→`target_bus_id`.
     fn line(id: i32, source: i32, target: i32) -> Line {
@@ -856,12 +887,14 @@ mod tests {
             "pumping_volume",
         ] {
             assert_eq!(
-                build_variable_ref(name, id, Some(1), None),
+                text(build_variable_ref(name, id, Some(1), None)),
                 Err(format!(
                     "variable \"{name}\" does not accept a block argument"
                 ))
             );
-            let err = build_variable_ref(name, id, None, Some(EntityId(1))).unwrap_err();
+            let err = build_variable_ref(name, id, None, Some(EntityId(1)))
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.starts_with(&format!(
                     "variable \"{name}\" does not accept a bus selector"
@@ -957,7 +990,8 @@ mod tests {
             assert_eq!(unknown_name_refusal(&unknown), Some(refusal));
         }
         assert_eq!(
-            unknown_name_refusal(&call("no_such_term", vec![positional(3.0)])),
+            unknown_name_refusal(&call("no_such_term", vec![positional(3.0)]))
+                .map(|reason| reason.to_string()),
             Some(
                 "unknown variable name \"no_such_term\": not a recognised LP variable name"
                     .to_owned()
@@ -1035,7 +1069,7 @@ mod tests {
         ] {
             let flow = call("line_flow", args);
             assert_eq!(
-                variable_from_call(&flow, &index),
+                text(variable_from_call(&flow, &index)),
                 Err(message.to_owned()),
                 "{flow:?}"
             );
@@ -1055,7 +1089,7 @@ mod tests {
         for name in ["hydro_generation", "hydro_turbined"] {
             let call = call(name, vec![positional(14.0), named("unit_group", 0.0)]);
             assert_eq!(
-                variable_from_call(&call, &index),
+                text(variable_from_call(&call, &index)),
                 Err(unknown(name)),
                 "{call:?}"
             );
@@ -1064,7 +1098,7 @@ mod tests {
             "bus_load_value",
             vec![positional(4.0), named("unit_group", 0.0)],
         );
-        assert_eq!(data_atom(&selected), Err(unknown("bus_load_value")));
+        assert_eq!(text(data_atom(&selected)), Err(unknown("bus_load_value")));
     }
 
     /// The load and availability names are data terms that take ids, as data atoms and plant
@@ -1119,13 +1153,13 @@ mod tests {
             assert!(is_data_term(name), "{name}");
             let data = call(name, vec![positional(0.0)]);
             assert_eq!(
-                data_param(&data, None),
+                text(data_param(&data, None)),
                 Err(format!(
                     "\"{name}\" reads {read}, which a scalar parameter cannot read"
                 ))
             );
             assert_eq!(
-                variable_from_call(&data, &index),
+                text(variable_from_call(&data, &index)),
                 Err(format!("\"{name}\" is a data term, not an LP variable"))
             );
         }
@@ -1154,10 +1188,10 @@ mod tests {
             for name in ["line_exchange", "line_flow"] {
                 for (source, target) in [(3, 7), (7, 3)] {
                     assert_eq!(
-                        variable_from_call(
+                        text(variable_from_call(
                             &pair(name, f64::from(source), f64::from(target)),
                             &index
-                        ),
+                        )),
                         Err(format!(
                             "buses {source} and {target} are connected by more than one line, so \
                              (source_bus={source}, target_bus={target}) does not identify a \

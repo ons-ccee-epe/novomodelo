@@ -37,6 +37,7 @@ use serde::Serialize;
 
 use crate::commands::resolve_output_dir;
 use crate::error::CliError;
+use crate::i18n::en::En;
 use crate::i18n::{
     Active as T, CommandText, DiagnosticText, ErrorText, HelpText, SummaryText,
     localized_description,
@@ -310,13 +311,11 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                         context: path.display().to_string(),
                     });
                 }
-                LoadError::ConstraintError {
-                    description,
-                    entries,
-                } => {
+                LoadError::ConstraintError { reason, entries } => {
+                    let description = localized_description(&En, &reason, &entries);
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
-                        let localized = localized_description(&T, &description, &entries);
+                        let localized = localized_description(&T, &reason, &entries);
                         format_constraint_description(term, &localized, 0, &args.case_dir);
                     }
                     emit_json_error(args.json, kind, &description)?;
@@ -468,19 +467,21 @@ fn boundary_reconciliation_line(report: &BoundaryReconciliationReport) -> String
 #[allow(clippy::unwrap_used)]
 mod tests {
     use novomodelo_io::config::RawSamplingScheme;
+    use novomodelo_io::schema_reason::config::ConfigReason;
     use novomodelo_io::validation::ValidationContext;
     use novomodelo_io::validation::diagnostic::{
         Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
     };
     use novomodelo_io::validation::referential::EntityLocator;
-    use novomodelo_io::{ReportEntry, ValidationEntry, ValidationReport};
+    use novomodelo_io::{
+        ConstraintReason, ReportEntry, SchemaReason, ValidationEntry, ValidationReport,
+    };
     use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
     use novomodelo_sddp::validate_phases::PrepPhase;
     use novomodelo_sddp::{ParOrderDifference, SddpError};
 
     use super::*;
     use crate::golden::render_cases;
-    use crate::i18n::en::En;
 
     fn make_report() -> ValidationReport {
         ValidationReport {
@@ -549,7 +550,9 @@ mod tests {
         let err = LoadError::SchemaError {
             path: PathBuf::from("output/policy"),
             field: "policy.path".to_string(),
-            message: "not a checkpoint directory".to_string(),
+            reason: SchemaReason::Config(ConfigReason::PolicyPathCoversOutputDir {
+                value: "output".to_string(),
+            }),
         };
 
         let (report, json_message) = load_failure_texts(&err);
@@ -639,15 +642,11 @@ mod tests {
         );
     }
 
-    fn constraint_error(ctx: ValidationContext) -> (String, Vec<ValidationEntry>) {
-        let Err(LoadError::ConstraintError {
-            description,
-            entries,
-        }) = ctx.into_result()
-        else {
+    fn constraint_error(ctx: ValidationContext) -> (ConstraintReason, Vec<ValidationEntry>) {
+        let Err(LoadError::ConstraintError { reason, entries }) = ctx.into_result() else {
             unreachable!("an error finding fails the context");
         };
-        (description, entries)
+        (reason, entries)
     }
 
     #[test]
@@ -660,9 +659,9 @@ mod tests {
                 file: "system/hydros.json",
             },
         );
-        let (description, entries) = constraint_error(ctx);
+        let (reason, entries) = constraint_error(ctx);
 
-        let rendered = localized_description(&T, &description, &entries);
+        let rendered = localized_description(&T, &reason, &entries);
 
         let expected: Vec<String> = entries
             .iter()
@@ -670,8 +669,19 @@ mod tests {
             .collect();
         assert_eq!(rendered.lines().collect::<Vec<_>>(), expected);
         #[cfg(not(feature = "pt-br"))]
-        assert_eq!(rendered, description);
-        assert_eq!(localized_description(&T, &description, &[]), description);
+        assert_eq!(
+            rendered,
+            entries
+                .iter()
+                .map(|entry| entry.line(entry.message()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        let stats_missing = ConstraintReason::EstimationStatsMissing;
+        assert_eq!(
+            localized_description(&T, &stats_missing, &[]),
+            stats_missing.to_string()
+        );
     }
 
     #[test]
@@ -690,10 +700,10 @@ mod tests {
                 field: "bus_id",
             },
         );
-        let (description, entries) = constraint_error(ctx);
+        let (reason, entries) = constraint_error(ctx);
         let entry = &entries[0];
 
-        let rendered = localized_description(&T, &description, &entries);
+        let rendered = localized_description(&T, &reason, &entries);
 
         let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
         assert_eq!(

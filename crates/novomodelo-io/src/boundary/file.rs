@@ -47,6 +47,9 @@ use crate::LoadError;
 use crate::boundary::checks::{
     check_bound_values, reject_duplicate_window_starts, reject_negative_window_values,
 };
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::boundary::BoundaryReason;
+use crate::schema_reason::common::CommonReason;
 use crate::windowed_history::{WindowedRecord, parse_iso_date, validate_windowed_records};
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
@@ -225,7 +228,7 @@ pub(crate) fn parse_boundary_conditions_file(
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawBoundaryConditionsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     reject_duplicate_ids(
         raw.hydros.iter().map(|hydro| hydro.hydro_id),
@@ -267,7 +270,10 @@ fn convert_hydro(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("hydros[{k}].storage_hm3"),
-            message: format!("storage_hm3 must be >= 0.0, got {storage}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "storage_hm3".to_owned(),
+                value: storage,
+            })),
         });
     }
 
@@ -408,7 +414,7 @@ fn into_windows(records: Vec<WindowedRecord>) -> Vec<Window> {
 fn reject_duplicate_ids(
     ids: impl Iterator<Item = i32>,
     list: &str,
-    id_label: &str,
+    id_label: &'static str,
     path: &Path,
 ) -> Result<(), LoadError> {
     let mut seen = HashSet::new();
@@ -417,7 +423,11 @@ fn reject_duplicate_ids(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("{list}[{i}].{id_label}"),
-                message: format!("duplicate {id_label} {id} in {list}"),
+                reason: SchemaReason::Boundary(BoundaryReason::DuplicateListId {
+                    id_label,
+                    id,
+                    list: list.to_owned(),
+                }),
             });
         }
     }
@@ -560,7 +570,8 @@ mod tests {
         )
         .unwrap_err();
         match err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(message.contains("max_mw"), "got: {message}");
             }
             other => panic!("expected ParseError, got: {other:?}"),
@@ -768,7 +779,8 @@ mod tests {
             assert_eq!(err.kind(), kind, "{case}: {err}");
             match err {
                 LoadError::SchemaError { field, .. } => assert_eq!(field, detail, "{case}"),
-                LoadError::ParseError { message, .. } => {
+                LoadError::ParseError { detail: parsed, .. } => {
+                    let message = parsed.to_string();
                     assert!(message.contains(detail), "{case}: {message}");
                 }
                 other => panic!("{case}: unexpected {other:?}"),

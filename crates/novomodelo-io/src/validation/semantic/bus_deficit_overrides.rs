@@ -11,7 +11,9 @@ use super::super::{
     schema::ParsedData,
 };
 use crate::constraints::BusDeficitOverrideRow;
-use crate::deficit_curve::{CurveLocation, check_deficit_curve, indices_cover_curve};
+use crate::deficit_curve::{
+    CurveLocation, DeficitCurveDefect, check_deficit_curve, indices_cover_curve,
+};
 
 const FILE: &str = "constraints/penalty_overrides_bus_deficit.parquet";
 
@@ -44,8 +46,8 @@ pub enum BusDeficitOverridesDiagnostic {
         block_id: Option<i32>,
         /// `segment_index` of the offending segment, when the defect is on one segment.
         segment_index: Option<usize>,
-        /// The defect as the deficit-curve validator words it, verbatim.
-        defect: String,
+        /// The rule the curve breaks.
+        defect: DeficitCurveDefect,
     },
 }
 
@@ -81,7 +83,7 @@ impl BusDeficitOverridesDiagnostic {
                     stage_id: 0,
                     block_id: Some(1),
                     segment_index: Some(0),
-                    defect: "depth_mw must be >= 0.0, got -5".to_string(),
+                    defect: DeficitCurveDefect::DepthNegative { depth: -5.0 },
                 },
             ),
         ]
@@ -193,7 +195,7 @@ pub(super) fn check_override_curves(data: &ParsedData, ctx: &mut ValidationConte
                 stage_id: first.stage_id,
                 block_id: first.block_id,
                 segment_index,
-                defect: defect.message,
+                defect: defect.defect,
             },
         );
     }
@@ -508,7 +510,7 @@ mod tests {
 
     #[test]
     fn bus_deficit_overrides_display_matches_the_pre_migration_text() {
-        use super::BusDeficitOverridesDiagnostic as D;
+        use super::{BusDeficitOverridesDiagnostic as D, DeficitCurveDefect};
 
         let table: Vec<(D, &str, &str)> = vec![
             (
@@ -539,7 +541,7 @@ mod tests {
                     stage_id: 0,
                     block_id: Some(1),
                     segment_index: Some(0),
-                    defect: "depth_mw must be >= 0.0, got -5".to_string(),
+                    defect: DeficitCurveDefect::DepthNegative { depth: -5.0 },
                 },
                 "semantic.5a.75",
                 "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, block_id=1: segment_index=0: depth_mw must be >= 0.0, got -5",
@@ -550,7 +552,7 @@ mod tests {
                     stage_id: 0,
                     block_id: None,
                     segment_index: None,
-                    defect: "deficit_segments must not be empty".to_string(),
+                    defect: DeficitCurveDefect::EmptyCurve,
                 },
                 "semantic.5a.75",
                 "Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide: deficit_segments must not be empty",

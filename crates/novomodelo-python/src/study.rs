@@ -414,7 +414,10 @@ impl Study {
                 "training failed after {iterations} iterations: {error}; the partial policy is in {}",
                 policy_dir.display()
             );
-            return Err(RunError::Sddp { error, message });
+            return Err(RunError::Sddp {
+                error: Box::new(error),
+                message,
+            });
         }
 
         Ok((

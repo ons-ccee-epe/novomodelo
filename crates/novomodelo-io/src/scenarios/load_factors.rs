@@ -10,6 +10,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::scenarios::ScenariosReason;
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -132,7 +135,7 @@ pub fn parse_load_factors(path: &Path) -> Result<Vec<LoadFactorEntry>, LoadError
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawLoadFactorsFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw(&raw, path)?;
 
@@ -162,10 +165,12 @@ fn validate_no_duplicate_entries(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("load_factors[{i}]"),
-                message: format!(
-                    "duplicate (bus_id={}, stage_id={}) in load_factors",
-                    entry.bus_id, entry.stage_id
-                ),
+                reason: SchemaReason::Scenarios(ScenariosReason::DuplicateFactorEntry {
+                    entity_key: "bus_id",
+                    entity_id: entry.bus_id,
+                    stage_id: entry.stage_id,
+                    array: "load_factors",
+                }),
             });
         }
     }
@@ -182,7 +187,10 @@ fn validate_block_factors(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("load_factors[{entry_idx}].block_factors[{j}].factor"),
-                message: format!("factor must be finite and > 0.0, got {}", bf.factor),
+                reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                    name: "factor",
+                    value: bf.factor,
+                })),
             });
         }
     }
@@ -370,6 +378,10 @@ mod tests {
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "factor must be finite and > 0.0, got 0"
+        );
     }
 
     // ── factor negative -> SchemaError ───────────────────────────────────────
@@ -397,6 +409,10 @@ mod tests {
             }
             other => panic!("expected SchemaError, got: {other:?}"),
         }
+        assert_eq!(
+            err.schema_message().unwrap(),
+            "factor must be finite and > 0.0, got -0.5"
+        );
     }
 
     // ── duplicate (bus_id, stage_id) -> SchemaError ──────────────────────────
@@ -421,14 +437,14 @@ mod tests {
         let err = parse_load_factors(tmp.path()).unwrap_err();
 
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
                 assert!(
                     field.contains("load_factors[1]"),
                     "field should contain 'load_factors[1]', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    err.schema_message().unwrap(),
+                    "duplicate (bus_id=0, stage_id=0) in load_factors"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),

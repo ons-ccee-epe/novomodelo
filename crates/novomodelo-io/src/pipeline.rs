@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use novomodelo_core::SystemBuilder;
 
 use crate::{
-    CaseArtifacts, LoadError, LoadedCase, StageIdResolver,
+    CaseArtifacts, ConstraintReason, LoadError, LoadedCase, StageIdResolver,
     extensions::load_tailrace_curves,
     report::{ValidationReport, generate_report},
     resolution::{
@@ -53,7 +53,7 @@ pub(crate) fn run_pipeline_with_artifacts(
 
     let Some(mut data) = validate_schema(path, &manifest, &mut ctx) else {
         return ctx.into_result().and(Err(LoadError::ConstraintError {
-            description: "schema validation failed but no errors were collected".to_string(),
+            reason: ConstraintReason::SchemaPhaseIncomplete,
             entries: Vec::new(),
         }));
     };
@@ -243,11 +243,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         .post_study_stages(data.post_study_stages)
         .build()
         .map_err(|errs| LoadError::ConstraintError {
-            description: errs
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n"),
+            reason: ConstraintReason::SystemBuild(errs),
             entries: Vec::new(),
         })?;
 

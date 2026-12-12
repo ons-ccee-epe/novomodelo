@@ -42,19 +42,22 @@ pub mod schema;
 pub(crate) mod boundary;
 pub mod broadcast;
 pub mod config;
+pub mod constraint_reason;
 pub mod constraints;
-pub(crate) mod deficit_curve;
+pub mod deficit_curve;
 pub mod error;
 pub(crate) mod expression;
 pub mod extensions;
 pub(crate) mod legacy;
 pub mod output;
 pub(crate) mod parquet_helpers;
+pub mod parse_detail;
 pub mod penalties;
 pub(crate) mod pipeline;
 pub mod report;
 pub mod resolution;
 pub mod scenarios;
+pub mod schema_reason;
 pub mod stage_resolve;
 pub mod stages;
 pub mod system;
@@ -68,6 +71,7 @@ pub use broadcast::{BroadcastComputedParameter, BroadcastParameterKind, Broadcas
 pub use config::{
     BoundaryPolicy, Config, EstimationConfig, OrderSelectionMethod, PolicyMode, parse_config,
 };
+pub use constraint_reason::{ConstraintReason, ResidualDerivationReason};
 pub use constraints::{
     AvailabilityError, BusPenaltyOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow,
     HydroBoundsRow, HydroPenaltyOverrideRow, LineBoundsRow, LineBusPairIndex,
@@ -132,6 +136,7 @@ pub use output::{
     write_training_metadata, write_training_results,
 };
 pub use parquet_helpers::INPUT_PARQUET_CODECS;
+pub use parse_detail::{JsonErrorCategory, JsonSyntaxError, ParseDetail, TextPosition};
 pub use penalties::parse_penalties;
 pub use report::{ReportEntry, ValidationReport, generate_report};
 pub use resolution::{resolve_bounds, resolve_penalties};
@@ -146,6 +151,7 @@ pub use scenarios::{
     parse_inflow_ar_coefficients, parse_inflow_history, parse_inflow_seasonal_stats,
     parse_load_factors, parse_load_seasonal_stats,
 };
+pub use schema_reason::SchemaReason;
 pub use stage_resolve::StageIdResolver;
 pub use stages::{PostStudyCalendarStage, PostStudyCalendars, StagesData, parse_stages};
 pub use system::{
@@ -310,7 +316,7 @@ mod tests {
     use crate::constraints::scenario::{ConstraintScenario, DataAtom};
     use crate::test_support::{make_minimal_case, write_file, write_parquet};
     use crate::{
-        CaseArtifacts, InputFile, LoadError, LoadedCase, load_case_with_artifacts,
+        CaseArtifacts, InputFile, LoadError, LoadedCase, SchemaReason, load_case_with_artifacts,
         parse_inflow_ar_coefficients,
     };
     use arrow::array::{ArrayRef, Float64Array, Int32Array};
@@ -375,7 +381,11 @@ mod tests {
 
     fn constraint_error(dir: &TempDir) -> String {
         match load_case_with_artifacts(dir.path()) {
-            Err(LoadError::ConstraintError { description, .. }) => description,
+            Err(err @ LoadError::ConstraintError { .. }) => err
+                .to_string()
+                .strip_prefix("constraint violation: ")
+                .unwrap()
+                .to_owned(),
             other => panic!("expected a constraint error, got {other:?}"),
         }
     }
@@ -542,7 +552,7 @@ mod tests {
             constraint_error(&generic_case(&json, &[(401, Some(6300.0)), (400, None)])),
             format!(
                 "[SchemaViolation] {GENERIC_FILE}: field constraints[1].active_when: {}",
-                diagnostic.render(condition)
+                SchemaReason::Expression(Box::new(diagnostic.render(condition)))
             )
         );
     }

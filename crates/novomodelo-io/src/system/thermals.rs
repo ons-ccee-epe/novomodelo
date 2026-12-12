@@ -53,6 +53,9 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::schema_reason::SchemaReason;
+use crate::schema_reason::common::CommonReason;
+use crate::schema_reason::system::SystemReason;
 
 /// Root object of `thermals.json`.
 #[derive(Deserialize)]
@@ -164,7 +167,7 @@ pub fn parse_thermals(path: &Path) -> Result<Vec<Thermal>, LoadError> {
     let raw_text = std::fs::read_to_string(path).map_err(|e| LoadError::io(path, e))?;
 
     let raw: RawThermalFile =
-        serde_json::from_str(&raw_text).map_err(|e| LoadError::parse(path, e.to_string()))?;
+        serde_json::from_str(&raw_text).map_err(|e| LoadError::json(path, &e))?;
 
     validate_raw_thermals(&raw, path)?;
 
@@ -191,7 +194,10 @@ fn validate_no_duplicate_thermal_ids(
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("thermals[{i}].id"),
-                message: format!("duplicate id {} in thermals array", thermal.id),
+                reason: SchemaReason::Common(Box::new(CommonReason::DuplicateId {
+                    id: thermal.id,
+                    array: "thermals",
+                })),
             });
         }
     }
@@ -207,7 +213,10 @@ fn validate_cost_per_mwh(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("thermals[{thermal_index}].cost_per_mwh"),
-            message: format!("cost_per_mwh must be >= 0.0, got {cost_per_mwh}"),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "cost_per_mwh".to_owned(),
+                value: cost_per_mwh,
+            })),
         });
     }
     Ok(())
@@ -226,7 +235,7 @@ fn validate_anticipated_config(
         Some(RawAnticipatedConfig::LeadStages { lead_stages: 0 }) => Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("thermals[{thermal_index}].anticipated_config.lead_stages"),
-            message: "lead_stages must be >= 1, got 0".to_string(),
+            reason: SchemaReason::System(SystemReason::LeadStagesZero),
         }),
         Some(RawAnticipatedConfig::LeadTime { lead_time_hours })
             if !lead_time_hours.is_finite() || *lead_time_hours <= 0.0 =>
@@ -234,7 +243,10 @@ fn validate_anticipated_config(
             Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("thermals[{thermal_index}].anticipated_config.lead_time_hours"),
-                message: format!("lead_time_hours must be finite and > 0.0, got {lead_time_hours}"),
+                reason: SchemaReason::Common(Box::new(CommonReason::MustBeFinitePositive {
+                    name: "lead_time_hours",
+                    value: *lead_time_hours,
+                })),
             })
         }
         Some(_) | None => Ok(()),
@@ -250,24 +262,32 @@ fn validate_generation_bounds(
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("thermals[{thermal_index}].generation.min_mw"),
-            message: format!("min_mw must be >= 0.0, got {}", bounds.min_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "min_mw".to_owned(),
+                value: bounds.min_mw,
+            })),
         });
     }
     if bounds.max_mw < 0.0 {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("thermals[{thermal_index}].generation.max_mw"),
-            message: format!("max_mw must be >= 0.0, got {}", bounds.max_mw),
+            reason: SchemaReason::Common(Box::new(CommonReason::MustBeNonNegative {
+                name: "max_mw".to_owned(),
+                value: bounds.max_mw,
+            })),
         });
     }
     if bounds.max_mw < bounds.min_mw {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: format!("thermals[{thermal_index}].generation.max_mw"),
-            message: format!(
-                "max_mw ({}) must be >= min_mw ({})",
-                bounds.max_mw, bounds.min_mw
-            ),
+            reason: SchemaReason::Common(Box::new(CommonReason::UpperBelowLower {
+                upper: "max_mw",
+                upper_value: bounds.max_mw,
+                lower: "min_mw",
+                lower_value: bounds.min_mw,
+            })),
         });
     }
     Ok(())
@@ -417,7 +437,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("thermals[1].id"),
                     "field should contain 'thermals[1].id', got: {field}"
@@ -522,7 +543,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("min_mw"),
                     "field should contain 'min_mw', got: {field}"
@@ -551,7 +573,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_mw"),
                     "field should contain 'max_mw', got: {field}"
@@ -580,7 +603,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert!(
                     field.contains("max_mw"),
                     "field should contain 'max_mw', got: {field}"
@@ -687,7 +711,8 @@ mod tests {
         let f = write_json(&json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains(&banned_key),
                     "error message should name the banned key as an unknown field, got: {message}"
@@ -775,7 +800,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(
                     field, "thermals[0].anticipated_config.lead_stages",
                     "field mismatch: {field}"
@@ -814,7 +840,8 @@ mod tests {
         let f = write_json(json);
         let err = parse_thermals(f.path()).unwrap_err();
         match &err {
-            LoadError::ParseError { message, .. } => {
+            LoadError::ParseError { detail, .. } => {
+                let message = detail.to_string();
                 assert!(
                     message.contains("did not match any variant"),
                     "message should report the untagged-enum mismatch, got: {message}"
@@ -942,7 +969,8 @@ mod tests {
             let f = write_json(&json);
             let err = parse_thermals(f.path()).unwrap_err();
             match &err {
-                LoadError::SchemaError { field, message, .. } => {
+                LoadError::SchemaError { field, .. } => {
+                    let message = err.schema_message().unwrap();
                     assert_eq!(
                         field, "thermals[0].anticipated_config.lead_time_hours",
                         "field mismatch: {field}"
@@ -971,7 +999,8 @@ mod tests {
         let err =
             validate_anticipated_config(Some(&cfg), 0, Path::new("thermals.json")).unwrap_err();
         match &err {
-            LoadError::SchemaError { field, message, .. } => {
+            LoadError::SchemaError { field, .. } => {
+                let message = err.schema_message().unwrap();
                 assert_eq!(field, "thermals[0].anticipated_config.lead_time_hours");
                 assert!(
                     message.contains("finite"),
