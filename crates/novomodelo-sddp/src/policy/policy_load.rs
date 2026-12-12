@@ -39,7 +39,6 @@ use novomodelo_io::StageCutsReadResult;
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::decode_slot_date;
 use novomodelo_io::encode_slot_date;
-use novomodelo_io::policy_checkpoint_remedy;
 use novomodelo_io::read_policy_pool;
 use novomodelo_io::read_policy_pool_index;
 use novomodelo_io::resolve_policy_checkpoint;
@@ -58,6 +57,9 @@ use crate::policy::reconcile::{
 };
 use crate::setup::{
     BoundaryStateRequirements, NodeId, NodePos, StudySetup, TypedVec, study_horizon_end,
+};
+use crate::validation_reason::{
+    BoundaryDifference, PolicyLoadReason, SeasonCycleLabel, SimulatedPool, ValidationReason,
 };
 use crate::workspace::CapturedBasis;
 use novomodelo_io::{SoftwareIdentity, StateFamily};
@@ -105,18 +107,17 @@ pub(crate) fn rescale_cut_records_for_load(
 /// positive.
 pub fn pool_cost_scale_factor(pool: &StageCutsReadResult) -> Result<f64, SddpError> {
     match pool.cost_scale_factor {
-        None => Err(SddpError::Validation(format!(
-            "policy checkpoint predates self-describing cuts (its cuts/<pool>.bin for pool {} \
-             carries no cost_scale_factor); {remedy}",
-            pool.stage_id,
-            remedy = policy_checkpoint_remedy()
+        None => Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::CheckpointPredatesSelfDescribingCuts {
+                pool: pool.stage_id,
+            },
         ))),
         Some(factor) if factor.is_finite() && factor > 0.0 => Ok(factor),
-        Some(factor) => Err(SddpError::Validation(format!(
-            "policy checkpoint pool {} records cost_scale_factor {factor}, which is not a \
-             finite positive number; {remedy}",
-            pool.stage_id,
-            remedy = policy_checkpoint_remedy()
+        Some(factor) => Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::CostScaleFactorInvalid {
+                pool: pool.stage_id,
+                factor,
+            },
         ))),
     }
 }
@@ -255,24 +256,29 @@ pub fn validate_policy_load<K: PolicyLoadKind>(
     }
 
     if K::CHECK_STATE_DIMENSION && source.state_dimension != current.state_dimension {
-        return Err(SddpError::Validation(format!(
-            "policy state_dimension mismatch: policy has {}, current system has {} (a lag-state \
-             depth mismatch is a common cause)",
-            source.state_dimension, current.state_dimension
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::StateDimensionMismatch {
+                policy: source.state_dimension,
+                current: current.state_dimension,
+            },
         )));
     }
 
     if K::CHECK_NUM_STAGES && source.num_stages != current.num_stages {
-        return Err(SddpError::Validation(format!(
-            "policy num_stages mismatch: policy has {}, current system has {}",
-            source.num_stages, current.num_stages
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::NumStagesMismatch {
+                policy: source.num_stages,
+                current: current.num_stages,
+            },
         )));
     }
 
     if K::CHECK_N_POOLS && source.n_pools != current.n_pools {
-        return Err(SddpError::Validation(format!(
-            "policy n_pools mismatch: policy has {}, current system has {}",
-            source.n_pools, current.n_pools
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::PoolCountMismatch {
+                policy: source.n_pools,
+                current: current.n_pools,
+            },
         )));
     }
 
@@ -314,43 +320,50 @@ pub fn compare_graph_manifest_identity(
     }
 
     if source.n_pools != current.n_pools {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "graph manifest n_pools mismatch: source has {}, current study has {}",
             source.n_pools, current.n_pools
-        )));
+        ))));
     }
 
     if source.nodes.len() != current.nodes.len() {
-        return Err(SddpError::Validation(format!(
-            "graph manifest node-count mismatch: source has {} nodes, current study has {}",
-            source.nodes.len(),
-            current.nodes.len()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::GraphNodeCountMismatch {
+                source: source.nodes.len(),
+                current: current.nodes.len(),
+            },
         )));
     }
 
     for (i, (src, cur)) in source.nodes.iter().zip(&current.nodes).enumerate() {
         if (src.id, src.stage_id, src.pool_id) != (cur.id, cur.stage_id, cur.pool_id) {
-            return Err(SddpError::Validation(format!(
-                "graph manifest node {i} mismatch: source (id={}, stage_id={}, pool_id={}) != \
-                 current (id={}, stage_id={}, pool_id={})",
-                src.id, src.stage_id, src.pool_id, cur.id, cur.stage_id, cur.pool_id
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::GraphNodeMismatch {
+                    index: i,
+                    source: (src.id, src.stage_id, src.pool_id),
+                    current: (cur.id, cur.stage_id, cur.pool_id),
+                },
             )));
         }
     }
 
     if source.edges.len() != current.edges.len() {
-        return Err(SddpError::Validation(format!(
-            "graph manifest edge-count mismatch: source has {} edges, current study has {}",
-            source.edges.len(),
-            current.edges.len()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::GraphEdgeCountMismatch {
+                source: source.edges.len(),
+                current: current.edges.len(),
+            },
         )));
     }
 
     for (i, (src, cur)) in source.edges.iter().zip(&current.edges).enumerate() {
         if (src.source_id, src.target_id) != (cur.source_id, cur.target_id) {
-            return Err(SddpError::Validation(format!(
-                "graph manifest edge {i} mismatch: source ({} -> {}) != current ({} -> {})",
-                src.source_id, src.target_id, cur.source_id, cur.target_id
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::GraphEdgeMismatch {
+                    index: i,
+                    source: (src.source_id, src.target_id),
+                    current: (cur.source_id, cur.target_id),
+                },
             )));
         }
     }
@@ -692,26 +705,22 @@ pub fn compare_manifest_slot_identity(
     }
 
     if source.len() != current.len() {
-        return Err(SddpError::Validation(format!(
-            "entity manifest length mismatch: source has {} slots, current study has {}",
-            source.len(),
-            current.len()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::ManifestLengthMismatch {
+                source: source.len(),
+                current: current.len(),
+            },
         )));
     }
 
     for (i, (src, cur)) in source.iter().zip(current).enumerate() {
         if slot_identity(src) != slot_identity(cur) {
-            return Err(SddpError::Validation(format!(
-                "entity-identity mismatch at slot {i}: \
-                 source (entity_type={}, entity_id={}, subindex={}) != \
-                 current (entity_type={}, entity_id={}, subindex={}); \
-                 the cut coefficient at this slot would attach to the wrong state variable",
-                src.entity_type,
-                src.entity_id,
-                src.subindex,
-                cur.entity_type,
-                cur.entity_id,
-                cur.subindex
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::SlotIdentityMismatch {
+                    index: i,
+                    source: slot_identity(src),
+                    current: slot_identity(cur),
+                },
             )));
         }
         if !src.was_active && cur.was_active {
@@ -786,10 +795,10 @@ pub fn resolve_boundary_state_requirements(
 
 fn boundary_date(system: &System, case_dir: &Path) -> Result<NaiveDate, SddpError> {
     study_horizon_end(system).ok_or_else(|| {
-        SddpError::Validation(format!(
-            "case {}: the study declares no non-negative stage, so it has no boundary date to \
-             load a boundary policy against",
-            case_dir.display()
+        SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::NoBoundaryDate {
+                case: case_dir.to_path_buf(),
+            },
         ))
     })
 }
@@ -798,11 +807,10 @@ fn boundary_date(system: &System, case_dir: &Path) -> Result<NaiveDate, SddpErro
 /// self-describing per-pool facts (`cost_scale_factor` reads `None`): no
 /// silent default, no fallback to the manifest.
 fn boundary_predates_self_describing_cuts(boundary_path: &Path) -> SddpError {
-    SddpError::Validation(format!(
-        "boundary policy checkpoint at {} predates self-describing cuts (its resolved \
-         cuts/<pool>.bin carries no cost_scale_factor); {remedy}",
-        boundary_path.display(),
-        remedy = policy_checkpoint_remedy()
+    SddpError::from(ValidationReason::PolicyLoad(
+        PolicyLoadReason::BoundaryPredatesSelfDescribingCuts {
+            path: boundary_path.to_path_buf(),
+        },
     ))
 }
 
@@ -899,11 +907,10 @@ impl<'a> BoundaryLoadRequest<'a> {
 /// [`STAGE_CUTS_PRICED_STATE_DATE_SENTINEL`] predates recorded priced dates:
 /// date selection has nothing to compare against.
 fn boundary_checkpoint_undated(boundary_path: &Path) -> SddpError {
-    SddpError::Validation(format!(
-        "boundary policy checkpoint at {} carries no priced_state_date on any pool (a pool \
-         written before priced dates were recorded); {remedy}",
-        boundary_path.display(),
-        remedy = policy_checkpoint_remedy()
+    SddpError::from(ValidationReason::PolicyLoad(
+        PolicyLoadReason::BoundaryCheckpointUndated {
+            path: boundary_path.to_path_buf(),
+        },
     ))
 }
 
@@ -939,37 +946,33 @@ fn select_boundary_pool<'a>(
 
     match matched.as_slice() {
         [] => {
-            let available = if pools.is_empty() {
-                "none".to_string()
-            } else {
-                pools
-                    .iter()
-                    .map(|header| match decode_slot_date(header.priced_state_date) {
-                        Some(date) => format!("(pool {}, priced {date})", header.stage_id),
-                        None => format!(
-                            "(pool {}, priced {})",
-                            header.stage_id, header.priced_state_date
-                        ),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            Err(SddpError::Validation(format!(
-                "boundary policy at {}: no pool is priced at the study's boundary date \
-                 {boundary_date} (available: {available}); copy the source run's cuts/ file \
-                 priced at {boundary_date} next to its manifest.bin, or use a source whose \
-                 horizon reaches that date",
-                boundary_path.display()
+            let available = pools
+                .iter()
+                .map(|header| {
+                    let priced = match decode_slot_date(header.priced_state_date) {
+                        Some(date) => date.to_string(),
+                        None => header.priced_state_date.to_string(),
+                    };
+                    (header.stage_id, priced)
+                })
+                .collect();
+            Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::NoPoolAtBoundaryDate {
+                    path: boundary_path.to_path_buf(),
+                    boundary_date,
+                    available,
+                },
             )))
         }
         [single] => Ok(*single),
         multiple => {
             let pool_ids: Vec<u32> = multiple.iter().map(|header| header.stage_id).collect();
-            Err(SddpError::Validation(format!(
-                "boundary policy at {}: more than one pool is priced at the study's boundary \
-                 date {boundary_date} (pools {pool_ids:?}); boundary injection requires a \
-                 unique priced source",
-                boundary_path.display()
+            Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::SeveralPoolsAtBoundaryDate {
+                    path: boundary_path.to_path_buf(),
+                    boundary_date,
+                    pool_ids,
+                },
             )))
         }
     }
@@ -982,27 +985,29 @@ fn read_boundary_pool(
     boundary_date: NaiveDate,
 ) -> Result<(PolicyPoolIndex, StageCutsReadResult), SddpError> {
     let read_failed = |e: OutputError| {
-        SddpError::Validation(format!(
-            "failed to read boundary policy checkpoint at {}: {e}",
-            boundary_path.display()
+        SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryCheckpointUnreadable {
+                path: boundary_path.to_path_buf(),
+                source: Box::new(e),
+            },
         ))
     };
     let dir = match resolve_policy_checkpoint(boundary_path).map_err(read_failed)? {
         ResolvedCheckpoint::Found(dir) => dir,
         ResolvedCheckpoint::NoManifest => {
-            return Err(SddpError::Validation(format!(
-                "boundary policy at {} has no manifest.bin; copy the source run's policy \
-                 directory, or at least its manifest.bin and the cuts/ file priced at \
-                 {boundary_date}",
-                boundary_path.display()
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::BoundaryManifestMissing {
+                    path: boundary_path.to_path_buf(),
+                    boundary_date,
+                },
             )));
         }
         ResolvedCheckpoint::NoDirectory => {
-            return Err(SddpError::Validation(format!(
-                "boundary policy at {} does not exist; point policy.boundary.path at the source \
-                 run's policy directory (its manifest.bin and the cuts/ file priced at \
-                 {boundary_date} are enough)",
-                boundary_path.display()
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::BoundaryDirectoryMissing {
+                    path: boundary_path.to_path_buf(),
+                    boundary_date,
+                },
             )));
         }
     };
@@ -1012,15 +1017,15 @@ fn read_boundary_pool(
     Ok((index, pool))
 }
 
-/// Word label for a [`SeasonManifest::cycle_code`] discriminant, for
+/// Label for a [`SeasonManifest::cycle_code`] discriminant, for
 /// [`check_season_compatibility`]'s reject messages.
-fn season_cycle_label(code: u8) -> &'static str {
+fn season_cycle_label(code: u8) -> SeasonCycleLabel {
     match code {
-        SEASON_CYCLE_CODE_MONTHLY => "monthly",
-        SEASON_CYCLE_CODE_WEEKLY => "weekly",
-        SEASON_CYCLE_CODE_CUSTOM => "custom",
-        SEASON_CYCLE_CODE_ABSENT => "absent",
-        _ => "unknown",
+        SEASON_CYCLE_CODE_MONTHLY => SeasonCycleLabel::Monthly,
+        SEASON_CYCLE_CODE_WEEKLY => SeasonCycleLabel::Weekly,
+        SEASON_CYCLE_CODE_CUSTOM => SeasonCycleLabel::Custom,
+        SEASON_CYCLE_CODE_ABSENT => SeasonCycleLabel::Absent,
+        _ => SeasonCycleLabel::Unknown,
     }
 }
 
@@ -1045,29 +1050,30 @@ fn check_season_compatibility(
     source: &SeasonManifest,
 ) -> Result<Vec<ParOrderDifference>, SddpError> {
     if source.cycle_code == SEASON_CYCLE_CODE_ABSENT {
-        return Err(SddpError::Validation(format!(
-            "boundary policy checkpoint at {} predates the season descriptor (its manifest \
-             carries no season cycle or PAR orders); {remedy}",
-            boundary_path.display(),
-            remedy = policy_checkpoint_remedy()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryPredatesSeasonDescriptor {
+                path: boundary_path.to_path_buf(),
+            },
         )));
     }
 
     if study.cycle_code != source.cycle_code {
-        return Err(SddpError::Validation(format!(
-            "boundary policy at {}: season cycle mismatch (study is {}, source is {})",
-            boundary_path.display(),
-            season_cycle_label(study.cycle_code),
-            season_cycle_label(source.cycle_code)
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::SeasonCycleMismatch {
+                path: boundary_path.to_path_buf(),
+                study: season_cycle_label(study.cycle_code),
+                source: season_cycle_label(source.cycle_code),
+            },
         )));
     }
 
     if study.n_seasons != source.n_seasons {
-        return Err(SddpError::Validation(format!(
-            "boundary policy at {}: season count mismatch (study has {} seasons, source has {})",
-            boundary_path.display(),
-            study.n_seasons,
-            source.n_seasons
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::SeasonCountMismatch {
+                path: boundary_path.to_path_buf(),
+                study: study.n_seasons,
+                source: source.n_seasons,
+            },
         )));
     }
 
@@ -1082,23 +1088,22 @@ fn check_season_compatibility(
             .hydro_orders
             .binary_search_by_key(&study_hydro.hydro_id, |h| h.hydro_id)
         else {
-            return Err(SddpError::Validation(format!(
-                "boundary policy at {}: hydro {} has a modeled inflow season/PAR-order entry \
-                 in the current study but none in the boundary source (the boundary was fitted \
-                 on a different set of inflow processes)",
-                boundary_path.display(),
-                study_hydro.hydro_id
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::HydroMissingFromBoundarySeasons {
+                    path: boundary_path.to_path_buf(),
+                    hydro: study_hydro.hydro_id,
+                },
             )));
         };
         let source_hydro = &source.hydro_orders[source_idx];
         if study_hydro.orders.len() != source_hydro.orders.len() {
-            return Err(SddpError::Validation(format!(
-                "boundary policy at {}: hydro {} carries {} PAR orders in the current study \
-                 but {} in the boundary source",
-                boundary_path.display(),
-                study_hydro.hydro_id,
-                study_hydro.orders.len(),
-                source_hydro.orders.len()
+            return Err(SddpError::from(ValidationReason::PolicyLoad(
+                PolicyLoadReason::ParOrderCountMismatch {
+                    path: boundary_path.to_path_buf(),
+                    hydro: study_hydro.hydro_id,
+                    study: study_hydro.orders.len(),
+                    source: source_hydro.orders.len(),
+                },
             )));
         }
 
@@ -1166,25 +1171,18 @@ fn check_topology_subset(
     }
 
     if !missing_storage.is_empty() {
-        let names = missing_storage
-            .iter()
-            .map(|id| format!("hydro {id}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(SddpError::Validation(format!(
-            "boundary policy does not price {names}; it was trained on a different set of plants"
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryPlantsNotPriced {
+                hydros: missing_storage,
+            },
         )));
     }
 
     if !missing_inflow_lag.is_empty() {
-        let names = missing_inflow_lag
-            .iter()
-            .map(|(id, depth)| format!("hydro {id} at lag depth {depth}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(SddpError::Validation(format!(
-            "boundary policy has no inflow-lag coefficient for {names}: the boundary is \
-             lag-depth-incompatible with the current study"
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryLagCoefficientsMissing {
+                missing: missing_inflow_lag,
+            },
         )));
     }
 
@@ -1317,24 +1315,24 @@ pub fn load_boundary_cuts(
     };
 
     if stage_result.node_id == STAGE_CUTS_NODE_ID_SENTINEL {
-        return Err(SddpError::Validation(format!(
-            "boundary policy at {}: a boundary source must be a single-node terminal pool; the \
-             resolved pool is shared by multiple nodes",
-            boundary_path.display()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryPoolSharedByNodes {
+                path: boundary_path.to_path_buf(),
+            },
         )));
     }
 
     if let Some(reserved) = effective_inflow_lag_depth {
         let depth = boundary_cut_lag_depth(&stage_result.entity_manifest);
         if depth > reserved {
-            return Err(SddpError::Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "internal: boundary policy pool {} references inflow-lag state to depth \
                  {depth}, but the resolved state layout reserves only {reserved} inflow-lag \
                  slots — resolve_boundary_state_requirements must infer the depth from the \
                  boundary policy before the layout is built; reaching here means that coupling \
                  broke and cut coefficients would truncate",
                 stage_result.stage_id
-            )));
+            ))));
         }
     }
 
@@ -1394,11 +1392,11 @@ pub fn load_boundary_cuts(
     // defers to per-slot reconciliation, which tolerates a differing source/current
     // dimension — hoisting this to an unconditional check would reject that load.
     if !verifiable && stage_result.state_dimension != current_state_dimension {
-        return Err(SddpError::Validation(format!(
-            "boundary policy state_dimension mismatch: policy has {}, current system has {} (a \
-             lag-state depth mismatch is a common cause); an absent entity manifest cannot be \
-             reconciled per-slot, so a differing state dimension cannot be resolved",
-            stage_result.state_dimension, current_state_dimension
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundaryStateDimensionMismatch {
+                policy: stage_result.state_dimension,
+                current: current_state_dimension,
+            },
         )));
     }
 
@@ -1459,10 +1457,11 @@ pub fn load_boundary_cuts(
     report.destination_inflow_scheme = destination_inflow_scheme;
 
     if strict && let Some(summary) = report.superset_summary() {
-        return Err(SddpError::Validation(format!(
-            "boundary policy at {} is a superset: {summary}; see the reconciliation report \
-             or set policy.boundary.strict = false",
-            boundary_path.display()
+        return Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::BoundarySuperset {
+                path: boundary_path.to_path_buf(),
+                summary,
+            },
         )));
     }
 
@@ -1573,10 +1572,10 @@ fn terminal_pool_index(setup: &StudySetup) -> Result<usize, SddpError> {
         .node_graph
         .terminal_pool(setup.num_stages())
         .ok_or_else(|| {
-            SddpError::Validation(
+            SddpError::from(ValidationReason::Internal(
                 "boundary cuts need a terminal pool, but the study has no terminal stage"
                     .to_string(),
-            )
+            ))
         })
 }
 
@@ -1615,11 +1614,11 @@ fn refuse_changed_boundary(
 ) -> Result<(), SddpError> {
     match first_difference(loaded, boundary) {
         None => Ok(()),
-        Some(difference) => Err(SddpError::Validation(format!(
-            "resume needs the policy.boundary and modeling.cost_scale_factor the interrupted \
-             run used: the boundary pool (pool {terminal_idx}) differs from the checkpoint's at \
-             {difference}; resume with that policy.boundary and cost scale or continue with \
-             policy.mode = warm_start"
+        Some(difference) => Err(SddpError::from(ValidationReason::PolicyLoad(
+            PolicyLoadReason::ResumeBoundaryChanged {
+                terminal_idx,
+                difference,
+            },
         ))),
     }
 }
@@ -1627,54 +1626,52 @@ fn refuse_changed_boundary(
 /// The first difference between two terminal pools, in the order: state
 /// dimension, slot count, then per slot its role, active flag, intercept bits
 /// and coefficient bits.
-fn first_difference(loaded: &CutPool, boundary: &CutPool) -> Option<String> {
-    fn mismatch<T: fmt::Debug>(what: &str, loaded: T, boundary: T) -> String {
-        format!("{what} ({loaded:?} in the checkpoint, {boundary:?} in the boundary)")
-    }
+fn first_difference(loaded: &CutPool, boundary: &CutPool) -> Option<BoundaryDifference> {
     if loaded.state_dimension != boundary.state_dimension {
-        return Some(mismatch(
-            "state dimension",
-            loaded.state_dimension,
-            boundary.state_dimension,
-        ));
+        return Some(BoundaryDifference::StateDimension {
+            checkpoint: loaded.state_dimension,
+            boundary: boundary.state_dimension,
+        });
     }
     if loaded.populated() != boundary.populated() {
-        return Some(mismatch(
-            "slot count",
-            loaded.populated(),
-            boundary.populated(),
-        ));
+        return Some(BoundaryDifference::SlotCount {
+            checkpoint: loaded.populated(),
+            boundary: boundary.populated(),
+        });
     }
     (0..loaded.populated()).find_map(|slot| {
         if loaded.role(slot) != boundary.role(slot) {
-            return Some(mismatch(
-                &format!("slot {slot} role"),
-                loaded.role(slot),
-                boundary.role(slot),
-            ));
+            return Some(BoundaryDifference::Role {
+                slot,
+                checkpoint: loaded.role(slot),
+                boundary: boundary.role(slot),
+            });
         }
         if loaded.is_active(slot) != boundary.is_active(slot) {
-            return Some(mismatch(
-                &format!("slot {slot} active flag"),
-                loaded.is_active(slot),
-                boundary.is_active(slot),
-            ));
+            return Some(BoundaryDifference::ActiveFlag {
+                slot,
+                checkpoint: loaded.is_active(slot),
+                boundary: boundary.is_active(slot),
+            });
         }
         let (l, b) = (loaded.intercept(slot), boundary.intercept(slot));
         if l.to_bits() != b.to_bits() {
-            return Some(mismatch(&format!("slot {slot} intercept"), l, b));
+            return Some(BoundaryDifference::Intercept {
+                slot,
+                checkpoint: l,
+                boundary: b,
+            });
         }
         loaded
             .coefficient_row(slot)
             .iter()
             .zip(boundary.coefficient_row(slot))
             .position(|(l, b)| l.to_bits() != b.to_bits())
-            .map(|j| {
-                mismatch(
-                    &format!("slot {slot} coefficient {j}"),
-                    loaded.coefficient_row(slot)[j],
-                    boundary.coefficient_row(slot)[j],
-                )
+            .map(|index| BoundaryDifference::Coefficient {
+                slot,
+                index,
+                checkpoint: loaded.coefficient_row(slot)[index],
+                boundary: boundary.coefficient_row(slot)[index],
             })
     })
 }
@@ -1783,7 +1780,7 @@ pub fn reconcile_boundary_policy(
         setup,
         std::slice::from_ref(&terminal_boundary_pool(&setup.fcf, &cuts)),
         None,
-        |_| "the policy.boundary pool".to_string(),
+        |_| SimulatedPool::Boundary,
     )?;
 
     Ok(BoundaryReconciliation {
@@ -1813,7 +1810,7 @@ mod tests {
     use super::{
         BoundaryInjection, BoundaryLoadRequest, BoundaryReconciliationReport,
         BoundaryStateRequirements, CutPool, FullFcf, NodeId, NodePos, PolicyStageManifest,
-        StoredBasisMisfit, TypedVec, UnusedStoredBases, ValidatedBoundaryCuts,
+        StoredBasisMisfit, TypedVec, UnusedStoredBases, ValidatedBoundaryCuts, ValidationReason,
         boundary_policy_required_lag_depth, boundary_predates_self_describing_cuts,
         check_season_compatibility, compare_manifest_slot_identity, inject_boundary_cuts,
         load_boundary_cuts, raw_sampling_scheme, validate_policy_load,
@@ -2521,7 +2518,7 @@ mod tests {
     }
 
     fn validation_message(message: String) -> String {
-        SddpError::Validation(message).to_string()
+        SddpError::Validation(ValidationReason::Internal(message)).to_string()
     }
 
     #[test]

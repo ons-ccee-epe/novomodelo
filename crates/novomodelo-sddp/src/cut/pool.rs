@@ -47,11 +47,11 @@ use std::num::NonZeroU64;
 use super::ownership::Ownership;
 use super::trial_states::TrialStates;
 use crate::SddpError;
-use crate::SddpError::Validation;
 use crate::cut_selection::CutActivityUpdates;
 use crate::cut_selection::CutMetadata;
 use crate::lp::indexer::CutStateProjection;
 use crate::setup::NodeId;
+use crate::validation_reason::{CutPoolReason, ValidationReason};
 
 use novomodelo_io::OwnedPolicyCutRecord;
 
@@ -1411,12 +1411,14 @@ impl CutPool {
             );
             let slot = record.slot_index as usize;
             if slot >= capacity {
-                return Err(Validation(format!(
+                return Err(SddpError::from(ValidationReason::Internal(format!(
                     "slot {slot} is not below the capacity {capacity}"
-                )));
+                ))));
             }
             if roles[slot].origin != SlotOrigin::Vacant {
-                return Err(Validation(format!("slot {slot} holds two records")));
+                return Err(SddpError::from(ValidationReason::Internal(format!(
+                    "slot {slot} holds two records"
+                ))));
             }
             let start = slot * state_dimension;
             coefficients[start..start + state_dimension].copy_from_slice(&record.coefficients);
@@ -1455,8 +1457,8 @@ impl CutPool {
             .iter()
             .position(|role| role.origin == SlotOrigin::Vacant)
         {
-            return Err(Validation(format!(
-                "slot {slot} is inside the protected prefix of {prefix} but holds no record"
+            return Err(SddpError::from(ValidationReason::CutPool(
+                CutPoolReason::ResumedPrefixSlotEmpty { slot, prefix },
             )));
         }
 

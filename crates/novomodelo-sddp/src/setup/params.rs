@@ -17,6 +17,7 @@ use crate::{
     cut::CutSet,
     cut_selection::{CutSelectionStrategy, parse_cut_selection_config},
     stopping_rule::{StoppingMode, StoppingRule, StoppingRuleSet},
+    validation_reason::{ParamsReason, ValidationReason},
 };
 
 /// How simulation's scenario count is resolved, carried on [`StudyParams`]
@@ -239,15 +240,13 @@ impl StudyParams {
                     tolerance,
                 } => {
                     if iterations == 0 {
-                        return Err(SddpError::Validation(format!(
-                            "bound_stalling stopping rule requires iterations >= 1, \
-                             got {iterations}"
+                        return Err(SddpError::from(ValidationReason::Params(
+                            ParamsReason::BoundStallingIterationsZero { iterations },
                         )));
                     }
                     if !tolerance.is_finite() || tolerance < 0.0 {
-                        return Err(SddpError::Validation(format!(
-                            "bound_stalling stopping rule requires tolerance to be finite \
-                             and >= 0, got {tolerance}"
+                        return Err(SddpError::from(ValidationReason::Params(
+                            ParamsReason::BoundStallingToleranceInvalid { tolerance },
                         )));
                     }
                     Ok(StoppingRule::BoundStalling {
@@ -260,11 +259,9 @@ impl StudyParams {
                     relative_tolerance,
                 } => {
                     if tolerance.is_none() && relative_tolerance.is_none() {
-                        return Err(SddpError::Validation(
-                            "gap stopping rule requires at least one of tolerance / \
-                             relative_tolerance to be present"
-                                .to_string(),
-                        ));
+                        return Err(SddpError::from(ValidationReason::Params(
+                            ParamsReason::GapToleranceMissing,
+                        )));
                     }
                     Ok(StoppingRule::Gap {
                         tolerance,
@@ -296,8 +293,10 @@ impl StudyParams {
         let inflow_method = InflowNonNegativityMethod::from(&config.modeling.inflow_non_negativity);
         let inflow_residual = config.modeling.inflow_residual.distribution;
 
-        let cut_selection = parse_cut_selection_config(&config.training.cut_selection)
-            .map_err(|msg| SddpError::Validation(format!("cut_selection config error: {msg}")))?;
+        let cut_selection =
+            parse_cut_selection_config(&config.training.cut_selection).map_err(|e| {
+                SddpError::from(ValidationReason::Params(ParamsReason::CutSelection(e)))
+            })?;
 
         let cut_activity_tolerance = config.training.cut_selection.row_activity_tolerance;
 
@@ -328,8 +327,8 @@ impl StudyParams {
             .cost_scale_factor
             .unwrap_or(DEFAULT_COST_SCALE_FACTOR);
         if !cost_scale_factor.is_finite() || cost_scale_factor <= 0.0 {
-            return Err(SddpError::Validation(format!(
-                "modeling.cost_scale_factor ({cost_scale_factor}) must be finite and > 0"
+            return Err(SddpError::from(ValidationReason::Params(
+                ParamsReason::CostScaleFactorInvalid { cost_scale_factor },
             )));
         }
         if !(COST_SCALE_FACTOR_ADVISORY_MIN..=COST_SCALE_FACTOR_ADVISORY_MAX)
@@ -390,10 +389,10 @@ fn simulation_count_request(config: &Config) -> Result<(u32, SimulationCountRequ
         NumScenariosResolution::Sampled(n) => Ok((n, SimulationCountRequest::Sampled)),
         NumScenariosResolution::Enumerated => Ok((0, SimulationCountRequest::Enumerated)),
         NumScenariosResolution::Replay => Ok((0, SimulationCountRequest::Replay)),
-        _ => Err(SddpError::Validation(
+        _ => Err(SddpError::from(ValidationReason::Internal(
             "simulation.selection resolves to a scenario-count mode this build does not support"
                 .to_string(),
-        )),
+        ))),
     }
 }
 
@@ -919,7 +918,7 @@ mod tests {
             matches!(
                 err,
                 crate::SddpError::Validation(ref msg)
-                    if msg.contains("bound_stalling") && msg.contains("iterations")
+                    if msg.to_string().contains("bound_stalling") && msg.to_string().contains("iterations")
             ),
             "expected a Validation error naming bound_stalling and iterations, got: {err:?}"
         );
@@ -937,9 +936,9 @@ mod tests {
             matches!(
                 err,
                 crate::SddpError::Validation(ref msg)
-                    if msg.contains("bound_stalling")
-                        && msg.contains("tolerance")
-                        && msg.contains("-0.5")
+                    if msg.to_string().contains("bound_stalling")
+                        && msg.to_string().contains("tolerance")
+                        && msg.to_string().contains("-0.5")
             ),
             "expected a Validation error naming bound_stalling, tolerance and -0.5, got: {err:?}"
         );
@@ -957,9 +956,9 @@ mod tests {
             matches!(
                 err,
                 crate::SddpError::Validation(ref msg)
-                    if msg.contains("bound_stalling")
-                        && msg.contains("tolerance")
-                        && msg.contains("NaN")
+                    if msg.to_string().contains("bound_stalling")
+                        && msg.to_string().contains("tolerance")
+                        && msg.to_string().contains("NaN")
             ),
             "expected a Validation error naming bound_stalling, tolerance and NaN, got: {err:?}"
         );

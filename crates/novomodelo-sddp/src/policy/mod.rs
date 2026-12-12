@@ -9,3 +9,5 @@ pub(crate) mod reconcile;
 pub(crate) mod resolved_generic_coefficients;
 pub mod resolved_parameters;
 pub mod scaling_report;
+
+pub use resolved_generic_coefficients::{NonFiniteLocation, ResolvedGenericCoefficientsError};

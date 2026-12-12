@@ -16,7 +16,7 @@ erro: [ParseError] system/hydros.json: erro de análise sintática: fim inespera
 
 # case: setup-refusal
 Validação: 1 erro, 0 avisos em <CASE>
-erro: config.json: erro de validação da configuração: modeling.inflow_residual.distribution = "lognormal_3p" does not support training.selection.method = "enumerated"
+erro: config.json: erro de validação da configuração: modeling.inflow_residual.distribution = "lognormal_3p" não suporta training.selection.method = "enumerated"
 
 # case: stochastic-error
 Validação: 1 erro, 0 avisos em <CASE>

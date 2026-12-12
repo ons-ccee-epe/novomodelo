@@ -9,7 +9,7 @@ use novomodelo_io::extensions::{
 use novomodelo_io::validation::semantic::envelope_tolerance;
 
 use super::alpha::compute_alpha_fpha;
-use super::error::FphaFittingError;
+use super::error::{FphaCoefficient, FphaFittingError};
 use super::geometry::{
     FittingBounds, ForebayTable, evaluate_losses, evaluate_tailrace, resolve_fitting_bounds,
 };
@@ -1030,8 +1030,11 @@ fn validate_fitted_planes_negative_gamma_v_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_v")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaV,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_v < 0, got: {err:?}"
     );
@@ -1050,8 +1053,11 @@ fn validate_fitted_planes_negative_gamma_q_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_q")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaQ,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_q < 0, got: {err:?}"
     );
@@ -1070,8 +1076,11 @@ fn validate_fitted_planes_positive_gamma_s_returns_invalid_coefficient() {
     assert!(
         matches!(
             err,
-            FphaFittingError::InvalidCoefficient { plane_index: 0, ref detail, .. }
-            if detail.contains("gamma_s")
+            FphaFittingError::InvalidCoefficient {
+                plane_index: 0,
+                coefficient: FphaCoefficient::GammaS,
+                ..
+            }
         ),
         "expected InvalidCoefficient for gamma_s > 0, got: {err:?}"
     );
@@ -1934,7 +1943,8 @@ fn display_invalid_coefficient_contains_name_and_index_and_detail() {
     let err = FphaFittingError::InvalidCoefficient {
         hydro_name: "Furnas".to_owned(),
         plane_index: 3,
-        detail: "gamma_v is negative".to_owned(),
+        coefficient: FphaCoefficient::GammaV,
+        value: -0.01,
     };
     let msg = err.to_string();
     assert!(msg.contains("Furnas"), "should contain hydro name: {msg}");

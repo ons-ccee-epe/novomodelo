@@ -295,6 +295,82 @@ pub enum EnergyConversionError {
     },
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl EnergyConversionError {
+    /// One error per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        let hydro_id = EntityId(5);
+        vec![
+            (
+                "DimensionMismatch",
+                Self::DimensionMismatch {
+                    expected: "3 hydros".to_owned(),
+                    got: "2 hydros".to_owned(),
+                },
+            ),
+            (
+                "InvalidStorageRange",
+                Self::InvalidStorageRange {
+                    hydro_id,
+                    v_min: 100.0,
+                    v_max: 50.0,
+                },
+            ),
+            (
+                "NegativeMaxTurbined",
+                Self::NegativeMaxTurbined {
+                    hydro_id,
+                    q_max: -1.5,
+                },
+            ),
+            (
+                "NonPositiveEquivalentHead",
+                Self::NonPositiveEquivalentHead {
+                    hydro_id,
+                    h_eq: -2.5,
+                },
+            ),
+            (
+                "NonPositiveMeanEquivalentHead",
+                Self::NonPositiveMeanEquivalentHead {
+                    hydro_id,
+                    h_mean: -2.5,
+                },
+            ),
+            (
+                "ForebayTableInvalid",
+                Self::ForebayTableInvalid {
+                    hydro_id,
+                    message: "volumes must be strictly increasing".to_owned(),
+                },
+            ),
+            (
+                "CascadeIndexMismatch",
+                Self::CascadeIndexMismatch {
+                    expected: 3,
+                    got: 2,
+                },
+            ),
+            (
+                "DanglingDownstream",
+                Self::DanglingDownstream {
+                    hydro_id,
+                    downstream_id: EntityId(9),
+                },
+            ),
+            (
+                "FphaMissingEquivalentProductivity",
+                Self::FphaMissingEquivalentProductivity {
+                    hydro_id,
+                    hydro_name: "Furnas".to_owned(),
+                    stage: 2,
+                },
+            ),
+        ]
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::doc_markdown,
@@ -426,5 +502,18 @@ mod tests {
                 set.accumulated_productivity(h, 0).to_bits()
             );
         }
+    }
+
+    #[test]
+    fn every_energy_conversion_error_variant_has_a_sample() {
+        let declared = crate::validation_reason::variant_names(
+            include_str!("types.rs"),
+            "EnergyConversionError",
+        );
+        let sampled: Vec<&str> = EnergyConversionError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(declared, sampled);
     }
 }

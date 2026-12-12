@@ -14,7 +14,10 @@ use novomodelo_io::{
     ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
 };
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
-use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
+use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
+use novomodelo_sddp::validation_reason::{ProductionModelReason, SetupReason};
+use novomodelo_sddp::{SddpError, SimulationError, ValidationReason};
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::StochasticError;
 
@@ -641,7 +644,17 @@ fn payload_cases() -> Vec<Case> {
             "CascadeCycle"
         ))),
         method!(constraint_reason(&ConstraintReason::EstimationStatsMissing)),
+        method!(validation_reason(&validation_reason_sample(
+            "LognormalUnsupportedCombinations"
+        ))),
     ]
+}
+
+fn validation_reason_sample(name: &str) -> ValidationReason {
+    ValidationReason::samples()
+        .into_iter()
+        .find_map(|(sample, reason)| (sample == name).then_some(reason))
+        .expect("the sample exists")
 }
 
 fn schema_reason_sample(name: &str) -> SchemaReason {
@@ -1075,7 +1088,9 @@ fn pt_br_typed_renders_keep_verbatim_values() {
         solver_message: "numerical difficulties".to_string(),
     });
     assert!(solver.contains("numerical difficulties"), "{solver}");
-    let validation = PtBr.sddp_error(&SddpError::Validation("unsupported stopping rule".into()));
+    let validation = PtBr.sddp_error(&SddpError::Validation(ValidationReason::Internal(
+        "unsupported stopping rule".to_owned(),
+    )));
     assert!(
         validation.contains("unsupported stopping rule"),
         "{validation}"
@@ -1259,6 +1274,108 @@ fn pt_br_schema_reasons_differ_from_en() {
             assert!(
                 pt.starts_with("dado inválido"),
                 "{name}: not framed as invalid data: {pt}"
+            );
+        }
+    }
+}
+
+const VALIDATION_SAMPLES_KEPT_ENGLISH: &[(&str, &str)] = &[
+    (
+        "FphaFitting::InsufficientPoints",
+        "input validation rejects it before fitting, so user input cannot reach it",
+    ),
+    (
+        "FphaFitting::NonMonotonicVolume",
+        "input validation rejects it before fitting, so user input cannot reach it",
+    ),
+    (
+        "FphaFitting::NonMonotonicHeight",
+        "input validation rejects it before fitting, so user input cannot reach it",
+    ),
+    (
+        "FphaFitting::UncoveredFittingWindow",
+        "input validation rejects it before fitting, so user input cannot reach it",
+    ),
+];
+
+#[test]
+fn pt_br_validation_reasons_differ_from_en() {
+    for (name, reason) in ValidationReason::samples() {
+        let en = En.validation_reason(&reason);
+        assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+        let pt = PtBr.validation_reason(&reason);
+        if matches!(reason, ValidationReason::Internal(_)) {
+            assert_eq!(pt, en, "{name}: internal text must be kept verbatim");
+            continue;
+        }
+        if VALIDATION_SAMPLES_KEPT_ENGLISH
+            .iter()
+            .any(|(kept, _)| *kept == name)
+        {
+            continue;
+        }
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_sddp_validation_renders_the_typed_reason() {
+    let reason = validation_reason_sample("LognormalUnsupportedCombinations");
+    let rendered = PtBr.validation_reason(&reason);
+    let english = reason.to_string();
+    let text = PtBr.sddp_error(&SddpError::Validation(reason));
+    assert!(text.contains(&rendered), "{text}");
+    assert!(!text.contains(&english), "{text}");
+}
+
+#[test]
+fn pt_br_non_finite_lower_bound_renders_in_portuguese() {
+    let reason = ValidationReason::Setup(SetupReason::GenericCoefficients(
+        ResolvedGenericCoefficientsError::NonFinite {
+            constraint_id: 500,
+            constraint_name: "ramp".to_owned(),
+            location: NonFiniteLocation::LowerBound,
+            value: f64::INFINITY,
+            stage_id: 4,
+            block: 1,
+        },
+    ));
+    let pt = PtBr.validation_reason(&reason);
+    assert!(pt.contains("o limite inferior"), "{pt}");
+    assert!(!pt.contains("lower bound"), "{pt}");
+}
+
+#[test]
+fn pt_br_fpha_invalid_coefficient_has_no_english_clause() {
+    for coefficient in [
+        FphaCoefficient::GammaV,
+        FphaCoefficient::GammaQ,
+        FphaCoefficient::GammaS,
+    ] {
+        let reason = ValidationReason::ProductionModel(ProductionModelReason::FphaFitting(
+            FphaFittingError::InvalidCoefficient {
+                hydro_name: "Furnas".to_owned(),
+                plane_index: 2,
+                coefficient,
+                value: -0.01,
+            },
+        ));
+        let pt = PtBr.validation_reason(&reason);
+        assert!(pt.contains(coefficient.as_str()), "{pt}");
+        for english in [
+            "must be",
+            "should",
+            "more storage",
+            "turbined flow",
+            "spillage",
+        ] {
+            assert!(
+                !pt.contains(english),
+                "{coefficient:?} keeps `{english}`: {pt}"
             );
         }
     }
@@ -1599,7 +1716,9 @@ fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
         ),
         (
             "SddpError::Validation",
-            SddpError::Validation("unsupported stopping rule".to_string()),
+            SddpError::Validation(ValidationReason::Internal(
+                "unsupported stopping rule".to_owned(),
+            )),
         ),
         (
             "SddpError::LpIndexOverflow",
@@ -1812,7 +1931,9 @@ fn policy_load_error_samples() -> Vec<(&'static str, FullFcfLoadError)> {
             "FullFcfLoadError::FcfConstruction",
             FullFcfLoadError::FcfConstruction {
                 kind: FullFcfLoadKind::Resume,
-                source: SddpError::Validation("state_dimension mismatch".to_string()),
+                source: SddpError::Validation(ValidationReason::Internal(
+                    "state_dimension mismatch".to_owned(),
+                )),
             },
         ),
     ]

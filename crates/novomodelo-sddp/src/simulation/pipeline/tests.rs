@@ -14,6 +14,7 @@ use novomodelo_solver::{
 use novomodelo_stochastic::{LibraryDraw, StochasticContext};
 
 use super::{SimStageIds, SimulationOutputSpec, map_sim_solver_error};
+use crate::ValidationReason;
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
@@ -2606,7 +2607,7 @@ fn map_sim_solver_error_solver_failure_reports_the_declared_ids() {
 #[test]
 fn map_sim_solver_error_other_error_reports_the_declared_ids() {
     let err = map_sim_solver_error(
-        SddpError::Validation("bad input".to_string()),
+        SddpError::Validation(ValidationReason::Internal("bad input".to_owned())),
         &ids_declared_apart_from_position(),
     );
     assert!(

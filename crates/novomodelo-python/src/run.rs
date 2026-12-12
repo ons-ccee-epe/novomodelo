@@ -1652,6 +1652,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
+    use novomodelo_sddp::ValidationReason;
     use novomodelo_sddp::config::ShutdownSource;
     use novomodelo_sddp::setup::prepare_stochastic;
     use novomodelo_sddp::{
@@ -1785,7 +1786,8 @@ mod tests {
 
     #[test]
     fn boundary_phase_error_keeps_both_prefixes_and_the_typed_error() {
-        let validation = SddpError::Validation("no terminal pool".to_string());
+        let validation =
+            SddpError::Validation(ValidationReason::Internal("no terminal pool".to_owned()));
         let expected = format!("{BOUNDARY_CUT_ERROR_PREFIX}: {validation}");
         match boundary_phase_error(validation) {
             PhaseError::Sddp { message, error } if matches!(*error, SddpError::Validation(_)) => {

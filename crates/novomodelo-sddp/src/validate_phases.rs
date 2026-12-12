@@ -555,9 +555,11 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
 ///
 /// ```rust
 /// use novomodelo_sddp::validate_phases::{PrepPhase, prep_phase_metadata};
-/// use novomodelo_sddp::SddpError;
+/// use novomodelo_sddp::{SddpError, ValidationReason};
 ///
-/// let err = SddpError::Validation("unsupported stopping rule".to_string());
+/// let err = SddpError::Validation(ValidationReason::Internal(
+///     "unsupported stopping rule".to_owned(),
+/// ));
 /// let (kind, file) = prep_phase_metadata(PrepPhase::Config, &err);
 /// assert_eq!(kind, "ConfigValidationError");
 /// assert_eq!(file, "config.json");
@@ -601,6 +603,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::ValidationReason;
 
     fn copy_dir(src: &Path, dst: &Path) {
         fs::create_dir_all(dst).unwrap();
@@ -845,7 +848,7 @@ mod tests {
             prep_phase_metadata(PrepPhase::StudySetup, &stochastic),
             ("StudySetupError", "scenarios/")
         );
-        let validation = SddpError::Validation("bad window".to_string());
+        let validation = SddpError::Validation(ValidationReason::Internal("bad window".to_owned()));
         assert_eq!(
             prep_phase_metadata(PrepPhase::StudySetup, &validation),
             ("StudySetupError", "config.json")
@@ -946,7 +949,7 @@ mod tests {
 
     #[test]
     fn config_phase_always_returns_config_json() {
-        let err = SddpError::Validation("bad window".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("bad window".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::Config, &err);
         assert_eq!(kind, "ConfigValidationError");
         assert_eq!(file, "config.json");
@@ -964,7 +967,7 @@ mod tests {
 
     #[test]
     fn stochastic_phase_with_non_stochastic_error_returns_scenarios_dir() {
-        let err = SddpError::Validation("something else".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("something else".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::Stochastic, &err);
         assert_eq!(kind, "StochasticPreparationError");
         assert_eq!(file, "scenarios/");
@@ -972,7 +975,7 @@ mod tests {
 
     #[test]
     fn hydro_models_phase_returns_production_models_file() {
-        let err = SddpError::Validation("model error".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("model error".to_owned()));
         let (kind, file) = prep_phase_metadata(PrepPhase::HydroModels, &err);
         assert_eq!(kind, "HydroModelsPreparationError");
         assert_eq!(file, "system/hydro_production_models.json");
@@ -980,7 +983,9 @@ mod tests {
 
     #[test]
     fn boundary_phase_returns_boundary_reconciliation_error() {
-        let err = SddpError::Validation("mismatched hydro set".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "mismatched hydro set".to_owned(),
+        ));
         let (kind, file) = prep_phase_metadata(PrepPhase::Boundary, &err);
         assert_eq!(kind, "BoundaryReconciliationError");
         assert_eq!(file, "policy.boundary");
@@ -988,7 +993,9 @@ mod tests {
 
     #[test]
     fn generic_constraints_phase_returns_constraints_dir() {
-        let err = SddpError::Validation("unresolved scalar parameter".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "unresolved scalar parameter".to_owned(),
+        ));
         let (kind, file) = prep_phase_metadata(PrepPhase::GenericConstraints, &err);
         assert_eq!(kind, "GenericConstraintValidationError");
         assert_eq!(file, "constraints/");
@@ -996,7 +1003,7 @@ mod tests {
 
     #[test]
     fn all_phases_produce_non_empty_kind_and_file() {
-        let err = SddpError::Validation("test".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal("test".to_owned()));
         for phase in [
             PrepPhase::Config,
             PrepPhase::Stochastic,

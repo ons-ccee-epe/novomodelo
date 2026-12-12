@@ -152,7 +152,7 @@ fn fpha_entity_without_config_entry_returns_validation_error() {
     let err = determine_source(&hydro, None).expect_err("should fail");
     assert!(
         matches!(err, SddpError::Validation(ref msg) if
-                msg.contains("fpha") || msg.contains("no entry") || msg.contains("hydro_production_models")),
+                msg.to_string().contains("fpha") || msg.to_string().contains("no entry") || msg.to_string().contains("hydro_production_models")),
         "expected Validation error mentioning missing config entry, got {err:?}"
     );
 }
@@ -538,7 +538,7 @@ fn precomputed_stage_needs_a_flow_dependent_plane() {
     let err = build(vec![&cap]).expect_err("a stage with only flat planes must be refused");
     assert!(
         matches!(&err, SddpError::Validation(msg)
-            if msg.contains("no hyperplane has gamma_q > 0") && msg.contains("stage 0")),
+            if msg.to_string().contains("no hyperplane has gamma_q > 0") && msg.to_string().contains("stage 0")),
         "got: {err}"
     );
 }
@@ -1553,7 +1553,7 @@ fn coverage_gap_returns_validation_error() {
     )
     .expect_err("a coverage gap must error, not silently drop the stage");
     assert!(
-        matches!(err, SddpError::Validation(ref msg) if msg.contains("stage 2")),
+        matches!(err, SddpError::Validation(ref msg) if msg.to_string().contains("stage 2")),
         "expected Validation naming the uncovered stage, got {err:?}"
     );
 }
@@ -2770,7 +2770,7 @@ fn precomputed_fpha_without_planes_is_exempt_only_for_zero_capacity() {
     let err = resolve_single_precomputed_hydro(with_capacity, Vec::new())
         .expect_err("a plant with turbine capacity still needs its hyperplane rows");
     assert!(
-        matches!(&err, SddpError::Validation(msg) if msg.contains("no hyperplane rows")),
+        matches!(&err, SddpError::Validation(msg) if msg.to_string().contains("no hyperplane rows")),
         "got: {err}"
     );
 

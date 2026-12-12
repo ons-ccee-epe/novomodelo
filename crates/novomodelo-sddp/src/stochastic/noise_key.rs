@@ -33,6 +33,7 @@ use novomodelo_core::{EntityId, System};
 use novomodelo_stochastic::{OpeningTreeView, StochasticContext};
 
 use crate::error::SddpError;
+use crate::validation_reason::ValidationReason;
 
 /// Build the per-(stage, canonical-ω) backward solve-order key table from
 /// setup-constant data.
@@ -96,12 +97,12 @@ pub(crate) fn build_noise_key_table(
 /// computed over a truncated or zero-padded slice.
 pub(crate) fn noise_key(sigma: &[f64], raw_noise: &[f64]) -> Result<f64, SddpError> {
     if raw_noise.len() < sigma.len() {
-        return Err(SddpError::Validation(format!(
+        return Err(SddpError::from(ValidationReason::Internal(format!(
             "noise_key σ-layout mismatch: σ length {} exceeds opening noise dimension {}; \
              refusing to truncate or zero-pad",
             sigma.len(),
             raw_noise.len(),
-        )));
+        ))));
     }
     Ok(sigma.iter().zip(raw_noise.iter()).map(|(s, n)| s * n).sum())
 }

@@ -8777,6 +8777,7 @@ mod chronological_telescoping {
             .expect_err("a Gap rule under sampled selection must be rejected");
         match err {
             novomodelo_sddp::SddpError::Validation(msg) => {
+                let msg = msg.to_string();
                 assert!(msg.contains("gap"), "names the rule: {msg}");
                 assert!(msg.contains("sampled"), "names the selection: {msg}");
             }
@@ -11291,6 +11292,7 @@ mod visit_bound_overflow_guard {
 
         match outcome.error {
             Some(SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("visit-bound overflow"),
                     "names the failure: {msg}"
@@ -13336,6 +13338,7 @@ mod enumerated_cvar_gap {
             try_build_setup_in_code(build_system(&[StageRiskConfig::Expectation, CVAR]), &config);
         match result {
             Err(novomodelo_sddp::SddpError::Validation(msg)) => {
+                let msg = msg.to_string();
                 assert!(
                     msg.contains("uniform") && msg.contains("gap"),
                     "reject message must name the uniformity requirement: {msg}"

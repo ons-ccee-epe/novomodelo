@@ -1,16 +1,41 @@
 //! FPHA fitting error type.
 
 use std::fmt;
+
+/// A hyperplane coefficient whose sign the fitting checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FphaCoefficient {
+    /// The storage coefficient `gamma_v`, which must be `>= 0`.
+    GammaV,
+    /// The turbined-flow coefficient `gamma_q`, which must be `>= 0`.
+    GammaQ,
+    /// The spillage coefficient `gamma_s`, which must be `<= 0`.
+    GammaS,
+}
+
+impl FphaCoefficient {
+    /// The coefficient's name: `gamma_v`, `gamma_q` or `gamma_s`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GammaV => "gamma_v",
+            Self::GammaQ => "gamma_q",
+            Self::GammaS => "gamma_s",
+        }
+    }
+}
+
 /// Errors that arise during FPHA fitting geometry validation or evaluation.
 ///
 /// Every variant carries the rejected hydro's name in its `hydro_name` field.
-#[derive(Debug)]
-pub(crate) enum FphaFittingError {
+#[derive(Debug, Clone)]
+pub enum FphaFittingError {
     /// No VHA curve points were provided.
     ///
     /// A single point IS accepted (a constant run-of-river forebay yielding
     /// `γ_V = 0`); only the zero-row case reaches this variant.
     InsufficientPoints {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Number of points provided.
         count: usize,
@@ -21,6 +46,7 @@ pub(crate) enum FphaFittingError {
     /// Strict monotonicity maps each volume to a unique interpolation interval;
     /// duplicate volumes produce a zero-length segment and undefined derivatives.
     NonMonotonicVolume {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Row whose volume is not strictly greater than the previous row's.
         index: usize,
@@ -33,6 +59,7 @@ pub(crate) enum FphaFittingError {
     /// `height_m` falls between consecutive rows by more than
     /// `envelope_tolerance`.
     NonMonotonicHeight {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Row whose height is below the previous row's by more than the tolerance.
         index: usize,
@@ -49,6 +76,7 @@ pub(crate) enum FphaFittingError {
     /// error: it reroutes through the single-volume run-of-river path
     /// ([`resolve_fitting_bounds`](super::geometry::resolve_fitting_bounds)).
     EmptyFittingWindow {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Resolved lower bound (hm³).
         v_min: f64,
@@ -59,10 +87,15 @@ pub(crate) enum FphaFittingError {
     /// The `hydro_geometry.parquet` volume range does not cover the fitting window
     /// (all volumes in hm³).
     UncoveredFittingWindow {
+        /// The rejected hydro's name.
         hydro_name: String,
+        /// Lower bound of the fitting window (hm³).
         window_min: f64,
+        /// Upper bound of the fitting window (hm³).
         window_max: f64,
+        /// Lowest volume of the geometry table (hm³).
         geometry_min: f64,
+        /// Highest volume of the geometry table (hm³).
         geometry_max: f64,
     },
 
@@ -72,6 +105,7 @@ pub(crate) enum FphaFittingError {
     /// multi-volume path only — the single-volume path synthesizes its own two
     /// samples and is exempt.
     InsufficientDiscretization {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// `"volume"` or `"turbine"`.
         dimension: String,
@@ -84,6 +118,7 @@ pub(crate) enum FphaFittingError {
     /// A non-positive `α` would flip every coefficient sign or collapse the
     /// envelope to zero, both physically invalid.
     NonPositiveAlpha {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// The computed `α_FPHA` value.
         alpha: f64,
@@ -91,7 +126,10 @@ pub(crate) enum FphaFittingError {
 
     /// The fitting pipeline produced zero valid hyperplanes (e.g. net head ≤ 0
     /// everywhere, so the hull yields no upper-envelope facet).
-    NoHyperplanesProduced { hydro_name: String },
+    NoHyperplanesProduced {
+        /// The rejected hydro's name.
+        hydro_name: String,
+    },
 
     /// The 3-D production cloud was too degenerate for a convex-hull fit.
     ///
@@ -99,18 +137,24 @@ pub(crate) enum FphaFittingError {
     /// collapses onto a line or plane (e.g. constant net head with no V/Q
     /// dependence) yields no facet. Mapped from the hull's degenerate status
     /// rather than panicking, so one pathological hydro does not abort the loop.
-    DegenerateProductionCloud { hydro_name: String },
+    DegenerateProductionCloud {
+        /// The rejected hydro's name.
+        hydro_name: String,
+    },
 
     /// A fitted hyperplane has a coefficient with the wrong sign.
     ///
     /// Physical planes satisfy `gamma_v ≥ 0`, `gamma_q ≥ 0`, `gamma_s ≤ 0`
     /// (spillage raises tailrace, reducing net head).
     InvalidCoefficient {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Index of the offending hyperplane in the selected set.
         plane_index: usize,
-        /// Which coefficient failed and its value.
-        detail: String,
+        /// The coefficient that failed.
+        coefficient: FphaCoefficient,
+        /// The coefficient's fitted value.
+        value: f64,
     },
 
     /// Consecutive tailrace segments do not tile the outflow domain.
@@ -118,6 +162,7 @@ pub(crate) enum FphaFittingError {
     /// Each segment's lower bound must meet the previous segment's upper bound; a
     /// gap leaves outflow values unowned, an overlap makes ownership ambiguous.
     TailraceGap {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Upper bound of the lower-indexed segment (m³/s).
         outflow_max_prev: f64,
@@ -131,6 +176,7 @@ pub(crate) enum FphaFittingError {
     /// The piecewise quartic must be C0-continuous: both segments must evaluate
     /// to the same elevation at the boundary they share.
     TailraceDiscontinuity {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Shared boundary outflow (m³/s).
         boundary: f64,
@@ -148,6 +194,7 @@ pub(crate) enum FphaFittingError {
     /// owning check is
     /// [`TailraceFamilies::from_rows`](super::tailrace::TailraceFamilies::from_rows).
     TailraceFamilyKeyMissing {
+        /// The rejected hydro's name.
         hydro_name: String,
         /// Number of families found (> 1 when this fires).
         family_count: usize,
@@ -232,12 +279,28 @@ impl fmt::Display for FphaFittingError {
             Self::InvalidCoefficient {
                 hydro_name,
                 plane_index,
-                detail,
-            } => write!(
-                f,
-                "hydro '{hydro_name}': hyperplane {plane_index} has an invalid coefficient: \
-                 {detail}"
-            ),
+                coefficient,
+                value,
+            } => {
+                write!(
+                    f,
+                    "hydro '{hydro_name}': hyperplane {plane_index} has an invalid coefficient: "
+                )?;
+                match coefficient {
+                    FphaCoefficient::GammaV => write!(
+                        f,
+                        "gamma_v={value:.6e} must be >= 0 (more storage should increase production)"
+                    ),
+                    FphaCoefficient::GammaQ => write!(
+                        f,
+                        "gamma_q={value:.6e} must be >= 0 (turbined flow should produce power)"
+                    ),
+                    FphaCoefficient::GammaS => write!(
+                        f,
+                        "gamma_s={value:.6e} must be <= 0 (spillage should not increase production)"
+                    ),
+                }
+            }
             Self::TailraceGap {
                 hydro_name,
                 outflow_max_prev,
@@ -271,3 +334,166 @@ impl fmt::Display for FphaFittingError {
 }
 
 impl std::error::Error for FphaFittingError {}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FphaFittingError {
+    /// One error per variant, named by the variant.
+    #[must_use]
+    pub fn samples() -> Vec<(&'static str, Self)> {
+        let hydro_name = || "Furnas".to_owned();
+        vec![
+            (
+                "InsufficientPoints",
+                Self::InsufficientPoints {
+                    hydro_name: hydro_name(),
+                    count: 0,
+                },
+            ),
+            (
+                "NonMonotonicVolume",
+                Self::NonMonotonicVolume {
+                    hydro_name: hydro_name(),
+                    index: 2,
+                    v_prev: 100.0,
+                    v_curr: 90.0,
+                },
+            ),
+            (
+                "NonMonotonicHeight",
+                Self::NonMonotonicHeight {
+                    hydro_name: hydro_name(),
+                    index: 2,
+                    h_prev: 400.0,
+                    h_curr: 399.0,
+                },
+            ),
+            (
+                "EmptyFittingWindow",
+                Self::EmptyFittingWindow {
+                    hydro_name: hydro_name(),
+                    v_min: 100.0,
+                    v_max: 50.0,
+                },
+            ),
+            (
+                "UncoveredFittingWindow",
+                Self::UncoveredFittingWindow {
+                    hydro_name: hydro_name(),
+                    window_min: 0.0,
+                    window_max: 200.0,
+                    geometry_min: 10.0,
+                    geometry_max: 150.0,
+                },
+            ),
+            (
+                "InsufficientDiscretization",
+                Self::InsufficientDiscretization {
+                    hydro_name: hydro_name(),
+                    dimension: "volume".to_owned(),
+                    value: 1,
+                },
+            ),
+            (
+                "NonPositiveAlpha",
+                Self::NonPositiveAlpha {
+                    hydro_name: hydro_name(),
+                    alpha: -0.5,
+                },
+            ),
+            (
+                "NoHyperplanesProduced",
+                Self::NoHyperplanesProduced {
+                    hydro_name: hydro_name(),
+                },
+            ),
+            (
+                "DegenerateProductionCloud",
+                Self::DegenerateProductionCloud {
+                    hydro_name: hydro_name(),
+                },
+            ),
+            (
+                "InvalidCoefficient",
+                Self::InvalidCoefficient {
+                    hydro_name: hydro_name(),
+                    plane_index: 2,
+                    coefficient: FphaCoefficient::GammaV,
+                    value: -0.01,
+                },
+            ),
+            (
+                "TailraceGap",
+                Self::TailraceGap {
+                    hydro_name: hydro_name(),
+                    outflow_max_prev: 1000.0,
+                    outflow_min_curr: 1200.0,
+                },
+            ),
+            (
+                "TailraceDiscontinuity",
+                Self::TailraceDiscontinuity {
+                    hydro_name: hydro_name(),
+                    boundary: 800.0,
+                    h_left: 100.0,
+                    h_right: 101.5,
+                },
+            ),
+            (
+                "TailraceFamilyKeyMissing",
+                Self::TailraceFamilyKeyMissing {
+                    hydro_name: hydro_name(),
+                    family_count: 2,
+                },
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FphaCoefficient, FphaFittingError};
+
+    #[test]
+    fn every_fpha_fitting_error_variant_has_a_sample() {
+        let declared =
+            crate::validation_reason::variant_names(include_str!("error.rs"), "FphaFittingError");
+        let sampled: Vec<&str> = FphaFittingError::samples()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(declared, sampled);
+    }
+
+    #[test]
+    fn invalid_coefficient_display_matches_the_pre_migration_text() {
+        let cases = [
+            (
+                FphaCoefficient::GammaV,
+                -0.01,
+                "gamma_v=-1.000000e-2 must be >= 0 (more storage should increase production)",
+            ),
+            (
+                FphaCoefficient::GammaQ,
+                -0.5,
+                "gamma_q=-5.000000e-1 must be >= 0 (turbined flow should produce power)",
+            ),
+            (
+                FphaCoefficient::GammaS,
+                0.25,
+                "gamma_s=2.500000e-1 must be <= 0 (spillage should not increase production)",
+            ),
+        ];
+        for (coefficient, value, clause) in cases {
+            let err = FphaFittingError::InvalidCoefficient {
+                hydro_name: "Furnas".to_owned(),
+                plane_index: 2,
+                coefficient,
+                value,
+            };
+            assert_eq!(
+                err.to_string(),
+                format!("hydro 'Furnas': hyperplane 2 has an invalid coefficient: {clause}")
+            );
+        }
+    }
+}

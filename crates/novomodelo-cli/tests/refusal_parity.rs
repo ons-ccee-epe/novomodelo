@@ -381,23 +381,34 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: resume_without_the_trial_state_history,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs the trial-state history of \
-                   training.cut_selection.selection.method = level1",
+        fragment: by_locale(
+            "resume needs the trial-state history of \
+             training.cut_selection.selection.method = level1",
+            "a retomada exige o histórico de estados visitados de \
+             training.cut_selection.selection.method = level1",
+        ),
     },
     ParityRow {
         name: "resume_from_a_partial_policy",
         base_case: "deterministic/d13-generic-constraint",
         mutate: resume_from_a_partial_policy,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs a whole checkpoint",
+        fragment: by_locale(
+            "resume needs a whole checkpoint",
+            "a retomada exige um checkpoint completo",
+        ),
     },
     ParityRow {
         name: "resume_over_a_changed_boundary",
         base_case: "1dtoy",
         mutate: resume_over_a_changed_boundary,
         outcome: Outcome::PlainRefusal,
-        fragment: "resume needs the policy.boundary and modeling.cost_scale_factor the \
-                   interrupted run used",
+        fragment: by_locale(
+            "resume needs the policy.boundary and modeling.cost_scale_factor the \
+             interrupted run used",
+            "a retomada exige a policy.boundary e o modeling.cost_scale_factor usados pela \
+             execução interrompida",
+        ),
     },
     ParityRow {
         name: "simulation_only_policy_from_another_version",
@@ -459,45 +470,70 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: lookback_window_below_the_check_frequency,
         outcome: Outcome::PlainRefusal,
-        fragment: "cut_selection config error: cut_selection.lookback_iterations (1) \
-                   must be >= cut_selection.check_frequency (2)",
+        fragment: by_locale(
+            "cut_selection config error: cut_selection.lookback_iterations (1) \
+             must be >= cut_selection.check_frequency (2)",
+            "erro na configuração de cut_selection: cut_selection.lookback_iterations (1) \
+             deve ser >= cut_selection.check_frequency (2)",
+        ),
     },
     ParityRow {
         name: "negative_row_activity_tolerance",
         base_case: "1dtoy",
         mutate: negative_row_activity_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "cut_selection config error: cut_selection.row_activity_tolerance \
-                   must be finite and >= 0 (got -1)",
+        fragment: by_locale(
+            "cut_selection config error: cut_selection.row_activity_tolerance \
+             must be finite and >= 0 (got -1)",
+            "erro na configuração de cut_selection: cut_selection.row_activity_tolerance \
+             deve ser finito e >= 0; recebido -1",
+        ),
     },
     ParityRow {
         name: "violation_tolerance_below_the_solver_tolerance",
         base_case: "1dtoy",
         mutate: violation_tolerance_below_the_solver_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.violation_tolerance (0.0000000001) is a \
-                   relative factor and must be at least the primal feasibility tolerance of \
-                   the backward solver profile",
+        fragment: by_locale(
+            "training.cut_selection.selection.violation_tolerance (0.0000000001) is a \
+             relative factor and must be at least the primal feasibility tolerance of \
+             the backward solver profile",
+            "training.cut_selection.selection.violation_tolerance (0.0000000001) é um fator \
+             relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
+             solver da fase backward",
+        ),
     },
     ParityRow {
         name: "active_row_cap_with_dynamic_selection",
         base_case: "1dtoy",
         mutate: active_row_cap_with_dynamic_selection,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.max_active_per_stage is inadmissible with the \
-                   dynamic cut selection method; a lazy solve takes its candidates from the \
-                   active rows and dynamic runs no selection pass, so an evicted row never \
-                   returns — remove the cap, or use the `level1` method",
+        fragment: by_locale(
+            "training.cut_selection.max_active_per_stage is inadmissible with the \
+             dynamic cut selection method; a lazy solve takes its candidates from the \
+             active rows and dynamic runs no selection pass, so an evicted row never \
+             returns — remove the cap, or use the `level1` method",
+            "training.cut_selection.max_active_per_stage é inadmissível com o método de \
+             seleção de cortes dynamic; uma resolução lazy toma seus candidatos das linhas \
+             ativas e o dynamic não executa passada de seleção, então uma linha eliminada \
+             nunca retorna — remova o limite ou use o método `level1`",
+        ),
     },
     ParityRow {
         name: "active_row_cap_with_enumerated_training",
         base_case: "1dtoy",
         mutate: active_row_cap_with_enumerated_training,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.max_active_per_stage is inadmissible under \
-                   enumerated forward traversal; enumerated traversal records no binding \
-                   activity, so the cap would evict by generation order alone — remove the \
-                   cap, or use sampled forward selection",
+        fragment: by_locale(
+            "training.cut_selection.max_active_per_stage is inadmissible under \
+             enumerated forward traversal; enumerated traversal records no binding \
+             activity, so the cap would evict by generation order alone — remove the \
+             cap, or use sampled forward selection",
+            "training.cut_selection.max_active_per_stage é inadmissível sob a travessia \
+             forward enumerada; a travessia enumerada não registra quais cortes ficam ativos \
+             na solução, então o limite eliminaria apenas pela ordem de geração — remova o \
+             limite ou use a seleção forward amostrada",
+        ),
     },
     ParityRow {
         name: "lognormal_3p_with_an_external_training_scheme",
@@ -518,7 +554,10 @@ const ROWS: &[ParityRow] = &[
         base_case: "deterministic/d26-estimated-par2",
         mutate: lognormal_3p_with_a_historical_residuals_stage,
         outcome: Outcome::PlainRefusal,
-        fragment: "stages[].sampling_method = \"historical_residuals\" (stage 0)",
+        fragment: by_locale(
+            "stages[].sampling_method = \"historical_residuals\" (stage 0)",
+            "stages[].sampling_method = \"historical_residuals\" (estágio 0)",
+        ),
     },
     ParityRow {
         name: "lognormal_3p_with_enumerated_training",
@@ -539,16 +578,25 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: dynamic_simulation_over_deactivated_cuts,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.method = dynamic cannot simulate \
-                   simulation.cut_set = all over this policy: pool",
+        fragment: by_locale(
+            "training.cut_selection.selection.method = dynamic cannot simulate \
+             simulation.cut_set = all over this policy: pool",
+            "training.cut_selection.selection.method = dynamic não pode simular \
+             simulation.cut_set = all sobre esta política: o conjunto",
+        ),
     },
     ParityRow {
         name: "dynamic_simulation_over_deactivated_boundary_cuts",
         base_case: "1dtoy",
         mutate: dynamic_simulation_over_deactivated_boundary_cuts,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.method = dynamic cannot simulate \
-                   simulation.cut_set = all over this policy: the policy.boundary pool holds",
+        fragment: by_locale(
+            "training.cut_selection.selection.method = dynamic cannot simulate \
+             simulation.cut_set = all over this policy: the policy.boundary pool holds",
+            "training.cut_selection.selection.method = dynamic não pode simular \
+             simulation.cut_set = all sobre esta política: o conjunto da policy.boundary \
+             contém",
+        ),
     },
     ParityRow {
         name: "unknown_simulation_cut_set",
@@ -565,10 +613,16 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: violation_tolerance_below_the_simulation_solver_tolerance,
         outcome: Outcome::PlainRefusal,
-        fragment: "training.cut_selection.selection.violation_tolerance (0.00000001) is a \
-                   relative factor and must be at least the primal feasibility tolerance of \
-                   the simulation solver profile (0.0000001); raise it, or omit it to use \
-                   each phase's solver tolerance",
+        fragment: by_locale(
+            "training.cut_selection.selection.violation_tolerance (0.00000001) is a \
+             relative factor and must be at least the primal feasibility tolerance of \
+             the simulation solver profile (0.0000001); raise it, or omit it to use \
+             each phase's solver tolerance",
+            "training.cut_selection.selection.violation_tolerance (0.00000001) é um fator \
+             relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
+             solver da fase simulação (0.0000001); aumente-o ou omita-o para usar a \
+             tolerância do solver de cada fase",
+        ),
     },
     ParityRow {
         name: "null_row_activity_tolerance",

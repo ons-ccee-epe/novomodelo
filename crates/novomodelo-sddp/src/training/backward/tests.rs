@@ -1,4 +1,5 @@
 use crate::SddpError;
+use crate::ValidationReason;
 use novomodelo_io::config::InflowResidualDistribution;
 
 /// Test-only backward-pass shim that owns per-call scratch, so the tests in
@@ -4942,19 +4943,19 @@ fn handshake_rejects_nonuniform_workers() {
     match result {
         Err(SddpError::Validation(ref msg)) => {
             assert!(
-                msg.contains("non-uniform n_workers_local"),
+                msg.to_string().contains("non-uniform n_workers_local"),
                 "error message must contain 'non-uniform n_workers_local'; got: {msg}"
             );
             assert!(
-                msg.contains("min=0"),
+                msg.to_string().contains("min=0"),
                 "error message must mention min=0 (stub Min returns T::default()); got: {msg}"
             );
             assert!(
-                msg.contains("max=1"),
+                msg.to_string().contains("max=1"),
                 "error message must mention max=1 (stub Max echoes local=1); got: {msg}"
             );
             assert!(
-                msg.contains("local=1"),
+                msg.to_string().contains("local=1"),
                 "error message must mention local=1 (single workspace); got: {msg}"
             );
         }
@@ -7653,13 +7654,19 @@ fn compact_stage_noise_unit_matches_the_on_the_fly_unit() {
 fn take_first_error_returns_the_first_worker_error_and_clears_every_slot() {
     let mut slots = [
         None,
-        Some(SddpError::Validation("first".to_string())),
-        Some(SddpError::Validation("second".to_string())),
+        Some(SddpError::Validation(ValidationReason::Internal(
+            "first".to_owned(),
+        ))),
+        Some(SddpError::Validation(ValidationReason::Internal(
+            "second".to_owned(),
+        ))),
     ];
 
     let first = take_first_error(slots.iter_mut());
 
-    assert!(matches!(first, Err(SddpError::Validation(message)) if message == "first"));
+    assert!(
+        matches!(first, Err(SddpError::Validation(ValidationReason::Internal(message))) if message == "first")
+    );
     assert!(slots.iter().all(Option::is_none));
     assert!(take_first_error(slots.iter_mut()).is_ok());
 }

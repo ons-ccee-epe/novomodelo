@@ -11,7 +11,7 @@ use novomodelo_io::{
     ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, ValidationEntry,
 };
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
-use novomodelo_sddp::{SddpError, SimulationError};
+use novomodelo_sddp::{SddpError, SimulationError, ValidationReason};
 use novomodelo_stochastic::StochasticError;
 
 pub mod en;
@@ -558,6 +558,9 @@ pub trait PayloadText {
 
     /// Why a load or estimation step raised a constraint error; ids, file names and field paths stay verbatim, and the findings reason renders nothing because the error's entries carry the text.
     fn constraint_reason(&self, reason: &ConstraintReason) -> String;
+
+    /// Why a study's configuration or inputs failed validation; internal invariant text stays verbatim.
+    fn validation_reason(&self, reason: &ValidationReason) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

@@ -10,6 +10,7 @@ use novomodelo_stochastic::StochasticError;
 
 use crate::SimulationError;
 use crate::fpha_fitting::FphaFittingError;
+use crate::validation_reason::{ProductionModelReason, ValidationReason};
 
 /// Unified error type for SDDP algorithm operations.
 ///
@@ -49,7 +50,7 @@ pub enum SddpError {
     /// SDDP configuration is invalid (semantic errors not caught by the
     /// upstream loading pipeline).
     #[error("configuration validation error: {0}")]
-    Validation(String),
+    Validation(#[from] ValidationReason),
 
     /// A stage LP is too large for the solver's `i32` row and offset indices.
     #[error("stage {stage_id} LP {dimension} {value} exceeds the solver's i32 index limit")]
@@ -175,6 +176,9 @@ pub enum SddpError {
     },
 }
 
+const _: () = assert!(std::mem::size_of::<SddpError>() <= 112);
+const _: () = assert!(std::mem::size_of::<crate::policy::full_fcf_load::FullFcfLoadError>() < 128);
+
 fn describe_writer(software: Option<&str>, version: &str) -> String {
     match (software.filter(|name| !name.is_empty()), version) {
         (Some(name), "") => format!("{name}, which recorded no version"),
@@ -272,7 +276,7 @@ impl From<EstimationError> for SddpError {
             EstimationError::Load(load_err) => Self::Io(load_err),
             EstimationError::Stochastic(stoch_err) => Self::Stochastic(stoch_err),
             EstimationError::Validation(validation_err) => {
-                Self::Validation(validation_err.to_string())
+                Self::from(ValidationReason::Internal(validation_err.to_string()))
             }
         }
     }
@@ -280,7 +284,9 @@ impl From<EstimationError> for SddpError {
 
 impl From<FphaFittingError> for SddpError {
     fn from(err: FphaFittingError) -> Self {
-        Self::Validation(err.to_string())
+        Self::from(ValidationReason::ProductionModel(
+            ProductionModelReason::FphaFitting(err),
+        ))
     }
 }
 
@@ -299,6 +305,7 @@ mod tests {
 
     use crate::SimulationError;
     use crate::fpha_fitting::FphaFittingError;
+    use crate::validation_reason::{ProductionModelReason, ValidationReason};
 
     fn non_positive_voltage() -> LoadError {
         LoadError::SchemaError {
@@ -316,6 +323,28 @@ mod tests {
     #[test]
     fn sddp_error_is_send_sync_static() {
         assert_send_sync_static::<SddpError>();
+    }
+
+    #[test]
+    fn internal_reason_converts_to_the_same_text() {
+        let err = SddpError::from(ValidationReason::Internal("slot overflow".to_owned()));
+        assert!(
+            matches!(err, SddpError::Validation(ValidationReason::Internal(text)) if text == "slot overflow")
+        );
+    }
+
+    #[test]
+    fn sddp_error_fits_the_size_budget() {
+        let sddp = std::mem::size_of::<SddpError>();
+        let full_fcf = std::mem::size_of::<crate::policy::full_fcf_load::FullFcfLoadError>();
+        assert!(
+            sddp <= 112,
+            "SddpError is {sddp} bytes, over the 112-byte budget"
+        );
+        assert!(
+            full_fcf < 128,
+            "FullFcfLoadError is {full_fcf} bytes, at or over the 128-byte result_large_err bound"
+        );
     }
 
     #[test]
@@ -369,7 +398,9 @@ mod tests {
 
     #[test]
     fn display_validation_variant_contains_message() {
-        let err = SddpError::Validation("forward_passes must be greater than zero".to_string());
+        let err = SddpError::Validation(ValidationReason::Internal(
+            "forward_passes must be greater than zero".to_owned(),
+        ));
         let msg = err.to_string();
         assert!(msg.contains("validation"), "{msg}");
         assert!(
@@ -541,7 +572,12 @@ mod tests {
         let display_msg = inner.to_string();
         let err: SddpError = inner.into();
         assert!(
-            matches!(err, SddpError::Validation(ref msg) if *msg == display_msg),
+            matches!(
+                err,
+                SddpError::Validation(ValidationReason::ProductionModel(
+                    ProductionModelReason::FphaFitting(ref wrapped)
+                )) if wrapped.to_string() == display_msg
+            ),
             "expected Validation wrapping the FphaFittingError display output, got {err:?}"
         );
     }
@@ -558,7 +594,7 @@ mod tests {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
             }),
-            SddpError::Validation("bad config".to_string()),
+            SddpError::Validation(ValidationReason::Internal("bad config".to_owned())),
             SddpError::Infeasible {
                 stage: 0,
                 iteration: 1,
@@ -592,7 +628,7 @@ mod tests {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
             }),
-            SddpError::Validation("test validation".to_string()),
+            SddpError::Validation(ValidationReason::Internal("test validation".to_owned())),
             SddpError::Infeasible {
                 stage: 1,
                 iteration: 2,
@@ -659,7 +695,7 @@ mod tests {
                 ErrorClass::InvalidInput,
             ),
             (
-                SddpError::Validation("bad config".to_string()),
+                SddpError::Validation(ValidationReason::Internal("bad config".to_owned())),
                 ErrorClass::InvalidInput,
             ),
             (

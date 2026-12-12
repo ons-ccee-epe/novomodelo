@@ -29,7 +29,7 @@ use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 
 use std::io::Error;
 
-use crate::i18n::{Active as T, ErrorText};
+use crate::i18n::{Active as T, ErrorText, PayloadText};
 
 /// Every way a command ends, with the code the process exits with. The exit
 /// code table of the crate README lists the same codes.
@@ -319,7 +319,7 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             } => T.lp_infeasible(stage, iteration, scenario),
             Solver(solver_err) => solver_err.to_string(),
             Communication(comm_err) => T.comm_error(&comm_err),
-            Validation(msg) => msg,
+            Validation(reason) => T.validation_reason(&reason),
             Simulation(sim) => T.simulation_error(&sim),
             other @ (Stochastic(_)
             | BasisShapeMismatch { .. }
@@ -382,6 +382,7 @@ mod tests {
     use novomodelo_io::validation::diagnostic::StructuralDiagnostic;
     use novomodelo_io::{ConstraintReason, SchemaReason};
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
+    use novomodelo_sddp::ValidationReason;
     use novomodelo_stochastic::StochasticError;
     use std::collections::BTreeSet;
 
@@ -772,7 +773,9 @@ mod tests {
 
     #[test]
     fn from_sddp_error_validation_maps_to_validation() {
-        let sddp_err = Validation("forward_passes must be > 0".to_string());
+        let sddp_err = Validation(ValidationReason::Internal(
+            "forward_passes must be > 0".to_owned(),
+        ));
         let cli_err = CliError::from(sddp_err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),
@@ -846,7 +849,7 @@ mod tests {
             Stochastic(StochasticError::InsufficientData {
                 context: "no data".to_string(),
             }),
-            Validation("bad config".to_string()),
+            Validation(ValidationReason::Internal("bad config".to_owned())),
             LpIndexOverflow {
                 stage_id: 0,
                 dimension: "row index",
@@ -937,7 +940,9 @@ mod tests {
         use std::path::PathBuf;
 
         let mut policy_load_errors = vec![
-            FullFcfLoadError::Refused(Validation("state_dimension mismatch".to_string())),
+            FullFcfLoadError::Refused(Validation(ValidationReason::Internal(
+                "state_dimension mismatch".to_owned(),
+            ))),
             FullFcfLoadError::Refused(PolicySoftwareMismatch {
                 policy_software: None,
                 policy_version: "0.0.1".to_string(),
@@ -991,7 +996,9 @@ mod tests {
             });
             policy_load_errors.push(FullFcfLoadError::FcfConstruction {
                 kind,
-                source: Validation("stage_results is empty".to_string()),
+                source: Validation(ValidationReason::Internal(
+                    "stage_results is empty".to_owned(),
+                )),
             });
         }
         for err in policy_load_errors {
@@ -1067,8 +1074,9 @@ mod tests {
 
     #[test]
     fn full_fcf_load_refusals_keep_the_run_message() {
-        let err =
-            FullFcfLoadError::Refused(Validation("entity manifest length mismatch: x".to_string()));
+        let err = FullFcfLoadError::Refused(Validation(ValidationReason::Internal(
+            "entity manifest length mismatch: x".to_owned(),
+        )));
         let cli_err = CliError::from(err);
         assert!(
             matches!(cli_err, CliError::Validation { .. }),

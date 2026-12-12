@@ -25,6 +25,7 @@ use crate::{
     FutureCostFunction, SddpError,
     cut::wire::{CutWireHeader, cut_wire_size, deserialize_cuts_from_buffer_into, serialize_cut},
     setup::NodeId,
+    validation_reason::ValidationReason,
 };
 
 /// Pre-allocated byte buffers for gathering cut wire records across all MPI
@@ -484,9 +485,9 @@ impl CutSyncBuffers {
 /// exchange in [`CutSyncBuffers::sync_level_records`]. Only reached on the error
 /// return, so its `format!` never allocates on the hot path.
 fn malformed_count_exchange(detail: &str) -> SddpError {
-    SddpError::Validation(format!(
+    SddpError::from(ValidationReason::Internal(format!(
         "sync_level_records: malformed per-(rank, pool) count exchange: {detail}"
-    ))
+    )))
 }
 
 /// Reusable buffers for the replicated-aggregation outcome `allgatherv` at a
@@ -529,14 +530,14 @@ impl OutcomeExchangeScratch {
         let stride = 1 + n_state;
         let expected = outcome_counts[my_rank] * stride;
         if local.len() != expected {
-            return Err(SddpError::Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "allgather_outcomes invariant violated: rank {my_rank} produced \
                  {} doubles, expected {expected} ({} outcomes * {stride}) per the \
                  outcome partition. Releasing this divergence to allgatherv would \
                  corrupt remote ranks' reassembled outcome set.",
                 local.len(),
                 outcome_counts[my_rank],
-            )));
+            ))));
         }
 
         self.counts.clear();
@@ -1000,7 +1001,8 @@ mod tests {
         match result {
             Err(SddpError::Validation(ref msg)) => {
                 assert!(
-                    msg.contains("malformed per-(rank, pool) count exchange"),
+                    msg.to_string()
+                        .contains("malformed per-(rank, pool) count exchange"),
                     "message missing the malformed-exchange marker: {msg}"
                 );
             }

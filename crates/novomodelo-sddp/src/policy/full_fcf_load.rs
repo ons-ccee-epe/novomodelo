@@ -29,6 +29,7 @@ use crate::training::session::interior_cut_nodes;
 use crate::training::training::{
     CheckpointBasisStore, LoadedPolicy, MissingScenarioBasis, TrainingResult,
 };
+use crate::validation_reason::{FullFcfLoadReason, SimulatedPool, ValidationReason};
 use crate::workspace::workspace::CapturedBasis;
 
 /// Which run consumes the loaded policy.
@@ -200,9 +201,9 @@ fn place_trial_states(
     slot_maps: &[LoadedSlotMap],
     pool_state_dimensions: &[usize],
 ) -> Result<Vec<StageStatesReadResult>, FullFcfLoadError> {
-    let refusal = |message: String| FullFcfLoadError::FcfConstruction {
+    let refusal = |reason: ValidationReason| FullFcfLoadError::FcfConstruction {
         kind,
-        source: SddpError::Validation(message),
+        source: SddpError::from(reason),
     };
     states
         .into_iter()
@@ -211,21 +212,24 @@ fn place_trial_states(
             let (Some(slot_map), Some(&dimension)) =
                 (slot_maps.get(pool), pool_state_dimensions.get(pool))
             else {
-                return Err(refusal(format!(
-                    "pool {pool}: stored trial states for a pool the study does not have"
+                return Err(refusal(ValidationReason::FullFcfLoad(
+                    FullFcfLoadReason::TrialStatesForUnknownPool { pool },
                 )));
             };
             if pool_states.state_dimension as usize != dimension {
-                return Err(refusal(format!(
-                    "pool {pool}: stored trial states have {} values, the study's pool {dimension}",
-                    pool_states.state_dimension
+                return Err(refusal(ValidationReason::FullFcfLoad(
+                    FullFcfLoadReason::TrialStateDimensionMismatch {
+                        pool,
+                        stored: pool_states.state_dimension,
+                        dimension,
+                    },
                 )));
             }
             for slot in &mut pool_states.slots {
                 *slot = slot_map.dest(*slot).ok_or_else(|| {
-                    refusal(format!(
+                    refusal(ValidationReason::Internal(format!(
                         "pool {pool}: a trial state is stored at slot {slot}, which holds no cut"
-                    ))
+                    )))
                 })?;
             }
             Ok(pool_states)
@@ -242,15 +246,15 @@ fn place_trial_states(
 /// [`SddpError::Validation`] naming the setting, what the checkpoint holds and
 /// the way out.
 fn check_resume_serves(producer: &ProducerBlock, setup: &StudySetup) -> Result<(), SddpError> {
-    let refusal = |message: String| Err(SddpError::Validation(message));
+    let refusal =
+        |reason: FullFcfLoadReason| Err(SddpError::from(ValidationReason::FullFcfLoad(reason)));
 
     let (run_passes, stored_passes) = (setup.loop_params.forward_passes, producer.forward_passes);
     if stored_passes != run_passes {
-        return refusal(format!(
-            "resume needs the forward-pass count the checkpoint was written with: \
-             training.selection.forward_passes is {run_passes} here and {stored_passes} in the \
-             checkpoint; set it to {stored_passes} or continue with policy.mode = warm_start"
-        ));
+        return refusal(FullFcfLoadReason::ResumeForwardPassesDiffer {
+            run_passes,
+            stored_passes,
+        });
     }
 
     // A study without an interior pool stores no trial state, so its level1
@@ -267,35 +271,17 @@ fn check_resume_serves(producer: &ProducerBlock, setup: &StudySetup) -> Result<(
     if let Some(run_window) = level1_window {
         let stored_window = match producer.state_history {
             StateHistory::None => {
-                return refusal(
-                    "resume needs the trial-state history of \
-                     training.cut_selection.selection.method = level1; the checkpoint holds \
-                     none (it was written by a run without level1 or exports.states); continue \
-                     with policy.mode = warm_start or retrain"
-                        .to_string(),
-                );
+                return refusal(FullFcfLoadReason::ResumeWithoutStateHistory);
             }
             StateHistory::Window(window) => Some(u64::from(window.get())),
             StateHistory::Whole => None,
         };
         match (run_window, stored_window) {
             (None, Some(stored)) => {
-                return refusal(format!(
-                    "resume needs every trial state of the run under \
-                     training.cut_selection.selection.method = level1 without \
-                     lookback_iterations; the checkpoint holds those of the last {stored} \
-                     iterations only; set lookback_iterations to at most {stored} or continue \
-                     with policy.mode = warm_start"
-                ));
+                return refusal(FullFcfLoadReason::ResumeNeedsWholeStateHistory { stored });
             }
             (Some(window), Some(stored)) if window.get() > stored => {
-                return refusal(format!(
-                    "resume needs the trial states of the last {window} iterations \
-                     (training.cut_selection.selection.lookback_iterations = {window}); the \
-                     checkpoint holds those of the last {stored} iterations only; set \
-                     lookback_iterations to at most {stored} or continue with \
-                     policy.mode = warm_start"
-                ));
+                return refusal(FullFcfLoadReason::ResumeStateWindowTooShort { window, stored });
             }
             (_, None) | (Some(_), Some(_)) => {}
         }
@@ -308,20 +294,11 @@ fn check_resume_serves(producer: &ProducerBlock, setup: &StudySetup) -> Result<(
         } else {
             "training.cut_selection.selection.method = dynamic"
         };
-        return refusal(format!(
-            "resume needs the binding counters read by {reader}; the checkpoint holds none (it \
-             was written by a run without max_active_per_stage or the dynamic method); continue \
-             with policy.mode = warm_start or retrain"
-        ));
+        return refusal(FullFcfLoadReason::ResumeWithoutBindingCounters { reader });
     }
 
     if !producer.basis_store_complete {
-        return refusal(
-            "resume needs a whole checkpoint; the checkpoint's per-scenario bases are not whole \
-             (it was written when a run failed); resume from the last whole checkpoint or \
-             continue with policy.mode = warm_start"
-                .to_string(),
-        );
+        return refusal(FullFcfLoadReason::ResumeBasisStoreIncomplete);
     }
     Ok(())
 }
@@ -338,7 +315,7 @@ pub(crate) fn check_dynamic_simulation_serves(
     setup: &StudySetup,
     pools: &[CutPool],
     replaced: Option<usize>,
-    name: impl Fn(usize) -> String,
+    name: impl Fn(usize) -> SimulatedPool,
 ) -> Result<(), SddpError> {
     if setup.simulation_config.n_scenarios == 0
         || setup.simulation_cut_set != CutSet::All
@@ -356,13 +333,12 @@ pub(crate) fn check_dynamic_simulation_serves(
     {
         let (held, active) = (pool.count_in(CutSet::All), pool.active_count());
         if held != active {
-            let named = name(index);
-            return Err(SddpError::Validation(format!(
-                "training.cut_selection.selection.method = dynamic cannot simulate \
-                 simulation.cut_set = all over this policy: {named} holds {held} cuts of \
-                 which {active} are active (it was written by a run that deactivates cuts), and \
-                 a dynamic lazy solve reads only the active cuts; set simulation.cut_set = active \
-                 or use the level1 method"
+            return Err(SddpError::from(ValidationReason::FullFcfLoad(
+                FullFcfLoadReason::DynamicCutSetAllOverInactiveCuts {
+                    pool: name(index),
+                    held,
+                    active,
+                },
             )));
         }
     }
@@ -486,10 +462,8 @@ pub fn check_full_fcf_load(
         } else {
             None
         };
-    check_dynamic_simulation_serves(setup, &fcf.pools, replaced, |pool_id| {
-        format!("pool {pool_id}")
-    })
-    .map_err(FullFcfLoadError::Refused)?;
+    check_dynamic_simulation_serves(setup, &fcf.pools, replaced, SimulatedPool::Pool)
+        .map_err(FullFcfLoadError::Refused)?;
     if kind == FullFcfLoadKind::WarmStart {
         for pool in &mut fcf.pools {
             pool.restart_activity_clock();
@@ -928,7 +902,9 @@ mod tests {
     #[test]
     fn refusals_and_fcf_construction_classify_as_incompatible_policy() {
         let mut errors = vec![
-            FullFcfLoadError::Refused(SddpError::Validation("state_dimension mismatch".into())),
+            FullFcfLoadError::Refused(SddpError::Validation(ValidationReason::Internal(
+                "state_dimension mismatch".to_owned(),
+            ))),
             FullFcfLoadError::Refused(SddpError::PolicySoftwareMismatch {
                 policy_software: None,
                 policy_version: "0.0.1".to_string(),
@@ -936,7 +912,9 @@ mod tests {
         ];
         errors.extend(KINDS.map(|kind| FullFcfLoadError::FcfConstruction {
             kind,
-            source: SddpError::Validation("stage_results is empty".into()),
+            source: SddpError::Validation(ValidationReason::Internal(
+                "stage_results is empty".to_owned(),
+            )),
         }));
         for err in errors {
             assert_eq!(err.class(), ErrorClass::IncompatiblePolicy, "{err}");

@@ -765,8 +765,11 @@ impl ErrorText for PtBr {
                 format!("erro estocástico: {}", self.stochastic_error(source))
             }
             SddpError::Io(source) => format!("erro de E/S: {}", self.load_error(source)),
-            SddpError::Validation(message) => {
-                format!("erro de validação da configuração: {message}")
+            SddpError::Validation(reason) => {
+                format!(
+                    "erro de validação da configuração: {}",
+                    self.validation_reason(reason)
+                )
             }
             SddpError::LpIndexOverflow {
                 stage_id,

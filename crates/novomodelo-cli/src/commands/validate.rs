@@ -478,7 +478,7 @@ mod tests {
     };
     use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
     use novomodelo_sddp::validate_phases::PrepPhase;
-    use novomodelo_sddp::{ParOrderDifference, SddpError};
+    use novomodelo_sddp::{ParOrderDifference, SddpError, ValidationReason};
 
     use super::*;
     use crate::golden::render_cases;
@@ -567,7 +567,9 @@ mod tests {
     fn phase_failure_keeps_the_json_message_in_library_text() {
         let failure = PhaseFailure {
             phase: PrepPhase::Config,
-            error: SddpError::Validation("unsupported stopping rule".to_string()),
+            error: SddpError::Validation(ValidationReason::Internal(
+                "unsupported stopping rule".to_owned(),
+            )),
         };
 
         let (report, json_message) = phase_failure_texts(&failure);

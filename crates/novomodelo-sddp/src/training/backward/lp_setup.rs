@@ -3,7 +3,7 @@
 //! warm-start basis.
 
 use novomodelo_solver::SolverInterface;
-use novomodelo_stochastic::{ClassDimensions, ExternalScenarioLibrary};
+use novomodelo_stochastic::{ClassDimensions, EntityClass, ExternalScenarioLibrary};
 
 use crate::{
     context::{StageContext, TrainingContext},
@@ -11,6 +11,7 @@ use crate::{
     forward::write_capture_metadata,
     setup::{NodeId, NodeOpenings, NodePos, OpeningSource, StageIdx},
     training::stage_solve_prep::{BracketSource, LoadedCutRows, StageSolvePrep, StateSource},
+    validation_reason::{BackwardLpSetupReason, ValidationReason},
     workspace::{BasisStoreSliceMut, CapturedBasis, SolverWorkspace},
 };
 
@@ -174,7 +175,8 @@ pub(crate) fn resolve_opening_noise<'b>(
 
 /// Per-class order the assembled noise vector and its dims/libraries follow —
 /// the `[hydro | load-bus | NCS]` layout every noise transform consumes.
-const EXTERNAL_CLASS_NAMES: [&str; 3] = ["inflow", "load", "ncs"];
+const EXTERNAL_CLASSES: [EntityClass; 3] =
+    [EntityClass::Inflow, EntityClass::Load, EntityClass::Ncs];
 
 /// The context-free core of [`fill_external_opening_noise`]: given each class's
 /// noise dimension and its optional external library, write the concatenated
@@ -199,7 +201,7 @@ fn assemble_external_opening_noise(
     for ((segment, library), class) in [hydro, load, ncs]
         .into_iter()
         .zip(libraries)
-        .zip(EXTERNAL_CLASS_NAMES)
+        .zip(EXTERNAL_CLASSES)
     {
         fill_external_class(segment, library, stage, k, class, node_id)?;
     }
@@ -213,16 +215,20 @@ fn fill_external_class(
     library: Option<&ExternalScenarioLibrary>,
     stage: usize,
     k: usize,
-    class: &str,
+    class: EntityClass,
     node_id: NodeId,
 ) -> Result<(), SddpError> {
     if segment.is_empty() {
         return Ok(());
     }
     let library = library.ok_or_else(|| {
-        SddpError::Validation(format!(
-            "enumerated external node {node_id} at stage {stage} realizes scenario column {k} for \
-             the {class} class, but no external {class} scenario library is present"
+        SddpError::from(ValidationReason::BackwardLpSetup(
+            BackwardLpSetupReason::ExternalNodeClassWithoutLibrary {
+                node_id,
+                stage,
+                column: k,
+                class,
+            },
         ))
     })?;
     segment.copy_from_slice(library.eta_slice(stage, k));
@@ -282,7 +288,7 @@ pub(crate) fn save_basis_at_omega_zero<S: SolverInterface + Send>(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::float_cmp)]
 mod tests {
-    use novomodelo_stochastic::{ClassDimensions, ExternalScenarioLibrary};
+    use novomodelo_stochastic::{ClassDimensions, EntityClass, ExternalScenarioLibrary};
 
     use super::{NodeId, assemble_external_opening_noise, fill_external_class};
     use crate::SddpError;
@@ -383,6 +389,7 @@ mod tests {
         .expect_err("a nonempty class with no library must error");
         match err {
             SddpError::Validation(msg) => {
+                let msg = msg.to_string();
                 assert!(msg.contains("node 7"), "message names the node: {msg}");
                 assert!(msg.contains("stage 1"), "message names the stage: {msg}");
                 assert!(msg.contains("column 2"), "message names the column: {msg}");
@@ -395,17 +402,18 @@ mod tests {
     #[test]
     fn fill_external_class_empty_segment_no_library_is_ok() {
         // A zero-length segment needs no library — the class carries no noise.
-        fill_external_class(&mut [], None, 0, 0, "load", NodeId(3))
+        fill_external_class(&mut [], None, 0, 0, EntityClass::Load, NodeId(3))
             .expect("an empty segment must be a no-op regardless of the library");
     }
 
     #[test]
     fn fill_external_class_nonempty_no_library_names_node_stage_class() {
         let mut segment = [0.0_f64; 2];
-        let err = fill_external_class(&mut segment, None, 4, 5, "ncs", NodeId(9))
+        let err = fill_external_class(&mut segment, None, 4, 5, EntityClass::Ncs, NodeId(9))
             .expect_err("a nonempty segment with no library must error");
         match err {
             SddpError::Validation(msg) => {
+                let msg = msg.to_string();
                 assert!(msg.contains("node 9"), "message names the node: {msg}");
                 assert!(msg.contains("stage 4"), "message names the stage: {msg}");
                 assert!(msg.contains("column 5"), "message names the column: {msg}");
@@ -420,8 +428,15 @@ mod tests {
         let (stage, k) = (2_usize, 1_usize);
         let lib = stub_library("inflow", 3, stage, k, &[10.0, 11.0, 12.0]);
         let mut segment = [0.0_f64; 3];
-        fill_external_class(&mut segment, Some(&lib), stage, k, "inflow", NodeId(0))
-            .expect("copy from a present library must succeed");
+        fill_external_class(
+            &mut segment,
+            Some(&lib),
+            stage,
+            k,
+            EntityClass::Inflow,
+            NodeId(0),
+        )
+        .expect("copy from a present library must succeed");
         assert_eq!(segment, [10.0, 11.0, 12.0]);
         assert_eq!(&segment, lib.eta_slice(stage, k));
     }

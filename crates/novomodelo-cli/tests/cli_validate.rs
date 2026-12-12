@@ -19,9 +19,13 @@ use novomodelo_io::validation::diagnostic::{
 };
 use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME, SchemaReason};
 use novomodelo_sddp::SddpError;
+use novomodelo_sddp::ValidationReason;
+use novomodelo_sddp::cut_selection::CutSelectionConfigError;
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
+use novomodelo_sddp::solver_phase::Phase;
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
+use novomodelo_sddp::validation_reason::{ParamsReason, PolicyLoadReason, SetupReason};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
@@ -500,7 +504,14 @@ fn validate_reports_a_negative_row_activity_tolerance() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("cut_selection config error"))
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Params(ParamsReason::CutSelection(
+                CutSelectionConfigError::ToleranceNotNonNegative {
+                    name: "row_activity_tolerance",
+                    value: -1.0,
+                },
+            )),
+        )))
         .stdout(predicate::str::contains("row_activity_tolerance"));
 }
 
@@ -710,7 +721,9 @@ fn validate_rejects_a_budget_with_enumerated_training() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains("max_active_per_stage"))
-        .stdout(predicate::str::contains("enumerated"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Setup(SetupReason::BudgetUnderEnumerated),
+        )));
 }
 
 /// A `dynamic` violation tolerance below a phase's primal feasibility tolerance
@@ -746,7 +759,13 @@ fn validate_rejects_a_violation_tolerance_below_the_solver_tolerance() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains("violation_tolerance"))
-        .stdout(predicate::str::contains("primal feasibility tolerance"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::Setup(SetupReason::ViolationToleranceBelowSolverTolerance {
+                value: 1e-10,
+                phase: Phase::Backward,
+                tolerance: Phase::Backward.profile().primal_feasibility_tolerance,
+            }),
+        )));
 
     #[cfg(feature = "highs")]
     {
@@ -764,7 +783,13 @@ fn validate_rejects_a_violation_tolerance_below_the_solver_tolerance() {
         validate()
             .failure()
             .code(1)
-            .stdout(predicate::str::contains("of the forward solver profile"));
+            .stdout(predicate::str::contains(T.validation_reason(
+                &ValidationReason::Setup(SetupReason::ViolationToleranceBelowSolverTolerance {
+                    value: 1e-8,
+                    phase: Phase::Forward,
+                    tolerance: 1e-7,
+                }),
+            )));
     }
 }
 
@@ -1661,8 +1686,11 @@ fn boundary_mismatched_hydro_set_exits_nonzero_and_names_hydro() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("hydro 0"))
-        .stdout(predicate::str::contains("different set of plants"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
+                hydros: vec![0],
+            }),
+        )));
 }
 
 /// A run that does not train never injects its boundary, so `validate` does not
@@ -1684,7 +1712,11 @@ fn boundary_is_reconciled_only_when_the_run_trains() {
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("different set of plants"));
+        .stdout(predicate::str::contains(T.validation_reason(
+            &ValidationReason::PolicyLoad(PolicyLoadReason::BoundaryPlantsNotPriced {
+                hydros: vec![0],
+            }),
+        )));
 
     let config_path = target_dir.path().join("config.json");
     let mut config: serde_json::Value =

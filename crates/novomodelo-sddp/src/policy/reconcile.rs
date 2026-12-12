@@ -18,6 +18,7 @@
 //! state dimension's source coefficient is itself always `0.0`.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use chrono::NaiveDate;
 use novomodelo_core::AnticipatedCommitmentHistory;
@@ -30,6 +31,7 @@ use novomodelo_io::decode_slot_date;
 use serde::Serialize;
 
 use crate::SddpError;
+use crate::validation_reason::{ReconcileReason, ValidationReason};
 
 /// Tolerance (hours) for treating a target slot's covered-month overlap as
 /// exactly `H_w` — the `Blend`-vs-`Renormalize` dividing line. Calendar-day
@@ -66,9 +68,36 @@ pub(crate) enum RebindOp {
     /// rather than returning it, so it never appears in a successfully built
     /// op vector.
     Reject {
-        /// Human-readable rejection reason.
-        reason: String,
+        /// Why the slot cannot be resolved.
+        reason: RejectReason,
     },
+}
+
+/// Why a target slot is rejected.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RejectReason {
+    /// A user-facing reconciliation refusal.
+    Reconcile(ReconcileReason),
+    /// An internal invariant failure.
+    Internal(String),
+}
+
+impl From<RejectReason> for ValidationReason {
+    fn from(reason: RejectReason) -> Self {
+        match reason {
+            RejectReason::Reconcile(reason) => Self::Reconcile(reason),
+            RejectReason::Internal(text) => Self::Internal(text),
+        }
+    }
+}
+
+impl fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Reconcile(reason) => fmt::Display::fmt(reason, f),
+            Self::Internal(text) => f.write_str(text),
+        }
+    }
 }
 
 /// `(entity_type, entity_id, subindex)` — the identity a reconciliation join
@@ -145,25 +174,32 @@ pub(crate) fn build_source_interval_index(
             continue;
         }
         let Some(start) = decode_slot_date(slot.interval_start) else {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_start {}",
-                slot.entity_id, slot.subindex, slot.interval_start
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalStartUndecodable {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_start: slot.interval_start,
+                },
             )));
         };
         let Some(end) = decode_slot_date(slot.interval_end) else {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_end {}",
-                slot.entity_id, slot.subindex, slot.interval_end
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalEndUndecodable {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_end: slot.interval_end,
+                },
             )));
         };
         let hours = positive_hours(start, end);
         if hours <= 0.0 {
-            return Err(SddpError::Validation(format!(
-                "boundary policy source forward-family slot (entity_id={}, subindex={}) has a \
-                 non-positive delivery interval: interval_start={}, interval_end={}",
-                slot.entity_id, slot.subindex, slot.interval_start, slot.interval_end
+            return Err(SddpError::from(ValidationReason::Reconcile(
+                ReconcileReason::SourceIntervalNonPositive {
+                    entity_id: slot.entity_id,
+                    subindex: slot.subindex,
+                    interval_start: slot.interval_start,
+                    interval_end: slot.interval_end,
+                },
             )));
         }
         index
@@ -258,7 +294,9 @@ pub(crate) fn build_rebind(
     let mut ops = Vec::with_capacity(target.len());
     for (i, slot) in target.iter().enumerate() {
         match resolve_target_slot(i, slot, source, identity_index, source_index, boundary_date) {
-            RebindOp::Reject { reason } => return Err(SddpError::Validation(reason)),
+            RebindOp::Reject { reason } => {
+                return Err(SddpError::from(ValidationReason::from(reason)));
+            }
             op => ops.push(op),
         }
     }
@@ -317,11 +355,9 @@ fn resolve_storage(slot: &EntitySlot, by_identity: &HashMap<SlotKey, usize>) -> 
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
-            reason: format!(
-                "boundary policy does not price hydro {}; it was trained on a different set of \
-                 plants",
-                slot.entity_id
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::StoragePlantNotPriced {
+                hydro: slot.entity_id,
+            }),
         },
     }
 }
@@ -364,11 +400,10 @@ fn resolve_inflow_lag(
 ) -> RebindOp {
     let Some(&pos) = by_identity.get(&slot_key(slot)) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy has no inflow-lag coefficient for hydro {} at lag depth {}: the \
-                 boundary is lag-depth-incompatible with the current study",
-                slot.entity_id, slot.subindex
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::LagCoefficientMissing {
+                hydro: slot.entity_id,
+                depth: slot.subindex,
+            }),
         };
     };
 
@@ -380,14 +415,12 @@ fn resolve_inflow_lag(
     match (target_live, source_live) {
         (true, true) if target_date == source_date => RebindOp::Copy(pos),
         (true, true) => RebindOp::Reject {
-            reason: format!(
-                "boundary policy's inflow-lag coefficient for hydro {} at lag depth {} \
-                 references a different past than the current study: boundary {}, current {}",
-                slot.entity_id,
-                slot.subindex,
-                render_reference_date(source_date),
-                render_reference_date(target_date),
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::LagReferenceDateDiffers {
+                hydro: slot.entity_id,
+                depth: slot.subindex,
+                boundary: render_reference_date(source_date),
+                current: render_reference_date(target_date),
+            }),
         },
         (false, _) | (_, false) => RebindOp::Copy(pos),
     }
@@ -448,20 +481,20 @@ fn resolve_by_interval_overlap(
     }
     let Some(start_w) = decode_slot_date(slot.interval_start) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy target forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_start {}",
-                slot.entity_id, slot.subindex, slot.interval_start
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::TargetIntervalStartUndecodable {
+                entity_id: slot.entity_id,
+                subindex: slot.subindex,
+                interval_start: slot.interval_start,
+            }),
         };
     };
     let Some(end_w) = decode_slot_date(slot.interval_end) else {
         return RebindOp::Reject {
-            reason: format!(
-                "boundary policy target forward-family slot (entity_id={}, subindex={}) has an \
-                 undecodable interval_end {}",
-                slot.entity_id, slot.subindex, slot.interval_end
-            ),
+            reason: RejectReason::Reconcile(ReconcileReason::TargetIntervalEndUndecodable {
+                entity_id: slot.entity_id,
+                subindex: slot.subindex,
+                interval_end: slot.interval_end,
+            }),
         };
     };
 
@@ -537,11 +570,11 @@ fn resolve_by_identity(
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
-            reason: format!(
+            reason: RejectReason::Internal(format!(
                 "target slot {i} (entity_type={}, entity_id={}, subindex={}) has no source \
                  counterpart",
                 slot.entity_type, slot.entity_id, slot.subindex
-            ),
+            )),
         },
     }
 }

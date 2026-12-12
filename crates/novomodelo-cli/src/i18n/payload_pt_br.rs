@@ -1,6 +1,8 @@
 //! Brazilian Portuguese text of the library payloads; terminology follows
 //! `novomodelo-docs/.claude/rules/glossario-traducao-ptbr.md`, section `Mensagens do terminal`.
 
+use std::sync::OnceLock;
+
 use novomodelo_core::ValidationError;
 use novomodelo_io::deficit_curve::DeficitCurveDefect;
 use novomodelo_io::schema_reason::boundary::BoundaryReason;
@@ -23,12 +25,26 @@ use novomodelo_io::schema_reason::stages::{StagesReason, WeightSumDefect};
 use novomodelo_io::schema_reason::system::SystemReason;
 use novomodelo_io::stage_resolve::StageResolveError;
 use novomodelo_io::{
-    ConstraintReason, JsonErrorCategory, JsonSyntaxError, ParseDetail, ResidualDerivationReason,
-    SchemaReason,
+    AvailabilityError, ConstraintReason, JsonErrorCategory, JsonSyntaxError, ParseDetail,
+    ResidualDerivationReason, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason,
 };
+use novomodelo_sddp::cut_selection::CutSelectionConfigError;
+use novomodelo_sddp::energy_conversion::EnergyConversionError;
+use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
+use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
+use novomodelo_sddp::resolved_parameters::{PerStageBlockCoverageIssue, ResolvedParametersError};
+use novomodelo_sddp::validation_reason::{
+    BackwardLpSetupReason, BackwardPassReason, BasisPayload, BoundaryDifference,
+    ComputedPrerequisite, CutPoolReason, EnumeratedAxis, EvaporationReason, FcfReason,
+    FullFcfLoadReason, HorizonReason, LognormalConflict, LowerBoundReason, NodeGraphReason,
+    ParamsReason, PolicyLoadReason, ProductionModelReason, ReconcileReason, SeasonCycleLabel,
+    SetupReason, SimulatedPool, SolverProfileReason, TrainingReason, TrainingSessionReason,
+};
+use novomodelo_sddp::{Phase, ValidationReason};
+use novomodelo_stochastic::EntityClass;
 
-use super::PayloadText;
 use super::pt_br::PtBr;
+use super::{ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
     fn parse_detail(&self, detail: &ParseDetail) -> String {
@@ -127,6 +143,1298 @@ impl PayloadText for PtBr {
                 )
             }
             ConstraintReason::ResidualDerivation(reason) => residual_derivation_reason(*reason),
+        }
+    }
+
+    fn validation_reason(&self, reason: &ValidationReason) -> String {
+        validation_reason(reason)
+    }
+}
+
+fn validation_reason(reason: &ValidationReason) -> String {
+    match reason {
+        ValidationReason::Internal(text) => text.clone(),
+        ValidationReason::Setup(reason) => setup_reason(reason),
+        ValidationReason::Params(reason) => params_reason(reason),
+        ValidationReason::NodeGraph(reason) => node_graph_reason(reason),
+        ValidationReason::Horizon(reason) => horizon_reason(reason),
+        ValidationReason::ProductionModel(reason) => production_model_reason(reason),
+        ValidationReason::Evaporation(reason) => evaporation_reason(reason),
+        ValidationReason::PolicyLoad(reason) => policy_load_reason(reason),
+        ValidationReason::FullFcfLoad(reason) => full_fcf_load_reason(reason),
+        ValidationReason::SolverProfile(reason) => solver_profile_reason(reason),
+        ValidationReason::Reconcile(reason) => reconcile_reason(reason),
+        ValidationReason::BackwardPass(reason) => backward_pass_reason(reason),
+        ValidationReason::BackwardLpSetup(reason) => backward_lp_setup_reason(reason),
+        ValidationReason::Training(reason) => training_reason(reason),
+        ValidationReason::TrainingSession(reason) => training_session_reason(reason),
+        ValidationReason::LowerBound(reason) => lower_bound_reason(reason),
+        ValidationReason::CutPool(reason) => cut_pool_reason(reason),
+        ValidationReason::Fcf(reason) => fcf_reason(reason),
+    }
+}
+
+fn policy_checkpoint_remedy_pt_br() -> &'static str {
+    static REMEDY: OnceLock<String> = OnceLock::new();
+    REMEDY.get_or_init(|| {
+        format!(
+            "execute novamente o programa que o produziu com {SOFTWARE_NAME} {SOFTWARE_VERSION}; \
+             para uma política de fronteira convertida, converta-a novamente"
+        )
+    })
+}
+
+fn season_cycle_label(label: SeasonCycleLabel) -> &'static str {
+    match label {
+        SeasonCycleLabel::Monthly => "mensal",
+        SeasonCycleLabel::Weekly => "semanal",
+        SeasonCycleLabel::Custom => "personalizado",
+        SeasonCycleLabel::Absent => "ausente",
+        SeasonCycleLabel::Unknown => "desconhecido",
+    }
+}
+
+fn boundary_difference(difference: &BoundaryDifference) -> String {
+    match difference {
+        BoundaryDifference::StateDimension {
+            checkpoint,
+            boundary,
+        } => {
+            format!("dimensão do estado ({checkpoint:?} no checkpoint, {boundary:?} na fronteira)")
+        }
+        BoundaryDifference::SlotCount {
+            checkpoint,
+            boundary,
+        } => format!("número de slots ({checkpoint:?} no checkpoint, {boundary:?} na fronteira)"),
+        BoundaryDifference::Role {
+            slot,
+            checkpoint,
+            boundary,
+        } => format!(
+            "papel do slot {slot} ({checkpoint:?} no checkpoint, {boundary:?} na fronteira)"
+        ),
+        BoundaryDifference::ActiveFlag {
+            slot,
+            checkpoint,
+            boundary,
+        } => format!(
+            "indicador de atividade do slot {slot} ({checkpoint:?} no checkpoint, {boundary:?} na \
+             fronteira)"
+        ),
+        BoundaryDifference::Intercept {
+            slot,
+            checkpoint,
+            boundary,
+        } => format!(
+            "termo independente do slot {slot} ({checkpoint:?} no checkpoint, {boundary:?} na \
+             fronteira)"
+        ),
+        BoundaryDifference::Coefficient {
+            slot,
+            index,
+            checkpoint,
+            boundary,
+        } => format!(
+            "coeficiente {index} do slot {slot} ({checkpoint:?} no checkpoint, {boundary:?} na \
+             fronteira)"
+        ),
+    }
+}
+
+// RATIONALE: one arm per policy-load-reason variant, so a new variant fails to compile here.
+#[allow(clippy::too_many_lines)]
+fn policy_load_reason(reason: &PolicyLoadReason) -> String {
+    match reason {
+        PolicyLoadReason::CheckpointPredatesSelfDescribingCuts { pool } => format!(
+            "o checkpoint da política é anterior aos cortes autodescritivos (o cuts/<pool>.bin do \
+             conjunto {pool} não traz cost_scale_factor); {}",
+            policy_checkpoint_remedy_pt_br()
+        ),
+        PolicyLoadReason::CostScaleFactorInvalid { pool, factor } => format!(
+            "o conjunto {pool} do checkpoint da política registra cost_scale_factor {factor}, que \
+             não é um número finito positivo; {}",
+            policy_checkpoint_remedy_pt_br()
+        ),
+        PolicyLoadReason::StateDimensionMismatch { policy, current } => format!(
+            "incompatibilidade de state_dimension da política: a política tem {policy}, o sistema \
+             atual tem {current} (uma causa comum é uma incompatibilidade na profundidade do \
+             estado de defasagem)"
+        ),
+        PolicyLoadReason::NumStagesMismatch { policy, current } => format!(
+            "incompatibilidade de num_stages da política: a política tem {policy}, o sistema \
+             atual tem {current}"
+        ),
+        PolicyLoadReason::PoolCountMismatch { policy, current } => format!(
+            "incompatibilidade de n_pools da política: a política tem {policy}, o sistema atual \
+             tem {current}"
+        ),
+        PolicyLoadReason::GraphNodeCountMismatch { source, current } => format!(
+            "incompatibilidade na contagem de nós do manifesto do grafo: a origem tem {source} \
+             nós, o estudo atual tem {current}"
+        ),
+        PolicyLoadReason::GraphNodeMismatch {
+            index,
+            source: (source_id, source_stage_id, source_pool_id),
+            current: (current_id, current_stage_id, current_pool_id),
+        } => format!(
+            "incompatibilidade no nó {index} do manifesto do grafo: origem (id={source_id}, \
+             stage_id={source_stage_id}, pool_id={source_pool_id}) != atual (id={current_id}, \
+             stage_id={current_stage_id}, pool_id={current_pool_id})"
+        ),
+        PolicyLoadReason::GraphEdgeCountMismatch { source, current } => format!(
+            "incompatibilidade na contagem de arestas do manifesto do grafo: a origem tem \
+             {source} arestas, o estudo atual tem {current}"
+        ),
+        PolicyLoadReason::GraphEdgeMismatch {
+            index,
+            source: (source_from, source_to),
+            current: (current_from, current_to),
+        } => format!(
+            "incompatibilidade na aresta {index} do manifesto do grafo: origem ({source_from} -> \
+             {source_to}) != atual ({current_from} -> {current_to})"
+        ),
+        PolicyLoadReason::ManifestLengthMismatch { source, current } => format!(
+            "incompatibilidade no tamanho do manifesto de entidades: a origem tem {source} slots, \
+             o estudo atual tem {current}"
+        ),
+        PolicyLoadReason::SlotIdentityMismatch {
+            index,
+            source: (source_type, source_id, source_subindex),
+            current: (current_type, current_id, current_subindex),
+        } => format!(
+            "incompatibilidade de identidade de entidade no slot {index}: origem \
+             (entity_type={source_type}, entity_id={source_id}, subindex={source_subindex}) != \
+             atual (entity_type={current_type}, entity_id={current_id}, \
+             subindex={current_subindex}); o coeficiente do corte neste slot se associaria à \
+             variável de estado errada"
+        ),
+        PolicyLoadReason::NoBoundaryDate { case } => format!(
+            "caso {}: o estudo não declara nenhum estágio não negativo, portanto não tem data de \
+             fronteira para carregar uma política de fronteira",
+            case.display()
+        ),
+        PolicyLoadReason::BoundaryPredatesSelfDescribingCuts { path } => format!(
+            "o checkpoint da política de fronteira em {} é anterior aos cortes autodescritivos (o \
+             cuts/<pool>.bin resolvido não traz cost_scale_factor); {}",
+            path.display(),
+            policy_checkpoint_remedy_pt_br()
+        ),
+        PolicyLoadReason::BoundaryCheckpointUndated { path } => format!(
+            "o checkpoint da política de fronteira em {} não traz priced_state_date em nenhum \
+             conjunto (um conjunto gravado antes de as datas de precificação serem registradas); \
+             {}",
+            path.display(),
+            policy_checkpoint_remedy_pt_br()
+        ),
+        PolicyLoadReason::NoPoolAtBoundaryDate {
+            path,
+            boundary_date,
+            available,
+        } => {
+            let available = if available.is_empty() {
+                "nenhum".to_owned()
+            } else {
+                available
+                    .iter()
+                    .map(|(pool, priced)| format!("(conjunto {pool}, precificado em {priced})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            format!(
+                "política de fronteira em {}: nenhum conjunto está precificado na data de \
+                 fronteira do estudo {boundary_date} (disponíveis: {available}); copie o arquivo \
+                 cuts/ da execução de origem precificado em {boundary_date} para junto do seu \
+                 manifest.bin, ou use uma origem cujo horizonte alcance essa data",
+                path.display()
+            )
+        }
+        PolicyLoadReason::SeveralPoolsAtBoundaryDate {
+            path,
+            boundary_date,
+            pool_ids,
+        } => format!(
+            "política de fronteira em {}: mais de um conjunto está precificado na data de \
+             fronteira do estudo {boundary_date} (conjuntos {pool_ids:?}); a injeção da fronteira \
+             exige uma origem precificada única",
+            path.display()
+        ),
+        PolicyLoadReason::BoundaryCheckpointUnreadable { path, source } => format!(
+            "falha ao ler o checkpoint da política de fronteira em {}: {}",
+            path.display(),
+            PtBr.output_error(source)
+        ),
+        PolicyLoadReason::BoundaryManifestMissing {
+            path,
+            boundary_date,
+        } => format!(
+            "a política de fronteira em {} não tem manifest.bin; copie o diretório da política da \
+             execução de origem, ou ao menos o seu manifest.bin e o arquivo cuts/ precificado em \
+             {boundary_date}",
+            path.display()
+        ),
+        PolicyLoadReason::BoundaryDirectoryMissing {
+            path,
+            boundary_date,
+        } => format!(
+            "a política de fronteira em {} não existe; aponte policy.boundary.path para o \
+             diretório da política da execução de origem (o seu manifest.bin e o arquivo cuts/ \
+             precificado em {boundary_date} bastam)",
+            path.display()
+        ),
+        PolicyLoadReason::BoundaryPredatesSeasonDescriptor { path } => format!(
+            "o checkpoint da política de fronteira em {} é anterior ao descritor sazonal (o seu \
+             manifesto não traz ciclo sazonal nem ordens do modelo PAR); {}",
+            path.display(),
+            policy_checkpoint_remedy_pt_br()
+        ),
+        PolicyLoadReason::SeasonCycleMismatch {
+            path,
+            study,
+            source,
+        } => format!(
+            "política de fronteira em {}: incompatibilidade no ciclo sazonal (o estudo é {}, a \
+             origem é {})",
+            path.display(),
+            season_cycle_label(*study),
+            season_cycle_label(*source)
+        ),
+        PolicyLoadReason::SeasonCountMismatch {
+            path,
+            study,
+            source,
+        } => format!(
+            "política de fronteira em {}: incompatibilidade na contagem de períodos sazonais (o \
+             estudo tem {study} períodos sazonais, a origem tem {source})",
+            path.display()
+        ),
+        PolicyLoadReason::HydroMissingFromBoundarySeasons { path, hydro } => format!(
+            "política de fronteira em {}: a UHE {hydro} tem um item modelado de período \
+             sazonal/ordem do modelo PAR de afluência no estudo atual, mas nenhum na origem da \
+             fronteira (a fronteira foi ajustada para um conjunto diferente de processos de \
+             afluência)",
+            path.display()
+        ),
+        PolicyLoadReason::ParOrderCountMismatch {
+            path,
+            hydro,
+            study,
+            source,
+        } => format!(
+            "política de fronteira em {}: a UHE {hydro} traz {study} ordens do modelo PAR no \
+             estudo atual, mas {source} na origem da fronteira",
+            path.display()
+        ),
+        PolicyLoadReason::BoundaryPlantsNotPriced { hydros } => {
+            let names = hydros
+                .iter()
+                .map(|id| format!("UHE {id}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "a política de fronteira não precifica {names}; ela foi treinada para um \
+                 conjunto diferente de usinas"
+            )
+        }
+        PolicyLoadReason::BoundaryLagCoefficientsMissing { missing } => {
+            let names = missing
+                .iter()
+                .map(|(id, depth)| format!("UHE {id} na profundidade de defasagem {depth}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "a política de fronteira não tem coeficiente de defasagem de afluência para \
+                 {names}: a fronteira é incompatível com a profundidade de defasagem do estudo \
+                 atual"
+            )
+        }
+        PolicyLoadReason::BoundaryPoolSharedByNodes { path } => format!(
+            "política de fronteira em {}: uma origem de fronteira deve ser um conjunto final de \
+             um único nó; o conjunto resolvido é compartilhado por vários nós",
+            path.display()
+        ),
+        PolicyLoadReason::BoundaryStateDimensionMismatch { policy, current } => format!(
+            "incompatibilidade de state_dimension da política de fronteira: a política tem \
+             {policy}, o sistema atual tem {current} (uma causa comum é uma incompatibilidade na \
+             profundidade do estado de defasagem); um manifesto de entidades ausente não pode ser \
+             reconciliado por slot, portanto uma dimensão de estado diferente não pode ser \
+             resolvida"
+        ),
+        PolicyLoadReason::BoundarySuperset { path, summary } => format!(
+            "a política de fronteira em {} é um superconjunto: {summary}; consulte o relatório de \
+             reconciliação ou defina policy.boundary.strict = false",
+            path.display()
+        ),
+        PolicyLoadReason::ResumeBoundaryChanged {
+            terminal_idx,
+            difference,
+        } => format!(
+            "a retomada exige a policy.boundary e o modeling.cost_scale_factor usados pela \
+             execução interrompida: o conjunto de fronteira (conjunto {terminal_idx}) difere do \
+             conjunto do checkpoint em {}; retome com essa policy.boundary e essa escala de custo \
+             ou continue com policy.mode = warm_start",
+            boundary_difference(difference)
+        ),
+    }
+}
+
+fn simulated_pool(pool: SimulatedPool) -> String {
+    match pool {
+        SimulatedPool::Pool(id) => format!("o conjunto {id}"),
+        SimulatedPool::Boundary => "o conjunto da policy.boundary".to_owned(),
+    }
+}
+
+fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
+    match reason {
+        FullFcfLoadReason::TrialStatesForUnknownPool { pool } => format!(
+            "conjunto {pool}: estados visitados armazenados para um conjunto que o estudo não tem"
+        ),
+        FullFcfLoadReason::TrialStateDimensionMismatch {
+            pool,
+            stored,
+            dimension,
+        } => format!(
+            "conjunto {pool}: os estados visitados armazenados têm {stored} valores; o conjunto \
+             do estudo tem {dimension}"
+        ),
+        FullFcfLoadReason::ResumeForwardPassesDiffer {
+            run_passes,
+            stored_passes,
+        } => format!(
+            "a retomada exige o número de simulações forward com que o checkpoint foi gravado: \
+             training.selection.forward_passes é {run_passes} nesta execução e {stored_passes} no \
+             checkpoint; defina-o como {stored_passes} ou continue com policy.mode = warm_start"
+        ),
+        FullFcfLoadReason::ResumeWithoutStateHistory => "a retomada exige o histórico de estados \
+             visitados de training.cut_selection.selection.method = level1; o checkpoint não traz \
+             nenhum (foi gravado por uma execução sem level1 nem exports.states); continue com \
+             policy.mode = warm_start ou treine novamente"
+            .to_owned(),
+        FullFcfLoadReason::ResumeNeedsWholeStateHistory { stored } => format!(
+            "a retomada exige todos os estados visitados da execução sob \
+             training.cut_selection.selection.method = level1 sem lookback_iterations; o \
+             checkpoint contém somente os das últimas {stored} iterações; defina \
+             lookback_iterations como no máximo {stored} ou continue com policy.mode = warm_start"
+        ),
+        FullFcfLoadReason::ResumeStateWindowTooShort { window, stored } => format!(
+            "a retomada exige os estados visitados das últimas {window} iterações \
+             (training.cut_selection.selection.lookback_iterations = {window}); o checkpoint \
+             contém somente os das últimas {stored} iterações; defina lookback_iterations como no \
+             máximo {stored} ou continue com policy.mode = warm_start"
+        ),
+        FullFcfLoadReason::ResumeWithoutBindingCounters { reader } => format!(
+            "a retomada exige os contadores de cortes ativos na solução lidos por {reader}; o \
+             checkpoint não traz nenhum (foi gravado por uma execução sem max_active_per_stage nem \
+             o método dynamic); continue com policy.mode = warm_start ou treine novamente"
+        ),
+        FullFcfLoadReason::ResumeBasisStoreIncomplete => "a retomada exige um checkpoint \
+             completo; as bases por cenário do checkpoint não estão completas (foi gravado quando \
+             uma execução falhou); retome a partir do último checkpoint completo ou continue com \
+             policy.mode = warm_start"
+            .to_owned(),
+        FullFcfLoadReason::DynamicCutSetAllOverInactiveCuts { pool, held, active } => format!(
+            "training.cut_selection.selection.method = dynamic não pode simular \
+             simulation.cut_set = all sobre esta política: {} contém {held} cortes, dos quais \
+             {active} estão ativos (a política foi gravada por uma execução que desativa cortes), \
+             e uma resolução lazy com o método dynamic lê somente os cortes ativos; defina \
+             simulation.cut_set = active ou use o método level1",
+            simulated_pool(*pool)
+        ),
+    }
+}
+
+fn reconcile_reason(reason: &ReconcileReason) -> String {
+    match reason {
+        ReconcileReason::SourceIntervalStartUndecodable {
+            entity_id,
+            subindex,
+            interval_start,
+        } => format!(
+            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+             subindex={subindex}) tem interval_start {interval_start} não decodificável"
+        ),
+        ReconcileReason::SourceIntervalEndUndecodable {
+            entity_id,
+            subindex,
+            interval_end,
+        } => format!(
+            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+             subindex={subindex}) tem interval_end {interval_end} não decodificável"
+        ),
+        ReconcileReason::SourceIntervalNonPositive {
+            entity_id,
+            subindex,
+            interval_start,
+            interval_end,
+        } => format!(
+            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+             subindex={subindex}) tem um intervalo de entrega não positivo: \
+             interval_start={interval_start}, interval_end={interval_end}"
+        ),
+        ReconcileReason::StoragePlantNotPriced { hydro } => format!(
+            "a política de fronteira não precifica a UHE {hydro}; ela foi treinada para um \
+             conjunto diferente de usinas"
+        ),
+        ReconcileReason::LagCoefficientMissing { hydro, depth } => format!(
+            "a política de fronteira não tem coeficiente de defasagem de afluência para a UHE \
+             {hydro} na profundidade de defasagem {depth}: a fronteira é incompatível com a \
+             profundidade de defasagem do estudo atual"
+        ),
+        ReconcileReason::LagReferenceDateDiffers {
+            hydro,
+            depth,
+            boundary,
+            current,
+        } => format!(
+            "o coeficiente de defasagem de afluência da política de fronteira para a UHE {hydro} \
+             na profundidade de defasagem {depth} referencia um passado diferente do estudo \
+             atual: fronteira {boundary}, atual {current}"
+        ),
+        ReconcileReason::TargetIntervalStartUndecodable {
+            entity_id,
+            subindex,
+            interval_start,
+        } => format!(
+            "o slot da família forward de destino da política de fronteira (entity_id={entity_id}, \
+             subindex={subindex}) tem interval_start {interval_start} não decodificável"
+        ),
+        ReconcileReason::TargetIntervalEndUndecodable {
+            entity_id,
+            subindex,
+            interval_end,
+        } => format!(
+            "o slot da família forward de destino da política de fronteira (entity_id={entity_id}, \
+             subindex={subindex}) tem interval_end {interval_end} não decodificável"
+        ),
+    }
+}
+
+fn backward_pass_reason(reason: &BackwardPassReason) -> String {
+    match reason {
+        BackwardPassReason::NonUniformWorkerCount {
+            local_workers,
+            min,
+            max,
+        } => format!(
+            "n_workers_local não uniforme entre os processos MPI: local={local_workers}, \
+             mínimo={min}, máximo={max}; todos os processos devem ser executados com o mesmo \
+             valor de --threads"
+        ),
+        BackwardPassReason::VisitBoundOverflow {
+            pool_id,
+            routed,
+            iteration,
+            stride,
+        } => format!(
+            "estouro do limite de visitas: o conjunto {pool_id} recebeu {routed} estados \
+             visitados na iteração {iteration}, excedendo seu passo de recebimento de cortes de \
+             {stride}. O passo é um piso estatístico sob a ramificação amostrada \
+             (pool_cut_stride), não uma garantia; um corte com forward_pass_index >= passo \
+             endereçaria o bloco de slots da iteração seguinte, corrompendo a identidade do \
+             slot. A ramificação realizada nesta iteração excedeu a margem configurada — a \
+             rejeição é reproduzível (determinística pela semente); aumentar forward_passes \
+             altera a margem de uma execução futura, mas os cortes desta execução não podem ser \
+             admitidos silenciosamente."
+        ),
+    }
+}
+
+fn backward_lp_setup_reason(reason: &BackwardLpSetupReason) -> String {
+    match reason {
+        BackwardLpSetupReason::ExternalNodeClassWithoutLibrary {
+            node_id,
+            stage,
+            column,
+            class,
+        } => {
+            let class = match class {
+                EntityClass::Inflow => "afluência",
+                EntityClass::Load => "carga",
+                EntityClass::Ncs => "NCS",
+            };
+            format!(
+                "o nó externo enumerado {node_id} no estágio {stage} realiza a coluna de \
+                 cenários {column} para a classe {class}, mas nenhuma biblioteca externa de \
+                 cenários de {class} está presente"
+            )
+        }
+    }
+}
+
+fn training_reason(reason: &TrainingReason) -> String {
+    match reason {
+        TrainingReason::BasisPayloadExceedsMpiCount { operation, payload } => match payload {
+            BasisPayload::RootBroadcast => {
+                format!("{operation}: a carga útil do processo 0 não cabe em uma contagem i32")
+            }
+            BasisPayload::Gathered { rank, node } => format!(
+                "{operation}: a carga útil da base do processo {rank} no nó {node} não cabe em \
+                 uma contagem i32"
+            ),
+        },
+    }
+}
+
+fn training_session_reason(reason: &TrainingSessionReason) -> String {
+    match reason {
+        TrainingSessionReason::EnumeratedInteriorBranchingAcrossRanks { node_id } => format!(
+            "o treinamento enumerado com dois ou mais processos (world >= 2) exige um grafo sem \
+             ramificação interior (um tronco determinístico + leque terminal): o nó {node_id} é \
+             um nó não folha que não é compartilhado por todos os caminhos da raiz à folha — o \
+             intercâmbio de estados por processo do forward enumerado é omitido para ele, de modo \
+             que o backward replicado geraria cortes sobre um estado de entrada zerado em qualquer \
+             processo que nunca o visite, até que a correção do intercâmbio de estados dos nós \
+             interiores seja feita"
+        ),
+    }
+}
+
+fn lower_bound_reason(reason: &LowerBoundReason) -> String {
+    match reason {
+        LowerBoundReason::SeveralRootNodes => "limite inferior: o estágio 0 contém mais de um nó; \
+             avaliar a raiz exige uma fonte de raiz reservada para P(raiz→n) entre nós irmãos, \
+             ainda não construída"
+            .to_owned(),
+    }
+}
+
+fn cut_pool_reason(reason: &CutPoolReason) -> String {
+    match reason {
+        CutPoolReason::ResumedPrefixSlotEmpty { slot, prefix } => format!(
+            "o slot {slot} está dentro do prefixo protegido de {prefix}, mas não contém nenhum \
+             registro"
+        ),
+    }
+}
+
+fn fcf_reason(reason: &FcfReason) -> String {
+    match reason {
+        FcfReason::PoolRecordsRefused { pool, reason } => {
+            format!("conjunto {pool}: {}", cut_pool_reason(reason))
+        }
+        FcfReason::NoPoolCuts { context } => format!("{context}: stage_results está vazio"),
+        FcfReason::InconsistentStateDimension {
+            context,
+            stage,
+            found,
+            expected,
+            first_stage,
+        } => format!(
+            "{context}: state_dimension inconsistente: o estágio {stage} tem {found}, esperado \
+             {expected} (do estágio {first_stage})"
+        ),
+    }
+}
+
+fn production_model_reason(reason: &ProductionModelReason) -> String {
+    match reason {
+        ProductionModelReason::ComputedStageUncovered {
+            hydro_name,
+            hydro_id,
+            stage,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}) tem source: \"computed\", mas nenhum \
+             FphaColumnLayout cobre o estágio {stage} em hydro_production_models.json"
+        ),
+        ProductionModelReason::ComputedPrerequisiteMissing {
+            hydro_name,
+            hydro_id,
+            missing,
+        } => {
+            let missing = match missing {
+                ComputedPrerequisite::GeometryData => "dados de geometria do reservatório",
+                ComputedPrerequisite::Tailrace
+                | ComputedPrerequisite::HydraulicLosses
+                | ComputedPrerequisite::Efficiency => missing.as_str(),
+            };
+            format!(
+                "a UHE {hydro_name} (id={hydro_id}) tem source: \"computed\", mas não tem \
+                 {missing}. O ajuste calculado da FPHA exige tailrace, hydraulic_losses, \
+                 efficiency e dados de geometria do reservatório."
+            )
+        }
+        ProductionModelReason::FphaWithoutConfigEntry {
+            hydro_name,
+            hydro_id,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}) tem generation_model: \"fpha\" em hydros.json, \
+             mas não tem nenhum item em hydro_production_models.json. Adicione um item com \
+             source: \"precomputed\" para especificar a origem dos hiperplanos."
+        ),
+        ProductionModelReason::NoHyperplaneRowsForStage {
+            hydro_name,
+            hydro_id,
+            stage,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}) está configurada como FPHA, mas não tem linhas \
+             de hiperplanos em fpha_hyperplanes.parquet para o estágio {stage} (nem linhas \
+             globais para todos os estágios)."
+        ),
+        ProductionModelReason::NoPositiveTurbinedCoefficient {
+            hydro_name,
+            hydro_id,
+            stage,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: nenhum hiperplano tem \
+             gamma_q > 0, então a geração não dependeria da vazão turbinada"
+        ),
+        ProductionModelReason::TurbinedCoefficientNegative {
+            hydro_name,
+            hydro_id,
+            plane,
+            stage,
+            gamma_q,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: gamma_q deve \
+             ser >= 0 (mais vazão turbinada não pode diminuir a geração); recebido gamma_q = \
+             {gamma_q}"
+        ),
+        ProductionModelReason::CorrectionFactorOutOfRange {
+            hydro_name,
+            hydro_id,
+            plane,
+            stage,
+            kappa,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: kappa deve \
+             estar em (0, 1] (faixa do fator de correção); recebido kappa = {kappa}"
+        ),
+        ProductionModelReason::ProductivityOverride(source) => PtBr.load_error(source),
+        ProductionModelReason::FphaFitting(source) => fpha_fitting_error(source),
+        ProductionModelReason::DownstreamForebayUnreadable {
+            hydro_name,
+            hydro_id,
+            source,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}) não consegue ler a tabela de nível de montante \
+             da UHE a jusante: {}",
+            fpha_fitting_error(source)
+        ),
+    }
+}
+
+fn fpha_fitting_error(err: &FphaFittingError) -> String {
+    match err {
+        FphaFittingError::InsufficientPoints { .. }
+        | FphaFittingError::NonMonotonicVolume { .. }
+        | FphaFittingError::NonMonotonicHeight { .. }
+        | FphaFittingError::UncoveredFittingWindow { .. } => err.to_string(),
+        FphaFittingError::EmptyFittingWindow {
+            hydro_name,
+            v_min,
+            v_max,
+        } => format!(
+            "UHE '{hydro_name}': a janela de ajuste é vazia após a resolução: \
+             v_min={v_min} >= v_max={v_max}"
+        ),
+        FphaFittingError::InsufficientDiscretization {
+            hydro_name,
+            dimension,
+            value,
+        } => format!(
+            "UHE '{hydro_name}': o número de pontos de discretização de '{dimension}' é {value}, \
+             abaixo do mínimo exigido"
+        ),
+        FphaFittingError::NonPositiveAlpha { hydro_name, alpha } => format!(
+            "UHE '{hydro_name}': o alpha_FPHA de mínimos quadrados {alpha} não é estritamente \
+             positivo; alpha_FPHA deve ser > 0"
+        ),
+        FphaFittingError::NoHyperplanesProduced { hydro_name } => format!(
+            "UHE '{hydro_name}': o ajuste da FPHA não produziu nenhum hiperplano válido; \
+             verifique se a queda líquida é positiva em toda a grade de ajuste"
+        ),
+        FphaFittingError::DegenerateProductionCloud { hydro_name } => format!(
+            "UHE '{hydro_name}': a nuvem de produção é degenerada (colinear ou coplanar); uma \
+             envoltória convexa 3-D exige pelo menos 4 pontos afinamente independentes"
+        ),
+        FphaFittingError::InvalidCoefficient {
+            hydro_name,
+            plane_index,
+            coefficient,
+            value,
+        } => {
+            let name = coefficient.as_str();
+            let rule = match coefficient {
+                FphaCoefficient::GammaV => format!(
+                    "{name}={value:.6e} deve ser >= 0 (mais armazenamento deve aumentar a produção)"
+                ),
+                FphaCoefficient::GammaQ => format!(
+                    "{name}={value:.6e} deve ser >= 0 (a vazão turbinada deve produzir potência)"
+                ),
+                FphaCoefficient::GammaS => format!(
+                    "{name}={value:.6e} deve ser <= 0 (o vertimento não deve aumentar a produção)"
+                ),
+            };
+            format!(
+                "UHE '{hydro_name}': o hiperplano {plane_index} tem um coeficiente inválido: \
+                 {rule}"
+            )
+        }
+        FphaFittingError::TailraceGap {
+            hydro_name,
+            outflow_max_prev,
+            outflow_min_curr,
+        } => format!(
+            "UHE '{hydro_name}': os segmentos do canal de fuga deixam uma lacuna ou sobreposição \
+             na fronteira: o outflow_max={outflow_max_prev} anterior não coincide com o \
+             outflow_min={outflow_min_curr} seguinte"
+        ),
+        FphaFittingError::TailraceDiscontinuity {
+            hydro_name,
+            boundary,
+            h_left,
+            h_right,
+        } => format!(
+            "UHE '{hydro_name}': os segmentos do canal de fuga são descontínuos em q={boundary}: \
+             tailrace_level={h_left} à esquerda != tailrace_level={h_right} à direita"
+        ),
+        FphaFittingError::TailraceFamilyKeyMissing {
+            hydro_name,
+            family_count,
+        } => format!(
+            "UHE '{hydro_name}': a tabela do canal de fuga tem {family_count} famílias, mas pelo \
+             menos uma não informa nível de referência de jusante \
+             (downstream_reference_level_m); uma família sem chave só é válida para uma usina \
+             com uma única família"
+        ),
+    }
+}
+
+fn solver_profile_reason(reason: &SolverProfileReason) -> String {
+    match reason {
+        SolverProfileReason::PrimalFeasibilityToleranceNotFinite {
+            tolerance,
+            phase_key,
+        } => format!(
+            "valor não suportado para primal_feasibility_tolerance no backend \"highs\" na fase \
+             \"{phase_key}\": deve ser finito; recebido {tolerance}"
+        ),
+        SolverProfileReason::DualFeasibilityToleranceOutOfRange {
+            tolerance,
+            phase_key,
+            minimum,
+        } => format!(
+            "valor não suportado para dual_feasibility_tolerance no backend \"highs\" na fase \
+             \"{phase_key}\": deve ser finito e >= {minimum}; recebido {tolerance}"
+        ),
+        SolverProfileReason::SimplexUpdateLimitTooLarge {
+            limit,
+            phase_key,
+            maximum,
+        } => format!(
+            "valor não suportado para simplex_update_limit no backend \"highs\" na fase \
+             \"{phase_key}\": deve ser <= {maximum}; recebido {limit}"
+        ),
+        SolverProfileReason::CostPerturbationOutOfRange { value, phase_key } => format!(
+            "valor não suportado para cost_perturbation no backend \"highs\" na fase \
+             \"{phase_key}\": deve ser finito e >= 0; recebido {value}"
+        ),
+        SolverProfileReason::FactorPivotThresholdOutOfRange {
+            value,
+            phase_key,
+            minimum,
+            maximum,
+        } => format!(
+            "valor não suportado para factor_pivot_threshold no backend \"highs\" na fase \
+             \"{phase_key}\": deve estar em [{minimum}, {maximum}]; recebido {value}"
+        ),
+        SolverProfileReason::DevexFallbackThresholdOutOfRange { value, phase_key } => format!(
+            "valor não suportado para steepest_edge_devex_fallback_threshold no backend \
+             \"highs\" na fase \"{phase_key}\": deve ser finito e >= 1.0; recebido {value}"
+        ),
+        SolverProfileReason::ClpOverrideUnsupported {
+            field,
+            value,
+            phase_key,
+        } => {
+            let value = value.map(|value| format!(" ({value})")).unwrap_or_default();
+            format!(
+                "o campo \"{field}\"{value} do perfil do solver da fase \"{phase_key}\" não é \
+                 suportado no backend \"clp\": rejeitado até que o CLP seja medido novamente"
+            )
+        }
+    }
+}
+
+fn evaporation_reason(reason: &EvaporationReason) -> String {
+    match reason {
+        EvaporationReason::SlopeNotFinite {
+            hydro_name,
+            hydro_id,
+            stage,
+            volume_slope_m3s_per_hm3,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: o \
+             volume_slope_m3s_per_hm3 calculado ({volume_slope_m3s_per_hm3}) não é finito. \
+             Verifique se os dados de geometria do reservatório têm pontos degenerados na curva \
+             área-volume."
+        ),
+        EvaporationReason::InterceptNotFinite {
+            hydro_name,
+            hydro_id,
+            stage,
+            intercept_m3s,
+        } => format!(
+            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: o intercept_m3s calculado \
+             ({intercept_m3s}) não é finito. Verifique se os dados de geometria do reservatório \
+             têm pontos degenerados na curva área-volume."
+        ),
+    }
+}
+
+fn node_graph_reason(reason: &NodeGraphReason) -> String {
+    match reason {
+        NodeGraphReason::EnumeratedScenarioCountOverflow => "a contagem de cenários enumerados \
+             excede u64: a soma dos produtos dos caminhos da raiz à folha do grafo da política \
+             (Π |Ω| por caminho, somada sobre os caminhos) causa estouro numérico"
+            .to_owned(),
+    }
+}
+
+fn params_reason(reason: &ParamsReason) -> String {
+    match reason {
+        ParamsReason::BoundStallingIterationsZero { iterations } => {
+            format!(
+                "o critério de parada bound_stalling exige iterations >= 1; recebido {iterations}"
+            )
+        }
+        ParamsReason::BoundStallingToleranceInvalid { tolerance } => format!(
+            "o critério de parada bound_stalling exige que tolerance seja finita e >= 0; \
+             recebido {tolerance}"
+        ),
+        ParamsReason::GapToleranceMissing => "o critério de parada gap exige que ao menos um \
+             entre tolerance / relative_tolerance esteja presente"
+            .to_owned(),
+        ParamsReason::CostScaleFactorInvalid { cost_scale_factor } => format!(
+            "modeling.cost_scale_factor deve ser finito e > 0; recebido {cost_scale_factor}"
+        ),
+        ParamsReason::CutSelection(source) => format!(
+            "erro na configuração de cut_selection: {}",
+            cut_selection_config_error(source)
+        ),
+    }
+}
+
+fn cut_selection_config_error(err: &CutSelectionConfigError) -> String {
+    match err {
+        CutSelectionConfigError::ToleranceNotNonNegative { name, value } => {
+            format!("cut_selection.{name} deve ser finito e >= 0; recebido {value}")
+        }
+        CutSelectionConfigError::ToleranceNotPositive { name, value } => {
+            format!("cut_selection.{name} deve ser finito e > 0; recebido {value}")
+        }
+        CutSelectionConfigError::LookbackBelowCheckFrequency {
+            window,
+            check_frequency,
+        } => format!(
+            "cut_selection.lookback_iterations ({window}) deve ser >= \
+             cut_selection.check_frequency ({check_frequency})"
+        ),
+        CutSelectionConfigError::ViolationToleranceNotBelowOne { value } => {
+            format!("cut_selection.violation_tolerance deve ser < 1; recebido {value}")
+        }
+    }
+}
+
+fn horizon_reason(reason: &HorizonReason) -> String {
+    match reason {
+        HorizonReason::TooFewStages { num_stages } => {
+            format!("HorizonMode::Finite exige pelo menos 2 estágios; recebido {num_stages}")
+        }
+    }
+}
+
+// RATIONALE: one arm per setup-reason variant, so a new variant fails to compile here.
+#[allow(clippy::too_many_lines)]
+fn setup_reason(reason: &SetupReason) -> String {
+    match reason {
+        SetupReason::NoStudyStages => "o sistema não tem estágios do estudo".to_owned(),
+        SetupReason::ViolationToleranceBelowSolverTolerance {
+            value,
+            phase,
+            tolerance,
+        } => {
+            let phase = match phase {
+                Phase::Backward => "backward",
+                Phase::Forward => "forward",
+                Phase::Simulation => "simulação",
+            };
+            format!(
+                "training.cut_selection.selection.violation_tolerance ({value}) é um fator \
+                 relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
+                 solver da fase {phase} ({tolerance}); aumente-o ou omita-o para usar a \
+                 tolerância do solver de cada fase"
+            )
+        }
+        SetupReason::AnticipatedLeadTimeFanOut { thermal_id } => format!(
+            "usina termelétrica com despacho antecipado {thermal_id}: fan-out de LeadTime (um \
+             estágio de decisão grosseiro que ancora vários estágios de entrega) — a saída de \
+             simulação com fan-out por estágio de entrega ainda não é suportada"
+        ),
+        SetupReason::ExternalLibraryWidthMismatch {
+            class,
+            n_entities,
+            block_width,
+        } => format!(
+            "incompatibilidade de largura da biblioteca externa {class}: n_entities() = \
+             {n_entities}, mas a largura do bloco de noise_entity_order é {block_width}"
+        ),
+        SetupReason::GapUnderRiskAversion { stage, measure } => format!(
+            "o critério de parada `gap` é inadmissível sob a medida de risco efetiva diferente \
+             de expectation no estágio {stage} ({measure:?}) com seleção forward amostrada; a \
+             seleção forward enumerada admite um critério `gap` sob uma medida de risco uniforme"
+        ),
+        SetupReason::GapUnderNonuniformRisk {
+            stage,
+            measure,
+            stage0_measure,
+        } => format!(
+            "o critério de parada `gap` sob a seleção forward enumerada exige uma medida de risco \
+             uniforme em todos os estágios; o estágio {stage} ({measure:?}) difere do estágio 0 \
+             ({stage0_measure:?}). O limite superior ajustado ao risco aplica uma única medida \
+             CVaR estática aos custos dos caminhos enumerados, o que é indefinido quando os \
+             estágios diferem"
+        ),
+        SetupReason::GapUnderSampledSelection => "o critério de parada `gap` é inadmissível sob \
+             a seleção forward amostrada; o limite superior é então uma estimativa estatística, \
+             não o limite exato que um critério `gap` exige — um critério `gap` admite apenas a \
+             seleção forward enumerada"
+            .to_owned(),
+        SetupReason::DynamicCutSelectionUnderEnumerated => "a seleção de cortes dynamic é \
+             inadmissível sob a travessia forward enumerada; o backward enumerado nunca resolve \
+             de forma lazy e não registra quais cortes ficam ativos na solução, então a janela de semente \
+             da resolução lazy do forward enumerado nunca avançaria além da iteração geradora de \
+             um corte — combine a seleção forward enumerada com o método `level1` ou com nenhum \
+             método de seleção"
+            .to_owned(),
+        SetupReason::BudgetUnderDynamicCutSelection => {
+            "training.cut_selection.max_active_per_stage \
+             é inadmissível com o método de seleção de cortes dynamic; uma resolução lazy toma \
+             seus candidatos das linhas ativas e o dynamic não executa passada de seleção, então \
+             uma linha eliminada nunca retorna — remova o limite ou use o método `level1`"
+                .to_owned()
+        }
+        SetupReason::BudgetUnderEnumerated => "training.cut_selection.max_active_per_stage é \
+             inadmissível sob a travessia forward enumerada; a travessia enumerada não registra \
+             quais cortes ficam ativos na solução, então o limite eliminaria apenas pela ordem de geração \
+             — remova o limite ou use a seleção forward amostrada"
+            .to_owned(),
+        SetupReason::EnumeratedCountExceedsU32 { axis, derived } => {
+            let (axis, count_noun) = match axis {
+                EnumeratedAxis::Training => ("treinamento", "simulações forward"),
+                EnumeratedAxis::Simulation => ("simulação", "cenários"),
+            };
+            format!(
+                "a seleção de cenários enumerada de {axis} derivou {derived} caminhos do grafo da \
+                 política, excedendo o número de {count_noun} que o motor endereça em u32"
+            )
+        }
+        SetupReason::ReplayWithoutLibrary => "simulation.selection.method = \"replay\" exige que \
+             alguma classe da simulação use o esquema de amostragem `historical` ou `external`, e \
+             nenhuma classe o usa"
+            .to_owned(),
+        SetupReason::ReplayLibrarySizesDiffer { sizes } => {
+            let found: Vec<String> = sizes
+                .iter()
+                .map(|(library, size)| format!("{library} = {size}"))
+                .collect();
+            format!(
+                "simulation.selection.method = \"replay\" exige que toda classe com biblioteca \
+                 tenha o mesmo número de cenários; encontrado: {}",
+                found.join(", ")
+            )
+        }
+        SetupReason::ReplayCountExceedsU32 { count } => format!(
+            "simulation.selection.method = \"replay\" resolveu {count} cenários, excedendo o \
+             número de cenários que o motor endereça em u32"
+        ),
+        SetupReason::ScenarioIdUnderSampledSelection { node, stage } => format!(
+            "o nó {node} (estágio {stage}) declara scenario_id, mas o treinamento usa seleção \
+             forward amostrada; scenario_id exige seleção enumerada"
+        ),
+        SetupReason::LognormalUnsupportedCombinations {
+            distribution,
+            conflicts,
+        } => {
+            let conflicts: Vec<String> = conflicts.iter().map(lognormal_conflict).collect();
+            format!(
+                "modeling.inflow_residual.distribution = \"{}\" não suporta {}",
+                distribution.as_str(),
+                conflicts.join("; ")
+            )
+        }
+        SetupReason::InSampleClassUnderExternalNodes {
+            node,
+            stage,
+            class,
+            count,
+        } => {
+            let class = class.as_str();
+            format!(
+                "o nó {node} (estágio {stage}) fixa uma coluna de cenários externa, mas a classe \
+                 {class} sorteia {count} entidades sob seleção dentro da amostra (in-sample); um \
+                 grafo de nós com coluna externa admite apenas classes não vazias totalmente \
+                 externas (uma classe sem entidades é isenta) — defina a classe {class} como \
+                 seleção externa"
+            )
+        }
+        SetupReason::WithinNodeOpeningsUnderEnumeration {
+            node,
+            stage,
+            openings,
+        } => format!(
+            "a seleção de cenários enumerada exige que todo nó tenha um conjunto de aberturas com \
+             um único elemento, mas o nó de id {node} (estágio {stage}) tem {openings} aberturas; \
+             a enumeração ponderada de aberturas dentro do nó ainda não está implementada — \
+             declare a ramificação estruturalmente (uma realização por nó) ou use a seleção \
+             amostrada"
+        ),
+        SetupReason::RecombiningGraphUnderEnumeration {
+            node,
+            stage,
+            predecessors,
+        } => format!(
+            "a seleção de cenários enumerada exige um grafo da política com um único predecessor \
+             por nó (árvore), mas o nó de id {node} (estágio {stage}) é alcançado a partir de \
+             {predecessors} nós predecessores (uma junção de recombinação); a reconstrução do \
+             estado por prefixo para um nó com múltiplos pais ainda não está implementada — use a \
+             seleção amostrada, que trata a recombinação, ou declare um grafo sem recombinação \
+             (requisito complementar: um conjunto de aberturas com um único elemento em todos os \
+             nós)"
+        ),
+        SetupReason::EnergyConversion(source) => energy_conversion_error(source),
+        SetupReason::ResolvedParameters(source) => resolved_parameters_error(source),
+        SetupReason::GenericCoefficients(source) => resolved_generic_coefficients_error(source),
+    }
+}
+
+fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -> String {
+    match err {
+        ResolvedGenericCoefficientsError::Availability(source) => match source {
+            AvailabilityError::NoUnitGroups { hydro_id, stage_id } => format!(
+                "a UHE {hydro_id} não tem grupo de unidades geradoras, portanto sua \
+                 disponibilidade no estágio {stage_id} não tem capacidade a somar"
+            ),
+            AvailabilityError::NonFinite {
+                hydro_id,
+                stage_id,
+                block,
+                value,
+            } => format!(
+                "a UHE {hydro_id} tem a disponibilidade não finita {value} no estágio \
+                 {stage_id}, patamar {block}"
+            ),
+        },
+        ResolvedGenericCoefficientsError::AvailabilityBlockOutOfRange {
+            hydro_id,
+            block,
+            stage_id,
+        } => format!(
+            "a capacidade da UHE {hydro_id} lê o patamar {block}, que o estágio {stage_id} não \
+             tem"
+        ),
+        ResolvedGenericCoefficientsError::UnresolvedParameter {
+            constraint_id,
+            constraint_name,
+            parameter_id,
+        } => format!(
+            "a restrição genérica {constraint_id} '{constraint_name}' referencia o parâmetro \
+             escalar id={parameter_id}, ausente da tabela de parâmetros resolvidos"
+        ),
+        ResolvedGenericCoefficientsError::ScenarioCoefficient {
+            constraint_id,
+            constraint_name,
+            variable,
+        } => format!(
+            "restrição genérica {constraint_id} '{constraint_name}': o coeficiente de \
+             {variable} lê dados de cenário, que uma linha de estrutura fixa não pode conter"
+        ),
+        ResolvedGenericCoefficientsError::UnknownLoadBus {
+            constraint_id,
+            constraint_name,
+            bus_id,
+        } => format!(
+            "a restrição genérica {constraint_id} '{constraint_name}' lê a carga do barramento \
+             {bus_id}, que não tem carga"
+        ),
+        ResolvedGenericCoefficientsError::LoadBlockOutOfRange {
+            constraint_id,
+            constraint_name,
+            block,
+            stage_id,
+        } => format!(
+            "a restrição genérica {constraint_id} '{constraint_name}' lê a carga no patamar \
+             {block}, que o estágio {stage_id} não tem"
+        ),
+        ResolvedGenericCoefficientsError::NonFinite {
+            constraint_id,
+            constraint_name,
+            location,
+            value,
+            stage_id,
+            block,
+        } => {
+            let location = match location {
+                NonFiniteLocation::LowerBound => "o limite inferior".to_owned(),
+                NonFiniteLocation::UpperBound => "o limite superior".to_owned(),
+                NonFiniteLocation::EndpointShift => "o deslocamento de extremidade".to_owned(),
+                NonFiniteLocation::Coefficient { variable } => {
+                    format!("o coeficiente de {variable}")
+                }
+            };
+            format!(
+                "restrição genérica {constraint_id} '{constraint_name}': {location} resulta no \
+                 valor não finito {value} no estágio {stage_id}, patamar {block}"
+            )
+        }
+        ResolvedGenericCoefficientsError::SelectorOrder { selector, reads } => format!(
+            "o seletor de cenário {selector} lê o seletor {reads}, que não está abaixo dele: uma \
+             resolução de PL define os seletores em ordem crescente de id"
+        ),
+    }
+}
+
+fn resolved_parameters_error(err: &ResolvedParametersError) -> String {
+    match err {
+        ResolvedParametersError::PerStageLengthMismatch {
+            name,
+            expected,
+            got,
+        } => format!(
+            "parâmetro '{name}': o vetor PerStage tem {got} valores, mas n_stages = {expected}"
+        ),
+        ResolvedParametersError::MissingSeason {
+            name,
+            season_id,
+            stage_idx,
+        } => format!(
+            "parâmetro '{name}': não há valor sazonal para season_id={season_id} (exigido pelo \
+             estágio {stage_idx})"
+        ),
+        ResolvedParametersError::UnknownHydro { name, hydro_id } => format!(
+            "parâmetro '{name}': a variante computed referencia uma UHE desconhecida \
+             (id={hydro_id})"
+        ),
+        ResolvedParametersError::MissingSpecificProductivity { name, hydro_id } => format!(
+            "parâmetro '{name}': nenhuma produtibilidade específica (`ρ_esp`) disponível para a \
+             UHE (id={hydro_id})"
+        ),
+        ResolvedParametersError::PerStageBlockCoverage {
+            name,
+            stage,
+            block,
+            issue,
+        } => {
+            let issue = match issue {
+                PerStageBlockCoverageIssue::Missing => "não é coberta por nenhuma tripla",
+                PerStageBlockCoverageIssue::Duplicated => "é coberta por mais de uma tripla",
+                PerStageBlockCoverageIssue::OutOfRange => {
+                    "fica fora da grade (estágio, patamar) do estudo"
+                }
+            };
+            format!(
+                "parâmetro '{name}': a célula PerStageBlock (stage={stage}, block={block}) {issue}"
+            )
+        }
+        ResolvedParametersError::UnknownExpressionLeaf { name, id } => {
+            format!("parâmetro '{name}': a expressão lê o parâmetro não declarado id={id}")
+        }
+        ResolvedParametersError::NonFiniteExpression {
+            name,
+            stage,
+            block,
+            value,
+        } => format!(
+            "parâmetro '{name}': a expressão resulta no valor não finito {value} no estágio \
+             {stage}, patamar {block}"
+        ),
+        ResolvedParametersError::ExpressionCycle { names } => {
+            let names = names
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "os parâmetros de expressão formam ou dependem de um ciclo de referências: {names}"
+            )
+        }
+    }
+}
+
+fn energy_conversion_error(err: &EnergyConversionError) -> String {
+    match err {
+        EnergyConversionError::DimensionMismatch { expected, got } => format!(
+            "incompatibilidade de dimensões na conversão de energia: esperado {expected}, \
+             recebido {got}"
+        ),
+        EnergyConversionError::InvalidStorageRange {
+            hydro_id,
+            v_min,
+            v_max,
+        } => format!(
+            "a UHE (id={hydro_id}) tem faixa de armazenamento inválida: \
+             max_storage_hm3={v_max} < min_storage_hm3={v_min}"
+        ),
+        EnergyConversionError::NegativeMaxTurbined { hydro_id, q_max } => {
+            format!("a UHE (id={hydro_id}): max_turbined_m3s deve ser >= 0; recebido {q_max}")
+        }
+        EnergyConversionError::NonPositiveEquivalentHead { hydro_id, h_eq } => {
+            format!("a UHE (id={hydro_id}) tem queda equivalente não positiva h_eq={h_eq}")
+        }
+        EnergyConversionError::NonPositiveMeanEquivalentHead { hydro_id, h_mean } => format!(
+            "a UHE (id={hydro_id}) tem queda equivalente média não positiva na faixa útil, \
+             h_mean={h_mean}; corrija sua geometria ou o canal de fuga, ou forneça \
+             integrated_equivalent_productivity_mw_per_m3s em \
+             system/hydro_energy_productivity.parquet"
+        ),
+        EnergyConversionError::ForebayTableInvalid { hydro_id, message } => format!(
+            "a UHE (id={hydro_id}): falha ao construir a tabela de nível de montante: {message}"
+        ),
+        EnergyConversionError::CascadeIndexMismatch { expected, got } => format!(
+            "o tamanho da ordem topológica da cascata ({got}) não corresponde ao tamanho da \
+             lista de UHEs ({expected})"
+        ),
+        EnergyConversionError::DanglingDownstream {
+            hydro_id,
+            downstream_id,
+        } => format!(
+            "a cascata referencia uma UHE a jusante inexistente: a UHE (id={hydro_id}) aponta \
+             para a UHE (id={downstream_id}), que não está na lista de UHEs"
+        ),
+        EnergyConversionError::FphaMissingEquivalentProductivity {
+            hydro_id,
+            hydro_name,
+            stage,
+        } => format!(
+            "a UHE FPHA {hydro_name} (id={hydro_id}) não consegue derivar ρ_eq para o estágio \
+             {stage}: não há um par de geometria VHA + ρ_esp e não existe linha de \
+             substituição. Correção: (1) forneça linhas de geometria do reservatório (VHA) e \
+             specific_productivity (ρ_esp) para esta UHE, (2) adicione uma linha em \
+             system/hydro_energy_productivity.parquet ou (3) altere o generation_model da UHE \
+             para outro modelo que não seja FPHA."
+        ),
+    }
+}
+
+fn lognormal_conflict(conflict: &LognormalConflict) -> String {
+    match conflict {
+        LognormalConflict::ScenarioId { node, stage } => {
+            format!("policy_graph.nodes[].scenario_id (nó {node}, estágio {stage})")
+        }
+        LognormalConflict::TrainingInflowScheme { scheme } => {
+            format!("training.scenario_source.inflow.scheme = \"{scheme}\"")
+        }
+        LognormalConflict::SimulationInflowScheme { scheme } => {
+            format!("simulation.scenario_source.inflow.scheme = \"{scheme}\"")
+        }
+        LognormalConflict::HistoricalResiduals { stage } => {
+            format!("stages[].sampling_method = \"historical_residuals\" (estágio {stage})")
+        }
+        LognormalConflict::TrainingEnumerated => {
+            "training.selection.method = \"enumerated\"".to_owned()
+        }
+        LognormalConflict::SimulationEnumerated => {
+            "simulation.selection.method = \"enumerated\"".to_owned()
         }
     }
 }

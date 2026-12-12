@@ -456,6 +456,7 @@ mod tests {
     use novomodelo_io::{LoadError, OutputError};
     use novomodelo_sddp::SddpError;
     use novomodelo_sddp::SimulationError;
+    use novomodelo_sddp::ValidationReason;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
     use novomodelo_solver::SolverError;
     use novomodelo_stochastic::StochasticError;
@@ -623,12 +624,12 @@ mod tests {
                 &VALIDATION_ERROR,
             ),
             (
-                SddpError::Validation("x".to_string()),
+                SddpError::Validation(ValidationReason::Internal("x".to_owned())),
                 "setup validation error",
                 &VALIDATION_ERROR,
             ),
             (
-                SddpError::Validation("x".to_string()),
+                SddpError::Validation(ValidationReason::Internal("x".to_owned())),
                 "training error",
                 &VALIDATION_ERROR,
             ),
@@ -773,7 +774,8 @@ mod tests {
             );
 
             for (kind, label) in kinds {
-                let source = SddpError::Validation("malformed cuts".to_string());
+                let source =
+                    SddpError::Validation(ValidationReason::Internal("malformed cuts".to_owned()));
                 let expected = format!("{label}: {source}");
                 check(
                     &FullFcfLoadError::FcfConstruction { kind, source },

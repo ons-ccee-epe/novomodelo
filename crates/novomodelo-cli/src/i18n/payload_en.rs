@@ -2,6 +2,7 @@
 
 use novomodelo_core::ValidationError;
 use novomodelo_io::{ConstraintReason, ParseDetail, SchemaReason};
+use novomodelo_sddp::ValidationReason;
 
 use super::PayloadText;
 use super::en::En;
@@ -20,6 +21,10 @@ impl PayloadText for En {
     }
 
     fn constraint_reason(&self, reason: &ConstraintReason) -> String {
+        reason.to_string()
+    }
+
+    fn validation_reason(&self, reason: &ValidationReason) -> String {
         reason.to_string()
     }
 }

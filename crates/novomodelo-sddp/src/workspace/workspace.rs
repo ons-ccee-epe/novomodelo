@@ -11,7 +11,6 @@ use novomodelo_io::config::BackwardScheduler;
 use novomodelo_solver::{Basis, BasisStatus, ProfiledSolver, SolverInterface, SolverStatistics};
 
 use crate::SddpError;
-use crate::SddpError::Validation;
 use crate::backward::StagedCut;
 use crate::context::{StageContext, TrainingContext};
 use crate::cut::chain_rule::{AggregateScratch, ChainRuleScratch, ChildOpenings, OpeningDuals};
@@ -24,6 +23,7 @@ use crate::risk_measure::RiskMeasureScratch;
 use crate::setup::{NodeId, NodePos};
 use crate::solve::partition;
 use crate::solver_stats::SolverStatsDelta;
+use crate::validation_reason::ValidationReason;
 
 // ---------------------------------------------------------------------------
 // CapturedBasis
@@ -194,12 +194,12 @@ impl CapturedBasis {
         i32_cursor: &mut usize,
     ) -> Result<Option<Self>, SddpError> {
         if *i32_cursor >= i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated at stage {stage} \
                  (pos={}, len={})",
                 *i32_cursor,
                 i32_buf.len()
-            )));
+            ))));
         }
         let sentinel = i32_buf[*i32_cursor];
         *i32_cursor += 1;
@@ -210,24 +210,24 @@ impl CapturedBasis {
 
         // Format tag is present only on the Some path, after the sentinel.
         if *i32_cursor >= i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated reading version at stage {stage}"
-            )));
+            ))));
         }
         let version = i32_buf[*i32_cursor];
         *i32_cursor += 1;
         if version != BASIS_BROADCAST_FORMAT_TAG {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: unsupported wire version {version} at stage \
                  {stage} (expected {BASIS_BROADCAST_FORMAT_TAG})"
-            )));
+            ))));
         }
 
         if *i32_cursor + 5 > i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated reading node_id + lengths at stage \
                  {stage}"
-            )));
+            ))));
         }
         let node_id = NodeId(i32_buf[*i32_cursor]);
         *i32_cursor += 1;
@@ -241,11 +241,11 @@ impl CapturedBasis {
         *i32_cursor += 1;
 
         if *i32_cursor + col_len > i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated reading col_status at stage \
                  {stage} (need {col_len}, have {})",
                 i32_buf.len() - *i32_cursor
-            )));
+            ))));
         }
         let col_status: Vec<BasisStatus> = i32_buf[*i32_cursor..*i32_cursor + col_len]
             .iter()
@@ -254,11 +254,11 @@ impl CapturedBasis {
         *i32_cursor += col_len;
 
         if *i32_cursor + row_len > i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated reading row_status at stage \
                  {stage} (need {row_len}, have {})",
                 i32_buf.len() - *i32_cursor
-            )));
+            ))));
         }
         let row_status: Vec<BasisStatus> = i32_buf[*i32_cursor..*i32_cursor + row_len]
             .iter()
@@ -267,11 +267,11 @@ impl CapturedBasis {
         *i32_cursor += row_len;
 
         if *i32_cursor + cut_slot_count > i32_buf.len() {
-            return Err(Validation(format!(
+            return Err(SddpError::from(ValidationReason::Internal(format!(
                 "try_from_broadcast_payload: buffer truncated reading cut_row_slots at stage \
                  {stage} (need {cut_slot_count}, have {})",
                 i32_buf.len() - *i32_cursor
-            )));
+            ))));
         }
         // cast_sign_loss: values were originally u32 LP pool indices cast to
         // i32 on the pack side; casting back to u32 is lossless.
@@ -2691,11 +2691,11 @@ mod tests {
         match err {
             SddpError::Validation(ref msg) => {
                 assert!(
-                    msg.contains("truncated"),
+                    msg.to_string().contains("truncated"),
                     "error message must contain 'truncated', got: {msg}"
                 );
                 assert!(
-                    msg.contains('7'),
+                    msg.to_string().contains('7'),
                     "error message must contain stage index 7, got: {msg}"
                 );
             }
@@ -2800,7 +2800,7 @@ mod tests {
         match err {
             SddpError::Validation(ref msg) => {
                 assert!(
-                    msg.contains("unsupported wire version 1"),
+                    msg.to_string().contains("unsupported wire version 1"),
                     "error must contain 'unsupported wire version 1', got: {msg}"
                 );
             }

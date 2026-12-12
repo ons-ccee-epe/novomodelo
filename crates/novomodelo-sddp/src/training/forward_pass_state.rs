@@ -39,6 +39,7 @@ use crate::{
     solver_phase::Phase,
     solver_stats::SolverStatsDelta,
     trajectory::TrajectoryRecord,
+    validation_reason::ValidationReason,
     workspace::{BasisStore, BasisStoreSliceMut, SolverWorkspace, workspace::recycle},
 };
 
@@ -619,9 +620,9 @@ impl ForwardPassState {
             .node_graph
             .any_stage_node(StageIdx(num_stages - 1))
             .ok_or_else(|| {
-                SddpError::Validation(
+                SddpError::from(ValidationReason::Internal(
                     "forward pass: terminal stage carries no alive node".to_string(),
-                )
+                ))
             })?;
         Ok(())
     }
@@ -638,7 +639,9 @@ impl ForwardPassState {
             .node_graph
             .frontier_node(StageIdx(0))
             .ok_or_else(|| {
-                SddpError::Validation("forward pass: stage 0 carries no alive node".to_string())
+                SddpError::from(ValidationReason::Internal(
+                    "forward pass: stage 0 carries no alive node".to_string(),
+                ))
             })?;
         Self::require_terminal_node(training_ctx)?;
         Ok(root_node)
