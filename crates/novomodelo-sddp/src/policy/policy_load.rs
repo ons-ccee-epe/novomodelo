@@ -59,7 +59,8 @@ use crate::setup::{
     BoundaryStateRequirements, NodeId, NodePos, StudySetup, TypedVec, study_horizon_end,
 };
 use crate::validation_reason::{
-    BoundaryDifference, PolicyLoadReason, SeasonCycleLabel, SimulatedPool, ValidationReason,
+    BoundaryDifference, PolicyLoadReason, PolicyLoadWarning, SeasonCycleLabel, SimulatedPool,
+    ValidationReason,
 };
 use crate::workspace::CapturedBasis;
 use novomodelo_io::{SoftwareIdentity, StateFamily};
@@ -221,8 +222,8 @@ impl PolicyLoadKind for BoundaryInjection {
 /// distinct type per kind.
 #[derive(Debug)]
 pub struct PolicyLoadProof<K: PolicyLoadKind> {
-    /// Human-readable warning messages, in emission order.
-    pub warnings: Vec<String>,
+    /// The typed warnings, in emission order.
+    pub warnings: Vec<PolicyLoadWarning>,
     _kind: PhantomData<K>,
 }
 
@@ -284,8 +285,8 @@ pub fn validate_policy_load<K: PolicyLoadKind>(
 
     let mut warnings = Vec::new();
     if K::CHECK_SLOT_IDENTITY_EXACT {
-        compare_manifest_slot_identity(source.slots, current.slots, &mut |msg| {
-            warnings.push(msg.to_string());
+        compare_manifest_slot_identity(source.slots, current.slots, &mut |warning| {
+            warnings.push(warning.clone());
         })?;
     }
 
@@ -683,7 +684,8 @@ fn manifest_identity_verifiable(source: &[EntitySlot], current: &[EntitySlot]) -
 /// to the wrong state variable and is REJECTED; a `source`-dormant slot now
 /// active only warns. An unverifiable manifest
 /// ([`manifest_identity_verifiable`]) warns and returns `Ok`, leaving the
-/// caller's `state_dimension` check standing.
+/// caller's `state_dimension` check standing. Each warning reaches `on_warning`
+/// as a [`PolicyLoadWarning`].
 ///
 /// # Errors
 ///
@@ -692,15 +694,13 @@ fn manifest_identity_verifiable(source: &[EntitySlot], current: &[EntitySlot]) -
 pub fn compare_manifest_slot_identity(
     source: &[EntitySlot],
     current: &[EntitySlot],
-    on_warning: &mut dyn FnMut(&str),
+    on_warning: &mut dyn FnMut(&PolicyLoadWarning),
 ) -> Result<(), SddpError> {
     if !manifest_identity_verifiable(source, current) {
-        on_warning(&format!(
-            "entity manifest absent (source slots: {}, current slots: {}); slot identity \
-             could not be verified, relying on state_dimension alone",
-            source.len(),
-            current.len(),
-        ));
+        on_warning(&PolicyLoadWarning::ManifestUnverifiable {
+            source_slots: source.len(),
+            current_slots: current.len(),
+        });
         return Ok(());
     }
 
@@ -724,11 +724,10 @@ pub fn compare_manifest_slot_identity(
             )));
         }
         if !src.was_active && cur.was_active {
-            on_warning(&format!(
-                "slot {i} (entity_type={}, entity_id={}, subindex={}) was dormant in the source \
-                 policy but is active in the current study; loading its cut",
-                cur.entity_type, cur.entity_id, cur.subindex
-            ));
+            on_warning(&PolicyLoadWarning::DormantSlotActivated {
+                index: i,
+                slot: slot_identity(cur),
+            });
         }
     }
 
@@ -1809,11 +1808,12 @@ mod tests {
 
     use super::{
         BoundaryInjection, BoundaryLoadRequest, BoundaryReconciliationReport,
-        BoundaryStateRequirements, CutPool, FullFcf, NodeId, NodePos, PolicyStageManifest,
-        StoredBasisMisfit, TypedVec, UnusedStoredBases, ValidatedBoundaryCuts, ValidationReason,
-        boundary_policy_required_lag_depth, boundary_predates_self_describing_cuts,
-        check_season_compatibility, compare_manifest_slot_identity, inject_boundary_cuts,
-        load_boundary_cuts, raw_sampling_scheme, validate_policy_load,
+        BoundaryStateRequirements, CutPool, FullFcf, NodeId, NodePos, PolicyLoadWarning,
+        PolicyStageManifest, StoredBasisMisfit, TypedVec, UnusedStoredBases, ValidatedBoundaryCuts,
+        ValidationReason, boundary_policy_required_lag_depth,
+        boundary_predates_self_describing_cuts, check_season_compatibility,
+        compare_manifest_slot_identity, inject_boundary_cuts, load_boundary_cuts,
+        raw_sampling_scheme, validate_policy_load,
     };
     use std::path::Path;
 
@@ -1837,9 +1837,9 @@ mod tests {
         test_support::fixture_priced_date(ymd(2030, 1, 1), pool)
     }
 
-    /// Discard warnings: a `&mut dyn FnMut(&str)` for tests asserting only the
+    /// Discard warnings: a `&mut dyn FnMut(&PolicyLoadWarning)` for tests asserting only the
     /// `Result`.
-    fn ignore_warnings() -> impl FnMut(&str) {
+    fn ignore_warnings() -> impl FnMut(&PolicyLoadWarning) {
         |_| {}
     }
 
@@ -3969,22 +3969,20 @@ mod tests {
     #[test]
     fn compare_manifest_slot_identity_empty_source_warns_and_oks() {
         let current = storage_manifest(1, 2);
-        let mut warnings: Vec<String> = Vec::new();
+        let mut warnings: Vec<PolicyLoadWarning> = Vec::new();
 
-        let result = compare_manifest_slot_identity(&[], &current, &mut |m| {
-            warnings.push(m.to_string());
+        let result = compare_manifest_slot_identity(&[], &current, &mut |warning| {
+            warnings.push(warning.clone());
         });
 
         assert!(result.is_ok(), "empty manifest must not hard-fail");
         assert_eq!(
-            warnings.len(),
-            1,
+            warnings,
+            [PolicyLoadWarning::ManifestUnverifiable {
+                source_slots: 0,
+                current_slots: 2
+            }],
             "absence must surface exactly one warning"
-        );
-        assert!(
-            warnings[0].contains("manifest absent"),
-            "warning must flag the absent manifest: {}",
-            warnings[0]
         );
     }
 
@@ -3993,10 +3991,10 @@ mod tests {
     fn compare_manifest_slot_identity_identical_oks_without_warning() {
         let source = storage_manifest(1, 2);
         let current = storage_manifest(1, 2);
-        let mut warnings: Vec<String> = Vec::new();
+        let mut warnings: Vec<PolicyLoadWarning> = Vec::new();
 
-        let result = compare_manifest_slot_identity(&source, &current, &mut |m| {
-            warnings.push(m.to_string());
+        let result = compare_manifest_slot_identity(&source, &current, &mut |warning| {
+            warnings.push(warning.clone());
         });
 
         assert!(result.is_ok(), "identical manifests must pass");
@@ -4013,18 +4011,24 @@ mod tests {
         let mut source = storage_manifest(1, 2);
         source[1].was_active = false;
         let current = storage_manifest(1, 2);
-        let mut warnings: Vec<String> = Vec::new();
+        let mut warnings: Vec<PolicyLoadWarning> = Vec::new();
 
-        let result = compare_manifest_slot_identity(&source, &current, &mut |m| {
-            warnings.push(m.to_string());
+        let result = compare_manifest_slot_identity(&source, &current, &mut |warning| {
+            warnings.push(warning.clone());
         });
 
         assert!(result.is_ok(), "was_active divergence must not hard-fail");
-        assert_eq!(warnings.len(), 1, "divergence must surface one warning");
-        assert!(
-            warnings[0].contains("dormant") && warnings[0].contains("slot 1"),
-            "warning must flag slot 1's dormancy divergence: {}",
-            warnings[0]
+        assert_eq!(
+            warnings,
+            [PolicyLoadWarning::DormantSlotActivated {
+                index: 1,
+                slot: (
+                    current[1].entity_type,
+                    current[1].entity_id,
+                    current[1].subindex
+                )
+            }],
+            "divergence must surface one warning naming slot 1"
         );
     }
 
@@ -4516,11 +4520,13 @@ mod tests {
             validate_policy_load::<FullFcf>(SoftwareIdentity::THIS_BUILD, &source, &current)
                 .unwrap();
 
-        assert_eq!(report.warnings.len(), 1, "absence must surface one warning");
-        assert!(
-            report.warnings[0].contains("manifest absent"),
-            "warning must flag the absent manifest: {}",
-            report.warnings[0]
+        assert_eq!(
+            report.warnings,
+            [PolicyLoadWarning::ManifestUnverifiable {
+                source_slots: 0,
+                current_slots: 2
+            }],
+            "absence must surface one warning"
         );
     }
 

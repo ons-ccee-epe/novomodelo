@@ -615,7 +615,12 @@ impl Study {
             })
             .map(|report| {
                 let mut warnings = self.warnings.clone();
-                warnings.extend(report.into_iter().flat_map(|r| r.warnings));
+                warnings.extend(
+                    report
+                        .into_iter()
+                        .flat_map(|r| r.warnings)
+                        .map(|w| w.to_report_entry()),
+                );
                 warnings
             })
             .map_err(ValidateFailure::from);

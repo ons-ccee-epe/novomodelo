@@ -25,4 +25,4 @@ erro: scenarios/: erro estocástico: dados insuficientes: no valid historical wi
 # case: policy-load-warning
 Caso válido: 1 barramento, 1 UHE, 2 UTE, 0 linhas
 Validação: 0 erros, 1 aviso em <CASE>
-aviso: <CASE>/output/./policy: stored bases not used: 4 of 4 do not fit the current LP (first: node 0, 17 columns, the LP has 16); a stored basis is used only when its column count equals the LP's, its row count equals the LP's template rows plus its recorded cut rows, its basic count equals its row count, and every recorded cut-row slot holds a loaded cut; the policy was trained on a different LP
+aviso: <CASE>/output/./policy: bases armazenadas não usadas: 4 de 4 não cabem no PL atual (primeira: nó 0, 17 colunas, o PL tem 16); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual às linhas do modelo do PL mais as suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot de linha de corte registrado contém um corte carregado; a política foi treinada com um PL diferente

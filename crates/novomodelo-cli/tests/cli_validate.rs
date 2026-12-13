@@ -17,15 +17,17 @@ use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     Diagnostic, HydroDiagnostic, PostStudyFormatDiagnostic, StructuralDiagnostic,
 };
-use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME, SchemaReason};
-use novomodelo_sddp::SddpError;
+use novomodelo_io::{InflowSeasonalStatsRow, SOFTWARE_NAME, SchemaReason, StateFamily};
 use novomodelo_sddp::ValidationReason;
 use novomodelo_sddp::cut_selection::CutSelectionConfigError;
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::solver_phase::Phase;
 use novomodelo_sddp::test_support::decks::committed_decks;
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
-use novomodelo_sddp::validation_reason::{ParamsReason, PolicyLoadReason, SetupReason};
+use novomodelo_sddp::validation_reason::{
+    InflowResidualWarning, NonpositiveMeanHydro, ParamsReason, PolicyLoadReason, SetupReason,
+};
+use novomodelo_sddp::{DroppedSourceDetail, DroppedSourceGroup, SddpError, SupersetSummary};
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
@@ -916,12 +918,16 @@ fn simulation_out_of_sample_with_its_own_seed_passes_validate_and_run() {
 
 #[test]
 fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent() {
-    const NONPOSITIVE_MEAN: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\": \
-        the seasonal mean inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the \
-        normal residual whenever its conditional mean is not positive";
-    const NEGATIVE_INFLOW: &str = "modeling.inflow_residual.distribution = \"lognormal_3p\" \
-        with modeling.inflow_non_negativity.method = \"none\": an inflow that takes the normal \
-        residual can be negative";
+    let nonpositive_mean =
+        T.inflow_residual_warning(&InflowResidualWarning::NonpositiveSeasonalMeans {
+            named: vec![NonpositiveMeanHydro {
+                hydro: EntityId(0),
+                seasons: vec![],
+                stages: vec![(0, 0), (2, 2)],
+            }],
+            unnamed: 0,
+        });
+    let negative_inflow = T.inflow_residual_warning(&InflowResidualWarning::NegativeInflowPossible);
 
     let dir = TempDir::new().unwrap();
     copy_dir_recursive(&common::case_dir("1dtoy"), dir.path());
@@ -953,7 +959,7 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&validate.get_output().stdout).into_owned();
-    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+    for message in [&nonpositive_mean, &negative_inflow] {
         assert_eq!(stdout.matches(message).count(), 1, "stdout: {stdout}");
     }
 
@@ -974,7 +980,7 @@ fn lognormal_3p_validate_warns_about_a_fallback_prone_study_and_run_stays_silent
         run_stdout.contains(&T.training_log_starting(2)),
         "run did not reach training: {run_stdout}{run_stderr}"
     );
-    for message in [NONPOSITIVE_MEAN, NEGATIVE_INFLOW] {
+    for message in [&nonpositive_mean, &negative_inflow] {
         assert!(!run_stdout.contains(message), "stdout: {run_stdout}");
         assert!(!run_stderr.contains(message), "stderr: {run_stderr}");
     }
@@ -1850,7 +1856,17 @@ fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
     assert!(
         stdout.lines().any(|line| {
             line.starts_with(&T.validate_boundary_reconciliation(""))
-                && line.contains("source-study ids: storage 1")
+                && line.contains(&T.boundary_dropped_detail(&DroppedSourceDetail {
+                    summary: SupersetSummary {
+                        total: 1,
+                        per_family: vec![(Some(StateFamily::HydroStorage), 1)],
+                    },
+                    groups: vec![DroppedSourceGroup {
+                        family: Some(StateFamily::HydroStorage),
+                        ids: vec![1],
+                        span: None,
+                    }],
+                }))
         }),
         "stdout={stdout:?}"
     );
@@ -1906,10 +1922,15 @@ fn boundary_superset_source_under_strict_exits_nonzero_and_names_the_family() {
         "stdout={stdout:?} stderr={stderr:?}"
     );
     assert!(
-        stdout.contains("price entities this study does not model"),
+        stdout.contains(&T.boundary_dropped_detail(&DroppedSourceDetail {
+            summary: SupersetSummary {
+                total: 1,
+                per_family: vec![(Some(StateFamily::HydroStorage), 1)],
+            },
+            groups: vec![],
+        })),
         "stdout={stdout:?}"
     );
-    assert!(stdout.contains("(storage: 1)"), "stdout={stdout:?}");
     assert!(
         stdout.contains("policy.boundary.strict"),
         "stdout={stdout:?}"

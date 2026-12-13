@@ -23,7 +23,7 @@ use novomodelo_sddp::reconcile_boundary_policy;
 
 use crate::commands::broadcast::broadcast_value;
 use crate::error::CliError;
-use crate::i18n::{Active as T, CommandText, ErrorText};
+use crate::i18n::{Active as T, CommandText, ErrorText, PayloadText};
 use crate::summary::print_boundary_summary;
 
 use super::RunContext;
@@ -35,11 +35,13 @@ fn check_policy_load(
     system: &System,
     setup: &StudySetup,
 ) -> Result<CheckedFullFcfLoad, CliError> {
-    check_full_fcf_load(kind, policy_dir, system, setup, &mut |msg| {
+    check_full_fcf_load(kind, policy_dir, system, setup, &mut |warning| {
         if ctx.is_root && !ctx.quiet {
-            let _ = ctx
-                .stderr
-                .write_line(&format!("{} {msg}", T::WARNING_LABEL));
+            let _ = ctx.stderr.write_line(&format!(
+                "{} {}",
+                T::WARNING_LABEL,
+                T.policy_load_warning(warning)
+            ));
         }
     })
     .map_err(CliError::from)

@@ -29,8 +29,8 @@ use console::{Term, style};
 use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
-    PhaseFailure, PolicyLoadFailure, PolicyLoadSummary, ValidateFailure, ValidateRequest,
-    prep_phase_metadata, validate_study,
+    PhaseFailure, PolicyLoadFailure, PolicyLoadSummary, StudyWarning, ValidateFailure,
+    ValidateRequest, prep_phase_metadata, validate_study,
 };
 use novomodelo_sddp::{BoundaryReconciliation, BoundaryReconciliationReport, ErrorClass};
 use serde::Serialize;
@@ -39,7 +39,7 @@ use crate::commands::resolve_output_dir;
 use crate::error::CliError;
 use crate::i18n::en::En;
 use crate::i18n::{
-    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, SummaryText,
+    Active as T, CommandText, DiagnosticText, ErrorText, HelpText, PayloadText, SummaryText,
     localized_description,
 };
 
@@ -181,6 +181,17 @@ fn report_lines(warnings: &[ReportEntry], case_dir: &Path) -> Vec<String> {
         ));
     }
     lines
+}
+
+fn study_warning_entry(warning: &StudyWarning) -> ReportEntry {
+    let message = match warning {
+        StudyWarning::PolicyLoad { warning, .. } => T.policy_load_warning(warning),
+        StudyWarning::InflowResidual(warning) => T.inflow_residual_warning(warning),
+    };
+    ReportEntry {
+        message,
+        ..warning.to_report_entry()
+    }
 }
 
 fn prep_error_lines(report: &str, case_dir: &Path) -> Vec<String> {
@@ -419,7 +430,7 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
     let warnings: Vec<ReportEntry> = report
         .warnings
         .into_iter()
-        .chain(validated.warnings)
+        .chain(validated.warnings.iter().map(study_warning_entry))
         .collect();
     for line in report_lines(&warnings, &args.case_dir) {
         let _ = stdout.write_line(&line);
@@ -435,15 +446,17 @@ fn print_boundary_reconciliation(stdout: &Term, boundary: &BoundaryReconciliatio
     let _ = stdout.write_line(&T.validate_boundary_priced(boundary.boundary_date));
     let reconciliation = boundary.cuts.report();
     let _ = stdout.write_line(&boundary_reconciliation_line(reconciliation));
-    if let Some(line) = reconciliation.dropped_source_line() {
+    if let Some(detail) = reconciliation.dropped_source_detail() {
         let _ = stdout.write_line(
-            &style(T.validate_boundary_reconciliation(line))
+            &style(T.validate_boundary_reconciliation(T.boundary_dropped_detail(&detail)))
                 .yellow()
                 .to_string(),
         );
     }
-    for line in reconciliation.par_order_difference_lines() {
-        let _ = stdout.write_line(&line);
+    if let Some(detail) = reconciliation.par_order_detail() {
+        for line in T.par_order_detail(&detail) {
+            let _ = stdout.write_line(&line);
+        }
     }
     for line in reconciliation.detail_lines() {
         tracing::debug!("{line}");

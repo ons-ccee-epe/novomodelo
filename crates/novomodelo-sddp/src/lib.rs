@@ -112,7 +112,8 @@ pub use policy::provenance::{
     build_post_study_provenance, build_provenance_report,
 };
 pub use policy::reconcile::{
-    AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, ParOrderDifference, SlotDetail,
+    AnticipatedCoverage, BoundaryReconciliationReport, DroppedSourceDetail, DroppedSourceGroup,
+    FamilyTally, ParOrderDetail, ParOrderDifference, SlotDetail, SupersetSummary,
     TransitBucketMappingEntry, TransitBucketResolution, TransitBucketSource,
 };
 pub use policy::resolved_parameters::{

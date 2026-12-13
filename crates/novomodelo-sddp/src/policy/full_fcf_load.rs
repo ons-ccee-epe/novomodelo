@@ -29,7 +29,9 @@ use crate::training::session::interior_cut_nodes;
 use crate::training::training::{
     CheckpointBasisStore, LoadedPolicy, MissingScenarioBasis, TrainingResult,
 };
-use crate::validation_reason::{FullFcfLoadReason, SimulatedPool, ValidationReason};
+use crate::validation_reason::{
+    FullFcfLoadReason, PolicyLoadWarning, SimulatedPool, ValidationReason,
+};
 use crate::workspace::workspace::CapturedBasis;
 
 /// Which run consumes the loaded policy.
@@ -347,9 +349,10 @@ pub(crate) fn check_dynamic_simulation_serves(
 
 /// Read, validate and decode the checkpoint in `policy_dir` against `setup`.
 ///
-/// `on_warning` receives each compatibility warning right after validation,
-/// then, once the basis cache is built, one warning when stored bases do not fit
-/// the study. `setup` is not mutated.
+/// `on_warning` receives each compatibility [`PolicyLoadWarning`] right after
+/// validation, then, once the basis cache is built, one
+/// [`PolicyLoadWarning::UnusedStoredBases`] when stored bases do not fit the
+/// study. `setup` is not mutated.
 ///
 /// # Errors
 ///
@@ -359,7 +362,7 @@ pub fn check_full_fcf_load(
     policy_dir: &Path,
     system: &System,
     setup: &StudySetup,
-    on_warning: &mut dyn FnMut(&str),
+    on_warning: &mut dyn FnMut(&PolicyLoadWarning),
 ) -> Result<CheckedFullFcfLoad, FullFcfLoadError> {
     let mut checkpoint =
         read_policy_checkpoint(policy_dir).map_err(|source| FullFcfLoadError::Read { source })?;
@@ -414,8 +417,8 @@ pub fn check_full_fcf_load(
         check_resume_serves(&checkpoint.metadata.producer, setup)
             .map_err(FullFcfLoadError::Refused)?;
     }
-    for msg in &proof.warnings {
-        on_warning(msg);
+    for warning in &proof.warnings {
+        on_warning(warning);
     }
 
     // Reuse per-pool dimensions from the current study's FCF, not the checkpoint's.
@@ -487,7 +490,7 @@ pub fn check_full_fcf_load(
         unused: unused_stored_bases,
     } = build_basis_cache_from_checkpoint(&checkpoint.stage_bases, &slot_maps, setup);
     if let Some(unused) = &unused_stored_bases {
-        on_warning(&unused.to_string());
+        on_warning(&PolicyLoadWarning::UnusedStoredBases(unused.clone()));
     }
 
     Ok(CheckedFullFcfLoad {
@@ -694,7 +697,7 @@ mod tests {
                 policy_dir,
                 &system,
                 &setup,
-                &mut |_: &str| {},
+                &mut |_: &PolicyLoadWarning| {},
             )
             .expect("the fan checkpoint must load")
             .apply_to_training(&mut setup);
@@ -825,9 +828,15 @@ mod tests {
         let system = k_fan_system(FAN_WIDTH, false);
         for kind in [FullFcfLoadKind::Resume, FullFcfLoadKind::WarmStart] {
             let mut setup = k_fan_setup(FAN_WIDTH, FAN_PASSES, 6).setup;
-            check_full_fcf_load(kind, dir.path(), &system, &setup, &mut |_: &str| {})
-                .expect("the fan checkpoint must load")
-                .apply_to_training(&mut setup);
+            check_full_fcf_load(
+                kind,
+                dir.path(),
+                &system,
+                &setup,
+                &mut |_: &PolicyLoadWarning| {},
+            )
+            .expect("the fan checkpoint must load")
+            .apply_to_training(&mut setup);
             let loaded = setup.loaded_policy();
             let lowest = loaded.scenario_bases[node.0]
                 .first()

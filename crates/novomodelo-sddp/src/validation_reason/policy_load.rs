@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 use novomodelo_io::{OutputError, policy_checkpoint_remedy};
 
 use crate::cut::SlotRole;
+use crate::policy::reconcile::SupersetSummary;
 
 /// A checkpoint-identity failure at policy load; `Display` is the English text.
 #[derive(Debug)]
@@ -213,8 +214,8 @@ pub enum PolicyLoadReason {
     BoundarySuperset {
         /// The boundary policy path.
         path: PathBuf,
-        /// The reconciliation report's one-line summary of what was dropped.
-        summary: String,
+        /// The dropped families and their counts.
+        summary: SupersetSummary,
     },
     /// A resume whose reconciled boundary pool differs from the checkpoint's terminal pool.
     ResumeBoundaryChanged {
@@ -631,6 +632,7 @@ impl PolicyLoadReason {
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
         use novomodelo_core::test_support::date;
+        use novomodelo_io::StateFamily;
 
         vec![
             (
@@ -841,9 +843,13 @@ impl PolicyLoadReason {
                 "BoundarySuperset",
                 Self::BoundarySuperset {
                     path: PathBuf::from("runs/source/policy"),
-                    summary: "3 source slot(s) price entities this study does not model (storage: \
-                              2, anticipated: 1)"
-                        .to_owned(),
+                    summary: SupersetSummary {
+                        total: 3,
+                        per_family: vec![
+                            (Some(StateFamily::HydroStorage), 2),
+                            (Some(StateFamily::AnticipatedThermalState), 1),
+                        ],
+                    },
                 },
             ),
             (

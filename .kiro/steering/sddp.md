@@ -1072,7 +1072,7 @@ warnings, in `crates/novomodelo-sddp/src/validate_phases.rs`,
 `validate_study_under_lognormal_3p_names_a_shared_season_once`,
 `validate_study_under_lognormal_3p_with_method_none_warns_about_negative_inflows`,
 `validate_study_under_lognormal_3p_without_a_par_model_adds_no_warning` and
-`nonpositive_mean_list_joins_periods_and_counts_unnamed_hydros`; and
+`nonpositive_seasonal_means_caps_and_compresses_the_hydro_list`; and
 the rank check, `fingerprint_changes_with_one_ulp_in_each_table`
 (`crates/novomodelo-stochastic/src/par/precompute.rs`) and
 `refuse_rank_disagreement_names_both_fingerprints_when_ranks_differ`

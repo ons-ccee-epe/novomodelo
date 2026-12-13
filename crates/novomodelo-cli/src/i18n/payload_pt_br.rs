@@ -4,6 +4,7 @@
 use std::sync::OnceLock;
 
 use novomodelo_core::ValidationError;
+use novomodelo_io::config::{InflowResidualDistribution, RawSamplingScheme};
 use novomodelo_io::deficit_curve::DeficitCurveDefect;
 use novomodelo_io::schema_reason::boundary::BoundaryReason;
 use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
@@ -26,7 +27,7 @@ use novomodelo_io::schema_reason::system::SystemReason;
 use novomodelo_io::stage_resolve::StageResolveError;
 use novomodelo_io::{
     AvailabilityError, ConstraintReason, JsonErrorCategory, JsonSyntaxError, ParseDetail,
-    ResidualDerivationReason, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason,
+    ResidualDerivationReason, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason, StateFamily,
 };
 use novomodelo_sddp::cut_selection::CutSelectionConfigError;
 use novomodelo_sddp::energy_conversion::EnergyConversionError;
@@ -36,11 +37,15 @@ use novomodelo_sddp::resolved_parameters::{PerStageBlockCoverageIssue, ResolvedP
 use novomodelo_sddp::validation_reason::{
     BackwardLpSetupReason, BackwardPassReason, BasisPayload, BoundaryDifference,
     ComputedPrerequisite, CutPoolReason, EnumeratedAxis, EvaporationReason, FcfReason,
-    FullFcfLoadReason, HorizonReason, LognormalConflict, LowerBoundReason, NodeGraphReason,
-    ParamsReason, PolicyLoadReason, ProductionModelReason, ReconcileReason, SeasonCycleLabel,
-    SetupReason, SimulatedPool, SolverProfileReason, TrainingReason, TrainingSessionReason,
+    FullFcfLoadReason, HorizonReason, InflowResidualWarning, LognormalConflict, LowerBoundReason,
+    NodeGraphReason, ParamsReason, PolicyLoadReason, PolicyLoadWarning, ProductionModelReason,
+    ReconcileReason, SeasonCycleLabel, SetupReason, SimulatedPool, SolverProfileReason,
+    TrainingReason, TrainingSessionReason,
 };
-use novomodelo_sddp::{Phase, ValidationReason};
+use novomodelo_sddp::{
+    DroppedSourceDetail, ParOrderDetail, Phase, StoredBasisMisfit, SupersetSummary,
+    ValidationReason,
+};
 use novomodelo_stochastic::EntityClass;
 
 use super::pt_br::PtBr;
@@ -149,6 +154,197 @@ impl PayloadText for PtBr {
     fn validation_reason(&self, reason: &ValidationReason) -> String {
         validation_reason(reason)
     }
+
+    fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String {
+        policy_load_warning(warning)
+    }
+
+    fn inflow_residual_warning(&self, warning: &InflowResidualWarning) -> String {
+        inflow_residual_warning(warning)
+    }
+
+    fn boundary_dropped_detail(&self, detail: &DroppedSourceDetail) -> String {
+        let mut text = superset_summary(&detail.summary);
+        if !detail.groups.is_empty() {
+            let groups = detail
+                .groups
+                .iter()
+                .map(|group| {
+                    let name = state_family(group.family);
+                    let ids = group
+                        .ids
+                        .iter()
+                        .map(i32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    match group.span {
+                        Some((start, end)) => format!("{name} {ids} @ [{start}, {end})"),
+                        None => format!("{name} {ids}"),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            text.push_str("; ids do estudo de origem: ");
+            text.push_str(&groups);
+        }
+        text
+    }
+
+    fn par_order_detail(&self, detail: &ParOrderDetail) -> Vec<String> {
+        let scheme = match detail.scheme {
+            Some(RawSamplingScheme::InSample) => "in_sample",
+            Some(RawSamplingScheme::OutOfSample) => "out_of_sample",
+            Some(RawSamplingScheme::External) => "external",
+            Some(RawSamplingScheme::Historical) => "historical",
+            None => "desconhecido",
+        };
+        let mut lines = Vec::with_capacity(detail.shown.len() + 2);
+        lines.push(format!(
+            "a ordem do modelo PAR difere da origem em {} par(es) UHE-período sazonal; cortes \
+             carregados sem alteração (esquema de afluência do destino: {scheme})",
+            detail.total
+        ));
+        lines.extend(detail.shown.iter().map(|difference| {
+            format!(
+                "  UHE {} período sazonal {}: ordem na origem {}, ordem no destino {}",
+                difference.hydro_id,
+                difference.season,
+                difference.source_order,
+                difference.destination_order
+            )
+        }));
+        if detail.more > 0 {
+            lines.push(format!("... e mais {}", detail.more));
+        }
+        lines
+    }
+}
+
+fn state_family(family: Option<StateFamily>) -> &'static str {
+    match family {
+        Some(StateFamily::HydroStorage) => "armazenamento",
+        Some(StateFamily::HydroInflowLag) => "defasagem de afluência",
+        Some(StateFamily::HydroTransitBucket) => "água em trânsito",
+        Some(StateFamily::AnticipatedThermalState) => "despacho antecipado",
+        None => "outra identidade",
+    }
+}
+
+fn superset_summary(summary: &SupersetSummary) -> String {
+    let per_family = summary
+        .per_family
+        .iter()
+        .map(|(family, count)| format!("{}: {count}", state_family(*family)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} slot(s) da origem precificam entidades que este estudo não modela ({per_family})",
+        summary.total
+    )
+}
+
+fn policy_load_warning(warning: &PolicyLoadWarning) -> String {
+    match warning {
+        PolicyLoadWarning::ManifestUnverifiable {
+            source_slots,
+            current_slots,
+        } => format!(
+            "manifesto de entidades ausente (slots da origem: {source_slots}, slots atuais: \
+             {current_slots}); não foi possível verificar a identidade dos slots, apenas \
+             state_dimension é conferido"
+        ),
+        PolicyLoadWarning::DormantSlotActivated {
+            index,
+            slot: (entity_type, entity_id, subindex),
+        } => format!(
+            "o slot {index} (entity_type={entity_type}, entity_id={entity_id}, \
+             subindex={subindex}) estava inativo na política de origem, mas está ativo no estudo \
+             atual; o seu corte é carregado"
+        ),
+        PolicyLoadWarning::UnusedStoredBases(unused) => {
+            let misfit = match unused.first_reason {
+                StoredBasisMisfit::Columns { expected, found } => {
+                    format!("{found} colunas, o PL tem {expected}")
+                }
+                StoredBasisMisfit::Rows { expected, found } => {
+                    format!("{found} linhas, o PL espera {expected}")
+                }
+                StoredBasisMisfit::BasicCount { expected, found } => {
+                    format!("{found} entradas básicas para {expected} linhas")
+                }
+                StoredBasisMisfit::UnmappedSlot { slot } => {
+                    format!("uma linha de corte no slot {slot}, que não contém corte carregado")
+                }
+            };
+            format!(
+                "bases armazenadas não usadas: {} de {} não cabem no PL atual (primeira: nó {}, \
+                 {misfit}); uma base armazenada só é usada quando o seu número de colunas é igual \
+                 ao do PL, o seu número de linhas é igual às linhas do modelo do PL mais as suas \
+                 linhas de corte registradas, o seu número de entradas básicas é igual ao seu \
+                 número de linhas e todo slot de linha de corte registrado contém um corte \
+                 carregado; a política foi treinada com um PL diferente",
+                unused.count, unused.total, unused.first_node
+            )
+        }
+    }
+}
+
+fn inflow_residual_warning(warning: &InflowResidualWarning) -> String {
+    let key = format!(
+        "modeling.inflow_residual.distribution = \"{}\"",
+        InflowResidualDistribution::Lognormal3p.as_str()
+    );
+    match warning {
+        InflowResidualWarning::NonpositiveSeasonalMeans { named, unnamed } => {
+            let mut items: Vec<String> = named
+                .iter()
+                .map(|item| {
+                    let periods: Vec<String> = [
+                        ("período sazonal", "períodos sazonais", &item.seasons),
+                        ("estágio", "estágios", &item.stages),
+                    ]
+                    .into_iter()
+                    .filter(|(_, _, list)| !list.is_empty())
+                    .map(|(singular, plural, list)| {
+                        let kind = if matches!(list.as_slice(), [(start, end)] if start == end) {
+                            singular
+                        } else {
+                            plural
+                        };
+                        format!("{kind} {}", ranges(list))
+                    })
+                    .collect();
+                    format!("UHE {} ({})", item.hydro, periods.join("; "))
+                })
+                .collect();
+            if *unnamed > 0 {
+                items.push(format!("e mais {unnamed}"));
+            }
+            format!(
+                "{key}: a afluência média sazonal é <= 0 em {}; nesses pontos a afluência usa o \
+                 resíduo normal sempre que a sua média condicional não é positiva",
+                items.join(", ")
+            )
+        }
+        InflowResidualWarning::NegativeInflowPossible => format!(
+            "{key} com modeling.inflow_non_negativity.method = \"none\": uma afluência que usa o \
+             resíduo normal pode ser negativa"
+        ),
+    }
+}
+
+fn ranges(ranges: &[(usize, usize)]) -> String {
+    ranges
+        .iter()
+        .map(|&(start, end)| {
+            if start == end {
+                start.to_string()
+            } else {
+                format!("{start}-{end}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn validation_reason(reason: &ValidationReason) -> String {
@@ -460,9 +656,10 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
              resolvida"
         ),
         PolicyLoadReason::BoundarySuperset { path, summary } => format!(
-            "a política de fronteira em {} é um superconjunto: {summary}; consulte o relatório de \
+            "a política de fronteira em {} é um superconjunto: {}; consulte o relatório de \
              reconciliação ou defina policy.boundary.strict = false",
-            path.display()
+            path.display(),
+            superset_summary(summary)
         ),
         PolicyLoadReason::ResumeBoundaryChanged {
             terminal_idx,

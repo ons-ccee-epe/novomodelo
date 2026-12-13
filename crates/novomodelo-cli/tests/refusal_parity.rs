@@ -432,7 +432,7 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: simulation_only_policy_with_unused_stored_bases,
         outcome: Outcome::Warning,
-        fragment: "stored bases not used",
+        fragment: by_locale("stored bases not used", "bases armazenadas não usadas"),
     },
     ParityRow {
         name: "removed_selection_method_lml1",

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
+use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
     StructuralDiagnostic,
@@ -12,12 +13,18 @@ use novomodelo_io::validation::diagnostic::{
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
     ConstraintReason, JsonSyntaxError, LoadError, OutputError, ParseDetail, SchemaReason,
+    StateFamily,
 };
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
-use novomodelo_sddp::validation_reason::{ProductionModelReason, SetupReason};
-use novomodelo_sddp::{SddpError, SimulationError, ValidationReason};
+use novomodelo_sddp::validation_reason::{
+    InflowResidualWarning, PolicyLoadWarning, ProductionModelReason, SetupReason,
+};
+use novomodelo_sddp::{
+    DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, ParOrderDifference, SddpError,
+    SimulationError, SupersetSummary, ValidationReason,
+};
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::StochasticError;
 
@@ -647,7 +654,75 @@ fn payload_cases() -> Vec<Case> {
         method!(validation_reason(&validation_reason_sample(
             "LognormalUnsupportedCombinations"
         ))),
+        method!(policy_load_warning(&policy_load_warning_sample(
+            "ManifestUnverifiable"
+        ))),
+        method!(inflow_residual_warning(&inflow_residual_warning_sample(
+            "NegativeInflowPossible"
+        ))),
+        method!(boundary_dropped_detail(&dropped_source_detail_sample())),
+        Case {
+            name: "par_order_detail",
+            en: En.par_order_detail(&par_order_detail_sample()).join("\n"),
+            pt: PtBr.par_order_detail(&par_order_detail_sample()).join("\n"),
+        },
     ]
+}
+
+fn date(year: i32, month: u32, day: u32) -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(year, month, day).expect("a valid date")
+}
+
+fn dropped_source_detail_sample() -> DroppedSourceDetail {
+    DroppedSourceDetail {
+        summary: SupersetSummary {
+            total: 3,
+            per_family: vec![
+                (Some(StateFamily::HydroStorage), 2),
+                (Some(StateFamily::AnticipatedThermalState), 1),
+            ],
+        },
+        groups: vec![
+            DroppedSourceGroup {
+                family: Some(StateFamily::HydroStorage),
+                ids: vec![4, 7],
+                span: None,
+            },
+            DroppedSourceGroup {
+                family: Some(StateFamily::AnticipatedThermalState),
+                ids: vec![2],
+                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
+            },
+        ],
+    }
+}
+
+fn par_order_detail_sample() -> ParOrderDetail {
+    ParOrderDetail {
+        total: 3,
+        scheme: Some(RawSamplingScheme::OutOfSample),
+        shown: vec![ParOrderDifference {
+            hydro_id: 4,
+            season: 2,
+            source_order: 3,
+            destination_order: 5,
+        }],
+        more: 2,
+    }
+}
+
+fn policy_load_warning_sample(name: &str) -> PolicyLoadWarning {
+    PolicyLoadWarning::samples()
+        .into_iter()
+        .find_map(|(sample, warning)| (sample == name).then_some(warning))
+        .expect("the sample exists")
+}
+
+fn inflow_residual_warning_sample(name: &str) -> InflowResidualWarning {
+    InflowResidualWarning::samples()
+        .into_iter()
+        .find_map(|(sample, warning)| (sample == name).then_some(warning))
+        .expect("the sample exists")
 }
 
 fn validation_reason_sample(name: &str) -> ValidationReason {
@@ -1319,6 +1394,107 @@ fn pt_br_validation_reasons_differ_from_en() {
             collapse_whitespace(&pt),
             "{name}: the Portuguese text equals the English text"
         );
+    }
+}
+
+#[test]
+fn pt_br_policy_load_warnings_differ_from_en() {
+    for (name, warning) in PolicyLoadWarning::samples() {
+        let en = En.policy_load_warning(&warning);
+        assert_eq!(
+            en,
+            warning.to_string(),
+            "{name}: English is not the Display"
+        );
+        let pt = PtBr.policy_load_warning(&warning);
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+        if let PolicyLoadWarning::UnusedStoredBases(unused) = &warning {
+            let prefix = format!("bases armazenadas não usadas: {} ", unused.count);
+            assert!(pt.starts_with(&prefix), "{name}: {pt}");
+        }
+    }
+}
+
+#[test]
+fn pt_br_inflow_residual_warnings_differ_from_en() {
+    for (name, warning) in InflowResidualWarning::samples() {
+        let en = En.inflow_residual_warning(&warning);
+        assert_eq!(
+            en,
+            warning.to_string(),
+            "{name}: English is not the Display"
+        );
+        let pt = PtBr.inflow_residual_warning(&warning);
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_boundary_details_differ_from_en() {
+    let families = [
+        (Some(StateFamily::HydroStorage), "storage"),
+        (Some(StateFamily::HydroInflowLag), "inflow-lag"),
+        (Some(StateFamily::HydroTransitBucket), "transit-bucket"),
+        (Some(StateFamily::AnticipatedThermalState), "anticipated"),
+        (None, "other-identity"),
+    ];
+    let detail = DroppedSourceDetail {
+        summary: SupersetSummary {
+            total: 15,
+            per_family: families.iter().map(|(family, _)| (*family, 3)).collect(),
+        },
+        groups: families
+            .iter()
+            .map(|(family, _)| DroppedSourceGroup {
+                family: *family,
+                ids: vec![1, 2],
+                span: Some((date(2025, 1, 1), date(2025, 2, 1))),
+            })
+            .collect(),
+    };
+    let en = En.boundary_dropped_detail(&detail);
+    assert_eq!(en, detail.to_string(), "English is not the Display");
+    let pt = PtBr.boundary_dropped_detail(&detail);
+    assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
+    assert_eq!(pt.lines().count(), en.lines().count());
+    for (_, label) in families {
+        assert!(
+            !pt.contains(label),
+            "the English family label {label} leaks: {pt}"
+        );
+    }
+    assert!(pt.contains("@ [2025-01-01, 2025-02-01)"), "{pt}");
+
+    for (scheme, spelling) in [
+        (Some(RawSamplingScheme::InSample), "in_sample"),
+        (Some(RawSamplingScheme::OutOfSample), "out_of_sample"),
+        (Some(RawSamplingScheme::External), "external"),
+        (Some(RawSamplingScheme::Historical), "historical"),
+        (None, "desconhecido"),
+    ] {
+        let detail = ParOrderDetail {
+            scheme,
+            ..par_order_detail_sample()
+        };
+        let en = En.par_order_detail(&detail);
+        assert_eq!(en, detail.lines(), "English is not lines()");
+        let pt = PtBr.par_order_detail(&detail);
+        assert_ne!(
+            collapse_whitespace(&en.join(" ")),
+            collapse_whitespace(&pt.join(" "))
+        );
+        assert_eq!(pt.len(), en.len());
+        assert!(pt[0].ends_with(&format!("{spelling})")), "{}", pt[0]);
+        assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
+        assert_eq!(pt[2], "... e mais 2");
     }
 }
 

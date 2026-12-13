@@ -32,7 +32,9 @@ use novomodelo_io::LoadError;
 use novomodelo_io::ReportEntry;
 use novomodelo_io::parse_config;
 use novomodelo_io::validate_case_with_artifacts;
-use novomodelo_sddp::validate_phases::{self, PolicyLoadFailure, ValidateRequest, validate_study};
+use novomodelo_sddp::validate_phases::{
+    self, PolicyLoadFailure, StudyWarning, ValidateRequest, validate_study,
+};
 
 use crate::convert::pydict_to_json_map;
 use crate::errors::ErrorSource::Load;
@@ -268,6 +270,6 @@ fn run_validate_pipeline(
     })?;
 
     let mut warnings = report.warnings;
-    warnings.extend(validated.warnings);
+    warnings.extend(validated.warnings.iter().map(StudyWarning::to_report_entry));
     Ok(warnings)
 }

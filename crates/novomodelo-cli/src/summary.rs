@@ -17,7 +17,7 @@ use std::path::Path;
 
 use novomodelo_sddp::{BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport};
 
-use crate::i18n::{Active as T, NumberText, SummaryText};
+use crate::i18n::{Active as T, NumberText, PayloadText, SummaryText};
 
 fn hydro_model_summary_lines(summary: &HydroModelSummary) -> Vec<String> {
     vec![
@@ -241,15 +241,16 @@ fn boundary_summary_lines(
         T.boundary_source(path.display()),
         T.boundary_reconciliation(format_boundary_reconciliation_row(report)),
     ];
-    if let Some(line) = report.dropped_source_line() {
-        lines.push(T.boundary_dropped(console::style(line).yellow()));
+    if let Some(detail) = report.dropped_source_detail() {
+        lines.push(T.boundary_dropped(console::style(T.boundary_dropped_detail(&detail)).yellow()));
     }
-    lines.extend(
-        report
-            .par_order_difference_lines()
-            .into_iter()
-            .map(|line| format!("  {line}")),
-    );
+    if let Some(detail) = report.par_order_detail() {
+        lines.extend(
+            T.par_order_detail(&detail)
+                .into_iter()
+                .map(|line| format!("  {line}")),
+        );
+    }
     lines
 }
 
@@ -715,7 +716,7 @@ mod tests {
 
     use console::Term;
 
-    use crate::i18n::{Active as T, NumberText, SummaryText};
+    use crate::i18n::{Active as T, NumberText, PayloadText, SummaryText};
 
     use super::{
         SimulationSummary, TrainingSummary, format_duration, format_split_duration,
@@ -2174,7 +2175,7 @@ mod tests {
         );
         assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
         assert!(
-            lines[4].contains(&report.dropped_source_line().unwrap()),
+            lines[4].contains(&T.boundary_dropped_detail(&report.dropped_source_detail().unwrap())),
             "{lines:?}"
         );
 
@@ -2254,19 +2255,12 @@ mod tests {
             "{lines:?}"
         );
         assert!(lines[4].starts_with(T::BOUNDARY_DROPPED_LABEL), "{lines:?}");
-        assert_eq!(
-            lines[5],
-            "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
-             unchanged (destination inflow scheme: out_of_sample)"
-        );
-        assert_eq!(
-            lines[6],
-            "    hydro 1 season 0: source order 4, destination order 2"
-        );
-        assert_eq!(
-            lines[7],
-            "    hydro 3 season 1: source order 3, destination order 1"
-        );
+        let expected: Vec<String> = T
+            .par_order_detail(&report.par_order_detail().unwrap())
+            .into_iter()
+            .map(|line| format!("  {line}"))
+            .collect();
+        assert_eq!(lines[5..], expected[..], "{lines:?}");
     }
 
     #[test]

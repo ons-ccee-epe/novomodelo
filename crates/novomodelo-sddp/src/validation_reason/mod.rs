@@ -19,6 +19,7 @@ mod setup;
 mod solver_profile;
 mod training;
 mod training_session;
+mod warning;
 
 pub use backward_lp_setup::BackwardLpSetupReason;
 pub use backward_pass::BackwardPassReason;
@@ -37,6 +38,7 @@ pub use setup::{EnumeratedAxis, LibraryScheme, LognormalConflict, ReplayLibrary,
 pub use solver_profile::SolverProfileReason;
 pub use training::{BasisPayload, TrainingReason};
 pub use training_session::TrainingSessionReason;
+pub use warning::{InflowResidualWarning, NonpositiveMeanHydro, PolicyLoadWarning};
 
 /// Why a study's configuration or inputs failed validation.
 #[derive(Debug)]

@@ -27,6 +27,7 @@ use novomodelo_io::{
 use novomodelo_sddp::SddpError;
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
+use novomodelo_sddp::validation_reason::PolicyLoadWarning;
 use novomodelo_stochastic::StochasticError;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
@@ -36,7 +37,9 @@ mod common;
 use common::golden::{
     Class, Rule, assert_golden, collapse_progress, erase, erase_count, normalize,
 };
-use common::i18n::{Active as T, CommandText, ErrorText, NumberText, ProgressText, SummaryText};
+use common::i18n::{
+    Active as T, CommandText, ErrorText, NumberText, PayloadText, ProgressText, SummaryText,
+};
 use common::{
     case_dir, copy_dir_recursive, make_valid_case, novomodelo, restamp_policy_version,
     snapshot_files, write_file, write_supplied_correlation_case, write_supplied_opening_tree_case,
@@ -1642,6 +1645,20 @@ const CONFIG_SIMULATION_ONLY_JSON: &str = r#"{
     "modeling": { "inflow_non_negativity": { "method": "none" } }
 }"#;
 
+fn unused_stored_bases_stem() -> String {
+    let (_, warning) = PolicyLoadWarning::samples()
+        .into_iter()
+        .find(|(name, _)| *name == "UnusedStoredBases::Columns")
+        .expect("the Columns sample exists");
+    let PolicyLoadWarning::UnusedStoredBases(unused) = &warning else {
+        panic!("the Columns sample is an UnusedStoredBases warning");
+    };
+    let text = T.policy_load_warning(&warning);
+    let count = format!("{} ", unused.count);
+    let at = text.find(&count).expect("the text carries the count");
+    text[..at].to_owned()
+}
+
 /// A policy trained on a 1dtoy variant with one extra thermal (wider LP
 /// columns, identical state) loads for simulation-only into the original 1dtoy:
 /// each stored basis whose column count no longer matches its node's LP is left
@@ -1690,7 +1707,7 @@ fn simulation_only_loads_a_policy_with_a_wider_stored_basis_and_warns() {
         .success();
     let stderr = String::from_utf8_lossy(&run.get_output().stderr).into_owned();
     assert_eq!(
-        stderr.matches("stored bases not used: ").count(),
+        stderr.matches(&unused_stored_bases_stem()).count(),
         1,
         "the misfit must be reported exactly once: {stderr}"
     );
@@ -1715,7 +1732,7 @@ fn simulation_only_loads_a_policy_with_a_wider_stored_basis_and_warns() {
                 policy_version: "0.0.1".to_string(),
             },
         )))
-        .stderr(predicate::str::contains("stored bases not used").not());
+        .stderr(predicate::str::contains(unused_stored_bases_stem()).not());
 }
 
 /// The policy of the wider-basis variant, validated against the original
@@ -1755,12 +1772,13 @@ fn simulation_only_validate_warns_about_unused_stored_bases_and_exits_0() {
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&human.get_output().stdout).into_owned();
+    let stem = unused_stored_bases_stem();
     let line = stdout
         .lines()
-        .find(|line| line.contains(T::WARNING_LABEL) && line.contains("stored bases not used: "))
+        .find(|line| line.contains(T::WARNING_LABEL) && line.contains(&stem))
         .unwrap_or_else(|| panic!("no unused-basis warning line: {stdout}"));
     let count: usize = line
-        .split("stored bases not used: ")
+        .split(&stem)
         .nth(1)
         .and_then(|rest| rest.split(' ').next())
         .and_then(|n| n.parse().ok())

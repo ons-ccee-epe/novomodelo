@@ -11,7 +11,10 @@ use novomodelo_io::{
     ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, ValidationEntry,
 };
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
-use novomodelo_sddp::{SddpError, SimulationError, ValidationReason};
+use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
+use novomodelo_sddp::{
+    DroppedSourceDetail, ParOrderDetail, SddpError, SimulationError, ValidationReason,
+};
 use novomodelo_stochastic::StochasticError;
 
 pub mod en;
@@ -561,6 +564,18 @@ pub trait PayloadText {
 
     /// Why a study's configuration or inputs failed validation; internal invariant text stays verbatim.
     fn validation_reason(&self, reason: &ValidationReason) -> String;
+
+    /// A warning the policy load raised; entity types, ids and config keys stay verbatim.
+    fn policy_load_warning(&self, warning: &PolicyLoadWarning) -> String;
+
+    /// A warning about the inflow residual model; config keys and values stay verbatim.
+    fn inflow_residual_warning(&self, warning: &InflowResidualWarning) -> String;
+
+    /// The source slots a boundary load dropped; source-study ids and dates stay verbatim.
+    fn boundary_dropped_detail(&self, detail: &DroppedSourceDetail) -> String;
+
+    /// The PAR-order differences of a boundary load, one line each; the scheme value stays verbatim.
+    fn par_order_detail(&self, detail: &ParOrderDetail) -> Vec<String>;
 }
 
 #[cfg(not(feature = "pt-br"))]
