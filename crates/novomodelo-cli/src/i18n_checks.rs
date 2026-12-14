@@ -3320,6 +3320,51 @@ fn pt_br_block_bound_diagnostics_print_the_decided_wording() {
     assert!(!interior.contains("resolve para"), "{interior}");
 }
 
+#[test]
+fn pt_br_inflow_seeding_diagnostics_print_the_decided_wording() {
+    let seeding = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::InflowSeeding(named_sample(
+            InflowSeedingDiagnostic::samples(),
+            name,
+        )))
+    };
+    let annual = seeding("AnnualComponentNotMonthly");
+    assert!(
+        annual.contains(
+            "12 linhas de componente anual de afluência com um ciclo sazonal semanal; o modelo \
+             PAR(p)-A (a extensão anual, de memória longa) é, por concepção, exclusivo do ciclo \
+             mensal"
+        ),
+        "{annual}"
+    );
+    assert!(!annual.contains("sob um ciclo"), "{annual}");
+    assert!(!annual.contains("por projeto"), "{annual}");
+    let partial = seeding("PartialCurrentPeriod");
+    assert!(
+        partial.contains("tem apenas a fração 0.5 coberta por inflow_history/recent_inflows"),
+        "{partial}"
+    );
+    assert!(!partial.contains("é coberto apenas"), "{partial}");
+    let unresolved = seeding("FirstSeasonUnresolved");
+    assert!(
+        unresolved.contains("as defasagens iniciais de afluência são inicializadas em 0"),
+        "{unresolved}"
+    );
+    assert!(!unresolved.contains("semente"), "{unresolved}");
+    let singular = PtBr.diagnostic(&Diagnostic::Scenarios(named_sample(
+        ScenariosDiagnostic::samples(),
+        "ArCoefficientClosureSingular",
+    )));
+    assert!(
+        singular.contains(
+            "constatou que o fechamento da autocorrelação periódica é singular para os \
+             coeficientes AR"
+        ),
+        "{singular}"
+    );
+    assert!(!singular.contains("encontrou"), "{singular}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (

@@ -3069,8 +3069,8 @@ impl PtBr {
                 )
             ),
             ScenariosDiagnostic::ArCoefficientClosureSingular { hydro_id } => format!(
-                "Hydro {hydro_id}: a verificação de estacionariedade do PAR encontrou o \
-                 fechamento da autocorrelação periódica singular para os coeficientes AR em \
+                "Hydro {hydro_id}: a verificação de estacionariedade do PAR constatou que o \
+                 fechamento da autocorrelação periódica é singular para os coeficientes AR em \
                  inflow_ar_coefficients.parquet"
             ),
             ScenariosDiagnostic::ArCoefficientAutocorrelationOutOfRange {
@@ -3353,9 +3353,9 @@ impl PtBr {
                 cycle_type,
             } => format!(
                 "o estudo fornece {annual_component_row_count} {} de componente anual de \
-                 afluência sob um ciclo sazonal {}; o modelo PAR(p)-A (a extensão \
-                 anual, de memória longa) é exclusivo do ciclo mensal por projeto — declare um \
-                 ciclo sazonal mensal (`cycle_type` igual a `monthly` em `season_definitions` \
+                 afluência com um ciclo sazonal {}; o modelo PAR(p)-A (a extensão \
+                 anual, de memória longa) é, por concepção, exclusivo do ciclo mensal — declare \
+                 um ciclo sazonal mensal (`cycle_type` igual a `monthly` em `season_definitions` \
                  de 'stages.json') ou remova o componente anual",
                 plural(*annual_component_row_count, "linha", "linhas"),
                 Self::season_cycle(*cycle_type)
@@ -3398,8 +3398,8 @@ impl PtBr {
                 coverage,
                 legacy_format,
             } => format!(
-                "Hydro {hydro_id}: o período em andamento [{period_start}, {period_end}) é \
-                 coberto apenas na fração {coverage} por inflow_history/{}; a tendência \
+                "Hydro {hydro_id}: o período em andamento [{period_start}, {period_end}) tem \
+                 apenas a fração {coverage} coberta por inflow_history/{}; a tendência \
                  hidrológica do acumulador reflete esse período parcial",
                 Self::recent_inflows_key(*legacy_format)
             ),
@@ -3407,8 +3407,8 @@ impl PtBr {
                 hydro_ids,
                 legacy_format,
             } => format!(
-                "{} {}: as defasagens iniciais de afluência recebem semente 0 — nenhum período \
-                 sazonal pode ser resolvido; forneça season_map/season_id ou {}",
+                "{} {}: as defasagens iniciais de afluência são inicializadas em 0 — nenhum \
+                 período sazonal pode ser resolvido; forneça season_map/season_id ou {}",
                 plural(
                     hydro_ids.len(),
                     "a usina hidrelétrica",
