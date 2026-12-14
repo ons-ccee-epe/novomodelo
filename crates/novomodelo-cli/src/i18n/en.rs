@@ -46,7 +46,8 @@ impl ProgressText for En {
     const BWD_LABEL: &'static str = "bwd: ";
     const LP_AVG_LABEL: &'static str = "LP: ";
     const TRAINING_BAR_STARTING: &'static str = "starting...";
-    const BAR_DONE: &'static str = "done";
+    const TRAINING_BAR_DONE: &'static str = "done";
+    const SIMULATION_BAR_DONE: &'static str = "done";
     const TRAINING_LOG_LABEL: &'static str = "Training   ";
     const SIMULATION_LOG_LABEL: &'static str = "Simulation ";
 
@@ -82,7 +83,7 @@ impl ProgressText for En {
             self.num_sci(final_lower_bound),
             Self::UB_LABEL,
             self.num_sci(final_upper_bound),
-            Self::BAR_DONE
+            Self::TRAINING_BAR_DONE
         )
     }
 

@@ -43,7 +43,8 @@ pub trait ProgressText {
     const BWD_LABEL: &'static str;
     const LP_AVG_LABEL: &'static str;
     const TRAINING_BAR_STARTING: &'static str;
-    const BAR_DONE: &'static str;
+    const TRAINING_BAR_DONE: &'static str;
+    const SIMULATION_BAR_DONE: &'static str;
     const TRAINING_LOG_LABEL: &'static str;
     const SIMULATION_LOG_LABEL: &'static str;
     fn simulation_bar_starting(&self, ranks: u32, threads_per_rank: u32) -> String;

@@ -215,7 +215,8 @@ fn progress_cases() -> Vec<Case> {
         constant!(BWD_LABEL),
         constant!(LP_AVG_LABEL),
         constant!(TRAINING_BAR_STARTING),
-        constant!(BAR_DONE),
+        constant!(TRAINING_BAR_DONE),
+        constant!(SIMULATION_BAR_DONE),
         constant!(TRAINING_LOG_LABEL),
         constant!(SIMULATION_LOG_LABEL),
         method!(simulation_bar_starting(4, 8)),
@@ -2236,6 +2237,16 @@ fn pt_br_policy_rows_line_inflects_carregada() {
     let two = PtBr.training_policy_rows(11, 11, 2, None);
     assert!(two.contains("+ 2 carregadas da fronteira"), "{two}");
     assert!(!two.contains("2 da fronteira"), "{two}");
+}
+
+#[test]
+fn pt_br_bar_finished_messages_agree_with_each_bar() {
+    let training = PtBr.training_bar_finished(105.0, 106.0);
+    assert!(training.ends_with("concluído"), "{training}");
+    assert!(!training.contains("concluída"), "{training}");
+    let simulation = PtBr::SIMULATION_BAR_DONE;
+    assert!(simulation.contains("concluída"), "{simulation}");
+    assert!(!simulation.contains("concluído"), "{simulation}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {

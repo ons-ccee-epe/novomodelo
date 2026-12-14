@@ -73,7 +73,8 @@ impl ProgressText for PtBr {
     const BWD_LABEL: &'static str = "bwd: ";
     const LP_AVG_LABEL: &'static str = "PL média: ";
     const TRAINING_BAR_STARTING: &'static str = "iniciando...";
-    const BAR_DONE: &'static str = "concluído";
+    const TRAINING_BAR_DONE: &'static str = "concluído";
+    const SIMULATION_BAR_DONE: &'static str = "concluída";
     const TRAINING_LOG_LABEL: &'static str = "Treinamento ";
     const SIMULATION_LOG_LABEL: &'static str = "Simulação   ";
 
@@ -111,7 +112,7 @@ impl ProgressText for PtBr {
             self.num_sci(final_lower_bound),
             Self::UB_LABEL,
             self.num_sci(final_upper_bound),
-            Self::BAR_DONE
+            Self::TRAINING_BAR_DONE
         )
     }
 

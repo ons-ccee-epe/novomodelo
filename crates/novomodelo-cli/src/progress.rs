@@ -350,7 +350,7 @@ impl BarRenderer {
             TrainingEvent::SimulationFinished { scenarios, .. } => {
                 if let Some(bar) = self.simulation_bar.take() {
                     bar.set_position(u64::from(scenarios));
-                    bar.finish_with_message(T::BAR_DONE);
+                    bar.finish_with_message(T::SIMULATION_BAR_DONE);
                     let _ = Term::stderr().write_line("");
                 }
             }
@@ -605,7 +605,8 @@ mod tests {
         assert_eq!(En.lp_avg(1.4), "LP: 1.4ms avg");
         assert_eq!(fmt_avg_lp_time(7.0, 5), T.lp_avg(1.4));
         assert_eq!(fmt_avg_lp_time(0.0, 0), "");
-        assert_eq!(En::BAR_DONE, "done");
+        assert_eq!(En::TRAINING_BAR_DONE, "done");
+        assert_eq!(En::SIMULATION_BAR_DONE, "done");
     }
 
     #[test]
