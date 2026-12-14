@@ -87,6 +87,8 @@ Published release binaries are English.
 
 - Internal invariant text that only a software defect can trigger, printed as
   received inside the translated error message.
+- The text of a hydro production-function (FPHA) fitting error that input
+  validation rules out before fitting, printed inside the translated message.
 - Text from the JSON reader (serde) inside a parse or schema error, printed
   after the Portuguese position (for example `dado inválido na linha 30, coluna
   23: unknown variant ...`).
@@ -97,9 +99,10 @@ Published release binaries are English.
   source, the message of an invalid forebay table, the operation named by an
   oversized MPI payload, and the generic-constraint family name in a
   block-bounds finding.
-- The details of an error while writing output files (the message and the
-  operating-system cause), printed after a Portuguese sentence that names the
-  file or entity.
+- The details of an error while writing output files or reading a policy
+  checkpoint (the message and the operating-system cause), printed after a
+  Portuguese sentence that names the file or entity; for example
+  `unsupported checkpoint manifest format_version ...`.
 - Warnings from the stochastic-model export step, printed after the
   translated label.
 - The `HistoricalResiduals` token in the warning about a scenario tree with
@@ -108,7 +111,7 @@ Published release binaries are English.
   only when the build cannot decode the groups it carries.
 - Library `info` and `debug` events.
 - Tracing field names, and the `INFO`, `DEBUG` and `TRACE` level labels.
-- Solver, serde, postcard and operating-system messages.
+- Solver, serde, postcard, MPI and operating-system messages.
 - Rust panic messages.
 - A command-line parse error whose shape the build does not translate, printed
   whole in English.
