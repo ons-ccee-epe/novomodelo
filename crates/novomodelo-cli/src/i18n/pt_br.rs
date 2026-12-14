@@ -2114,7 +2114,7 @@ impl PtBr {
                 total,
                 tolerance,
             } => format!(
-                "as probabilidades de saída das transições do estágio {source_id} somam \
+                "as probabilidades das transições de saída do estágio {source_id} somam \
                  {total:.8} (esperado 1.0 ±{tolerance}); a probabilidade deve somar 1.0"
             ),
             StagesDiagnostic::CyclicGraphDiscountRate {
@@ -2136,8 +2136,8 @@ impl PtBr {
                 stage_id,
                 study_stage_ids,
             } => format!(
-                "o nó {node_id} referencia o stage_id {stage_id}, que não é um estágio do \
-                 estudo declarado; ids de estágio do estudo declarados: {study_stage_ids:?}"
+                "o nó {node_id} referencia o stage_id {stage_id}, que não é um estágio \
+                 declarado do estudo; ids declarados de estágio do estudo: {study_stage_ids:?}"
             ),
             StagesDiagnostic::NodeIdDuplicate { node_id } => {
                 format!("o id de nó {node_id} do grafo da política está duplicado")
@@ -2149,8 +2149,8 @@ impl PtBr {
                 format!("target_id {target_id} da transição não se refere a um nó declarado")
             }
             StagesDiagnostic::NodeScenarioIdMissing { node_id, stage_id } => format!(
-                "o nó {node_id} no estágio {stage_id} tem uma classe externa que ocupa posição, \
-                 mas não declara scenario_id; scenario_id é obrigatório nesse estágio"
+                "o nó {node_id} no estágio {stage_id} tem uma classe externa que ocupa slot, \
+                 mas não tem scenario_id; scenario_id é obrigatório nesse estágio"
             ),
             StagesDiagnostic::NodeScenarioIdUnexpected {
                 node_id,
@@ -2158,7 +2158,7 @@ impl PtBr {
                 scenario_id,
             } => format!(
                 "o nó {node_id} no estágio {stage_id} declara scenario_id {scenario_id}, mas \
-                 seu estágio não tem classe externa que ocupe posição; scenario_id não tem \
+                 seu estágio não tem classe externa que ocupe slot; scenario_id não tem \
                  sentido nesse estágio"
             ),
             StagesDiagnostic::NodeScenarioIdOutOfRange {
@@ -2223,11 +2223,11 @@ impl PtBr {
                  outro"
                 .to_owned(),
             StagesDiagnostic::FileOpeningsWithEnumeratedForwards => "openings = {source: file} \
-                 fornece uma árvore de aberturas backward gerada, que não é consumida sob a \
+                 fornece uma árvore de aberturas backward gerada, que não é consumida com a \
                  seleção forward enumerada; use a seleção amostrada"
                 .to_owned(),
             StagesDiagnostic::SamplingMethodInert { stage_id } => format!(
-                "estágio {stage_id}: sampling_method é ignorado aqui (inerte sob aberturas \
+                "estágio {stage_id}: sampling_method é ignorado aqui (inerte com aberturas \
                  externas, mal definido em um estágio com vários nós)"
             ),
             StagesDiagnostic::StageWithoutBlocks { stage_id } => format!(
@@ -2289,7 +2289,7 @@ impl PtBr {
                     "os estágios que compartilham o season_id {season_id} têm durações \
                      incompatíveis: {details}; cada estágio deve abranger todo o seu período \
                      sazonal (com tolerância de {tolerance_days} {days_word}) ou ser uma fração \
-                     que o sobrepõe e é pelo menos {tolerance_days} {days_word} mais curta; \
+                     que se sobrepõe a ele e é pelo menos {tolerance_days} {days_word} mais curta; \
                      {offenders}{level_note}"
                 )
             }

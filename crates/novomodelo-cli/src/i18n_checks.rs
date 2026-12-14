@@ -11,7 +11,7 @@ use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
-    StructuralDiagnostic, ThermalDiagnostic,
+    SeasonDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -3049,6 +3049,61 @@ fn pt_br_structural_reference_diagnostics_print_the_decided_wording() {
         "{bus}"
     );
     assert!(!bus.contains("nomeia"), "{bus}");
+}
+
+#[test]
+fn pt_br_stage_graph_diagnostics_print_the_decided_wording() {
+    let stages = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Stages(named_sample(
+            StagesDiagnostic::samples(),
+            name,
+        )))
+    };
+    let missing = stages("NodeScenarioIdMissing");
+    assert!(
+        missing.contains("tem uma classe externa que ocupa slot, mas não tem scenario_id"),
+        "{missing}"
+    );
+    assert!(!missing.contains("ocupa posição"), "{missing}");
+    assert!(!missing.contains("não declara scenario_id"), "{missing}");
+    let unexpected = stages("NodeScenarioIdUnexpected");
+    assert!(
+        unexpected.contains("seu estágio não tem classe externa que ocupe slot"),
+        "{unexpected}"
+    );
+    assert!(!unexpected.contains("ocupe posição"), "{unexpected}");
+    let sum = stages("TransitionProbabilitySum");
+    assert!(
+        sum.contains("as probabilidades das transições de saída do estágio"),
+        "{sum}"
+    );
+    assert!(!sum.contains("probabilidades de saída"), "{sum}");
+    let undeclared = stages("NodeStageNotDeclared");
+    assert!(
+        undeclared.contains(
+            "que não é um estágio declarado do estudo; ids declarados de estágio do estudo:"
+        ),
+        "{undeclared}"
+    );
+    assert!(!undeclared.contains("do estudo declarado"), "{undeclared}");
+    let file = stages("FileOpeningsWithEnumeratedForwards");
+    assert!(
+        file.contains("não é consumida com a seleção forward enumerada"),
+        "{file}"
+    );
+    assert!(!file.contains("sob"), "{file}");
+    let inert = stages("SamplingMethodInert");
+    assert!(inert.contains("(inerte com aberturas externas,"), "{inert}");
+    assert!(!inert.contains("sob"), "{inert}");
+    let spread = PtBr.diagnostic(&Diagnostic::Season(named_sample(
+        SeasonDiagnostic::samples(),
+        "SeasonDurationSpread",
+    )));
+    assert!(
+        spread.contains("ser uma fração que se sobrepõe a ele e é pelo menos"),
+        "{spread}"
+    );
+    assert!(!spread.contains("que o sobrepõe"), "{spread}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
