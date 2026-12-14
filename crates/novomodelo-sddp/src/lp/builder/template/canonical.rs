@@ -297,6 +297,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         filled_min_storage_floor_hydro_indices,
         plant_floor_hydro_indices,
         plant_cap_hydro_indices,
+        row_families,
     } = geometry;
 
     put_usize(buf, state.theta);
@@ -361,6 +362,12 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     put_hydro_sys_slice(buf, filled_min_storage_floor_hydro_indices);
     put_hydro_sys_slice(buf, plant_floor_hydro_indices);
     put_hydro_sys_slice(buf, plant_cap_hydro_indices);
+
+    put_usize(buf, row_families.len());
+    for (family, range) in row_families {
+        buf.push(*family as u8);
+        put_range(buf, range);
+    }
 }
 
 /// Encode every fact of [`StageTemplates`] — the LP templates plus every
@@ -377,8 +384,6 @@ pub(crate) fn encode_stage_templates_facts(
         state_boxes,
         #[cfg(any(test, feature = "test-support"))]
             pre_scaling_templates: _,
-        #[cfg(any(test, feature = "test-support"))]
-            row_families: _,
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,

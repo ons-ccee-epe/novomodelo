@@ -4031,15 +4031,15 @@ fn row_families_partition_every_stage_row() {
     )
     .expect("build_stage_templates: valid system");
     assert_eq!(
-        templates.row_families().len(),
+        templates.geometry_per_stage.len(),
         templates.templates.len(),
         "one row-family record per stage"
     );
-    for (stage, families) in templates.row_families().iter().enumerate() {
+    for (stage, geometry) in templates.geometry_per_stage.iter().enumerate() {
         union.extend(check_partition(
             "contracts, filling and anticipated",
             stage,
-            families,
+            &geometry.row_families,
             templates.templates[stage].num_rows,
         ));
     }

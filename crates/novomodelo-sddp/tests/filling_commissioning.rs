@@ -3551,7 +3551,8 @@ mod filling_past_case_end {
     }
 
     fn filling_target_rows(setup: &StudySetup, stage: usize) -> Vec<usize> {
-        setup.inputs.stage_data.stage_templates.row_families()[stage]
+        setup.inputs.stage_data.stage_templates.geometry_per_stage[stage]
+            .row_families
             .iter()
             .filter(|(family, _)| *family == RowFamily::FillingTarget)
             .flat_map(|(_, rows)| rows.clone())

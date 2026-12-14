@@ -1378,6 +1378,7 @@ impl StageGeometry {
             filled_min_storage_floor_hydro_indices: Vec::new(),
             plant_floor_hydro_indices: Vec::new(),
             plant_cap_hydro_indices: Vec::new(),
+            row_families: Vec::new(),
         }
     }
 }
@@ -1803,7 +1804,6 @@ pub(crate) fn contract_family_slot(
 }
 
 /// The structural row families of a stage LP, in the order the builder allocates them.
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowFamily {
     /// Water-balance rows.
@@ -1951,7 +1951,6 @@ impl StageLayout<'_> {
 
     /// Every structural row family with its range, in allocation order; empty
     /// families stay in the list.
-    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub(crate) fn row_families(&self) -> Vec<(RowFamily, Range<usize>)> {
         let evap_start = self.row_evap_start();
@@ -2196,6 +2195,9 @@ pub struct StageGeometry {
     /// System hydro indices owning a pair of plant cap rows at this stage, in slot
     /// order; SPARSE like `filling_target_hydro_indices`.
     pub plant_cap_hydro_indices: Vec<HydroSys>,
+    /// Every structural row family with its row range, as
+    /// [`StageLayout::row_families`] lists them; the cut rows follow the last.
+    pub row_families: Vec<(RowFamily, Range<usize>)>,
 }
 
 impl StageGeometry {

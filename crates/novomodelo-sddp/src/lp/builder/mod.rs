@@ -62,7 +62,6 @@ mod test_support;
 #[cfg(any(test, feature = "test-support"))]
 pub use delivery_ring::DeliveryRing;
 pub use inflow_coupling::InflowCoupling;
-#[cfg(any(test, feature = "test-support"))]
 pub use layout::RowFamily;
 pub use layout::StageGeometry;
 pub use patch::PatchBuffer;

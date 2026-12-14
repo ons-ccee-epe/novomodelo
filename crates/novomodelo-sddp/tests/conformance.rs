@@ -1079,6 +1079,7 @@ fn build_geometry(
         filled_min_storage_floor_hydro_indices: Vec::new(),
         plant_floor_hydro_indices: Vec::new(),
         plant_cap_hydro_indices: Vec::new(),
+        row_families: Vec::new(),
     }
 }
 
