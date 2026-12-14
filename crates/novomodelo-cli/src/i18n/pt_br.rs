@@ -2761,8 +2761,8 @@ impl PtBr {
                 row_label,
                 stage_id,
             } => format!(
-                "{} {entity_id}{}: a substituição de {row_label} nomeia \
-                 stage_id={stage_id}, que não é um estágio do estudo declarado",
+                "{} {entity_id}{}: a substituição de {row_label} indica \
+                 stage_id={stage_id}, que não é um estágio declarado do estudo",
                 Self::bound_family(*family),
                 Self::group_id_message_clause(*group_id)
             ),
@@ -3629,8 +3629,8 @@ impl PtBr {
                 num_blocks,
             } => format!(
                 "Constraint \"{constraint_name}\": a referência de evaporação por patamar \
-                 `{term}` no estágio {stage_id} nomeia o patamar {block}, além da evaporação no \
-                 nível do estágio, que exige o modo de patamares cronológicos (o estágio \
+                 `{term}` no estágio {stage_id} indica o patamar {block}, além da evaporação no \
+                 nível do estágio, o que exige o modo de patamares cronológicos (o estágio \
                  {stage_id} é paralelo, com {num_blocks} {}); use o patamar 0 ou nenhum patamar",
                 plural(*num_blocks, "patamar", "patamares")
             ),
@@ -3652,7 +3652,7 @@ impl PtBr {
                 num_blocks,
             } => format!(
                 "Constraint \"{constraint_name}\": a referência de armazenamento por patamar \
-                 `{term}` no estágio {stage_id} resolve para uma fronteira interior, o que exige \
+                 `{term}` no estágio {stage_id} corresponde a uma fronteira interior, o que exige \
                  o modo de patamares cronológicos (o estágio {stage_id} é paralelo, com \
                  {num_blocks} {})",
                 plural(*num_blocks, "patamar", "patamares")

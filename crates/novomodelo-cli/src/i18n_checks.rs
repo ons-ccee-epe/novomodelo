@@ -10,9 +10,9 @@ use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BoundFamily, Diagnostic, HydroDiagnostic, InflowSeedingDiagnostic,
-    ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic, StagesDiagnostic,
-    StructuralDiagnostic, ThermalDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, ConstraintsDiagnostic, Diagnostic, HydroDiagnostic,
+    InflowSeedingDiagnostic, ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
+    StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -3279,6 +3279,45 @@ fn pt_br_filling_diagnostics_print_the_decided_wording() {
         "{short}"
     );
     assert!(!short.contains("semente"), "{short}");
+}
+
+#[test]
+fn pt_br_block_bound_diagnostics_print_the_decided_wording() {
+    let unknown = PtBr.diagnostic(&Diagnostic::BlockBounds(named_sample(
+        BlockBoundsDiagnostic::samples(),
+        "StageUnknown",
+    )));
+    assert!(
+        unknown.contains(
+            "a substituição de thermal_bounds indica stage_id=9, que não é um estágio declarado \
+             do estudo"
+        ),
+        "{unknown}"
+    );
+    assert!(!unknown.contains("nomeia"), "{unknown}");
+    assert!(!unknown.contains("do estudo declarado"), "{unknown}");
+    let constraint = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Constraints(named_sample(
+            ConstraintsDiagnostic::samples(),
+            name,
+        )))
+    };
+    let evaporation = constraint("EvaporationBlockPastStageLevel");
+    assert!(
+        evaporation.contains(
+            "indica o patamar 2, além da evaporação no nível do estágio, o que exige o modo de \
+             patamares cronológicos"
+        ),
+        "{evaporation}"
+    );
+    assert!(!evaporation.contains("nomeia"), "{evaporation}");
+    assert!(!evaporation.contains("estágio, que exige"), "{evaporation}");
+    let interior = constraint("StorageReferenceInterior");
+    assert!(
+        interior.contains("corresponde a uma fronteira interior, o que exige"),
+        "{interior}"
+    );
+    assert!(!interior.contains("resolve para"), "{interior}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
