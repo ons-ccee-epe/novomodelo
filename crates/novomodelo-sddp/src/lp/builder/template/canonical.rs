@@ -9,7 +9,7 @@ use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 use crate::lp::builder::layout::PerSolveRow;
-use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
+use crate::lp::builder::{GenericConstraintRowEntry, SparseRowEntities, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
 };
@@ -298,6 +298,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         plant_floor_hydro_indices,
         plant_cap_hydro_indices,
         row_families,
+        sparse_row_entities,
     } = geometry;
 
     put_usize(buf, state.theta);
@@ -367,6 +368,32 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     for (family, range) in row_families {
         buf.push(*family as u8);
         put_range(buf, range);
+    }
+    put_sparse_row_entities(buf, sparse_row_entities);
+}
+
+fn put_sparse_row_entities(buf: &mut Vec<u8>, entities: &SparseRowEntities) {
+    let SparseRowEntities {
+        transit_bucket,
+        anticipated_fishing,
+        anticipated_state_out_def,
+        anticipated_slot_definition,
+    } = entities;
+    put_usize(buf, transit_bucket.len());
+    for &(hydro, lag) in transit_bucket {
+        put_usize(buf, hydro.get());
+        put_usize(buf, lag);
+    }
+    for thermals in [anticipated_fishing, anticipated_state_out_def] {
+        put_usize(buf, thermals.len());
+        for thermal in thermals {
+            put_usize(buf, thermal.get());
+        }
+    }
+    put_usize(buf, anticipated_slot_definition.len());
+    for &(thermal, target) in anticipated_slot_definition {
+        put_usize(buf, thermal.get());
+        put_usize(buf, target);
     }
 }
 

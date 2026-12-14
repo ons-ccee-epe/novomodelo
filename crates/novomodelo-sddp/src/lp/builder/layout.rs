@@ -14,11 +14,11 @@ use crate::hydro_models::{
     EvaporationModel, EvaporationModelSet, ProductionModelSet, ResolvedProductionModel,
 };
 use crate::indexer::{
-    AnticipatedLocal, BlockGrid, BlockIdx, BlockRowFamily, Boundary, BusSys, EntityPositions,
-    EvapLocal, EvaporationIndices, FillingTargetLocal, FloorLocal, FphaCellLocal, FphaLocal,
-    HydroCell, HydroCellIndex, HydroSys, LineSys, NcsSys, PlantCapLocal, PlantFloorLocal,
-    PumpingSys, RangeCursor, StateSpace, StorageBoundaryGrid, StudyDimensions, ThermalSys,
-    anticipated_resolution_for, for_each_live_commitment_slot,
+    AnticipatedLocal, AnticipatedPlants, BlockGrid, BlockIdx, BlockRowFamily, Boundary, BusSys,
+    EntityPositions, EvapLocal, EvaporationIndices, FillingTargetLocal, FloorLocal, FphaCellLocal,
+    FphaLocal, HydroCell, HydroCellIndex, HydroSys, LineSys, NcsSys, PlantCapLocal,
+    PlantFloorLocal, PumpingSys, RangeCursor, StateSpace, StorageBoundaryGrid, StudyDimensions,
+    ThermalSys, anticipated_resolution_for, for_each_live_commitment_slot,
     is_anticipated_decision_active_for_delivery,
 };
 use crate::inflow_method::InflowNonNegativityMethod;
@@ -249,6 +249,9 @@ pub(crate) struct AnticipatedLayout {
     /// horizon, or is not yet ready (`PointResolution::is_ready_at`). Length
     /// `n_anticipated * k_max`.
     pub(crate) anticipated_slot_row_pos: Vec<Option<usize>>,
+    /// Each carry row's plant and physical delivery target, in row order
+    /// (length [`Self::slot_definition_rows`]'s).
+    pub(crate) slot_row_targets: Vec<(AnticipatedLocal, usize)>,
 }
 
 impl AnticipatedLayout {
@@ -274,9 +277,9 @@ impl AnticipatedLayout {
             );
         let state_out_def_rows = row.alloc(n_state_out_def_rows);
 
-        let (anticipated_slot_row_pos, n_slot_definition_rows) =
-            build_anticipated_slot_row_pos(state, stage_idx);
-        let slot_definition_rows = row.alloc(n_slot_definition_rows);
+        let (anticipated_slot_row_pos, slot_row_targets) =
+            build_anticipated_slot_rows(state, stage_idx);
+        let slot_definition_rows = row.alloc(slot_row_targets.len());
 
         Self {
             state_out_def_rows,
@@ -285,6 +288,7 @@ impl AnticipatedLayout {
             anticipated_fishing_row_pos,
             slot_definition_rows,
             anticipated_slot_row_pos,
+            slot_row_targets,
         }
     }
 }
@@ -548,27 +552,37 @@ fn build_transit_bucket_row_pos(
 /// per-plant physical-target resolution are owned by
 /// [`for_each_live_commitment_slot`]; this builder only classifies each
 /// visited (already-live) residue as carry or deposit. Returns the mapping
-/// and the reachable count.
-fn build_anticipated_slot_row_pos(
+/// and, in row order, each carry row's plant and physical delivery target.
+fn build_anticipated_slot_rows(
     state: &StateSpace,
     stage_idx: usize,
-) -> (Vec<Option<usize>>, usize) {
+) -> (Vec<Option<usize>>, Vec<(AnticipatedLocal, usize)>) {
     let n_anticipated = state.n_anticipated;
     let mut row_pos = vec![None; n_anticipated * state.k_max];
-    let mut n_reachable = 0_usize;
+    let mut row_targets = Vec::new();
     for_each_live_commitment_slot(state, stage_idx, |res, point| {
         let is_deposit = point.decider.get(res.target).copied().flatten() == Some(stage_idx);
         if !is_deposit {
-            row_pos[res.slot * n_anticipated + res.plant] = Some(n_reachable);
-            n_reachable += 1;
+            row_pos[res.slot * n_anticipated + res.plant] = Some(row_targets.len());
+            row_targets.push((AnticipatedLocal::new(res.plant), res.target));
         }
     });
     debug_assert_eq!(
         row_pos.iter().filter(|pos| pos.is_some()).count(),
-        n_reachable,
-        "n_reachable must equal the count of Some positions in row_pos"
+        row_targets.len(),
+        "every carry row must have one Some position in row_pos"
     );
-    (row_pos, n_reachable)
+    (row_pos, row_targets)
+}
+
+/// [`build_anticipated_slot_rows`]'s mapping and reachable count.
+#[cfg(test)]
+fn build_anticipated_slot_row_pos(
+    state: &StateSpace,
+    stage_idx: usize,
+) -> (Vec<Option<usize>>, usize) {
+    let (row_pos, row_targets) = build_anticipated_slot_rows(state, stage_idx);
+    (row_pos, row_targets.len())
 }
 
 /// For each plant (local order), this stage's compact row position within
@@ -577,7 +591,7 @@ fn build_anticipated_slot_row_pos(
 /// the delivery is commissioning-inactive
 /// (`is_anticipated_decision_active_for_delivery`). Empty (`(Vec::new(), 0)`)
 /// when `n_anticipated == 0 || k_max == 0`, mirroring
-/// [`build_anticipated_slot_row_pos`] — a genuine decision implies a carried
+/// [`build_anticipated_slot_rows`] — a genuine decision implies a carried
 /// in-flight delivery, so an empty ring can hold none. Returns the
 /// mapping and the active count.
 fn build_anticipated_decision_row_pos(
@@ -632,7 +646,7 @@ fn build_anticipated_decision_row_pos(
 /// `commit_out`) — a commissioning-inactive delivery's dormant `commit_in`
 /// simply carries 0, pinning that stage's generation to 0. Empty
 /// (`(Vec::new(), 0)`) when `n_anticipated == 0 || k_max == 0`, mirroring
-/// [`build_anticipated_slot_row_pos`]: `is_anticipated_at` is `true` for a
+/// [`build_anticipated_slot_rows`]: `is_anticipated_at` is `true` for a
 /// pre-study (`None`) decider, so gating on `n_anticipated` alone would let a
 /// pre-study-only plant reach a fishing row on an empty ring.
 ///
@@ -640,7 +654,7 @@ fn build_anticipated_decision_row_pos(
 /// `stage_idx` must itself be in-study (`stage_idx < n_stages`, checked
 /// explicitly here rather than trusted from the caller), because a
 /// post-study-targeted slot has no stage LP to couple generation into — it
-/// carries to the terminal instead ([`build_anticipated_slot_row_pos`]),
+/// carries to the terminal instead ([`build_anticipated_slot_rows`]),
 /// never fishes. Returns the mapping and the active count.
 fn build_anticipated_fishing_row_pos(
     state: &StateSpace,
@@ -1379,6 +1393,7 @@ impl StageGeometry {
             plant_floor_hydro_indices: Vec::new(),
             plant_cap_hydro_indices: Vec::new(),
             row_families: Vec::new(),
+            sparse_row_entities: SparseRowEntities::default(),
         }
     }
 }
@@ -2025,6 +2040,68 @@ impl StageLayout<'_> {
             ),
         ]
     }
+
+    /// The entity of every row of the sparse row families, read from the
+    /// position tables that allocated those rows.
+    pub(crate) fn sparse_row_entities(
+        &self,
+        anticipated_plants: &AnticipatedPlants,
+    ) -> SparseRowEntities {
+        let thermal_of = |plant: usize| anticipated_plants.thermal_of(AnticipatedLocal::new(plant));
+        let per_plant = |row_pos: &[Option<usize>]| {
+            entities_in_row_order(
+                row_pos
+                    .iter()
+                    .enumerate()
+                    .map(|(plant, &pos)| (pos, thermal_of(plant))),
+            )
+        };
+        SparseRowEntities {
+            transit_bucket: entities_in_row_order(
+                self.rows
+                    .transit_bucket_row_pos
+                    .iter()
+                    .zip(&self.state.transit_bucket_column_order)
+                    .map(|(&pos, &bucket)| (pos, bucket)),
+            ),
+            anticipated_fishing: per_plant(&self.anticipated.anticipated_fishing_row_pos),
+            anticipated_state_out_def: per_plant(&self.anticipated.anticipated_decision_row_pos),
+            anticipated_slot_definition: self
+                .anticipated
+                .slot_row_targets
+                .iter()
+                .map(|&(plant, target)| (thermal_of(plant.get()), target))
+                .collect(),
+        }
+    }
+}
+
+/// Keeps the entities whose position is `Some`, which the position builders
+/// assign in table order.
+fn entities_in_row_order<T>(entries: impl Iterator<Item = (Option<usize>, T)>) -> Vec<T> {
+    let mut rows = Vec::new();
+    for (pos, entity) in entries {
+        if let Some(pos) = pos {
+            debug_assert_eq!(pos, rows.len(), "row positions follow table order");
+            rows.push(entity);
+        }
+    }
+    rows
+}
+
+/// The entity of each row of the row families whose rows are not one per
+/// entity, in row order.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SparseRowEntities {
+    /// Per [`RowFamily::TransitBucketDefinition`] row: the hydro and the bucket's lag.
+    pub transit_bucket: Vec<(HydroSys, usize)>,
+    /// Per [`RowFamily::AnticipatedFishing`] row: the thermal whose commitment matures.
+    pub anticipated_fishing: Vec<ThermalSys>,
+    /// Per [`RowFamily::AnticipatedStateOutDef`] row: the deciding thermal.
+    pub anticipated_state_out_def: Vec<ThermalSys>,
+    /// Per [`RowFamily::AnticipatedSlotDefinition`] row: the thermal and its
+    /// physical delivery target on the extended delivery calendar.
+    pub anticipated_slot_definition: Vec<(ThermalSys, usize)>,
 }
 
 /// A generic-constraint row whose bounds each solve writes.
@@ -2198,6 +2275,8 @@ pub struct StageGeometry {
     /// Every structural row family with its row range, as
     /// [`StageLayout::row_families`] lists them; the cut rows follow the last.
     pub row_families: Vec<(RowFamily, Range<usize>)>,
+    /// The entity of each row of the sparse row families.
+    pub sparse_row_entities: SparseRowEntities,
 }
 
 impl StageGeometry {

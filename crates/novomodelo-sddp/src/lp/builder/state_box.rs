@@ -96,7 +96,7 @@ fn fill_box_from_outgoing_columns(
 /// slot, not only the one just latched. Padding (a plant's own depth shorter
 /// than `k_max`) and a commissioning-dormant target's slot stay `[0, 0]`.
 ///
-/// Mirrors `build_anticipated_slot_row_pos`'s ring-axis sweep (`layout.rs`): for
+/// Mirrors `build_anticipated_slot_rows`'s ring-axis sweep (`layout.rs`): for
 /// `depth in 0..k_max`, `r = stage_idx + depth + 1` visits every residue slot
 /// exactly once, and each plant's own physical target `m =
 /// point.physical_target(r)` is resolved per-plant since the fixed

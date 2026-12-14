@@ -27,7 +27,7 @@
 use novomodelo_comm::{CommData, CommError, Communicator, ReduceOp};
 use novomodelo_core::BlockMode;
 use novomodelo_sddp::indexer::{BlockRowFamily, HydroSys};
-use novomodelo_sddp::lp::builder::StageGeometry;
+use novomodelo_sddp::lp::builder::{SparseRowEntities, StageGeometry};
 use novomodelo_sddp::{FutureCostFunction, SyncResult};
 use novomodelo_solver::{
     Basis, RowBatch, SolverError, SolverInterface, SolverStatistics, StageTemplate,
@@ -1080,6 +1080,7 @@ fn build_geometry(
         plant_floor_hydro_indices: Vec::new(),
         plant_cap_hydro_indices: Vec::new(),
         row_families: Vec::new(),
+        sparse_row_entities: SparseRowEntities::default(),
     }
 }
 

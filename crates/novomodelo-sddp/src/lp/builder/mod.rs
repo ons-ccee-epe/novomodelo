@@ -63,6 +63,7 @@ mod test_support;
 pub use delivery_ring::DeliveryRing;
 pub use inflow_coupling::InflowCoupling;
 pub use layout::RowFamily;
+pub use layout::SparseRowEntities;
 pub use layout::StageGeometry;
 pub use patch::PatchBuffer;
 pub use state_box::StateBox;

@@ -4255,6 +4255,100 @@ fn row_address_pins_cover_every_family() {
     }
 }
 
+/// Each sparse row family's entity list has one entry per row, and the entry
+/// of the row a plant's own row accessor returns is that plant. The fixtures
+/// declare thermals 0 and 1 anticipated, so anticipated-local `i` is
+/// `ThermalSys::new(i)`.
+#[test]
+fn sparse_row_entities_name_the_entity_of_every_sparse_row() {
+    let mut checked = [0usize; 4];
+
+    let mut ant_fixtures = AntFixturesWithNStages::new(6);
+    let ant_ctx = ant_fixtures.make_ctx(vec![2, 3], &[0, 1]);
+    let ant_stage = minimal_stage();
+    for stage_idx in [0, 1] {
+        let layout = StageLayout::new(&ant_ctx, &ant_stage, stage_idx);
+        let entities = layout.sparse_row_entities(&ant_ctx.study_dims.anticipated_plants);
+        let anticipated = &layout.anticipated;
+        assert_eq!(
+            entities.anticipated_fishing.len(),
+            anticipated.fishing_rows.len()
+        );
+        assert_eq!(
+            entities.anticipated_state_out_def.len(),
+            anticipated.state_out_def_rows.len()
+        );
+        assert_eq!(
+            entities.anticipated_slot_definition.len(),
+            anticipated.slot_definition_rows.len()
+        );
+        for i in 0..layout.state.n_anticipated {
+            let local = AnticipatedLocal::new(i);
+            if let Some(row) = layout.anticipated_fishing_row(local) {
+                assert_eq!(
+                    entities.anticipated_fishing[row - anticipated.fishing_rows.start],
+                    ThermalSys::new(i),
+                    "stage {stage_idx}: fishing row {row}"
+                );
+                checked[0] += 1;
+            }
+            if let Some(row) = layout.anticipated_state_out_def_row(local) {
+                assert_eq!(
+                    entities.anticipated_state_out_def[row - anticipated.state_out_def_rows.start],
+                    ThermalSys::new(i),
+                    "stage {stage_idx}: state-out-def row {row}"
+                );
+                checked[1] += 1;
+            }
+        }
+        let n_anticipated = layout.state.n_anticipated;
+        for (flat, pos) in anticipated.anticipated_slot_row_pos.iter().enumerate() {
+            if let Some(pos) = *pos {
+                let (thermal, target) = entities.anticipated_slot_definition[pos];
+                assert_eq!(
+                    thermal,
+                    ThermalSys::new(flat % n_anticipated),
+                    "stage {stage_idx}: carry row {pos}"
+                );
+                assert!(
+                    target > stage_idx,
+                    "stage {stage_idx}: carry row {pos} holds a delivery at {target}, not a future one"
+                );
+                checked[2] += 1;
+            }
+        }
+    }
+
+    let mut transit_fixtures = ZeroEntityFixtures::new();
+    transit_fixtures.base.topology.column_order = vec![(HydroSys::new(0), 1)];
+    transit_fixtures.base.topology.per_stage_mask = vec![vec![1]];
+    let transit_ctx = transit_fixtures.make_ctx(vec![], &[]);
+    let transit_stage = minimal_stage();
+    let transit_layout = StageLayout::new(&transit_ctx, &transit_stage, 0);
+    let entities = transit_layout.sparse_row_entities(&transit_ctx.study_dims.anticipated_plants);
+    assert_eq!(entities.transit_bucket, vec![(HydroSys::new(0), 1)]);
+    for bucket in DeliveryRing::transit_buckets(transit_layout.state) {
+        for slot in 0..bucket.local.len() {
+            if let Some(row) = transit_layout.transit_bucket_definition_row(&bucket.local, slot) {
+                assert_eq!(
+                    entities.transit_bucket
+                        [row - transit_layout.rows.transit_bucket_definition.start],
+                    transit_layout.state.transit_bucket_column_order[bucket.local.start + slot],
+                    "transit row {row}"
+                );
+                checked[3] += 1;
+            }
+        }
+    }
+
+    for (name, count) in ["fishing", "state-out-def", "carry", "transit"]
+        .iter()
+        .zip(checked)
+    {
+        assert!(count > 0, "no {name} row checked");
+    }
+}
+
 /// `PumpingFlow` and `PumpingPower` are block-DEPENDENT — per-block columns,
 /// so the single-row collapse must NOT apply (they stay in the `false` arm).
 #[test]
