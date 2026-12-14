@@ -1186,12 +1186,12 @@ impl ErrorText for PtBr {
     const RAYON_POOL_INIT_FAILED: &'static str =
         "falha ao inicializar o pool global de threads do rayon; usando o pool existente";
     const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str =
-        "contexto estocástico ausente no processo 0 após o carregamento bem-sucedido";
+        "contexto estocástico ausente no processo (rank) 0 após o carregamento bem-sucedido";
     const HYDRO_MODELS_MISSING_ON_ROOT: &'static str =
-        "modelos de UHE ausentes no processo 0 após o carregamento bem-sucedido";
-    const PRE_TRAINING_EXPORT_FAILED: &'static str = "a exportação pré-treinamento do processo 0 falhou; falha em todos os processos em sincronia";
+        "modelos de UHE ausentes no processo (rank) 0 após o carregamento bem-sucedido";
+    const PRE_TRAINING_EXPORT_FAILED: &'static str = "a exportação pré-treinamento do processo (rank) 0 falhou; falha em todos os processos em sincronia";
     const ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN: &'static str =
-        "o processo 0 resolveu um caminho de estimação, mas nenhuma origem de correlação";
+        "o processo (rank) 0 resolveu um caminho de estimação, mas nenhuma origem de correlação";
     const RANK_CHECKED_ARTIFACTS: [&'static str; 8] = [
         "árvore de aberturas",
         "modelo PAR",
@@ -1204,16 +1204,18 @@ impl ErrorText for PtBr {
     ];
 
     fn non_root_hydro_preprocessing_error(&self, err: impl Display) -> String {
-        format!("erro de pré-processamento dos modelos de UHE em processo não raiz: {err}")
+        format!("erro de pré-processamento dos modelos de UHE em processo (rank) não raiz: {err}")
     }
 
     fn rank_fingerprint_exchange_failed(&self, err: impl Display) -> String {
-        format!("falha na troca de impressões digitais (fingerprints) entre processos: {err}")
+        format!(
+            "falha na troca de impressões digitais (fingerprints) entre processos (ranks): {err}"
+        )
     }
 
     fn rank_fingerprint_mismatch(&self, what: impl Display, min: u64, max: u64) -> String {
         format!(
-            "o artefato '{what}' difere entre os processos MPI: impressões digitais \
+            "o artefato '{what}' difere entre os processos (ranks MPI): impressões digitais \
              (fingerprints) de {min:#018x} a {max:#018x}; \
              todos os processos devem construir o mesmo artefato a partir das mesmas entradas"
         )
@@ -1244,9 +1246,9 @@ impl ErrorText for PtBr {
     }
 
     const BROADCAST_ROOT_FAILED: &'static str =
-        "o processo 0 sinalizou falha na difusão (broadcast) com comprimento 0";
+        "o processo (rank) 0 sinalizou falha na difusão (broadcast): comprimento 0";
     const BROADCAST_ROOT_VALUE_LOST: &'static str =
-        "broadcast_value: o valor do processo raiz desapareceu após a serialização";
+        "broadcast_value: o valor do processo (rank) raiz desapareceu após a serialização";
 
     fn broadcast_serialization_error(&self, err: impl Display) -> String {
         format!("erro de serialização: {err}")

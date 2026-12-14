@@ -2824,6 +2824,49 @@ fn pt_br_rank_marker_in_topology_and_rank_zero_messages() {
     );
 }
 
+#[test]
+fn pt_br_rank_marker_in_root_load_and_fingerprint_messages() {
+    assert_eq!(
+        PtBr::STOCHASTIC_CONTEXT_MISSING_ON_ROOT,
+        "contexto estocástico ausente no processo (rank) 0 após o carregamento bem-sucedido"
+    );
+    assert_eq!(
+        PtBr::HYDRO_MODELS_MISSING_ON_ROOT,
+        "modelos de UHE ausentes no processo (rank) 0 após o carregamento bem-sucedido"
+    );
+    let export = PtBr::PRE_TRAINING_EXPORT_FAILED;
+    assert!(export.contains("do processo (rank) 0 falhou;"), "{export}");
+    assert!(!export.contains("do processo 0"), "{export}");
+    let estimation = PtBr::ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN;
+    assert!(
+        estimation.starts_with("o processo (rank) 0 resolveu um caminho de estimação,"),
+        "{estimation}"
+    );
+    assert!(!estimation.contains("o processo 0"), "{estimation}");
+    assert_eq!(
+        PtBr.non_root_hydro_preprocessing_error("bad table"),
+        "erro de pré-processamento dos modelos de UHE em processo (rank) não raiz: bad table"
+    );
+    assert_eq!(
+        PtBr.rank_fingerprint_exchange_failed("peer lost"),
+        "falha na troca de impressões digitais (fingerprints) entre processos (ranks): peer lost"
+    );
+    let mismatch = PtBr.rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb);
+    assert!(
+        mismatch.contains("difere entre os processos (ranks MPI):"),
+        "{mismatch}"
+    );
+    assert!(!mismatch.contains("processos MPI"), "{mismatch}");
+    assert_eq!(
+        PtBr::BROADCAST_ROOT_FAILED,
+        "o processo (rank) 0 sinalizou falha na difusão (broadcast): comprimento 0"
+    );
+    assert_eq!(
+        PtBr::BROADCAST_ROOT_VALUE_LOST,
+        "broadcast_value: o valor do processo (rank) raiz desapareceu após a serialização"
+    );
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
