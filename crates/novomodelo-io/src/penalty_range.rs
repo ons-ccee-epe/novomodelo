@@ -32,10 +32,37 @@ impl PenaltyRange {
     }
 }
 
+/// Names the entity a refused cost belongs to; `kind` is the stem of its id column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PenaltyOwner {
+    kind: &'static str,
+    id: i32,
+    stage: Option<i32>,
+}
+
+impl PenaltyOwner {
+    pub(crate) fn entity(kind: &'static str, id: i32) -> Self {
+        Self {
+            kind,
+            id,
+            stage: None,
+        }
+    }
+
+    pub(crate) fn check(self, key: &str, value: f64) -> Result<(), String> {
+        PenaltyRange::of(key)
+            .check(value)
+            .map_err(|body| match self.stage {
+                None => format!("{body} ({} {})", self.kind, self.id),
+                Some(stage) => format!("{body} ({} {}, stage {stage})", self.kind, self.id),
+            })
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::PenaltyRange;
+    use super::{PenaltyOwner, PenaltyRange};
     use crate::test_support::PENALTY_RANGE_ORACLE;
 
     const BOTH: [PenaltyRange; 2] = [PenaltyRange::NonNegative, PenaltyRange::Positive];
@@ -101,5 +128,15 @@ mod tests {
             PenaltyRange::Positive.check(f64::NAN),
             Err("penalty value must be finite, got NaN".to_string())
         );
+    }
+
+    #[test]
+    fn owner_appends_the_entity() {
+        let owner = PenaltyOwner::entity("hydro", 1037);
+        assert_eq!(
+            owner.check("fpha_violation_cost", 0.0),
+            Err("penalty value must be > 0.0, got 0 (hydro 1037)".to_string())
+        );
+        assert_eq!(owner.check("spillage_cost", 0.0), Ok(()));
     }
 }

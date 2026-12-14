@@ -51,7 +51,7 @@
 //!    absent key, an explicit `null`, and an empty array are all rejected.
 //! 8. Each declared group's `min_turbined_m3s >= 0` and `max_turbined_m3s >= 0`
 //!    (mirrors item 4 at the plant level).
-//! 9. Every cost given in `penalties` is `>= 0`.
+//! 9. Every cost given in `penalties` lies in its field's range, the same as in `penalties.json`.
 //!
 //! Cross-reference validation (`downstream_id`, `diversion.downstream_id`,
 //! `unit_groups[].bus_id`) is deferred to Layer 3.
@@ -71,6 +71,7 @@ use std::path::Path;
 
 use super::parse_operational_start_date;
 use crate::LoadError;
+use crate::penalty_range::PenaltyOwner;
 
 // ── Intermediate serde types ──────────────────────────────────────────────────
 
@@ -430,51 +431,51 @@ pub(crate) struct RawUnitGroup {
 
 /// Entity-level hydro penalty overrides.
 ///
-/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must be >= 0.
+/// Each field is named after a field of the `hydro` section of `penalties.json`; an absent field falls back to that section's value, and a given one must lie in the range that field states.
 #[allow(clippy::struct_field_names)]
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawHydroPenaltyOverrides {
-    /// Spillage penalty ($/(m³/s·h)).
+    /// Spillage penalty ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     spillage_cost: Option<f64>,
-    /// Diversion flow penalty ($/(m³/s·h)).
+    /// Diversion flow penalty ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     diversion_cost: Option<f64>,
-    /// Turbined-flow regularization cost ($/(m³/s·h)).
+    /// Turbined-flow regularization cost ($/(m³/s·h)). Must be >= 0.
     #[serde(default)]
     turbined_cost: Option<f64>,
-    /// Storage below-minimum violation penalty ($/hm³).
+    /// Storage below-minimum violation penalty ($/hm³). Must be > 0.
     #[serde(default)]
     storage_violation_below_cost: Option<f64>,
-    /// Filling-target violation penalty ($/hm³).
+    /// Filling-target violation penalty ($/hm³). Must be > 0.
     #[serde(default)]
     filling_target_violation_cost: Option<f64>,
-    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)).
+    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     turbined_violation_below_cost: Option<f64>,
-    /// Outflow below-minimum violation penalty ($/(m³/s·h)).
+    /// Outflow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     outflow_violation_below_cost: Option<f64>,
-    /// Outflow above-maximum violation penalty ($/(m³/s·h)).
+    /// Outflow above-maximum violation penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     outflow_violation_above_cost: Option<f64>,
-    /// Generation below-minimum violation penalty ($/`MWh`).
+    /// Generation below-minimum violation penalty ($/`MWh`). Must be > 0.
     #[serde(default)]
     generation_violation_below_cost: Option<f64>,
-    /// FPHA plane violation cost ($/`MWh`).
+    /// FPHA plane violation cost ($/`MWh`). Must be > 0.
     #[serde(default)]
     fpha_violation_cost: Option<f64>,
     /// Symmetric evaporation violation penalty of this plant, applied in both
-    /// directions ($/(m³/s·h)).
+    /// directions ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     evaporation_violation_cost: Option<f64>,
     /// Symmetric water withdrawal violation penalty of this plant, applied in
-    /// both directions ($/(m³/s·h)).
+    /// both directions ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     water_withdrawal_violation_cost: Option<f64>,
-    /// Inflow non-negativity penalty ($/(m³/s·h)).
+    /// Inflow non-negativity penalty ($/(m³/s·h)). Must be > 0.
     #[serde(default)]
     inflow_nonnegativity_cost: Option<f64>,
 }
@@ -509,7 +510,7 @@ pub(crate) struct RawHydroPenaltyOverrides {
 /// | Evaporation array not exactly 12 elements          | [`LoadError::SchemaError`] |
 /// | `unit_groups` absent, null, or an empty array      | [`LoadError::SchemaError`] |
 /// | A declared group's `min_turbined_m3s < 0` or `max_turbined_m3s < 0` | [`LoadError::SchemaError`] |
-/// | A `penalties` cost `< 0`                          | [`LoadError::SchemaError`] |
+/// | A `penalties` cost outside its range              | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -558,7 +559,7 @@ fn validate_raw_hydros(raw: &RawHydroFile, path: &Path) -> Result<(), LoadError>
         validate_outflow(&hydro.outflow, i, path)?;
         validate_spillage(hydro.spillage.as_ref(), i, path)?;
         validate_diversion(hydro.diversion.as_ref(), i, path)?;
-        validate_penalty_overrides(hydro.penalties.as_ref(), i, path)?;
+        validate_penalty_overrides(hydro.penalties.as_ref(), hydro.id, i, path)?;
         validate_tailrace_flow(hydro.tailrace_flow.as_ref(), hydro.id, i, path)?;
         validate_generation(&hydro.generation, i, path)?;
         if let Some(evap) = &hydro.evaporation {
@@ -732,6 +733,7 @@ fn validate_diversion(
 
 fn validate_penalty_overrides(
     penalties: Option<&RawHydroPenaltyOverrides>,
+    hydro_id: i32,
     hydro_index: usize,
     path: &Path,
 ) -> Result<(), LoadError> {
@@ -780,14 +782,14 @@ fn validate_penalty_overrides(
         ),
         ("inflow_nonnegativity_cost", inflow_nonnegativity_cost),
     ] {
-        if let Some(value) = value
-            && value < 0.0
-        {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("hydros[{hydro_index}].penalties.{key}"),
-                message: format!("{key} must be >= 0, got {value}"),
-            });
+        if let Some(value) = value {
+            PenaltyOwner::entity("hydro", hydro_id)
+                .check(key, value)
+                .map_err(|message| LoadError::SchemaError {
+                    path: path.to_path_buf(),
+                    field: format!("hydros[{hydro_index}].penalties.{key}"),
+                    message,
+                })?;
         }
     }
     Ok(())
@@ -1208,7 +1210,7 @@ fn extract_field_from_serde_msg(msg: &str) -> String {
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{make_global, write_json};
+    use crate::test_support::{PENALTY_RANGE_ORACLE, make_global, write_json};
 
     /// Minimal hydro entry (`constant_productivity`, no optional fields).
     const MINIMAL_HYDRO_JSON: &str = r#"{
@@ -2010,9 +2012,13 @@ mod tests {
     /// One hydro per entry, ids `0..`; each entry is one raw optional member such as
     /// `"spillage": ...,` (trailing comma included) or an empty string for none.
     fn parse_with_member(members: &[&str]) -> Result<Vec<Hydro>, LoadError> {
-        let hydros = members
+        let hydros: Vec<_> = (0..).zip(members.iter().copied()).collect();
+        parse_with_ids_and_members(&hydros)
+    }
+
+    fn parse_with_ids_and_members(hydros: &[(i32, &str)]) -> Result<Vec<Hydro>, LoadError> {
+        let hydros = hydros
             .iter()
-            .enumerate()
             .map(|(id, member)| {
                 format!(
                     r#"{{
@@ -2126,16 +2132,46 @@ mod tests {
     }
 
     #[test]
-    fn zero_plant_penalty_is_accepted() {
+    fn plant_penalty_zero_follows_the_range_of_its_key() {
         for key in PENALTY_KEYS {
-            let member = format!(r#""penalties": {{ "{key}": 0.0 }},"#);
-            parse_with_member(&[&member])
-                .unwrap_or_else(|err| panic!("{key} = 0 should load, got: {err:?}"));
+            let &(_, zero_ok) = PENALTY_RANGE_ORACLE
+                .iter()
+                .find(|(oracle_key, _)| *oracle_key == key)
+                .unwrap_or_else(|| panic!("{key} is missing from the oracle"));
+            let zero = parse_with_member(&[&format!(r#""penalties": {{ "{key}": 0.0 }},"#)]);
+            if zero_ok {
+                zero.unwrap_or_else(|err| panic!("{key} = 0 should load, got: {err:?}"));
+            } else {
+                let err = zero.unwrap_err();
+                assert!(
+                    matches!(&err, LoadError::SchemaError { field, .. }
+                        if *field == format!("hydros[0].penalties.{key}")),
+                    "expected SchemaError for {key} = 0, got: {err:?}"
+                );
+            }
+            parse_with_member(&[&format!(r#""penalties": {{ "{key}": 1e-6 }},"#)])
+                .unwrap_or_else(|err| panic!("{key} = 1e-6 should load, got: {err:?}"));
         }
         let hydros = parse_with_member(&[r#""penalties": { "diversion_cost": 0.0 },"#]).unwrap();
         assert_eq!(
             hydros[0].penalties.diversion_cost.to_bits(),
             0.0_f64.to_bits()
+        );
+        parse_with_member(&[r#""penalties": {},"#]).unwrap();
+    }
+
+    #[test]
+    fn plant_penalty_refusal_names_the_hydro_id() {
+        let err = parse_with_ids_and_members(&[(
+            1037,
+            r#""penalties": { "fpha_violation_cost": 0.0 },"#,
+        )])
+        .unwrap_err();
+        assert!(
+            matches!(&err, LoadError::SchemaError { field, message, .. }
+                if field == "hydros[0].penalties.fpha_violation_cost"
+                    && message == "penalty value must be > 0.0, got 0 (hydro 1037)"),
+            "got: {err:?}"
         );
     }
 
