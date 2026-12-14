@@ -663,6 +663,21 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("exchanges", "losses_mwh", "Transmission energy losses"),
     ("exchanges", "exchange_cost", "Exchange regularization cost"),
     ("exchanges", "operative_state_code", "Operative state code"),
+    (
+        "exchanges",
+        "direct_capacity_mw",
+        "Line capacity in direct direction",
+    ),
+    (
+        "exchanges",
+        "reverse_capacity_mw",
+        "Line capacity in reverse direction",
+    ),
+    (
+        "exchanges",
+        "loading_percent",
+        "Line loading: larger of flow over capacity in each direction",
+    ),
     ("buses", "stage_id", "Stage index"),
     ("buses", "block_id", "Block index within stage (nullable)"),
     ("buses", "bus_id", "Bus identifier"),
@@ -3034,8 +3049,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 280,
-            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
+            row_count, 283,
+            "variables.csv must have exactly 283 data rows (one per column across all schemas)"
         );
     }
 

@@ -218,6 +218,9 @@ fn build_exchanges_schema() -> Schema {
         Field::new("losses_mwh", DataType::Float64, false),
         Field::new("exchange_cost", DataType::Float64, false),
         Field::new("operative_state_code", DataType::Int8, false),
+        Field::new("direct_capacity_mw", DataType::Float64, true),
+        Field::new("reverse_capacity_mw", DataType::Float64, true),
+        Field::new("loading_percent", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -1372,8 +1375,8 @@ mod tests {
         let schema = exchanges_schema();
         assert_eq!(
             schema.fields().len(),
-            13,
-            "exchanges schema must have 13 fields"
+            16,
+            "exchanges schema must have 16 fields"
         );
     }
 
@@ -1837,7 +1840,7 @@ mod tests {
             ("hydros", 45),
             ("hydro_bus_generation", 9),
             ("thermals", 12),
-            ("exchanges", 13),
+            ("exchanges", 16),
             ("buses", 12),
             ("pumping_stations", 11),
             ("contracts", 10),

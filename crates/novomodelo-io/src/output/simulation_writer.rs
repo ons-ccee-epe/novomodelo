@@ -55,6 +55,7 @@ use arrow::array::{
 use chrono::NaiveDate;
 
 use super::date32_days;
+use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::{Hydro, System};
 
 use crate::MetadataSimulationSolveStats;
@@ -604,6 +605,7 @@ pub struct SimulationParquetWriter {
     /// Keyed by line entity ID, not indexed by position — line IDs are
     /// non-contiguous.
     loss_factors: HashMap<i32, f64>,
+    line_capacities: LineCapacities,
     scenarios_written: u32,
     /// One row per `(scenario, stage)` visited, accumulated across every
     /// `write_scenario` call; drained by [`Self::path_rows`] into the run-level
@@ -642,6 +644,8 @@ impl SimulationParquetWriter {
             .map(|l| (l.id.0, 1.0 - l.losses_percent / 100.0))
             .collect();
 
+        let line_capacities = line_capacities(system);
+
         for family in SIMULATION_FAMILIES {
             if (family.declared)(system) {
                 let dir = sim_dir.join(family.subpath);
@@ -653,6 +657,7 @@ impl SimulationParquetWriter {
             output_dir: output_dir.to_path_buf(),
             block_durations,
             loss_factors,
+            line_capacities,
             scenarios_written: 0,
             path_rows: Vec::new(),
         })
@@ -928,6 +933,7 @@ fn scenario_batch_exchanges(
         scenario_id,
         &writer.block_durations,
         &writer.loss_factors,
+        &writer.line_capacities,
         n,
     )?;
     Ok(Some(batch))
@@ -1385,6 +1391,64 @@ pub(super) fn remove_dir_if_empty(dir: &Path) -> Result<(), OutputError> {
 // ---------------------------------------------------------------------------
 // Block duration lookup helper
 // ---------------------------------------------------------------------------
+
+/// Per-block `(direct_mw, reverse_mw)` line capacity, keyed by `(line_id, stage_id)`.
+type LineCapacities = HashMap<(i32, u32), Vec<(f64, f64)>>;
+
+/// The line column caps of the dispatch: the resolved per-block bounds, zero while the line
+/// is out of its commissioning window. The bounds' stage axis counts study stages only, so a
+/// pre-study stage shifts the bounds index away from the position in `system.stages()`.
+#[allow(clippy::cast_sign_loss)]
+fn line_capacities(system: &System) -> LineCapacities {
+    let bounds = system.bounds();
+    let study_stages = system
+        .stages()
+        .iter()
+        .filter(|stage| stage.id >= 0)
+        .take(bounds.n_stages());
+    let mut capacities = LineCapacities::new();
+    for (stage_idx, stage) in study_stages.enumerate() {
+        for (line_idx, line) in system.lines().iter().enumerate() {
+            let active = commissioning_active(line.entry_stage_id, line.exit_stage_id, stage.id);
+            let per_block = (0..stage.blocks.len())
+                .map(|blk| {
+                    if active {
+                        let b = bounds.line_bounds_at_block(line_idx, stage_idx, blk);
+                        (b.direct_mw, b.reverse_mw)
+                    } else {
+                        (0.0, 0.0)
+                    }
+                })
+                .collect();
+            capacities.insert((line.id.0, stage.id as u32), per_block);
+        }
+    }
+    capacities
+}
+
+fn line_capacity(
+    line_capacities: &LineCapacities,
+    line_id: i32,
+    stage_id: u32,
+    block_id: Option<u32>,
+) -> Option<(f64, f64)> {
+    let per_block = line_capacities.get(&(line_id, stage_id))?;
+    per_block.get(block_id? as usize).copied()
+}
+
+/// `100 * max(direct / direct_capacity, reverse / reverse_capacity)`, skipping a direction
+/// with zero capacity; `None` when both capacities are zero.
+fn loading_percent(direct_flow_mw: f64, reverse_flow_mw: f64, capacity: (f64, f64)) -> Option<f64> {
+    let ratio = |flow: f64, cap: f64| (cap > 0.0).then(|| flow / cap);
+    let direct = ratio(direct_flow_mw, capacity.0);
+    let reverse = ratio(reverse_flow_mw, capacity.1);
+    let larger = match (direct, reverse) {
+        (Some(d), Some(r)) => d.max(r),
+        (Some(x), None) | (None, Some(x)) => x,
+        (None, None) => return None,
+    };
+    Some(larger * 100.0)
+}
 
 /// Look up the duration in hours for the block identified by `(stage_id, block_id)`.
 ///
@@ -1877,6 +1941,8 @@ fn build_thermals_batch<'a>(
 /// - `net_flow_mwh = net_flow_mw * block_duration_hours`
 /// - `losses_mw = (1.0 - loss_factor) * (direct_flow_mw + reverse_flow_mw)`
 /// - `losses_mwh = losses_mw * block_duration_hours`
+/// - `direct_capacity_mw`, `reverse_capacity_mw` from `line_capacities`, null when absent
+/// - `loading_percent` from [`loading_percent`], null without capacity
 ///
 /// A `line_id` absent from `loss_factors` defaults to loss factor `1.0`
 /// (zero losses).
@@ -1890,6 +1956,7 @@ fn build_exchanges_batch<'a>(
     scenario_id: i32,
     block_durations: &[Vec<f64>],
     loss_factors: &HashMap<i32, f64>,
+    line_capacities: &LineCapacities,
     n: usize,
 ) -> Result<RecordBatch, OutputError> {
     let schema = exchanges_schema();
@@ -1907,11 +1974,15 @@ fn build_exchanges_batch<'a>(
     let mut losses_mwh_col = Float64Builder::with_capacity(n);
     let mut exchange_cost = Float64Builder::with_capacity(n);
     let mut operative_state_code = Int8Builder::with_capacity(n);
+    let mut direct_capacity_mw = Float64Builder::with_capacity(n);
+    let mut reverse_capacity_mw = Float64Builder::with_capacity(n);
+    let mut loading_percent_col = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
 
         let lf = loss_factors.get(&r.line_id).copied().unwrap_or(1.0);
+        let capacity = line_capacity(line_capacities, r.line_id, r.stage_id, r.block_id);
 
         let net = r.direct_flow_mw - r.reverse_flow_mw;
         let total_flow = r.direct_flow_mw + r.reverse_flow_mw;
@@ -1930,6 +2001,11 @@ fn build_exchanges_batch<'a>(
         losses_mwh_col.append_value(losses * dur);
         exchange_cost.append_value(r.exchange_cost);
         operative_state_code.append_value(r.operative_state_code);
+        direct_capacity_mw.append_option(capacity.map(|c| c.0));
+        reverse_capacity_mw.append_option(capacity.map(|c| c.1));
+        loading_percent_col.append_option(
+            capacity.and_then(|c| loading_percent(r.direct_flow_mw, r.reverse_flow_mw, c)),
+        );
     }
 
     RecordBatch::try_new(
@@ -1948,6 +2024,9 @@ fn build_exchanges_batch<'a>(
             Arc::new(losses_mwh_col.finish()),
             Arc::new(exchange_cost.finish()),
             Arc::new(operative_state_code.finish()),
+            Arc::new(direct_capacity_mw.finish()),
+            Arc::new(reverse_capacity_mw.finish()),
+            Arc::new(loading_percent_col.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("exchanges", e.to_string()))
@@ -2884,11 +2963,12 @@ mod tests {
             0,
             &block_durations,
             &loss_factors,
+            &LineCapacities::new(),
             records.len(),
         )
         .expect("exchanges batch must build");
         assert_eq!(batch.num_rows(), 1);
-        assert_eq!(batch.num_columns(), 13, "exchanges schema has 13 columns");
+        assert_eq!(batch.num_columns(), 16, "exchanges schema has 16 columns");
 
         let net_flow_col = batch
             .column_by_name("net_flow_mw")
@@ -2913,6 +2993,163 @@ mod tests {
             "losses_mw must equal 2.5, got {}",
             losses_arr.value(0)
         );
+    }
+
+    fn exchange_record(
+        stage_id: u32,
+        block_id: u32,
+        line_id: i32,
+        direct_flow_mw: f64,
+        reverse_flow_mw: f64,
+    ) -> ExchangeWriteRecord {
+        ExchangeWriteRecord {
+            stage_id,
+            node_id: 0,
+            block_id: Some(block_id),
+            line_id,
+            direct_flow_mw,
+            reverse_flow_mw,
+            exchange_cost: 0.0,
+            operative_state_code: 2,
+        }
+    }
+
+    fn nullable_f64_column(batch: &RecordBatch, name: &str) -> Vec<Option<f64>> {
+        batch
+            .column_by_name(name)
+            .unwrap_or_else(|| panic!("{name} column must exist"))
+            .as_any()
+            .downcast_ref::<arrow::array::Float64Array>()
+            .unwrap_or_else(|| panic!("{name} must be Float64Array"))
+            .iter()
+            .collect()
+    }
+
+    #[test]
+    fn build_exchanges_batch_loading_is_the_larger_direction_and_null_without_capacity() {
+        let block_durations = vec![vec![1.0_f64, 1.0, 1.0, 1.0]];
+        let line_capacities = LineCapacities::from([(
+            (1, 0),
+            vec![(100.0, 50.0), (100.0, 50.0), (0.0, 0.0), (0.0, 80.0)],
+        )]);
+        let records = [
+            exchange_record(0, 0, 1, 100.0, 0.0),
+            exchange_record(0, 1, 1, 30.0, 40.0),
+            exchange_record(0, 2, 1, 0.0, 0.0),
+            exchange_record(0, 3, 1, 0.0, 20.0),
+            exchange_record(1, 0, 7, 10.0, 0.0),
+        ];
+
+        let batch = build_exchanges_batch(
+            records.iter(),
+            0,
+            &block_durations,
+            &HashMap::new(),
+            &line_capacities,
+            records.len(),
+        )
+        .expect("exchanges batch must build");
+
+        assert_eq!(
+            nullable_f64_column(&batch, "direct_capacity_mw"),
+            [Some(100.0), Some(100.0), Some(0.0), Some(0.0), None]
+        );
+        assert_eq!(
+            nullable_f64_column(&batch, "reverse_capacity_mw"),
+            [Some(50.0), Some(50.0), Some(0.0), Some(80.0), None]
+        );
+        assert_eq!(
+            nullable_f64_column(&batch, "loading_percent"),
+            [Some(100.0), Some(80.0), None, Some(25.0), None]
+        );
+    }
+
+    #[test]
+    fn line_capacities_read_study_stage_block_bounds_and_zero_a_dormant_line() {
+        use novomodelo_core::resolved::{
+            BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, ContractBlockBounds,
+            HydroBlockBounds, HydroStageBounds, LineBlockBounds, PumpingBlockBounds,
+            ResolvedBlockBounds, ResolvedBounds, ThermalBlockBounds,
+        };
+
+        let mut overlay = ResolvedBlockBounds::new(&BlockBoundsCountsSpec {
+            n_hydros: 0,
+            n_thermals: 0,
+            n_lines: 2,
+            n_pumping: 0,
+            n_contracts: 0,
+            n_stages: 2,
+            max_blocks: 2,
+        });
+        overlay
+            .line_override_mut(1, 0, 1)
+            .expect("cell must exist for a fixture-sized overlay")
+            .reverse_mw = Some(70.0);
+        let mut bounds = ResolvedBounds::new(
+            &BoundsCountsSpec {
+                n_hydros: 0,
+                n_thermals: 0,
+                n_lines: 2,
+                n_pumping: 0,
+                n_contracts: 0,
+                n_stages: 2,
+            },
+            &BoundsDefaults {
+                hydro: HydroStageBounds {
+                    min_storage_hm3: 0.0,
+                    max_storage_hm3: 0.0,
+                    filling_min_rate_m3s: 0.0,
+                    water_withdrawal_m3s: 0.0,
+                },
+                hydro_block: HydroBlockBounds::default(),
+                thermal_block: ThermalBlockBounds {
+                    min_generation_mw: 0.0,
+                    max_generation_mw: 0.0,
+                    cost_per_mwh: 0.0,
+                },
+                line_block: LineBlockBounds {
+                    direct_mw: 300.0,
+                    reverse_mw: 200.0,
+                },
+                pumping_block: PumpingBlockBounds {
+                    min_flow_m3s: 0.0,
+                    max_flow_m3s: 0.0,
+                },
+                contract_block: ContractBlockBounds {
+                    min_mw: 0.0,
+                    max_mw: 0.0,
+                    price_per_mwh: 0.0,
+                },
+            },
+        );
+        bounds.set_block_overlay(overlay);
+
+        let open_line = make_line(4, 1, 1);
+        let mut retiring_line = make_line(9, 1, 1);
+        retiring_line.exit_stage_id = Some(1);
+        let stages: Vec<Stage> = [-1, 0, 1]
+            .into_iter()
+            .map(|id| {
+                let mut stage = crate::test_support::make_stage_with_blocks(id, 2);
+                stage.index = usize::try_from(id).unwrap_or(0);
+                stage
+            })
+            .collect();
+        let system = SystemBuilder::new()
+            .buses(vec![make_bus_with_deficit(1, 1000.0)])
+            .lines(vec![open_line, retiring_line])
+            .stages(stages)
+            .bounds(bounds)
+            .build()
+            .expect("valid system");
+
+        let caps = line_capacities(&system);
+
+        assert_eq!(caps.len(), 4, "one entry per (line, study stage)");
+        assert_eq!(caps[&(4, 0)], [(300.0, 200.0), (300.0, 200.0)]);
+        assert_eq!(caps[&(9, 0)], [(300.0, 200.0), (300.0, 70.0)]);
+        assert_eq!(caps[&(4, 1)], [(300.0, 200.0), (300.0, 200.0)]);
+        assert_eq!(caps[&(9, 1)], [(0.0, 0.0), (0.0, 0.0)]);
     }
 
     #[test]
