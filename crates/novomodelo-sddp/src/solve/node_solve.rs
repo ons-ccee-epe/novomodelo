@@ -29,7 +29,7 @@ use super::{
     LazyInputs, StageOpeningSolver,
     stage_solve::{
         StageInputs, advance_worker_state, fill_unscaled, fill_unscaled_dual,
-        run_stage_solve_terminal_static,
+        fill_unscaled_reduced_cost, run_stage_solve_terminal_static,
     },
 };
 
@@ -182,6 +182,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface + Send>(
     // `ws`; restored after the last read so the next stage reuses the allocation.
     let mut unscaled_primal = std::mem::take(&mut ws.scratch.unscaled_primal);
     let mut unscaled_dual = std::mem::take(&mut ws.scratch.unscaled_dual);
+    let mut unscaled_reduced_cost = std::mem::take(&mut ws.scratch.unscaled_reduced_cost);
     let (cut_row_slots, mut state_duals, mut coupled_duals, mut cut_dual_slots) = if fuses {
         (
             std::mem::take(&mut ws.scratch.cut_slots_buf),
@@ -234,6 +235,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface + Send>(
         // resident cut rows follow it) and the reader takes structural indices
         // only: never check `dual.len()` against the template's row count.
         fill_unscaled_dual(&mut unscaled_dual, view.dual, row_scale);
+        fill_unscaled_reduced_cost(&mut unscaled_reduced_cost, view.reduced_costs, col_scale);
     }
     // The terminal boundary theta prices the post-horizon value-to-go and stays in
     // the cost; the interior form would drop it from the UB alone.
@@ -287,6 +289,7 @@ pub(crate) fn solve_stage_node<S: SolverInterface + Send>(
 
     ws.scratch.unscaled_primal = unscaled_primal;
     ws.scratch.unscaled_dual = unscaled_dual;
+    ws.scratch.unscaled_reduced_cost = unscaled_reduced_cost;
     advance_worker_state(
         ws,
         state,

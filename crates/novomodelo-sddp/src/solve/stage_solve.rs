@@ -295,6 +295,24 @@ pub(crate) fn fill_unscaled(out: &mut Vec<f64>, scaled: &[f64], col_scale: &[f64
     }
 }
 
+/// Unscale a reduced-cost vector into `out`: `rc_original[j] = rc_scaled[j] /
+/// col_scale[j]` — divided, not multiplied, the inverse of [`fill_unscaled`].
+/// Empty `col_scale` means no scaling.
+pub(crate) fn fill_unscaled_reduced_cost(out: &mut Vec<f64>, scaled: &[f64], col_scale: &[f64]) {
+    debug_assert!(
+        col_scale.is_empty() || col_scale.len() == scaled.len(),
+        "col_scale length {} != reduced-cost length {}",
+        col_scale.len(),
+        scaled.len()
+    );
+    out.clear();
+    if col_scale.is_empty() {
+        out.extend_from_slice(scaled);
+    } else {
+        out.extend(scaled.iter().zip(col_scale.iter()).map(|(&rc, &d)| rc / d));
+    }
+}
+
 /// Unscale a dual vector into `out`: `dual_original[i] = row_scale[i] *
 /// dual_scaled[i]` for structural rows; rows beyond the template length (cut
 /// rows) have implicit `row_scale = 1.0`. Empty `row_scale` means no scaling.
@@ -466,8 +484,9 @@ mod tests {
     };
 
     use super::{
-        REGION_ORDER, StageInputs, StateRegion, assemble_outgoing_state, run_stage_solve,
-        run_stage_solve_over, run_stage_solve_terminal_static,
+        REGION_ORDER, StageInputs, StateRegion, assemble_outgoing_state,
+        fill_unscaled_reduced_cost, run_stage_solve, run_stage_solve_over,
+        run_stage_solve_terminal_static,
     };
     use crate::{
         SddpError,
@@ -2360,5 +2379,19 @@ mod tests {
             "rebuilt lag[0] hydro 1 should be {expected_h1}, got {}",
             state[lag_start + 1]
         );
+    }
+
+    #[test]
+    fn unscaled_reduced_cost_divides_by_the_column_scale() {
+        let mut out = vec![99.0; 7];
+        fill_unscaled_reduced_cost(&mut out, &[6.0, -3.0, 0.5], &[2.0, 4.0, 0.25]);
+        assert_eq!(out, vec![3.0, -0.75, 2.0]);
+    }
+
+    #[test]
+    fn unscaled_reduced_cost_without_scaling_copies_the_input() {
+        let mut out = Vec::new();
+        fill_unscaled_reduced_cost(&mut out, &[1.5, -2.0], &[]);
+        assert_eq!(out, vec![1.5, -2.0]);
     }
 }

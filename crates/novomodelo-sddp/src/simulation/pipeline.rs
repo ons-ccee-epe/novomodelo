@@ -485,6 +485,7 @@ pub(crate) fn extract_sim_stage_result(
         ncs_col_upper_extract_buf,
         unscaled_primal,
         unscaled_dual,
+        unscaled_reduced_cost,
         realized_inflow_buf,
         incoming_lags_buf,
         generic,
@@ -559,6 +560,7 @@ pub(crate) fn extract_sim_stage_result(
     let view = SolutionView {
         primal: unscaled_primal,
         dual: unscaled_dual,
+        reduced_costs: unscaled_reduced_cost,
         objective: view_objective,
         objective_coeffs: &ctx.template(t).objective,
         row_lower: row_lower_ref,
