@@ -1707,9 +1707,9 @@ impl PtBr {
 
     fn filling_seed_label(legacy_format: bool, seed: f64) -> String {
         if legacy_format {
-            format!("semente de filling_storage ({seed})")
+            format!("valor inicial de filling_storage ({seed})")
         } else {
-            format!("semente de storage_hm3 em boundary_conditions.json ({seed})")
+            format!("valor inicial de storage_hm3 em boundary_conditions.json ({seed})")
         }
     }
 
@@ -1844,7 +1844,7 @@ impl PtBr {
                 min_storage_hm3,
             } => format!(
                 "Hydro {hydro_id}: {} deve estar em [0, min_storage_hm3) = [0, {min_storage_hm3}); \
-                 a semente deve ser estritamente menor que o volume morto",
+                 o valor inicial deve ser estritamente menor que o volume morto",
                 Self::filling_seed_label(*legacy_format, *seed)
             ),
             HydroDiagnostic::FillingHydroHasExit {
@@ -1852,8 +1852,8 @@ impl PtBr {
                 exit_stage_id,
             } => format!(
                 "Hydro {hydro_id}: exit_stage_id ({exit_stage_id}) está definido em uma usina \
-                 hidrelétrica em fase de enchimento; uma usina em enchimento só tem entrada, e a \
-                 saída é mal posta para um reservatório que carrega estado"
+                 hidrelétrica com fase de enchimento; uma usina com fase de enchimento só tem \
+                 entrada, e a saída é mal posta para um reservatório que carrega estado"
             ),
             HydroDiagnostic::FillingSeedNotEmpty {
                 hydro_id,
@@ -1862,8 +1862,8 @@ impl PtBr {
                 start_stage_id,
             } => format!(
                 "Hydro {hydro_id}: {} deve ser 0 (reservatório vazio) quando start_stage_id \
-                 ({start_stage_id}) > 0; uma fase PreFilling mantém o armazenamento fixo na \
-                 semente antes de a barragem existir",
+                 ({start_stage_id}) > 0; uma fase PreFilling mantém o armazenamento fixo no \
+                 valor inicial antes de a barragem existir",
                 Self::filling_seed_label(*legacy_format, *seed)
             ),
             HydroDiagnostic::InitialStorageOutOfRange {
@@ -1913,8 +1913,8 @@ impl PtBr {
                 let pair_word = plural(rises.len(), "par", "pares");
                 format!(
                     "O armazenamento mínimo sobe acima do piso do estágio anterior em {} \
-                     {pair_word} (UHE, estágio), de modo que um estágio cuja afluência não cobre \
-                     a elevação é inviável: {}",
+                     {pair_word} (UHE, estágio), de modo que um estágio cuja afluência não \
+                     consiga cobrir a elevação é inviável: {}",
                     rises.len(),
                     rises
                         .iter()
@@ -3212,8 +3212,8 @@ impl PtBr {
                 "Hydro {hydro_id}: o cronograma de enchimento é insuficiente para atingir o \
                  volume morto antes do estágio {entry_stage_id}; a capacidade acumulada à taxa \
                  mínima nos estágios [{start_stage_id}, {entry_stage_id}) é {capacity_hm3} hm3, \
-                 mas são necessários {required_hm3} hm3 (min_storage {min_storage_hm3} - semente \
-                 {seed_hm3})"
+                 mas são necessários {required_hm3} hm3 (min_storage {min_storage_hm3} - valor \
+                 inicial {seed_hm3})"
             ),
         }
     }

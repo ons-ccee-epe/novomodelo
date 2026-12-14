@@ -10,8 +10,9 @@ use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
-    BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
-    SeasonDiagnostic, StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
+    BlockBoundsDiagnostic, BoundFamily, Diagnostic, HydroDiagnostic, InflowSeedingDiagnostic,
+    ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic, StagesDiagnostic,
+    StructuralDiagnostic, ThermalDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -3210,6 +3211,74 @@ fn pt_br_sddp_and_backend_errors_print_the_decided_wording() {
         !missing.contains("requer configuração ausente"),
         "{missing}"
     );
+}
+
+#[test]
+fn pt_br_filling_diagnostics_print_the_decided_wording() {
+    let hydro = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Hydro(named_sample(
+            HydroDiagnostic::samples(),
+            name,
+        )))
+    };
+    for (legacy_format, label) in [
+        (true, "valor inicial de filling_storage (120.5)"),
+        (
+            false,
+            "valor inicial de storage_hm3 em boundary_conditions.json (120.5)",
+        ),
+    ] {
+        let below = PtBr.diagnostic(&Diagnostic::Hydro(
+            HydroDiagnostic::FillingSeedNotBelowDeadVolume {
+                hydro_id: 3,
+                legacy_format,
+                seed: 120.5,
+                min_storage_hm3: 100.0,
+            },
+        ));
+        assert!(below.contains(label), "{below}");
+        assert!(
+            below.contains("o valor inicial deve ser estritamente menor que o volume morto"),
+            "{below}"
+        );
+        assert!(!below.contains("semente"), "{below}");
+    }
+    let not_empty = hydro("FillingSeedNotEmpty");
+    assert!(
+        not_empty.contains("valor inicial de storage_hm3 em boundary_conditions.json (5.5)"),
+        "{not_empty}"
+    );
+    assert!(
+        not_empty
+            .contains("mantém o armazenamento fixo no valor inicial antes de a barragem existir"),
+        "{not_empty}"
+    );
+    assert!(!not_empty.contains("semente"), "{not_empty}");
+    let exit = hydro("FillingHydroHasExit");
+    assert!(
+        exit.contains(
+            "está definido em uma usina hidrelétrica com fase de enchimento; uma usina com fase \
+             de enchimento só tem entrada"
+        ),
+        "{exit}"
+    );
+    assert!(!exit.contains("em fase de enchimento"), "{exit}");
+    assert!(!exit.contains("em enchimento"), "{exit}");
+    let rises = hydro("HardStorageFloorRises");
+    assert!(
+        rises.contains("cuja afluência não consiga cobrir a elevação é inviável"),
+        "{rises}"
+    );
+    assert!(!rises.contains("não cobre"), "{rises}");
+    let short = PtBr.diagnostic(&Diagnostic::Scenarios(named_sample(
+        ScenariosDiagnostic::samples(),
+        "FillingScheduleShortOfDeadVolume",
+    )));
+    assert!(
+        short.contains("(min_storage 100 - valor inicial 20)"),
+        "{short}"
+    );
+    assert!(!short.contains("semente"), "{short}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
