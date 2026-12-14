@@ -34,7 +34,9 @@ pub mod simulation;
 pub mod training;
 
 pub use estimation::{EstimationConfig, OrderSelectionMethod};
-pub use exports::{ExportsConfig, ForwardPassesExportConfig, IterationSelection};
+pub use exports::{
+    DualFamily, DualsExportConfig, ExportsConfig, ForwardPassesExportConfig, IterationSelection,
+};
 pub use modeling::{
     InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig,
     InflowResidualDistribution, ModelingConfig,
@@ -128,6 +130,8 @@ pub struct Config {
 /// | `exports.forward_passes.iterations.values` empty or holding 0            | [`LoadError::SchemaError`] |
 /// | `exports.forward_passes.iterations.values` repeated or not increasing    | [`LoadError::SchemaError`] |
 /// | `exports.forward_passes.iterations.values` above every `iteration_limit` | [`LoadError::SchemaError`] |
+/// | `exports.duals` `selected`/`all` while `simulation.enabled` is `false`   | [`LoadError::SchemaError`] |
+/// | `exports.duals.families` empty or repeating a family                     | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -209,6 +213,7 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
     config
         .exports
         .check_forward_passes(&config.training, path)?;
+    config.exports.check_duals(&config.simulation, path)?;
 
     Ok(())
 }

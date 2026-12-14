@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::LoadError;
-use crate::config::{StoppingRuleConfig, TrainingConfig};
+use crate::config::{SimulationConfig, StoppingRuleConfig, TrainingConfig};
 
 /// Export flags controlling which outputs are written to disk
 /// (`config.json → exports`).
@@ -43,6 +43,10 @@ pub struct ExportsConfig {
     /// Export the forward passes of the selected training iterations. Absent
     /// or `null` exports none. Requires `training.enabled`.
     pub forward_passes: Option<ForwardPassesExportConfig>,
+
+    /// Simulation duals to export, keyed by `method`. Absent selects
+    /// `default`; `selected` and `all` require `simulation.enabled`.
+    pub duals: DualsExportConfig,
 }
 
 /// Forward-pass export settings (`config.json → exports.forward_passes`).
@@ -79,7 +83,136 @@ pub enum IterationSelection {
     },
 }
 
+/// Simulation dual export settings (`config.json → exports.duals`), keyed by
+/// `method`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DualsExportConfig {
+    /// The families in [`DualFamily::DEFAULT`].
+    #[default]
+    Default,
+    /// The listed families.
+    Selected {
+        /// Families to export, each listed once; at least one.
+        families: Vec<DualFamily>,
+    },
+    /// Every family.
+    All,
+}
+
+impl DualsExportConfig {
+    /// Whether this setting exports `family`.
+    #[must_use]
+    pub fn exports(&self, family: DualFamily) -> bool {
+        match self {
+            Self::Default => DualFamily::DEFAULT.contains(&family),
+            Self::Selected { families } => families.contains(&family),
+            Self::All => true,
+        }
+    }
+}
+
+/// A family of simulation duals: the duals of one family of LP rows, or the
+/// reduced costs of one family of column bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DualFamily {
+    /// Water-balance rows (the water value).
+    WaterBalance,
+    /// Water travel-time rows.
+    TravelTime,
+    /// Load-balance rows (the marginal cost of demand).
+    LoadBalance,
+    /// Hydro production-function plane rows.
+    Fpha,
+    /// Evaporation rows.
+    Evaporation,
+    /// Minimum-outflow rows.
+    MinOutflow,
+    /// Maximum-outflow rows.
+    MaxOutflow,
+    /// Per-cell minimum turbined-flow rows.
+    MinTurbine,
+    /// Per-cell minimum generation rows.
+    MinGeneration,
+    /// Plant minimum turbined-flow rows.
+    PlantMinTurbine,
+    /// Plant minimum generation rows.
+    PlantMinGeneration,
+    /// Plant maximum turbined-flow rows.
+    PlantMaxTurbine,
+    /// Plant maximum generation rows.
+    PlantMaxGeneration,
+    /// Reservoir filling-target rows.
+    FillingTarget,
+    /// Minimum-storage floor rows of a filled reservoir.
+    FilledMinStorageFloor,
+    /// The three anticipated-dispatch row families, together.
+    AnticipatedDispatch,
+    /// Generic constraint rows.
+    GenericConstraint,
+    /// Cut rows of the future-cost function.
+    Cuts,
+    /// Reduced costs of the line flow bounds, direct and reverse (the
+    /// interchange benefit).
+    InterchangeBenefit,
+    /// Reduced costs of the final-storage bounds.
+    StorageBounds,
+    /// Reduced costs of the thermal generation bounds.
+    ThermalGenerationBounds,
+    /// Reduced costs of the per-cell turbined-flow bounds.
+    CellTurbineBounds,
+}
+
+impl DualFamily {
+    /// The families an absent `exports.duals`, or `method: default`, exports.
+    pub const DEFAULT: [Self; 5] = [
+        Self::WaterBalance,
+        Self::LoadBalance,
+        Self::TravelTime,
+        Self::AnticipatedDispatch,
+        Self::InterchangeBenefit,
+    ];
+
+    fn config_name(self) -> String {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => name,
+            _ => format!("{self:?}"),
+        }
+    }
+}
+
 impl ExportsConfig {
+    pub(crate) fn check_duals(
+        &self,
+        simulation: &SimulationConfig,
+        config_path: &Path,
+    ) -> Result<(), LoadError> {
+        let refuse = |field: &str, message: String| {
+            Err(LoadError::SchemaError {
+                path: config_path.to_path_buf(),
+                field: field.to_string(),
+                message,
+            })
+        };
+        match &self.duals {
+            DualsExportConfig::Selected { .. } | DualsExportConfig::All if !simulation.enabled => {
+                refuse(
+                    "exports.duals",
+                    "duals are exported only by a run that simulates, but \
+                     simulation.enabled is false; set simulation.enabled to true or \
+                     remove exports.duals"
+                        .to_string(),
+                )
+            }
+            DualsExportConfig::Selected { families } => check_family_list(families)
+                .map_or(Ok(()), |message| refuse("exports.duals.families", message)),
+            DualsExportConfig::Default | DualsExportConfig::All => Ok(()),
+        }
+    }
+
     pub(crate) fn check_forward_passes(
         &self,
         training: &TrainingConfig,
@@ -138,6 +271,24 @@ fn largest_iteration_limit(training: &TrainingConfig) -> Option<u32> {
         .max()
 }
 
+fn check_family_list(families: &[DualFamily]) -> Option<String> {
+    if families.is_empty() {
+        return Some(
+            "families is empty; list at least one family, or use method default".to_string(),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    families
+        .iter()
+        .find(|family| !seen.insert(**family))
+        .map(|repeated| {
+            format!(
+                "family {} is listed more than once; list each family once",
+                repeated.config_name()
+            )
+        })
+}
+
 fn check_iteration_list(values: &[u32], largest_limit: Option<u32>) -> Option<String> {
     if values.is_empty() {
         return Some("values is empty; list at least one iteration".to_string());
@@ -175,7 +326,7 @@ fn check_iteration_list(values: &[u32], largest_limit: Option<u32>) -> Option<St
 mod tests {
     use std::path::Path;
 
-    use super::IterationSelection;
+    use super::{DualFamily, DualsExportConfig, IterationSelection};
     use crate::LoadError;
     use crate::config::{Config, validate_config};
 
@@ -377,5 +528,155 @@ mod tests {
     fn a_missing_method_field_is_refused_at_parse() {
         let json = config_json(true, Some(r#"{"method": "list"}"#));
         assert!(serde_json::from_str::<Config>(&json).is_err());
+    }
+
+    fn duals_config_json(simulation_enabled: bool, duals: Option<&str>) -> String {
+        let exports = duals.map_or_else(String::new, |duals| {
+            format!(r#", "exports": {{"duals": {duals}}}"#)
+        });
+        format!(
+            r#"{{"training": {{"selection": {{"method": "sampled", "forward_passes": 2}}, "stopping_rules": [{{"type": "iteration_limit", "limit": 5}}]}}, "simulation": {{"enabled": {simulation_enabled}}}{exports}}}"#
+        )
+    }
+
+    fn load_duals(simulation_enabled: bool, duals: Option<&str>) -> Result<Config, LoadError> {
+        let config: Config =
+            serde_json::from_str(&duals_config_json(simulation_enabled, duals)).unwrap();
+        validate_config(&config, Path::new("config.json")).map(|()| config)
+    }
+
+    fn assert_duals_refused(simulation_enabled: bool, duals: &str, field: &str, fragment: &str) {
+        match load_duals(simulation_enabled, Some(duals)) {
+            Err(LoadError::SchemaError {
+                field: got_field,
+                message,
+                ..
+            }) => {
+                assert_eq!(got_field, field, "message: {message}");
+                assert!(
+                    message.contains(fragment),
+                    "message {message:?} lacks {fragment:?}"
+                );
+            }
+            other => panic!("expected SchemaError on {field}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn absent_duals_key_selects_the_default_families() {
+        for simulation_enabled in [true, false] {
+            let duals = load_duals(simulation_enabled, None).unwrap().exports.duals;
+            assert_eq!(duals, DualsExportConfig::Default);
+        }
+    }
+
+    #[test]
+    fn default_duals_export_the_water_value_cmo_travel_time_anticipated_and_interchange() {
+        let duals = DualsExportConfig::Default;
+        for family in [
+            DualFamily::WaterBalance,
+            DualFamily::LoadBalance,
+            DualFamily::TravelTime,
+            DualFamily::AnticipatedDispatch,
+            DualFamily::InterchangeBenefit,
+        ] {
+            assert!(duals.exports(family), "{family:?}");
+        }
+        for family in [
+            DualFamily::Fpha,
+            DualFamily::Cuts,
+            DualFamily::StorageBounds,
+            DualFamily::GenericConstraint,
+        ] {
+            assert!(!duals.exports(family), "{family:?}");
+        }
+    }
+
+    #[test]
+    fn each_duals_method_parses() {
+        assert_eq!(
+            load_duals(true, Some(r#"{"method": "default"}"#))
+                .unwrap()
+                .exports
+                .duals,
+            DualsExportConfig::Default
+        );
+        assert_eq!(
+            load_duals(true, Some(r#"{"method": "all"}"#))
+                .unwrap()
+                .exports
+                .duals,
+            DualsExportConfig::All
+        );
+        assert_eq!(
+            load_duals(
+                true,
+                Some(r#"{"method": "selected", "families": ["fpha", "interchange_benefit"]}"#)
+            )
+            .unwrap()
+            .exports
+            .duals,
+            DualsExportConfig::Selected {
+                families: vec![DualFamily::Fpha, DualFamily::InterchangeBenefit]
+            }
+        );
+    }
+
+    #[test]
+    fn selected_duals_export_only_the_listed_families() {
+        let duals = DualsExportConfig::Selected {
+            families: vec![DualFamily::Fpha],
+        };
+        assert!(duals.exports(DualFamily::Fpha));
+        assert!(!duals.exports(DualFamily::WaterBalance));
+        assert!(DualsExportConfig::All.exports(DualFamily::CellTurbineBounds));
+    }
+
+    #[test]
+    fn default_duals_are_accepted_without_simulation() {
+        load_duals(false, Some(r#"{"method": "default"}"#)).unwrap();
+    }
+
+    #[test]
+    fn selected_and_all_duals_are_refused_without_simulation() {
+        for duals in [
+            r#"{"method": "all"}"#,
+            r#"{"method": "selected", "families": ["fpha"]}"#,
+        ] {
+            assert_duals_refused(false, duals, "exports.duals", "simulation.enabled is false");
+        }
+    }
+
+    #[test]
+    fn an_empty_family_list_is_refused() {
+        assert_duals_refused(
+            true,
+            r#"{"method": "selected", "families": []}"#,
+            "exports.duals.families",
+            "families is empty",
+        );
+    }
+
+    #[test]
+    fn a_repeated_family_is_refused_by_its_config_name() {
+        assert_duals_refused(
+            true,
+            r#"{"method": "selected", "families": ["travel_time", "fpha", "travel_time"]}"#,
+            "exports.duals.families",
+            "family travel_time is listed more than once",
+        );
+    }
+
+    #[test]
+    fn an_unknown_family_or_method_is_refused_at_parse() {
+        for duals in [
+            r#"{"method": "selected", "families": ["gnl"]}"#,
+            r#"{"method": "some"}"#,
+            r#"{"method": "selected"}"#,
+            r#"{}"#,
+        ] {
+            let json = duals_config_json(true, Some(duals));
+            assert!(serde_json::from_str::<Config>(&json).is_err(), "{duals}");
+        }
     }
 }
