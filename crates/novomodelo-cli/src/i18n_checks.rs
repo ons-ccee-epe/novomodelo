@@ -2676,6 +2676,56 @@ fn pt_br_color_help_prints_the_decided_wording() {
     assert!(!always.contains("fluxo"), "{always}");
 }
 
+#[test]
+fn pt_br_run_help_prints_the_decided_wording() {
+    let short = PtBr::RUN_COMM_BACKEND_HELP;
+    assert!(
+        short.contains("quando iniciado por um lançador MPI (`mpiexec`/`mpirun`/`srun`) e `local`"),
+        "{short}"
+    );
+    assert!(
+        short.contains("`local` força a execução em processo único;"),
+        "{short}"
+    );
+    assert!(
+        short.contains("e iniciado por um lançador MPI) [padrão: auto]"),
+        "{short}"
+    );
+    assert!(
+        !short.contains("iniciado sob") && !short.contains("força o processo único"),
+        "{short}"
+    );
+    let long = PtBr::RUN_COMM_BACKEND_LONG_HELP;
+    assert_eq!(
+        long.matches("iniciado por um lançador MPI").count(),
+        3,
+        "{long}"
+    );
+    assert!(
+        long.contains("`local` força a execução em processo único;"),
+        "{long}"
+    );
+    assert!(
+        !long.contains("iniciado sob") && !long.contains("força o processo único"),
+        "{long}"
+    );
+    let auto = PtBr::COMM_BACKEND_AUTO_HELP;
+    assert!(
+        auto.contains("o backend MPI quando iniciado por um lançador MPI"),
+        "{auto}"
+    );
+    assert!(!auto.contains("iniciado sob"), "{auto}");
+    let threads = PtBr::RUN_THREADS_HELP;
+    assert!(
+        threads.contains("Threads de trabalho por processo (rank MPI) para o processamento"),
+        "{threads}"
+    );
+    assert!(
+        threads.ends_with("O padrão é 1 quando a opção é omitida"),
+        "{threads}"
+    );
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
