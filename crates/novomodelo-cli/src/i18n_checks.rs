@@ -749,24 +749,15 @@ fn par_order_detail_sample() -> ParOrderDetail {
 }
 
 fn policy_load_warning_sample(name: &str) -> PolicyLoadWarning {
-    PolicyLoadWarning::samples()
-        .into_iter()
-        .find_map(|(sample, warning)| (sample == name).then_some(warning))
-        .expect("the sample exists")
+    named_sample(PolicyLoadWarning::samples(), name)
 }
 
 fn inflow_residual_warning_sample(name: &str) -> InflowResidualWarning {
-    InflowResidualWarning::samples()
-        .into_iter()
-        .find_map(|(sample, warning)| (sample == name).then_some(warning))
-        .expect("the sample exists")
+    named_sample(InflowResidualWarning::samples(), name)
 }
 
 fn validation_reason_sample(name: &str) -> ValidationReason {
-    ValidationReason::samples()
-        .into_iter()
-        .find_map(|(sample, reason)| (sample == name).then_some(reason))
-        .expect("the sample exists")
+    named_sample(ValidationReason::samples(), name)
 }
 
 fn named_sample<R>(samples: Vec<(&'static str, R)>, name: &str) -> R {
@@ -777,10 +768,7 @@ fn named_sample<R>(samples: Vec<(&'static str, R)>, name: &str) -> R {
 }
 
 fn schema_reason_sample(name: &str) -> SchemaReason {
-    SchemaReason::samples()
-        .into_iter()
-        .find_map(|(sample, reason)| (sample == name).then_some(reason))
-        .expect("the sample exists")
+    named_sample(SchemaReason::samples(), name)
 }
 
 fn summary_cases() -> Vec<Case> {
@@ -859,10 +847,7 @@ fn pt_br_differs_from_en() {
 #[test]
 fn pt_br_diagnostics_differ_from_en() {
     for (name, diagnostic) in Diagnostic::samples() {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(&name) {
             continue;
         }
         assert_ne!(
@@ -915,10 +900,7 @@ fn payload_lines_match_golden() {
             });
             let token = family.to_string();
             assert!(
-                !PtBr.diagnostic(&diagnostic).contains(&token)
-                    || IDENTICAL_ALLOWED
-                        .iter()
-                        .any(|(allowed, _)| *allowed == token),
+                !PtBr.diagnostic(&diagnostic).contains(&token) || is_identical_allowed(&token),
                 "{name}: the Portuguese line keeps the English family token {token}"
             );
             (name, vec![Active.diagnostic(&diagnostic)])
@@ -1588,10 +1570,7 @@ fn pt_br_parse_details_differ_from_en() {
         let en = En.parse_detail(&detail);
         assert_eq!(en, detail.to_string(), "{name}: English is not the Display");
         let pt = PtBr.parse_detail(&detail);
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             assert_eq!(pt, en, "{name}: external text must be kept verbatim");
             continue;
         }
@@ -2003,10 +1982,7 @@ fn core_validation_error_samples() -> Vec<(&'static str, ValidationError)> {
 }
 
 fn core_validation_error_sample(name: &str) -> ValidationError {
-    core_validation_error_samples()
-        .into_iter()
-        .find_map(|(sample, error)| (sample == name).then_some(error))
-        .expect("the sample exists")
+    named_sample(core_validation_error_samples(), name)
 }
 
 #[test]
@@ -2088,10 +2064,7 @@ fn pt_br_constraint_reasons_differ_from_en() {
         let en = En.constraint_reason(&reason);
         assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
         let pt = PtBr.constraint_reason(&reason);
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             assert_eq!(pt, en, "{name}: untranslated text must equal the English");
             continue;
         }
