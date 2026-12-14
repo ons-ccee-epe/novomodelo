@@ -47,11 +47,7 @@ pub struct PtBr;
         reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
     )
 )]
-fn plural<N: Copy + PartialEq + From<u8>>(
-    n: N,
-    one: &'static str,
-    many: &'static str,
-) -> &'static str {
+pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -> T {
     if n == N::from(1) { one } else { many }
 }
 
