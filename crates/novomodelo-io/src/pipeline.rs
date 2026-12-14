@@ -54,7 +54,6 @@ pub(crate) fn run_pipeline_with_artifacts(
     let Some(mut data) = validate_schema(path, &manifest, &mut ctx) else {
         return ctx.into_result().and(Err(LoadError::ConstraintError {
             reason: ConstraintReason::SchemaPhaseIncomplete,
-            entries: Vec::new(),
         }));
     };
 
@@ -244,7 +243,6 @@ pub(crate) fn run_pipeline_with_artifacts(
         .build()
         .map_err(|errs| LoadError::ConstraintError {
             reason: ConstraintReason::SystemBuild(errs),
-            entries: Vec::new(),
         })?;
 
     Ok((LoadedCase { system, artifacts }, report))

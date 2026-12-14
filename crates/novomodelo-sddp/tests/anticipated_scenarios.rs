@@ -1874,8 +1874,7 @@ mod anticipated_generic_constraint_e2e {
 
         let err = result.expect_err("validate_case must fail");
         let novomodelo_io::LoadError::ConstraintError {
-            reason: novomodelo_io::ConstraintReason::Findings,
-            entries,
+            reason: novomodelo_io::ConstraintReason::Findings(entries),
         } = &err
         else {
             panic!("expected ConstraintError with Findings reason, got: {err:?}");

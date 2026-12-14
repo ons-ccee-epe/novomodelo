@@ -388,7 +388,6 @@ mod tests {
             reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
                 cycle_ids: vec![EntityId(1), EntityId(2)],
             }]),
-            entries: Vec::new(),
         };
         let err = SddpError::Io(inner);
         let msg = err.to_string();
@@ -595,7 +594,6 @@ mod tests {
             ))),
             SddpError::Io(LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
-                entries: Vec::new(),
             }),
             SddpError::Validation(ValidationReason::Internal("bad config".to_owned())),
             SddpError::Infeasible {
@@ -629,7 +627,6 @@ mod tests {
             }),
             SddpError::Io(LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
-                entries: Vec::new(),
             }),
             SddpError::Validation(ValidationReason::Internal("test validation".to_owned())),
             SddpError::Infeasible {
@@ -721,7 +718,6 @@ mod tests {
             (
                 SddpError::Io(LoadError::ConstraintError {
                     reason: ConstraintReason::SchemaPhaseIncomplete,
-                    entries: Vec::new(),
                 }),
                 ErrorClass::InvalidInput,
             ),

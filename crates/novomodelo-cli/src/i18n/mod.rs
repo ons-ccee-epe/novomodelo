@@ -7,9 +7,7 @@ use std::fmt::{self, Display};
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
 use novomodelo_io::validation::diagnostic::Diagnostic;
-use novomodelo_io::{
-    ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason, ValidationEntry,
-};
+use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
 use novomodelo_sddp::{
@@ -430,29 +428,6 @@ pub trait DiagnosticText {
     fn library_warning(&self, code: &str, args: &[(&'static str, WarningValue)]) -> Option<String>;
 }
 
-/// The error description with each finding rendered through the catalog; the reason's own text
-/// when the error carries no findings.
-pub fn localized_description(
-    text: &impl DiagnosticText,
-    reason: &ConstraintReason,
-    entries: &[ValidationEntry],
-) -> String {
-    if entries.is_empty() {
-        return reason.to_string();
-    }
-    entries
-        .iter()
-        .map(|entry| {
-            entry.line_at(
-                text.entity(entry.diagnostic(), entry.entity.as_deref())
-                    .as_deref(),
-                text.diagnostic(entry.diagnostic()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// Text of the non-diagnostic status lines.
 pub trait CommandText {
     fn validate_valid_case(
@@ -573,7 +548,7 @@ pub trait PayloadText {
     /// A system-construction check that failed; entity types, field names and the filling reason stay verbatim.
     fn core_validation_error(&self, err: &ValidationError) -> String;
 
-    /// Why a load or estimation step raised a constraint error; ids, file names and field paths stay verbatim, and the findings reason renders nothing because the error's entries carry the text.
+    /// Why a load or estimation step raised a constraint error, validation findings included; ids, file names and field paths stay verbatim.
     fn constraint_reason(&self, reason: &ConstraintReason) -> String;
 
     /// Why a study's configuration or inputs failed validation; internal invariant text stays verbatim.

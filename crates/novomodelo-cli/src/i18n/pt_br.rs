@@ -18,7 +18,7 @@ use novomodelo_io::validation::diagnostic::{
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::validation::structural::RemovedInput;
-use novomodelo_io::{ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
+use novomodelo_io::{LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION};
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
@@ -27,7 +27,7 @@ use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, decode_pa
 use super::en::En;
 use super::{
     CommandText, DiagnosticText, ErrorText, HelpText, NumberText, PayloadText, ProgressText,
-    SummaryText, WarningValue, localized_description,
+    SummaryText, WarningValue,
 };
 
 /// The Brazilian Portuguese locale.
@@ -1000,13 +1000,9 @@ impl ErrorText for PtBr {
                 path.display(),
                 self.schema_reason(reason)
             ),
-            LoadError::ConstraintError { reason, entries } => format!(
-                "violação de restrição: {}",
-                match reason {
-                    ConstraintReason::Findings => localized_description(self, reason, entries),
-                    other => self.constraint_reason(other),
-                }
-            ),
+            LoadError::ConstraintError { reason } => {
+                format!("violação de restrição: {}", self.constraint_reason(reason))
+            }
         }
     }
 

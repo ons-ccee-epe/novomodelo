@@ -242,8 +242,8 @@ impl ValidationContext {
     ///
     /// Returns [`LoadError::ConstraintError`] if any error-severity diagnostics
     /// were collected.  Its text is all error messages joined by newlines, formatted as
-    /// `[ErrorKind] file (entity): message`, and `entries` carries the error findings
-    /// themselves.
+    /// `[ErrorKind] file (entity): message`, and its [`ConstraintReason::Findings`] reason
+    /// carries the error findings themselves.
     ///
     /// # Examples
     ///
@@ -274,8 +274,7 @@ impl ValidationContext {
             return Ok(());
         }
         Err(LoadError::ConstraintError {
-            reason: ConstraintReason::Findings,
-            entries,
+            reason: ConstraintReason::Findings(entries),
         })
     }
 }
@@ -478,10 +477,12 @@ mod tests {
             },
         );
         let err = ctx.into_result().unwrap_err();
-        let LoadError::ConstraintError { reason, entries } = &err else {
-            unreachable!("into_result fails only with a ConstraintError");
+        let LoadError::ConstraintError {
+            reason: ConstraintReason::Findings(entries),
+        } = &err
+        else {
+            unreachable!("into_result fails only with a Findings ConstraintError");
         };
-        assert!(matches!(reason, ConstraintReason::Findings));
         assert_eq!(entries.len(), 2);
         let text = err.to_string();
         let description = text.strip_prefix("constraint violation: ").unwrap();

@@ -375,7 +375,6 @@ mod tests {
     use super::*;
     use crate::golden::render_cases;
     use crate::i18n::en::En;
-    use crate::i18n::localized_description;
     use novomodelo_comm::CommError;
     use novomodelo_io::schema_reason::common::CommonReason;
     use novomodelo_io::validation::ValidationContext;
@@ -664,7 +663,6 @@ mod tests {
     fn from_load_error_constraint_maps_to_validation() {
         let load_err = LoadError::ConstraintError {
             reason: ConstraintReason::SchemaPhaseIncomplete,
-            entries: Vec::new(),
         };
         let cli_err = CliError::from(load_err);
         assert!(
@@ -715,12 +713,15 @@ mod tests {
                 file: "system/buses.json",
             },
         );
-        let Err(LoadError::ConstraintError { reason, entries }) = ctx.into_result() else {
+        let Err(err) = ctx.into_result() else {
             unreachable!("an error finding fails the context");
         };
-        let validate_render = localized_description(&T, &reason, &entries);
+        let LoadError::ConstraintError { reason } = &err else {
+            unreachable!("an error finding fails with a constraint error");
+        };
+        let validate_render = T.constraint_reason(reason);
 
-        let cli_err = CliError::from(LoadError::ConstraintError { reason, entries });
+        let cli_err = CliError::from(err);
 
         let CliError::Validation { report, .. } = cli_err else {
             unreachable!("a constraint violation maps to CliError::Validation");
@@ -862,7 +863,6 @@ mod tests {
             Io(non_positive_voltage()),
             Io(LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
-                entries: Vec::new(),
             }),
             PolicySoftwareMismatch {
                 policy_software: None,

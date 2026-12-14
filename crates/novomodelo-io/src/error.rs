@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use crate::constraint_reason::ConstraintReason;
 use crate::parse_detail::{JsonSyntaxError, ParseDetail};
 use crate::schema_reason::SchemaReason;
-use crate::validation::ValidationEntry;
 
 /// Errors that can occur during case loading.
 ///
@@ -63,28 +62,14 @@ pub enum LoadError {
     },
 
     /// Semantic constraint violation (acyclic cascade, complete coverage, consistency).
-    #[error("constraint violation: {}", constraint_text(.reason, .entries))]
+    #[error("constraint violation: {reason}")]
     ConstraintError {
         /// Why the constraint failed.
         reason: ConstraintReason,
-        /// The validation findings behind a [`ConstraintReason::Findings`] reason; empty when
-        /// the error does not come from validation.
-        entries: Vec<ValidationEntry>,
     },
 }
 
 const _: () = assert!(std::mem::size_of::<LoadError>() <= 128);
-
-fn constraint_text(reason: &ConstraintReason, entries: &[ValidationEntry]) -> String {
-    match reason {
-        ConstraintReason::Findings => entries
-            .iter()
-            .map(|e| e.line(e.message()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        other => other.to_string(),
-    }
-}
 
 impl LoadError {
     /// Construct an [`LoadError::IoError`] wrapping an [`std::io::Error`] with path context.
@@ -284,7 +269,6 @@ mod tests {
             reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
                 cycle_ids: vec![EntityId(1), EntityId(2)],
             }]),
-            entries: Vec::new(),
         };
         let dyn_err: &dyn std::error::Error = &err;
         assert!(dyn_err.source().is_none());
@@ -314,7 +298,6 @@ mod tests {
         assert_eq!(
             LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
-                entries: Vec::new(),
             }
             .kind(),
             "ConstraintError"

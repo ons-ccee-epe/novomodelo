@@ -52,7 +52,7 @@ use novomodelo_stochastic::{
 };
 
 use super::pt_br::PtBr;
-use super::{ErrorText, PayloadText};
+use super::{DiagnosticText, ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
     fn parse_detail(&self, detail: &ParseDetail) -> String {
@@ -127,7 +127,17 @@ impl PayloadText for PtBr {
 
     fn constraint_reason(&self, reason: &ConstraintReason) -> String {
         match reason {
-            ConstraintReason::Findings => String::new(),
+            ConstraintReason::Findings(entries) => entries
+                .iter()
+                .map(|entry| {
+                    entry.line_at(
+                        self.entity(entry.diagnostic(), entry.entity.as_deref())
+                            .as_deref(),
+                        self.diagnostic(entry.diagnostic()),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
             ConstraintReason::SchemaPhaseIncomplete => reason.to_string(),
             ConstraintReason::SystemBuild(errors) => errors
                 .iter()

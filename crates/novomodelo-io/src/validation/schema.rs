@@ -1395,7 +1395,6 @@ mod tests {
                 reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
                     cycle_ids: vec![EntityId(1), EntityId(2)],
                 }]),
-                entries: Vec::new(),
             },
         ];
         let mut ctx = ValidationContext::new();

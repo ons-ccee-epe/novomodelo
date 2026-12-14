@@ -1,5 +1,4 @@
-//! Typed reasons for a [`LoadError::ConstraintError`](crate::LoadError::ConstraintError)
-//! that does not come from validation findings.
+//! Typed reasons for a [`LoadError::ConstraintError`](crate::LoadError::ConstraintError).
 //!
 //! A [`ConstraintReason`] carries the values of one failure; its
 //! [`Display`](std::fmt::Display) is the English text. A consumer that renders another language
@@ -9,12 +8,15 @@ use std::fmt;
 
 use novomodelo_core::{EntityId, ValidationError};
 
+use crate::validation::ValidationEntry;
+
 /// Why a load or estimation step raised a constraint error.
 #[derive(Debug, Clone)]
 pub enum ConstraintReason {
-    /// The error carries validation findings; their text lives in the error's entries, so this
-    /// reason displays nothing.
-    Findings,
+    /// Validation findings, one line each; built only by
+    /// [`ValidationContext::into_result`](crate::validation::ValidationContext::into_result),
+    /// never empty.
+    Findings(Vec<ValidationEntry>),
     /// Schema validation failed without recording any finding. Internal; English in every
     /// locale.
     SchemaPhaseIncomplete,
@@ -58,7 +60,10 @@ pub enum ResidualDerivationReason {
 impl fmt::Display for ConstraintReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Findings => Ok(()),
+            Self::Findings(entries) => {
+                let lines: Vec<String> = entries.iter().map(|e| e.line(e.message())).collect();
+                f.write_str(&lines.join("\n"))
+            }
             Self::SchemaPhaseIncomplete => {
                 f.write_str("schema validation failed but no errors were collected")
             }
@@ -117,8 +122,22 @@ impl ConstraintReason {
     /// named `ResidualDerivation.<Variant>`.
     #[must_use]
     pub fn samples() -> Vec<(&'static str, Self)> {
+        use crate::validation::ValidationContext;
+        use crate::validation::diagnostic::StructuralDiagnostic;
+
+        let mut findings = ValidationContext::new();
+        findings.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
         let mut samples = vec![
-            ("Findings", Self::Findings),
+            (
+                "Findings",
+                Self::Findings(findings.errors().into_iter().cloned().collect()),
+            ),
             ("SchemaPhaseIncomplete", Self::SchemaPhaseIncomplete),
             (
                 "SystemBuild",
@@ -188,11 +207,26 @@ mod tests {
     use super::ResidualDerivationReason::{
         NoResolvableSeason, NonFiniteResidualRatio, SingularClosure,
     };
+    use crate::validation::ValidationContext;
+    use crate::validation::diagnostic::StructuralDiagnostic;
     use novomodelo_core::{EntityId, ValidationError};
 
     #[test]
     fn display_matches_the_pre_migration_text() {
-        let table: [(ConstraintReason, &str); 7] = [
+        let mut findings = ValidationContext::new();
+        findings.record(
+            "system/hydros.json",
+            Some("hydro_042"),
+            StructuralDiagnostic::RequiredFileMissing {
+                file: "system/hydros.json",
+            },
+        );
+        let table: [(ConstraintReason, &str); 8] = [
+            (
+                Findings(findings.errors().into_iter().cloned().collect()),
+                "[FileNotFound] system/hydros.json (hydro_042): required file \
+                 'system/hydros.json' not found in case directory",
+            ),
             (
                 SchemaPhaseIncomplete,
                 "schema validation failed but no errors were collected",
@@ -253,9 +287,6 @@ mod tests {
             assert_eq!(&reason.to_string(), text, "{reason:?}");
         }
         for (name, sample) in ConstraintReason::samples() {
-            if matches!(sample, Findings) {
-                continue;
-            }
             assert!(
                 table
                     .iter()

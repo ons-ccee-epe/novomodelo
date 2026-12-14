@@ -119,7 +119,6 @@ pub fn populate_derived_residual_ratios(
                                 stage_id: model.stage_id,
                             },
                         ),
-                        entries: Vec::new(),
                     });
                 }
                 None => {}
@@ -138,11 +137,10 @@ pub fn populate_derived_residual_ratios(
         } else {
             derive_residual_std_ratios(&psi_by_season, &orders, n_seasons)
         }
-        .ok_or_else(|| LoadError::ConstraintError {
+        .ok_or(LoadError::ConstraintError {
             reason: ConstraintReason::ResidualDerivation(
                 ResidualDerivationReason::SingularClosure { hydro_id },
             ),
-            entries: Vec::new(),
         })?;
 
         if let Some(season) = derived.iter().position(|r| !r.is_finite()) {
@@ -150,7 +148,6 @@ pub fn populate_derived_residual_ratios(
                 reason: ConstraintReason::ResidualDerivation(
                     ResidualDerivationReason::NonFiniteResidualRatio { hydro_id, season },
                 ),
-                entries: Vec::new(),
             });
         }
 

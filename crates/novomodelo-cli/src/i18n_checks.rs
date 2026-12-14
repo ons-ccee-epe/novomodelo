@@ -189,10 +189,6 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
         "names the generic-constraint file family, kept verbatim",
     ),
     (
-        "Findings",
-        "the error's entries carry the text, so the reason renders nothing",
-    ),
-    (
         "SchemaPhaseIncomplete",
         "internal text, kept in English in every locale",
     ),
@@ -1480,7 +1476,6 @@ fn load_error_samples() -> Vec<(&'static str, LoadError)> {
                 reason: ConstraintReason::SystemBuild(vec![ValidationError::CascadeCycle {
                     cycle_ids: vec![EntityId(1), EntityId(2)],
                 }]),
-                entries: Vec::new(),
             },
         ),
     ]

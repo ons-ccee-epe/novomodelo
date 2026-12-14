@@ -373,7 +373,6 @@ fn run_partial_estimation(
     if system.inflow_models().is_empty() {
         return Err(EstimationError::Load(ConstraintError {
             reason: ConstraintReason::EstimationStatsMissing,
-            entries: Vec::new(),
         }));
     }
 
@@ -680,7 +679,6 @@ fn validate_partial_estimation_coverage(
             reason: ConstraintReason::EstimationStatsUncovered {
                 hydro_ids: missing_stats,
             },
-            entries: Vec::new(),
         }));
     }
 

@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use chrono::NaiveDate;
 use clap::Args;
 use console::{Term, style};
-use novomodelo_io::{LoadError, ReportEntry, validate_case_with_artifacts};
+use novomodelo_io::{ConstraintReason, LoadError, ReportEntry, validate_case_with_artifacts};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadKind;
 use novomodelo_sddp::validate_phases::{
     PhaseFailure, PolicyLoadFailure, PolicyLoadSummary, StudyWarning, ValidateFailure,
@@ -40,7 +40,6 @@ use crate::error::CliError;
 use crate::i18n::en::En;
 use crate::i18n::{
     Active as T, CommandText, DiagnosticText, ErrorText, HelpText, PayloadText, SummaryText,
-    localized_description,
 };
 
 /// Arguments for the `novomodelo validate` subcommand.
@@ -226,6 +225,17 @@ fn load_failure_texts(err: &LoadError) -> (String, String) {
     (T.load_error(err), err.to_string())
 }
 
+/// The human report of a constraint violation, which follows the locale, and its `--json`
+/// message, which stays library text.
+fn constraint_failure_texts(reason: &ConstraintReason) -> (String, String) {
+    let message = En.constraint_reason(reason);
+    let report = match reason {
+        ConstraintReason::Findings(_) => T.constraint_reason(reason),
+        _ => message.clone(),
+    };
+    (report, message)
+}
+
 /// The human report of a failed preparation phase, which follows the locale, and its `--json`
 /// message, which stays library text.
 fn phase_failure_texts(failure: &PhaseFailure) -> (String, String) {
@@ -322,11 +332,10 @@ pub fn execute(args: &ValidateArgs) -> Result<(), CliError> {
                         context: path.display().to_string(),
                     });
                 }
-                LoadError::ConstraintError { reason, entries } => {
-                    let description = localized_description(&En, &reason, &entries);
+                LoadError::ConstraintError { reason } => {
+                    let (localized, description) = constraint_failure_texts(&reason);
                     // Warnings are not available when errors abort the pipeline, so report 0.
                     if let Some(term) = stdout_sink {
-                        let localized = localized_description(&T, &reason, &entries);
                         format_constraint_description(term, &localized, 0, &args.case_dir);
                     }
                     emit_json_error(args.json, kind, &description)?;
@@ -486,9 +495,7 @@ mod tests {
         Diagnostic, ReferentialDiagnostic, StructuralDiagnostic,
     };
     use novomodelo_io::validation::referential::EntityLocator;
-    use novomodelo_io::{
-        ConstraintReason, ReportEntry, SchemaReason, ValidationEntry, ValidationReport,
-    };
+    use novomodelo_io::{ReportEntry, SchemaReason, ValidationReport};
     use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
     use novomodelo_sddp::validate_phases::PrepPhase;
     use novomodelo_sddp::{ParOrderDifference, SddpError, ValidationReason};
@@ -658,11 +665,11 @@ mod tests {
         );
     }
 
-    fn constraint_error(ctx: ValidationContext) -> (ConstraintReason, Vec<ValidationEntry>) {
-        let Err(LoadError::ConstraintError { reason, entries }) = ctx.into_result() else {
+    fn constraint_error(ctx: ValidationContext) -> ConstraintReason {
+        let Err(LoadError::ConstraintError { reason }) = ctx.into_result() else {
             unreachable!("an error finding fails the context");
         };
-        (reason, entries)
+        reason
     }
 
     #[test]
@@ -675,10 +682,14 @@ mod tests {
                 file: "system/hydros.json",
             },
         );
-        let (reason, entries) = constraint_error(ctx);
+        let reason = constraint_error(ctx);
+        let ConstraintReason::Findings(entries) = &reason else {
+            unreachable!("an error finding yields the Findings reason");
+        };
 
-        let rendered = localized_description(&T, &reason, &entries);
+        let (rendered, message) = constraint_failure_texts(&reason);
 
+        assert_eq!(message, reason.to_string());
         let expected: Vec<String> = entries
             .iter()
             .map(|entry| entry.line(T.diagnostic(entry.diagnostic())))
@@ -695,7 +706,7 @@ mod tests {
         );
         let stats_missing = ConstraintReason::EstimationStatsMissing;
         assert_eq!(
-            localized_description(&T, &stats_missing, &[]),
+            constraint_failure_texts(&stats_missing).0,
             stats_missing.to_string()
         );
     }
@@ -716,10 +727,13 @@ mod tests {
                 field: "bus_id",
             },
         );
-        let (reason, entries) = constraint_error(ctx);
+        let reason = constraint_error(ctx);
+        let ConstraintReason::Findings(entries) = &reason else {
+            unreachable!("an error finding yields the Findings reason");
+        };
         let entry = &entries[0];
 
-        let rendered = localized_description(&T, &reason, &entries);
+        let rendered = constraint_failure_texts(&reason).0;
 
         let entity = T.entity(entry.diagnostic(), entry.entity.as_deref());
         assert_eq!(
