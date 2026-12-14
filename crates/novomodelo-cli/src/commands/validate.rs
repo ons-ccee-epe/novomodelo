@@ -228,12 +228,7 @@ fn load_failure_texts(err: &LoadError) -> (String, String) {
 /// The human report of a constraint violation, which follows the locale, and its `--json`
 /// message, which stays library text.
 fn constraint_failure_texts(reason: &ConstraintReason) -> (String, String) {
-    let message = En.constraint_reason(reason);
-    let report = match reason {
-        ConstraintReason::Findings(_) => T.constraint_reason(reason),
-        _ => message.clone(),
-    };
-    (report, message)
+    (T.constraint_reason(reason), En.constraint_reason(reason))
 }
 
 /// The human report of a failed preparation phase, which follows the locale, and its `--json`
@@ -704,11 +699,15 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         );
-        let stats_missing = ConstraintReason::EstimationStatsMissing;
-        assert_eq!(
-            constraint_failure_texts(&stats_missing).0,
-            stats_missing.to_string()
-        );
+    }
+
+    #[test]
+    fn validate_renders_every_constraint_reason_through_the_catalog() {
+        for (name, reason) in ConstraintReason::samples() {
+            let (report, message) = constraint_failure_texts(&reason);
+            assert_eq!(report, T.constraint_reason(&reason), "{name}");
+            assert_eq!(message, reason.to_string(), "{name}");
+        }
     }
 
     #[test]
