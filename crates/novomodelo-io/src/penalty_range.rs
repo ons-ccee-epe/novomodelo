@@ -49,6 +49,14 @@ impl PenaltyOwner {
         }
     }
 
+    pub(crate) fn stage_row(kind: &'static str, id: i32, stage: i32) -> Self {
+        Self {
+            kind,
+            id,
+            stage: Some(stage),
+        }
+    }
+
     pub(crate) fn check(self, key: &str, value: f64) -> Result<(), String> {
         PenaltyRange::of(key)
             .check(value)

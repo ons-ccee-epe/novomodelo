@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **BREAKING:** `penalties.json`, `system/hydros.json` and `system/lines.json`
   refuse a penalty cost of 0 or less. `turbined_cost`, `diversion_cost`,
-  `spillage_cost` and `curtailment_cost` may be 0 there, with no warning. Set a
-  cost above 0 or remove it to take the default. Refusals name the entity.
+  `spillage_cost` and `curtailment_cost` may be 0, with no warning. Set a cost
+  above 0 or remove it to take the default. Refusals name entity and stage.
 
 ## [0.23.2] - 2026-12-08
 
