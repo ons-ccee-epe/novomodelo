@@ -494,8 +494,9 @@ impl SummaryText for PtBr {
         };
         let loaded_annotation = if loaded > 0 {
             let this_run = generated.saturating_sub(loaded);
+            let loaded_word = plural(loaded, "carregada", "carregadas");
             format!(
-                " ({this_run} nesta execução + {loaded} {})",
+                " ({this_run} nesta execução + {loaded} {loaded_word} {})",
                 Self::TRAINING_POLICY_LOADED_BOUNDARY_LABEL
             )
         } else {

@@ -2227,6 +2227,17 @@ fn pt_br_comm_errors_keep_identifiers_and_inflect_counts() {
     assert!(many_ranks.ends_with("apenas 2 processos"), "{many_ranks}");
 }
 
+#[test]
+fn pt_br_policy_rows_line_inflects_carregada() {
+    let one = PtBr.training_policy_rows(10, 10, 1, None);
+    assert!(one.contains("+ 1 carregada da fronteira"), "{one}");
+    assert!(!one.contains("carregadas"), "{one}");
+    assert!(!one.contains("1 da fronteira"), "{one}");
+    let two = PtBr.training_policy_rows(11, 11, 2, None);
+    assert!(two.contains("+ 2 carregadas da fronteira"), "{two}");
+    assert!(!two.contains("2 da fronteira"), "{two}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (

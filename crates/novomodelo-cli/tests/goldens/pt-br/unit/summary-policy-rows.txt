@@ -6,10 +6,10 @@
   Linhas da política:  480 ativas / 1200 geradas
 
 # case: boundary-loaded
-  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 da fronteira)
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 carregadas da fronteira)
 
 # case: lazy-and-boundary-loaded
-  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 da fronteira)  (média 250.2 ativas/estágio)
+  Linhas da política:  10009 ativas / 10009 geradas (9 nesta execução + 10000 carregadas da fronteira)  (média 250.2 ativas/estágio)
   Linhas no PL/resolução:  média 12.0, máx 18  (em 120 resoluções)
 
 # case: lazy-single-solve
