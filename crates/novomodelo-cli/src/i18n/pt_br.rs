@@ -3822,7 +3822,7 @@ impl PtBr {
     fn sddp_warning(&self, code: &str, args: &WarningArgs<'_>) -> Option<String> {
         Some(match code {
             "sddp.training.fused_terminal_slice_missing" => format!(
-                "fatia terminal fundida ausente para uma folha terminal External elegível pelo \
+                "fatia terminal fundida ausente para uma folha terminal External que atende ao \
                  predicado (nó {node}); resolvendo diretamente o PL deste nó filho (preserva a \
                  correção — a captura da simulação forward deveria tê-la preenchido)",
                 node = args.get("node")?,

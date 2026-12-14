@@ -1370,12 +1370,27 @@ fn pt_br_sddp_warnings_carry_their_field_values() {
         ),
         (
             "sddp.training.fused_terminal_slice_missing",
-            vec![("node", WarningValue::Text("NodeId(6)".to_owned()))],
+            vec![("node", WarningValue::UInt(6))],
         ),
     ];
     for (code, args) in cases {
         assert_text_carries_args(code, &args);
     }
+}
+
+#[test]
+fn pt_br_fused_slice_warning_names_the_node_number() {
+    let text = PtBr
+        .library_warning(
+            "sddp.training.fused_terminal_slice_missing",
+            &[("node", WarningValue::UInt(3))],
+        )
+        .expect("the code has a Portuguese text");
+    assert!(
+        text.contains("que atende ao predicado (nó 3)"),
+        "the node prints as its number: {text}"
+    );
+    assert!(!text.contains("elegível"), "{text}");
 }
 
 #[test]
