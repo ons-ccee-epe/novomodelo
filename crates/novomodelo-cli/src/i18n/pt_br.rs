@@ -2682,7 +2682,7 @@ impl PtBr {
                 format!(
                     "PumpingStation {station_id}: ativa no estágio {stage_id} enquanto sua usina \
                      hidrelétrica de {side} {hydro_id} não está em operação nesse estágio (antes \
-                     de entry_stage_id, em ou após exit_stage_id, ou em enchimento); uma usina \
+                     de entry_stage_id, a partir de exit_stage_id, ou em enchimento); uma usina \
                      elevatória só pode operar dentro das janelas de operação das usinas \
                      hidrelétricas de origem e de destino"
                 )
@@ -3431,7 +3431,7 @@ impl PtBr {
                 duration_hours,
             } => format!(
                 "o estágio pós-estudo que começa em {start_date} tem duration_hours \
-                 {duration_hours}, valor que arredonda para um intervalo não positivo de dias \
+                 {duration_hours}, valor que é arredondado para um intervalo não positivo de dias \
                  inteiros; declare uma duração de pelo menos um dia."
             ),
             PostStudyCalendarDiagnostic::FirstStageNotAtStudyEnd {
@@ -3469,7 +3469,7 @@ impl PtBr {
         match d {
             PostStudyFormatDiagnostic::TravelTimeArcWithoutWaterCalendar => "o caso declara um \
                  arco com tempo de viagem sem um calendário da água, de modo que o calendário \
-                 térmico é completado para cobrir o tempo de viagem; esse comportamento \
+                 térmico é estendido para cobrir o tempo de viagem; esse comportamento \
                  alternativo está obsoleto e 'boundary_conditions.json' o recusa: ao converter o \
                  caso, declare `post_study_water_stages` em 'stages.json' (o calendário térmico \
                  estendido com cópias do seu último estágio dá os mesmos resultados)"
@@ -3485,9 +3485,9 @@ impl PtBr {
                  contorno para boundary_conditions.json ou remova a lista."
                 .to_owned(),
             PostStudyFormatDiagnostic::ThermalCalendarUnused { file, key } => format!(
-                "{file} declara `{key}`, mas nenhuma usina termelétrica tem antecipação de \
-                 despacho; a chave não tem efeito sem uma usina termelétrica com antecipação de \
-                 despacho."
+                "{file} declara `{key}`, mas nenhuma usina termelétrica tem despacho \
+                 antecipado; a chave não tem efeito sem uma usina termelétrica com despacho \
+                 antecipado."
             ),
             PostStudyFormatDiagnostic::WaterCalendarMissing {
                 file,
@@ -3557,7 +3557,7 @@ impl PtBr {
                  janelas de past_defluences que cubram (0, {travel_time_hours}] horas antes do \
                  início do estudo {study_start}; a cobertura alcança apenas {covered_hours} {}, \
                  deixando ({covered_hours}, {travel_time_hours}] sem cobertura — forneça janelas \
-                 contíguas de liberação pré-estudo que terminem em {study_start} e recuem \
+                 de defluência pré-estudo contíguas que terminem em {study_start} e recuem \
                  {travel_time_hours} horas",
                 plural(*covered_hours, "hora", "horas")
             ),

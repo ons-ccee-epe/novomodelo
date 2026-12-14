@@ -11,8 +11,9 @@ use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, ConstraintsDiagnostic, Diagnostic, HydroDiagnostic,
-    InflowSeedingDiagnostic, ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
-    StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic,
+    InflowSeedingDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
+    PumpingDiagnostic, ReferentialDiagnostic, ScenariosDiagnostic, SeasonDiagnostic,
+    StagesDiagnostic, StructuralDiagnostic, ThermalDiagnostic, TravelTimeDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -3363,6 +3364,61 @@ fn pt_br_inflow_seeding_diagnostics_print_the_decided_wording() {
         "{singular}"
     );
     assert!(!singular.contains("encontrou"), "{singular}");
+}
+
+#[test]
+fn pt_br_post_study_diagnostics_print_the_decided_wording() {
+    let calendar_unused = PtBr.diagnostic(&Diagnostic::PostStudyFormat(named_sample(
+        PostStudyFormatDiagnostic::samples(),
+        "ThermalCalendarUnused",
+    )));
+    assert!(
+        calendar_unused.contains(
+            "mas nenhuma usina termelétrica tem despacho antecipado; a chave não tem efeito sem \
+             uma usina termelétrica com despacho antecipado."
+        ),
+        "{calendar_unused}"
+    );
+    assert!(
+        !calendar_unused.contains("antecipação de despacho"),
+        "{calendar_unused}"
+    );
+    let padded = PtBr.diagnostic(&Diagnostic::PostStudyFormat(named_sample(
+        PostStudyFormatDiagnostic::samples(),
+        "TravelTimeArcWithoutWaterCalendar",
+    )));
+    assert!(
+        padded.contains("o calendário térmico é estendido para cobrir o tempo de viagem"),
+        "{padded}"
+    );
+    assert!(!padded.contains("completado"), "{padded}");
+    let defluences = PtBr.diagnostic(&Diagnostic::TravelTime(named_sample(
+        TravelTimeDiagnostic::samples(),
+        "DefluencesUncovered",
+    )));
+    assert!(
+        defluences.contains("forneça janelas de defluência pré-estudo contíguas que terminem em"),
+        "{defluences}"
+    );
+    assert!(!defluences.contains("liberação"), "{defluences}");
+    let span = PtBr.diagnostic(&Diagnostic::PostStudyCalendar(named_sample(
+        PostStudyCalendarDiagnostic::samples(),
+        "StageSpanNotPositive",
+    )));
+    assert!(
+        span.contains("valor que é arredondado para um intervalo não positivo de dias inteiros"),
+        "{span}"
+    );
+    assert!(!span.contains("valor que arredonda"), "{span}");
+    let pumping = PtBr.diagnostic(&Diagnostic::Pumping(named_sample(
+        PumpingDiagnostic::samples(),
+        "EndpointNotOperating",
+    )));
+    assert!(
+        pumping.contains("(antes de entry_stage_id, a partir de exit_stage_id, ou em enchimento)"),
+        "{pumping}"
+    );
+    assert!(!pumping.contains("em ou após"), "{pumping}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
