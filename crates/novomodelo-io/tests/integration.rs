@@ -1950,9 +1950,9 @@ fn inflow_nonnegativity_cost_must_be_positive_under_every_method() {
         }
 
         let dir = build_case(Some(1e-6), Some(1e-6));
-        if let Err(err) = load_case(dir.path()) {
-            panic!("method {method}: a cost of 1e-6 must load, got Err: {err}");
-        }
+        load_case(dir.path()).unwrap_or_else(|err| {
+            panic!("method {method}: a cost of 1e-6 must load, got Err: {err}")
+        });
     }
 }
 
