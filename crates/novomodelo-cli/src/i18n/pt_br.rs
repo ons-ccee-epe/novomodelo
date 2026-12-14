@@ -3834,9 +3834,9 @@ impl PtBr {
             ),
             "sddp.lp.inert_plant_floor_override" => format!(
                 "usina hidrelétrica {id} ({name}): hydro_bounds reduz {field} abaixo da soma de \
-                 {field} dos seus grupos de unidades geradoras em {n_stages} {stage_word}, o \
-                 primeiro no estágio {first_stage_id}; os mínimos dos grupos de unidades geradoras \
-                 continuam valendo, então a sobrescrita não tem efeito — reduza-os em \
+                 {field} dos seus grupos de unidades geradoras em {n_stages} {stage_word}, a \
+                 começar pelo estágio {first_stage_id}; os mínimos dos grupos de unidades \
+                 geradoras continuam valendo, então a sobrescrita não tem efeito — reduza-os em \
                  hydro_unit_group_bounds",
                 id = args.get("hydro_id")?,
                 name = args.get("hydro_name")?,
@@ -3847,17 +3847,17 @@ impl PtBr {
             ),
             "sddp.convergence.lower_bound_above_upper_bound" => format!(
                 "iteração {iteration}: o limite inferior ({lower_bound}) está acima do limite \
-                 superior ({upper_bound}) por mais que o ruído numérico, então o critério de \
-                 parada `gap` não encerra o treinamento neste cruzamento; os cruzamentos \
-                 posteriores não são informados",
+                 superior ({upper_bound}) por uma diferença maior que o ruído numérico, então o \
+                 critério de parada `gap` não encerra o treinamento neste cruzamento; os \
+                 cruzamentos posteriores não são informados",
                 iteration = args.get("iteration")?,
                 lower_bound = args.get("lower_bound")?,
                 upper_bound = args.get("upper_bound")?,
             ),
             "sddp.setup.inflow_lag_resolution_step" => format!(
-                "estágio {stage_id}: as defasagens de vazão afluente passam de meses para \
-                 trimestres aqui; os cortes neste estágio avaliam as defasagens de vazão afluente \
-                 como em um estágio de resolução única",
+                "estágio {stage_id}: as defasagens de afluência passam de meses para trimestres \
+                 aqui; os cortes neste estágio avaliam as defasagens de afluência como em um \
+                 estágio de resolução única",
                 stage_id = args.get("stage_id")?,
             ),
             "sddp.setup.max_active_below_forward_passes" => format!(
@@ -3912,7 +3912,7 @@ impl PtBr {
                  exato não está, pois o treinamento amostra seus cenários"
                 .to_owned(),
             "sddp.production.fpha_no_turbine_capacity" => format!(
-                "usina hidrelétrica {name} (id={id}) solicita FPHA, mas não tem capacidade de \
+                "a usina hidrelétrica {name} (id={id}) solicita FPHA, mas não tem capacidade de \
                  turbinamento (max_turbined_m3s = {max_turbined_m3s}, max_generation_mw = \
                  {max_generation_mw}); modelando-a com produtibilidade zero",
                 name = args.get("hydro_name")?,
@@ -3939,14 +3939,15 @@ impl PtBr {
                 id = args.get("hydro_id")?,
             ),
             "sddp.production.evaporation_zero_area" => format!(
-                "a usina hidrelétrica {name} (id={id}) tem evaporation_coefficients_mm, mas todo \
-                 area_km2 em hydro_geometry.parquet é zero; desabilitando a evaporação para esta \
-                 usina hidrelétrica (área de superfície zero produz evaporação zero)",
+                "a usina hidrelétrica {name} (id={id}) tem evaporation_coefficients_mm, mas todos \
+                 os valores de area_km2 em hydro_geometry.parquet são zero; desabilitando a \
+                 evaporação para esta usina hidrelétrica (área de superfície zero produz \
+                 evaporação zero)",
                 name = args.get("hydro_name")?,
                 id = args.get("hydro_id")?,
             ),
             "sddp.solve.stage_lp_hard_generic_constraints" => format!(
-                "o PL do estágio {stage} (cenário {scenario}, iteração {iteration}) inviável \
+                "o PL inviável do estágio {stage} (cenário {scenario}, iteração {iteration}) \
                  contém restrições genéricas sem folga: {constraints}",
                 stage = args.get("stage")?,
                 scenario = args.get("scenario")?,

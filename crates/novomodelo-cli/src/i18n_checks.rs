@@ -1400,6 +1400,96 @@ fn pt_br_fused_slice_warning_names_the_node_number() {
 }
 
 #[test]
+fn pt_br_sddp_setup_warnings_print_the_decided_wording() {
+    let render = |code: &str, args: &[(&'static str, WarningValue)]| {
+        PtBr.library_warning(code, args)
+            .expect("the code has a Portuguese text")
+    };
+    let hard_constraints = render(
+        "sddp.solve.stage_lp_hard_generic_constraints",
+        &[
+            ("stage", WarningValue::UInt(4)),
+            ("scenario", WarningValue::UInt(9)),
+            ("iteration", WarningValue::UInt(17)),
+            ("constraints", WarningValue::Text("[3, 5]".to_owned())),
+        ],
+    );
+    assert!(
+        hard_constraints.contains("o PL inviável do estágio 4 (cenário 9, iteração 17) contém"),
+        "{hard_constraints}"
+    );
+    assert!(
+        !hard_constraints.contains("iteração 17) inviável"),
+        "{hard_constraints}"
+    );
+    let crossing = render(
+        "sddp.convergence.lower_bound_above_upper_bound",
+        &[
+            ("iteration", WarningValue::UInt(12)),
+            ("lower_bound", WarningValue::Float(101.5)),
+            ("upper_bound", WarningValue::Float(100.25)),
+        ],
+    );
+    assert!(
+        crossing.contains("por uma diferença maior que o ruído numérico"),
+        "{crossing}"
+    );
+    assert!(!crossing.contains("por mais que"), "{crossing}");
+    let floor = render(
+        "sddp.lp.inert_plant_floor_override",
+        &[
+            ("hydro_id", WarningValue::UInt(7)),
+            ("hydro_name", WarningValue::Text("Itaipu".to_owned())),
+            ("field", WarningValue::Text("min_generation_mw".to_owned())),
+            ("n_stages", WarningValue::UInt(1)),
+            ("first_stage_id", WarningValue::Int(5)),
+        ],
+    );
+    assert!(
+        floor.contains("em 1 estágio, a começar pelo estágio 5;"),
+        "{floor}"
+    );
+    assert!(!floor.contains("o primeiro no estágio"), "{floor}");
+    let no_capacity = render(
+        "sddp.production.fpha_no_turbine_capacity",
+        &[
+            ("hydro_name", WarningValue::Text("Itaipu".to_owned())),
+            ("hydro_id", WarningValue::UInt(7)),
+            ("max_turbined_m3s", WarningValue::Float(0.0)),
+            ("max_generation_mw", WarningValue::Float(0.0)),
+        ],
+    );
+    assert!(
+        no_capacity.starts_with("a usina hidrelétrica Itaipu (id=7) solicita FPHA"),
+        "{no_capacity}"
+    );
+    let zero_area = render(
+        "sddp.production.evaporation_zero_area",
+        &[
+            ("hydro_name", WarningValue::Text("Itaipu".to_owned())),
+            ("hydro_id", WarningValue::UInt(7)),
+        ],
+    );
+    assert!(
+        zero_area.contains("todos os valores de area_km2 em hydro_geometry.parquet são zero"),
+        "{zero_area}"
+    );
+    assert!(!zero_area.contains("todo area_km2"), "{zero_area}");
+    let lag_step = render(
+        "sddp.setup.inflow_lag_resolution_step",
+        &[("stage_id", WarningValue::Int(3))],
+    );
+    assert!(
+        lag_step.contains(
+            "as defasagens de afluência passam de meses para trimestres aqui; os cortes neste \
+             estágio avaliam as defasagens de afluência como em"
+        ),
+        "{lag_step}"
+    );
+    assert!(!lag_step.contains("vazão afluente"), "{lag_step}");
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
