@@ -4003,9 +4003,9 @@ impl PtBr {
                 )
             }
             "stochastic.correlation.jacobi_not_converged" => format!(
-                "a decomposição espectral de Jacobi não convergiu dentro do número máximo de \
-                 varreduras ({max_sweeps}) para a dimensão {dim}; norma fora da diagonal: \
-                 {off_diagonal_norm}",
+                "a decomposição espectral de Jacobi de uma matriz de dimensão {dim} não \
+                 convergiu dentro do número máximo de varreduras ({max_sweeps}); norma das \
+                 entradas fora da diagonal: {off_diagonal_norm}",
                 max_sweeps = args.get("max_sweeps")?,
                 dim = args.get("dim")?,
                 off_diagonal_norm = args.get("off_diagonal_norm")?,
@@ -4017,7 +4017,7 @@ impl PtBr {
                     return None;
                 }
                 format!(
-                    "{subject} {list} {verb} apenas parte de suas entidades; somente as \
+                    "{subject} {list} {verb} apenas parte de suas entidades; somente suas \
                      entidades resolvidas são correlacionadas",
                     subject = plural(count, "o grupo de correlação", "os grupos de correlação"),
                     list = groups
@@ -4103,11 +4103,13 @@ impl PtBr {
 
     fn partial_group(group: &PartialGroup) -> String {
         format!(
-            "'{name}' do perfil '{profile}' (id(s) {missing:?} de {class} sem ruído)",
+            "'{name}' do perfil '{profile}' ({ids} {missing:?} de {class} {verb} ruído)",
             name = group.name,
             profile = group.profile,
+            ids = plural(group.missing.len(), "o id", "os ids"),
             missing = group.missing,
             class = group.class.as_str(),
+            verb = plural(group.missing.len(), "não tem", "não têm"),
         )
     }
 

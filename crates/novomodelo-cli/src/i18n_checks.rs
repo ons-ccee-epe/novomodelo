@@ -1490,6 +1490,48 @@ fn pt_br_sddp_setup_warnings_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_stochastic_warnings_print_the_decided_wording() {
+    let jacobi = PtBr
+        .library_warning(
+            "stochastic.correlation.jacobi_not_converged",
+            &[
+                ("dim", WarningValue::UInt(7)),
+                ("max_sweeps", WarningValue::UInt(100)),
+                ("off_diagonal_norm", WarningValue::Float(0.25)),
+            ],
+        )
+        .expect("the code has a Portuguese text");
+    assert!(
+        jacobi.contains("de Jacobi de uma matriz de dimensão 7 não convergiu"),
+        "{jacobi}"
+    );
+    assert!(
+        jacobi.contains("norma das entradas fora da diagonal: 0.25"),
+        "{jacobi}"
+    );
+    assert!(!jacobi.contains("para a dimensão"), "{jacobi}");
+    assert!(!jacobi.contains("norma fora da diagonal"), "{jacobi}");
+    let groups = PtBr
+        .library_warning(GROUPS_CODE, &groups_args(&sample_groups(), 2))
+        .expect("the code has a Portuguese text");
+    assert!(
+        groups.contains("(os ids [8, 9] de load não têm ruído)"),
+        "{groups}"
+    );
+    assert!(
+        groups.contains("(o id [3] de inflow não tem ruído)"),
+        "{groups}"
+    );
+    assert!(
+        groups.contains("somente suas entidades resolvidas são correlacionadas"),
+        "{groups}"
+    );
+    assert!(!groups.contains("id(s)"), "{groups}");
+    assert!(!groups.contains("sem ruído"), "{groups}");
+    assert!(!groups.contains("somente as entidades"), "{groups}");
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
