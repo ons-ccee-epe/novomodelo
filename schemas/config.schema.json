@@ -133,6 +133,176 @@
         }
       ]
     },
+    "DualFamily": {
+      "description": "One family of simulation LP prices. Row families follow the order the LP\nallocates them; the `*_bounds` families are reduced costs of column bounds.\nThe water value and the spot price are written whatever is chosen.",
+      "oneOf": [
+        {
+          "const": "water_balance",
+          "description": "Water-balance rows.",
+          "type": "string"
+        },
+        {
+          "const": "travel_time",
+          "description": "Water travel-time rows.",
+          "type": "string"
+        },
+        {
+          "const": "load_balance",
+          "description": "Load-balance rows.",
+          "type": "string"
+        },
+        {
+          "const": "fpha",
+          "description": "Hydro production-function plane rows.",
+          "type": "string"
+        },
+        {
+          "const": "evaporation",
+          "description": "Evaporation rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_outflow",
+          "description": "Minimum-outflow rows.",
+          "type": "string"
+        },
+        {
+          "const": "max_outflow",
+          "description": "Maximum-outflow rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_turbine",
+          "description": "Per-cell minimum-turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_generation",
+          "description": "Per-cell minimum-generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_min_turbine",
+          "description": "Plant minimum-turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_min_generation",
+          "description": "Plant minimum-generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_max_turbine",
+          "description": "Plant maximum-turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_max_generation",
+          "description": "Plant maximum-generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "filling_target",
+          "description": "Reservoir filling-target rows.",
+          "type": "string"
+        },
+        {
+          "const": "filled_min_storage_floor",
+          "description": "Filled-reservoir minimum-storage rows.",
+          "type": "string"
+        },
+        {
+          "const": "anticipated_dispatch",
+          "description": "Anticipated-dispatch rows.",
+          "type": "string"
+        },
+        {
+          "const": "generic_constraint",
+          "description": "Generic-constraint rows.",
+          "type": "string"
+        },
+        {
+          "const": "cuts",
+          "description": "Future-cost cut rows.",
+          "type": "string"
+        },
+        {
+          "const": "line_flow_bounds",
+          "description": "Line flow bounds, both directions.",
+          "type": "string"
+        },
+        {
+          "const": "storage_bounds",
+          "description": "End-of-stage storage bounds.",
+          "type": "string"
+        },
+        {
+          "const": "thermal_generation_bounds",
+          "description": "Thermal generation bounds.",
+          "type": "string"
+        },
+        {
+          "const": "cell_turbine_bounds",
+          "description": "Per-cell turbined-flow bounds.",
+          "type": "string"
+        }
+      ]
+    },
+    "DualsExportConfig": {
+      "description": "Dual and reduced-cost families written by the simulation\n(`config.json → exports.duals`), keyed by `method`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`water_balance`, `travel_time`, `load_balance`, `anticipated_dispatch`\nand `line_flow_bounds`.",
+          "properties": {
+            "method": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The listed families.",
+          "properties": {
+            "families": {
+              "description": "Families to write, at least one, each listed once.",
+              "items": {
+                "$ref": "#/$defs/DualFamily"
+              },
+              "type": "array"
+            },
+            "method": {
+              "const": "selected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "families"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every family.",
+          "properties": {
+            "method": {
+              "const": "all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EstimationConfig": {
       "additionalProperties": false,
       "description": "Time series estimation settings (`config.json → estimation`).\n\nControls automatic parameter estimation when historical inflow data is\nprovided without explicit model statistics or coefficients.",
@@ -184,6 +354,13 @@
       "additionalProperties": false,
       "description": "Export flags controlling which outputs are written to disk\n(`config.json → exports`).",
       "properties": {
+        "duals": {
+          "$ref": "#/$defs/DualsExportConfig",
+          "default": {
+            "method": "default"
+          },
+          "description": "Prices of the simulation LP written to the simulation output: row duals\nand column-bound reduced costs, chosen by family. Absent is `default`."
+        },
         "fpha_deviation_points": {
           "default": false,
           "description": "Export the per-sampled-point computed-FPHA fit-deviation table to\n`output/hydro_models/fpha_deviation_points.parquet`.\n\nOpt-in (default `false`) purely for size: it emits one row per\n`(hydro, stage, V, Q)` grid point at spillage = 0. Off ⇒ no file and a\nbyte-identical run; the table is additive and never enters the parity\nhash. The values are deterministic (a pure function of geometry + config),\nso the file is reproducible when emitted.",
@@ -1407,6 +1584,9 @@
     "exports": {
       "$ref": "#/$defs/ExportsConfig",
       "default": {
+        "duals": {
+          "method": "default"
+        },
         "fpha_deviation_points": false,
         "states": false,
         "stochastic": false

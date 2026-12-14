@@ -1,6 +1,7 @@
 //! Postcard-serializable types for MPI broadcast from rank 0 to all ranks.
 
 use novomodelo_io::constraints::ScenarioLayer;
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 
 use novomodelo_comm::Communicator;
@@ -8,8 +9,8 @@ use novomodelo_core::scenario::ScenarioSource;
 use novomodelo_io::Config;
 use novomodelo_io::PolicyMode;
 use novomodelo_io::config::{
-    BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, InflowResidualDistribution,
-    PhaseSolverProfileConfig,
+    BackwardScheduler, CheckpointSchedule, DualFamily, FirstIterationTrialStorage,
+    InflowResidualDistribution, PhaseSolverProfileConfig,
 };
 use novomodelo_sddp::{
     BoundaryStateRequirements, CutSelectionStrategy, InflowNonNegativityMethod, StoppingMode,
@@ -118,6 +119,9 @@ pub(crate) struct BroadcastConfig {
     pub(crate) policy_mode: PolicyMode,
     /// Whether every pool stores its trial states for the checkpoint's states export.
     pub(crate) export_states: bool,
+    /// `exports.duals` resolved to its families; the tagged config enum does not round-trip
+    /// through postcard.
+    pub(crate) export_duals: BTreeSet<DualFamily>,
     /// `policy.checkpointing`'s resolved schedule; every rank evaluates it.
     pub(crate) checkpoint_schedule: Option<CheckpointSchedule>,
     /// `training.cut_selection.max_active_per_stage`; `None` means no cap. Described on
@@ -212,6 +216,7 @@ impl BroadcastConfig {
             training_enabled: config.training.enabled,
             policy_mode: config.policy.mode,
             export_states: config.exports.states,
+            export_duals: config.exports.duals.families(),
             checkpoint_schedule: params.checkpoint_schedule,
             budget: params.budget,
             training_source,
@@ -837,6 +842,33 @@ mod tests {
         let decoded: BroadcastConfig =
             postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
         assert_eq!(decoded.simulation_cut_set, CutSet::Active);
+    }
+
+    #[test]
+    fn broadcast_config_carries_the_selected_dual_families() {
+        use super::BroadcastConfig;
+        use novomodelo_io::config::DualFamily;
+
+        let json = r#"{
+            "training": {
+                "stopping_rules": [{ "type": "iteration_limit", "limit": 10 }]
+            },
+            "exports": {
+                "duals": { "method": "selected", "families": ["cuts", "generic_constraint"] }
+            }
+        }"#;
+        let config: novomodelo_io::Config = serde_json::from_str(json).unwrap();
+        let original = BroadcastConfig::from_config(&config).unwrap();
+
+        let bytes = postcard::to_allocvec(&original).expect("postcard serialization must succeed");
+        let decoded: BroadcastConfig =
+            postcard::from_bytes(&bytes).expect("postcard deserialization must succeed");
+        assert_eq!(
+            decoded.export_duals,
+            [DualFamily::GenericConstraint, DualFamily::Cuts]
+                .into_iter()
+                .collect()
+        );
     }
 
     #[test]

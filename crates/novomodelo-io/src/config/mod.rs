@@ -34,7 +34,7 @@ pub mod simulation;
 pub mod training;
 
 pub use estimation::{EstimationConfig, OrderSelectionMethod};
-pub use exports::ExportsConfig;
+pub use exports::{DualFamily, DualsExportConfig, ExportsConfig};
 pub use modeling::{
     InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig,
     InflowResidualDistribution, ModelingConfig,
@@ -200,6 +200,7 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
     config.checkpoint_schedule(path)?;
     config.policy.check_path(path)?;
     config.estimation.check_history_years(path)?;
+    config.exports.check_duals(path)?;
 
     Ok(())
 }
@@ -1291,6 +1292,87 @@ mod tests {
                 assert!(message.contains("must be <= 'to'"), "{message}");
             }
             other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    const DUALS_CONFIG_TRAINING: &str = r#""training": {"selection": {"method": "sampled", "forward_passes": 10}, "stopping_rules": [{"type": "iteration_limit", "limit": 5}]}"#;
+
+    fn parse_exports(exports: &str) -> Result<Config, LoadError> {
+        let f = write_config(&format!(
+            "{{{DUALS_CONFIG_TRAINING}, \"exports\": {exports}}}"
+        ));
+        parse_config(f.path())
+    }
+
+    fn assert_duals_refused(result: Result<Config, LoadError>, expected: &str) {
+        match result {
+            Err(LoadError::SchemaError { field, message, .. }) => {
+                assert_eq!(field, "exports.duals.families");
+                assert!(message.contains(expected), "{message}");
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn exports_duals_absent_is_the_default_method() {
+        let f = write_config(&format!("{{{DUALS_CONFIG_TRAINING}}}"));
+        let cfg = parse_config(f.path()).unwrap();
+        assert_eq!(cfg.exports.duals, DualsExportConfig::Default {});
+        assert_eq!(
+            cfg.exports.duals.families(),
+            DualFamily::DEFAULT.into_iter().collect()
+        );
+    }
+
+    #[test]
+    fn exports_duals_reads_the_three_methods() {
+        let cfg = parse_exports(r#"{"duals": {"method": "default"}}"#).unwrap();
+        assert_eq!(cfg.exports.duals, DualsExportConfig::Default {});
+
+        let cfg = parse_exports(r#"{"duals": {"method": "all"}}"#).unwrap();
+        assert_eq!(cfg.exports.duals, DualsExportConfig::All {});
+        assert_eq!(cfg.exports.duals.families().len(), DualFamily::ALL.len());
+
+        let cfg = parse_exports(
+            r#"{"duals": {"method": "selected", "families": ["generic_constraint", "cuts"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.exports.duals.families(),
+            [DualFamily::GenericConstraint, DualFamily::Cuts]
+                .into_iter()
+                .collect()
+        );
+    }
+
+    #[test]
+    fn exports_duals_selected_refuses_an_empty_or_repeated_list() {
+        assert_duals_refused(
+            parse_exports(r#"{"duals": {"method": "selected", "families": []}}"#),
+            "at least one family",
+        );
+        assert_duals_refused(
+            parse_exports(
+                r#"{"duals": {"method": "selected", "families": ["cuts", "fpha", "cuts"]}}"#,
+            ),
+            "more than once",
+        );
+    }
+
+    #[test]
+    fn exports_duals_refuses_an_unknown_family_method_or_key() {
+        for duals in [
+            r#"{"method": "selected", "families": ["spot_price"]}"#,
+            r#"{"method": "some"}"#,
+            r#"{"method": "selected"}"#,
+            r#"{"method": "default", "families": ["cuts"]}"#,
+            r#"{"method": "all", "families": ["cuts"]}"#,
+        ] {
+            assert!(
+                parse_exports(&format!(r#"{{"duals": {duals}}}"#)).is_err(),
+                "exports.duals {duals} must be refused"
+            );
         }
     }
 
