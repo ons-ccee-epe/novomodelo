@@ -27,6 +27,7 @@ use crate::stage_solve::StageInputs;
 use crate::stage_solve::advance_worker_state;
 use crate::stage_solve::fill_unscaled;
 use crate::stage_solve::fill_unscaled_dual;
+use crate::stage_solve::fill_unscaled_reduced_cost;
 use crate::{
     FutureCostFunction, SddpError,
     context::{SampleDraw, StageContext, TrainingContext},
@@ -456,6 +457,7 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
     // to `ws` while `&mut ws` is live; restored at function end for buffer reuse.
     let mut unscaled_primal = std::mem::take(&mut ws.scratch.unscaled_primal);
     let mut unscaled_dual = std::mem::take(&mut ws.scratch.unscaled_dual);
+    let mut unscaled_reduced_cost = std::mem::take(&mut ws.scratch.unscaled_reduced_cost);
 
     let col_scale = &ctx.template(t).col_scale;
     let row_scale = &ctx.template(t).row_scale;
@@ -503,9 +505,11 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
     // template_num_rows` check — that holds on the frozen path but NOT here, and
     // would drop the structural duals the reader needs.
     fill_unscaled_dual(&mut unscaled_dual, view.dual, row_scale);
+    fill_unscaled_reduced_cost(&mut unscaled_reduced_cost, view.reduced_costs, col_scale);
 
     ws.scratch.unscaled_primal = unscaled_primal;
     ws.scratch.unscaled_dual = unscaled_dual;
+    ws.scratch.unscaled_reduced_cost = unscaled_reduced_cost;
 
     let include_terminal_theta =
         training_ctx.horizon.is_terminal(t.next().0) && pool.has_prefix_cuts();
@@ -572,6 +576,7 @@ pub(crate) fn extract_sim_stage_result(
         ncs_col_upper_extract_buf,
         unscaled_primal,
         unscaled_dual,
+        unscaled_reduced_cost,
         realized_inflow_buf,
         incoming_lags_buf,
         generic,
@@ -646,6 +651,7 @@ pub(crate) fn extract_sim_stage_result(
     let view = SolutionView {
         primal: unscaled_primal,
         dual: unscaled_dual,
+        reduced_cost: unscaled_reduced_cost,
         objective: view_objective,
         objective_coeffs: &ctx.template(t).objective,
         row_lower: row_lower_ref,

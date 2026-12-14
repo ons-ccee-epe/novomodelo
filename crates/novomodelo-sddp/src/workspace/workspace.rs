@@ -883,6 +883,7 @@ pub struct ScratchBuffers {
     pub(crate) row_lower_buf: Vec<f64>,
     pub(crate) unscaled_primal: Vec<f64>,
     pub(crate) unscaled_dual: Vec<f64>,
+    pub(crate) unscaled_reduced_cost: Vec<f64>,
     pub(crate) lag_accumulator: Vec<f64>,
     pub(crate) lag_weight_accum: Vec<f64>,
     pub(crate) downstream_accumulator: Vec<f64>,
@@ -1074,6 +1075,7 @@ impl ScratchBuffers {
             row_lower_buf: Vec::new(),
             unscaled_primal: Vec::new(),
             unscaled_dual: Vec::new(),
+            unscaled_reduced_cost: Vec::new(),
             lag_accumulator: vec![0.0_f64; hydro_count],
             lag_weight_accum: vec![0.0_f64; hydro_count],
             downstream_accumulator: if downstream_par_order > 0 {
@@ -1551,6 +1553,7 @@ impl ScratchBuffers {
             row_lower_buf: Vec::new(),
             unscaled_primal: Vec::new(),
             unscaled_dual: Vec::new(),
+            unscaled_reduced_cost: Vec::new(),
             lag_accumulator: Vec::new(),
             lag_weight_accum: Vec::new(),
             downstream_accumulator: Vec::new(),

@@ -598,6 +598,9 @@ pub struct SolutionView<'a> {
     pub primal: &'a [f64],
     /// Dual variable values (shadow prices) from the LP solve.
     pub dual: &'a [f64],
+    /// Reduced costs, one per column, unscaled by `fill_unscaled_reduced_cost` and still
+    /// cost-scaled (multiply by `cost_scale_factor` for currency).
+    pub reduced_cost: &'a [f64],
     /// LP objective value.
     pub objective: f64,
     /// Objective coefficient vector from the stage template.

@@ -229,6 +229,7 @@ fn extract_reads_binding_filling_target_slack() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -323,6 +324,7 @@ fn extract_reads_binding_filled_min_storage_floor_slack_per_block_branch() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -523,6 +525,7 @@ fn extract_costs_has_one_entry_matching_stage_id() {
             objective: 1500.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -590,6 +593,7 @@ fn extract_cost_splits_objective_correctly() {
             objective,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -663,6 +667,7 @@ fn extract_hydro_storage_values_from_primal() {
             objective: 1500.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -737,6 +742,7 @@ fn hydro_rows_report_the_incremental_inflow_as_inflow_m3s() {
             objective: 1500.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -805,6 +811,7 @@ fn extract_inflow_lag_values_from_the_incoming_lags() {
             objective: 1500.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -890,6 +897,7 @@ fn extract_no_lags_when_max_par_order_zero() {
             objective: 600.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -950,6 +958,7 @@ fn extract_stage_id_propagates_to_all_results() {
             objective: 110.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1023,6 +1032,7 @@ fn extract_equipment_zero_when_indexer_has_no_equipment_ranges() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1178,6 +1188,7 @@ fn extract_equipment_reads_primal_when_with_equipment() {
             objective: 600.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1302,6 +1313,7 @@ fn a_block_with_no_hours_prices_its_buses_at_zero() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1410,6 +1422,7 @@ fn extract_thermals_marks_anticipated_thermals_when_indices_nonempty() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1546,6 +1559,7 @@ fn extract_anticipated_lanes_reads_ring_decision_and_slot_for_post_study_decisio
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let spec = StageExtractionSpec {
         state: &state,
@@ -1644,6 +1658,7 @@ fn extract_thermals_marks_no_thermals_anticipated_when_indices_empty() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1757,6 +1772,7 @@ fn extract_thermals_reads_anticipated_decision_when_in_horizon() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1830,6 +1846,7 @@ fn extract_thermals_emits_none_at_horizon_boundary() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1901,6 +1918,7 @@ fn extract_thermals_emits_none_one_past_horizon_boundary() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -1990,6 +2008,7 @@ fn extract_thermals_emits_none_for_non_anticipated_thermals() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2079,6 +2098,7 @@ fn extract_thermals_anticipated_decision_is_per_block_invariant() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2193,6 +2213,7 @@ fn extract_thermals_decision_uses_attached_resolution_delivery_stage() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2352,6 +2373,7 @@ fn extract_thermals_per_block_committed_at_delivery_stage() {
         objective: 0.0,
         objective_coeffs: &obj,
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     assert_eq!(
@@ -2415,6 +2437,7 @@ fn extract_thermals_per_block_committed_reads_stage_maturing_slot_when_seed_zero
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2489,6 +2512,7 @@ fn extract_thermals_per_block_committed_at_first_delivery_boundary() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2581,6 +2605,7 @@ fn extract_thermals_per_block_committed_none_for_non_anticipated() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2700,6 +2725,7 @@ fn extract_thermals_committed_at_delivery_is_zero_when_slot0_seeded() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     assert_eq!(
         super::compute_anticipated_committed_mw(
@@ -2719,6 +2745,7 @@ fn extract_thermals_committed_at_delivery_is_zero_when_slot0_seeded() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &spec_delivery,
         0,
@@ -2777,6 +2804,7 @@ fn extract_thermals_committed_reads_slot0_when_seed_zero() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -2874,6 +2902,7 @@ fn extract_stage_result_prebuilt_lookup_matches_standard_path() {
         objective: 0.0,
         objective_coeffs: &obj,
         row_lower: &[],
+        reduced_cost: &[],
     };
     let study_dims = test_support::study_dims_for(&eq_counts);
     let spec = StageExtractionSpec {
@@ -2982,6 +3011,7 @@ fn extract_optional_entity_types_are_empty_when_absent() {
             objective: 250.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3257,6 +3287,7 @@ fn test_slack_extraction_with_penalty_active() {
             objective: 500.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3357,6 +3388,7 @@ fn test_slack_extraction_without_penalty_is_zero() {
             objective: 1.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3473,6 +3505,7 @@ fn fpha_generation_read_from_lp_column() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3557,6 +3590,7 @@ fn fpha_productivity_placeholder_zero() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3669,6 +3703,7 @@ fn evaporation_read_from_lp_column() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3751,6 +3786,7 @@ fn evaporation_violation_is_sum_of_slacks() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3842,6 +3878,7 @@ fn turbined_cost_in_compute_cost_result() {
             objective: 500.3, // theta + fpha cost
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -3927,6 +3964,7 @@ fn cost_breakdown_sums_to_immediate_identity_scale() {
             objective: objective_val,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4039,6 +4077,7 @@ fn filling_slack_families_are_booked_in_cost_breakdown() {
                 objective,
                 objective_coeffs: &objective_coeffs,
                 row_lower: &row_lower,
+                reduced_cost: &[],
             },
             &StageExtractionSpec {
                 study_dims: &study_dims,
@@ -4165,6 +4204,7 @@ fn contract_cost_active_import_equals_price_power_hours_via_cost_result() {
             objective: objective_val,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4256,6 +4296,7 @@ fn cost_breakdown_sums_to_immediate_with_active_export_contract_via_cost_result(
             objective: objective_val,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4360,6 +4401,7 @@ fn cost_unscaled_by_col_scale() {
             objective: 500.3, // scaled space: theta + fpha_scaled
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4491,6 +4533,7 @@ fn hydro_violation_cost_decomposition() {
             objective: total_obj,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4624,6 +4667,7 @@ fn fpha_violation_cost_is_zero_without_fpha() {
             objective: total_obj,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4717,6 +4761,7 @@ fn cost_breakdown_sums_to_immediate_with_active_fpha_slack() {
             objective: objective_val,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4847,6 +4892,7 @@ fn stored_energy_initial_uses_v_min_offset() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -4934,6 +4980,7 @@ fn incremental_inflow_energy_uses_rho_acum() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5016,6 +5063,7 @@ fn stored_energy_rides_integrated_grid_distinct_from_reference_point() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5117,6 +5165,7 @@ fn stored_energy_rides_integrated_grid_distinct_from_reference_point() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let pb_result = extract_stage_result(&pb_view, &pb_spec, 0);
@@ -5187,6 +5236,7 @@ fn stored_energy_mw_divides_by_stage_total_hours() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5276,6 +5326,7 @@ fn stored_energy_mw_divides_by_stage_total_hours() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let pb_result = extract_stage_result(&pb_view, &pb_spec, 0);
@@ -5328,6 +5379,7 @@ fn stage_path_propagates_productivity_values() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5427,6 +5479,7 @@ fn integrated_productivity_columns_read_the_mean_evaluator_on_both_branches() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs_a,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5473,6 +5526,7 @@ fn integrated_productivity_columns_read_the_mean_evaluator_on_both_branches() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs_b,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -5600,6 +5654,7 @@ fn extract_pumping_two_blocks_reads_per_block_flow_and_power() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let equipment = StageGeometry {
@@ -5661,6 +5716,7 @@ fn extract_pumping_zero_stations_is_empty() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let equipment = test_support::equipment_free_geometry(&[0]).remove(0);
@@ -5695,6 +5751,7 @@ fn extract_pumping_zero_blocks_is_empty() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let equipment = test_support::equipment_free_geometry(&[0]).remove(0);
@@ -5795,6 +5852,7 @@ fn extract_contract_import_reads_primal_and_cost() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 1,
@@ -5849,6 +5907,7 @@ fn extract_contract_export_yields_negative_cost() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 1,
@@ -5901,6 +5960,7 @@ fn extract_contract_dormant_zero_row_keeps_state_code_1() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 1,
@@ -5954,6 +6014,7 @@ fn test_contract_extraction_uses_per_block_price() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 3,
@@ -6026,6 +6087,7 @@ fn test_contract_price_stride_mismatch_asserts() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 3,
@@ -6070,6 +6132,7 @@ fn extract_stub_collections_contract_free_is_empty() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 1,
@@ -6105,6 +6168,7 @@ fn one_hydro_lag_records(state: &StateSpace, primal: &[f64]) -> Vec<SimulationIn
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let geometry = StageGeometry {
         n_blks: 1,
@@ -6281,6 +6345,7 @@ fn extract_chronological_per_block_storage() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6361,6 +6426,7 @@ fn extract_parallel_per_block_storage_byte_identical() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6423,6 +6489,7 @@ fn extract_chronological_water_value_reads_each_block_row() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6486,6 +6553,7 @@ fn extract_parallel_water_value_repeats_the_stage_row() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6563,6 +6631,7 @@ fn extract_chronological_per_block_stored_energy() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6636,6 +6705,7 @@ fn extract_chronological_per_block_evaporation() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6711,6 +6781,7 @@ fn extract_parallel_per_block_evaporation_byte_identical() {
         objective: 0.0,
         objective_coeffs: &vec![0.0_f64; n_cols],
         row_lower: &[],
+        reduced_cost: &[],
     };
 
     let result = extract_stage_result(&view, &spec, 0);
@@ -6785,6 +6856,7 @@ fn extract_transit_buckets_shape_canonical_order_and_delayed_arrival() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -6859,6 +6931,7 @@ fn extract_transit_buckets_absent_when_n_buckets_zero() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -6933,6 +7006,7 @@ fn extract_transit_buckets_rows_follow_canonical_column_order() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7073,6 +7147,7 @@ fn extract_hydro_turbined_and_generation_sum_over_a_split_plants_cells() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7157,6 +7232,7 @@ fn extract_fpha_violation_mw_sums_a_split_plants_cells() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7236,6 +7312,7 @@ fn extract_fpha_violation_mw_is_zero_at_a_non_fpha_stage() {
             objective: 0.0,
             objective_coeffs: &obj,
             row_lower: &row_lower,
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7336,6 +7413,7 @@ fn extract_hydro_power_slacks_add_the_plant_residual_onto_its_cells() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7519,6 +7597,7 @@ fn extract_hydro_bus_generation_emits_one_row_per_cell_per_block() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7614,6 +7693,7 @@ fn extract_hydro_bus_generation_constant_productivity_uses_own_hydro_productivit
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7777,6 +7857,7 @@ fn hydro_bus_rows_sum_bit_exactly_to_the_plant_turbined_row() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -7872,6 +7953,7 @@ fn extract_hydro_bus_generation_maps_fpha_cells_by_plant_relative_offset() {
             objective: 0.0,
             objective_coeffs: &objective_coeffs,
             row_lower: &[],
+            reduced_cost: &[],
         },
         &StageExtractionSpec {
             study_dims: &study_dims,
@@ -8046,6 +8128,7 @@ fn two_sided_net_report_reads_signed_net_and_charges_both_slacks() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [entry];
     let spec = generic_only_spec(&entries, &block_hours);
@@ -8076,6 +8159,7 @@ fn stage_level_two_sided_prices_summed_stage_hours() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [entry];
     let spec = generic_only_spec(&entries, &block_hours);
@@ -8210,6 +8294,7 @@ fn generic_rows_report_one_record_each_and_sum_their_cost() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [soft, hard];
     let spec = generic_only_spec(&entries, &block_hours);
@@ -8243,6 +8328,7 @@ fn per_block_two_sided_prices_its_own_block_duration() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [entry];
     let spec = generic_only_spec(&entries, &block_hours);
@@ -8272,6 +8358,7 @@ fn stage_level_per_unit_slack_ignores_stage_hours() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [entry];
     let spec = generic_only_spec(&entries, &block_hours);
@@ -8308,6 +8395,7 @@ fn two_sided_slack_disabled_reports_zero_and_contributes_nothing() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let block_hours = [500.0_f64];
     let entries = [entry];
@@ -8339,6 +8427,7 @@ fn a_generic_row_bounded_per_solve_reports_its_slack_and_cost() {
         objective: 0.0,
         objective_coeffs: &[],
         row_lower: &[],
+        reduced_cost: &[],
     };
     let entries = [entry];
     let spec = generic_only_spec(&entries, &block_hours);

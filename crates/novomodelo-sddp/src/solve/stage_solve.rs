@@ -319,6 +319,25 @@ pub(crate) fn fill_unscaled_dual(out: &mut Vec<f64>, scaled: &[f64], row_scale: 
     }
 }
 
+/// Unscale a reduced-cost vector into `out`: `rc_original[j] = rc_scaled[j] /
+/// col_scale[j]` — divided, not multiplied, because the scaled column is
+/// `x_scaled = x_original / col_scale` (the cut-subgradient rule in `sddp.md`).
+/// Empty `col_scale` means no scaling.
+pub(crate) fn fill_unscaled_reduced_cost(out: &mut Vec<f64>, scaled: &[f64], col_scale: &[f64]) {
+    debug_assert!(
+        col_scale.is_empty() || col_scale.len() == scaled.len(),
+        "col_scale length {} != reduced-cost length {}",
+        col_scale.len(),
+        scaled.len()
+    );
+    out.clear();
+    if col_scale.is_empty() {
+        out.extend_from_slice(scaled);
+    } else {
+        out.extend(scaled.iter().zip(col_scale).map(|(&rc, &d)| rc / d));
+    }
+}
+
 /// Canonicalize the outgoing state vector, clamping every dimension onto its
 /// admissible box. The clamp is the identity for an in-box value — a solve
 /// whose state stays in box is byte-for-byte unaffected by it. Every consumer
@@ -466,8 +485,9 @@ mod tests {
     };
 
     use super::{
-        REGION_ORDER, StageInputs, StateRegion, assemble_outgoing_state, run_stage_solve,
-        run_stage_solve_over, run_stage_solve_terminal_static,
+        REGION_ORDER, StageInputs, StateRegion, assemble_outgoing_state, fill_unscaled,
+        fill_unscaled_reduced_cost, run_stage_solve, run_stage_solve_over,
+        run_stage_solve_terminal_static,
     };
     use crate::{
         SddpError,
@@ -2360,5 +2380,34 @@ mod tests {
             "rebuilt lag[0] hydro 1 should be {expected_h1}, got {}",
             state[lag_start + 1]
         );
+    }
+
+    #[test]
+    fn unscaled_reduced_cost_divides_by_col_scale_so_it_prices_the_unscaled_column() {
+        let col_scale = [2.0, 0.5, 4.0];
+        let scaled_primal = [3.0, 8.0, 0.25];
+        let scaled_reduced_cost = [10.0, -1.5, 0.0];
+        let mut primal = Vec::new();
+        let mut reduced_cost = Vec::new();
+
+        fill_unscaled(&mut primal, &scaled_primal, &col_scale);
+        fill_unscaled_reduced_cost(&mut reduced_cost, &scaled_reduced_cost, &col_scale);
+
+        assert_eq!(primal, [6.0, 4.0, 1.0]);
+        assert_eq!(reduced_cost, [5.0, -3.0, 0.0]);
+        for j in 0..col_scale.len() {
+            assert_eq!(
+                reduced_cost[j] * primal[j],
+                scaled_reduced_cost[j] * scaled_primal[j],
+                "the cost contribution rc * x is scale-free at column {j}"
+            );
+        }
+    }
+
+    #[test]
+    fn unscaled_reduced_cost_copies_when_unscaled() {
+        let mut reduced_cost = vec![9.0];
+        fill_unscaled_reduced_cost(&mut reduced_cost, &[1.0, -2.0], &[]);
+        assert_eq!(reduced_cost, [1.0, -2.0]);
     }
 }
