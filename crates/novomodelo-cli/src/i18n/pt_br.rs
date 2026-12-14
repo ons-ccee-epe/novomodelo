@@ -713,7 +713,7 @@ impl ErrorText for PtBr {
                 backend,
                 missing_vars,
             } => format!(
-                "o backend '{backend}' requer configuração ausente: {}",
+                "o backend '{backend}' requer uma configuração que está ausente: {}",
                 missing_vars.join(", ")
             ),
         };
@@ -815,7 +815,8 @@ impl ErrorText for PtBr {
                 block,
             } => format!(
                 "a restrição genérica {constraint_id} lê a capacidade da usina hidrelétrica \
-                 {hydro_id}, que não tem valor de preparação no estágio {stage}, patamar {block}"
+                 {hydro_id}, que não tem valor definido na preparação para o estágio {stage}, \
+                 patamar {block}"
             ),
             SddpError::Simulation(source) => {
                 format!("erro de simulação: {}", self.simulation_error(source))
@@ -826,24 +827,25 @@ impl ErrorText for PtBr {
                 col_basic,
                 row_basic,
             } => format!(
-                "a base armazenada foi capturada para um PL de formato diferente: \
+                "a base armazenada foi capturada para um PL de dimensões diferentes: \
                  num_row={num_row}, mas total_basic={total_basic} (col_basic={col_basic}, \
-                 row_basic={row_basic}); um déficit na contagem de variáveis básicas é \
-                 inalcançável para uma base armazenada compatível com a contagem de colunas e a \
-                 contagem de linhas base deste PL"
+                 row_basic={row_basic}); um déficit na contagem de variáveis básicas não pode \
+                 ocorrer em uma base armazenada compatível com o número de colunas e o número de \
+                 linhas de base deste PL"
             ),
             SddpError::WireVersionMismatch { encoded, expected } => format!(
-                "versão do formato de transmissão incompatível: encoded={encoded}, \
-                 expected={expected}; reinicie todos os processos com o mesmo binário"
+                "versão do formato de serialização incompatível: encoded={encoded}, \
+                 expected={expected}; reinicie todos os processos (ranks) com o mesmo binário"
             ),
             SddpError::PolicySoftwareMismatch {
                 policy_software,
                 policy_version,
             } => format!(
                 "a política foi gravada por {}, mas este é o {SOFTWARE_NAME} {SOFTWARE_VERSION}; \
-                 uma política só carrega no software e na versão que a gravaram: execute \
-                 novamente o programa que a produziu com {SOFTWARE_NAME} {SOFTWARE_VERSION}; para \
-                 uma política de fronteira convertida, converta-a novamente",
+                 uma política só pode ser carregada pelo software e pela versão que a gravaram: \
+                 execute novamente o programa que a produziu com {SOFTWARE_NAME} \
+                 {SOFTWARE_VERSION}; para uma política de fronteira convertida, converta-a \
+                 novamente",
                 Self::policy_writer(policy_software.as_deref(), policy_version)
             ),
             SddpError::CheckpointWrite { iteration, source } => format!(

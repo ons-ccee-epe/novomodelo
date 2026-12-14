@@ -3157,6 +3157,61 @@ fn pt_br_command_summary_lines_print_the_decided_wording() {
     assert!(!config.contains("configurações da simulação"), "{config}");
 }
 
+#[test]
+fn pt_br_sddp_and_backend_errors_print_the_decided_wording() {
+    let sddp = |name: &str| PtBr.sddp_error(&named_sample(sddp_error_samples(), name));
+    let wire = sddp("SddpError::WireVersionMismatch");
+    assert!(
+        wire.contains(
+            "versão do formato de serialização incompatível: encoded=3, expected=4; reinicie \
+             todos os processos (ranks) com o mesmo binário"
+        ),
+        "{wire}"
+    );
+    assert!(!wire.contains("transmissão"), "{wire}");
+    let capacity = sddp("SddpError::UnresolvedGenericCapacity");
+    assert!(
+        capacity.contains("que não tem valor definido na preparação para o estágio 5, patamar 1"),
+        "{capacity}"
+    );
+    assert!(!capacity.contains("valor de preparação"), "{capacity}");
+    let basis = sddp("SddpError::BasisShapeMismatch");
+    assert!(
+        basis.contains("capturada para um PL de dimensões diferentes: num_row=10"),
+        "{basis}"
+    );
+    assert!(
+        basis.contains(
+            "não pode ocorrer em uma base armazenada compatível com o número de colunas e o \
+             número de linhas de base deste PL"
+        ),
+        "{basis}"
+    );
+    assert!(!basis.contains("formato diferente"), "{basis}");
+    assert!(!basis.contains("inalcançável"), "{basis}");
+    assert!(!basis.contains("linhas base"), "{basis}");
+    let policy = sddp("SddpError::PolicySoftwareMismatch");
+    assert!(
+        policy.contains(
+            "uma política só pode ser carregada pelo software e pela versão que a gravaram"
+        ),
+        "{policy}"
+    );
+    assert!(!policy.contains("só carrega"), "{policy}");
+    let backend = |name: &str| PtBr.backend_error(&named_sample(backend_error_samples(), name));
+    let missing = backend("BackendError::MissingConfiguration");
+    assert!(
+        missing.contains(
+            "o backend 'tcp' requer uma configuração que está ausente: NOVOMODELO_TCP_HOST"
+        ),
+        "{missing}"
+    );
+    assert!(
+        !missing.contains("requer configuração ausente"),
+        "{missing}"
+    );
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
