@@ -3,7 +3,7 @@ Otimização de sistemas elétricos em Rust
 Uso: novomodelo [OPTIONS] <COMMAND>
 
 Comandos:
-  init      Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
+  init      Gera a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
   run       Carrega um diretório do caso, treina uma política e executa a simulação
   validate  Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
   schema    Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso

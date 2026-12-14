@@ -1,6 +1,6 @@
 erro: argumento '--comm-backend' inesperado
 
-  dica: 'run --comm-backend' existe
+  dica: use 'run --comm-backend'
 
 Uso: novomodelo [OPTIONS] <COMMAND>
 

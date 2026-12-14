@@ -2726,6 +2726,25 @@ fn pt_br_run_help_prints_the_decided_wording() {
     );
 }
 
+#[test]
+fn pt_br_init_help_and_tip_print_the_decided_wording() {
+    let about = PtBr::INIT_ABOUT;
+    assert!(
+        about.starts_with("Gera a estrutura de um novo diretório"),
+        "{about}"
+    );
+    assert!(!about.contains("Cria a estrutura"), "{about}");
+    let template = PtBr::INIT_TEMPLATE_HELP;
+    assert!(
+        template.contains("a partir do qual gerar a estrutura"),
+        "{template}"
+    );
+    assert!(!template.contains("criar a estrutura"), "{template}");
+    let tip = PtBr.parse_subcommand_argument_tip("'run --comm-backend'");
+    assert_eq!(tip, "use 'run --comm-backend'");
+    assert!(!tip.contains("existe"), "{tip}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (

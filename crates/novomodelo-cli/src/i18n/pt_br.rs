@@ -1364,7 +1364,7 @@ impl ErrorText for PtBr {
     }
 
     fn parse_subcommand_argument_tip(&self, usage: impl Display) -> String {
-        format!("{usage} existe")
+        format!("use {usage}")
     }
 
     fn parse_double_dash_tip(&self, subcommand: impl Display, dashes: impl Display) -> String {
@@ -4323,7 +4323,7 @@ impl HelpText for PtBr {
         "Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY";
     const COLOR_NEVER_HELP: &'static str = "Nunca emite sequências de escape de cor ANSI";
     const INIT_ABOUT: &'static str =
-        "Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido";
+        "Gera a estrutura de um novo diretório do caso a partir de um modelo de caso embutido";
     const RUN_ABOUT: &'static str =
         "Carrega um diretório do caso, treina uma política e executa a simulação";
     const VALIDATE_ABOUT: &'static str =
@@ -4349,7 +4349,7 @@ impl HelpText for PtBr {
     const VALIDATE_JSON_HELP: &'static str = "Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos";
     const VALIDATE_OUTPUT_HELP: &'static str = "Diretório de saída contra cuja política é verificado o carregamento configurado de partida a quente (warm-start), retomada ou modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)";
     const INIT_TEMPLATE_HELP: &'static str =
-        "Nome do modelo de caso a partir do qual criar a estrutura (por exemplo `1dtoy`)";
+        "Nome do modelo de caso a partir do qual gerar a estrutura (por exemplo `1dtoy`)";
     const INIT_LIST_HELP: &'static str = "Lista todos os modelos de caso disponíveis e encerra";
     const INIT_FORCE_HELP: &'static str =
         "Sobrescreve os arquivos existentes no diretório de destino";

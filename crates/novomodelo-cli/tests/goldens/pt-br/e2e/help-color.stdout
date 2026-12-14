@@ -3,7 +3,7 @@ Otimização de sistemas elétricos em Rust
 [1m[4mUso:[0m [1mnovomodelo[0m [OPTIONS] <COMMAND>
 
 [1m[4mComandos:[0m
-  [1minit[0m      Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
+  [1minit[0m      Gera a estrutura de um novo diretório do caso a partir de um modelo de caso embutido
   [1mrun[0m       Carrega um diretório do caso, treina uma política e executa a simulação
   [1mvalidate[0m  Valida um diretório do caso e imprime um relatório de diagnóstico estruturado
   [1mschema[0m    Gerencia os arquivos JSON Schema dos tipos de entrada do diretório do caso
