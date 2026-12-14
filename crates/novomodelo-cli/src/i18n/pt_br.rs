@@ -71,7 +71,7 @@ impl ProgressText for PtBr {
     const GAP_LABEL: &'static str = "gap: ";
     const FWD_LABEL: &'static str = "fwd: ";
     const BWD_LABEL: &'static str = "bwd: ";
-    const LP_AVG_LABEL: &'static str = "PL média: ";
+    const LP_AVG_LABEL: &'static str = "PL (média): ";
     const TRAINING_BAR_STARTING: &'static str = "iniciando...";
     const TRAINING_BAR_DONE: &'static str = "concluído";
     const SIMULATION_BAR_DONE: &'static str = "concluída";
@@ -524,7 +524,7 @@ impl SummaryText for PtBr {
         let retried_word = plural(retried, "repetida", "repetidas");
         let failed_word = plural(failed, "falha", "falhas");
         format!(
-            "{}{total} ({first_try} de primeira, {retried} {retried_word}, {failed} {failed_word})",
+            "{}{total} ({first_try} na primeira tentativa, {retried} {retried_word}, {failed} {failed_word})",
             Self::LP_SOLVES_LABEL
         )
     }
@@ -625,7 +625,7 @@ impl SummaryText for PtBr {
     }
 
     fn simulation_completed_failed(&self, completed: u32, failed: u32) -> String {
-        format!("  Concluídos: {completed}  Falhos: {failed}")
+        format!("  Concluídos: {completed}  Com falha: {failed}")
     }
 
     fn simulation_expected_cost(&self, mean: f64, ci95: f64, std_dev: f64) -> String {

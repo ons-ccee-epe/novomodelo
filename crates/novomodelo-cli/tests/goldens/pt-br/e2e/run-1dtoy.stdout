@@ -40,7 +40,7 @@ Saída gravada em <OUT>/ (#.#s)
 Simulação   iniciando... (# cenários em 1 processo × 1 thread)
 Simulação   <PROGRESS>
 Simulação concluída em <DURATION> (# cenários)
-  Concluídos: 100  Falhos: 0
+  Concluídos: 100  Com falha: 0
   Custo esperado:      #.#####e# +/- #.#####e# (desvio padrão: #.#####e#)
   Resoluções de PL:    <ERASED>
   Média/cenário:       #.###s

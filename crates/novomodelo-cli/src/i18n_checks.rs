@@ -2565,6 +2565,25 @@ fn pt_br_bar_finished_messages_agree_with_each_bar() {
     assert!(!simulation.contains("concluído"), "{simulation}");
 }
 
+#[test]
+fn pt_br_summary_and_progress_labels_print_the_decided_wording() {
+    let lp_avg = PtBr::LP_AVG_LABEL;
+    assert!(lp_avg.contains("PL (média): "), "{lp_avg}");
+    assert!(!lp_avg.contains("PL média"), "{lp_avg}");
+    let solves = PtBr.lp_solves(10, 7, 2, 1);
+    assert!(
+        solves.contains("(7 na primeira tentativa, 2 repetidas, 1 falha)"),
+        "{solves}"
+    );
+    assert!(!solves.contains("de primeira"), "{solves}");
+    let completed = PtBr.simulation_completed_failed(98, 2);
+    assert!(
+        completed.contains("Concluídos: 98  Com falha: 2"),
+        "{completed}"
+    );
+    assert!(!completed.contains("Falhos"), "{completed}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
