@@ -250,6 +250,9 @@ fn build_exchanges_schema() -> Schema {
         Field::new("losses_mwh", DataType::Float64, false),
         Field::new("exchange_cost", DataType::Float64, false),
         Field::new("operative_state_code", DataType::Int8, false),
+        Field::new("direct_capacity_mw", DataType::Float64, true),
+        Field::new("reverse_capacity_mw", DataType::Float64, true),
+        Field::new("loading_percent", DataType::Float64, true),
         Field::new("direct_flow_bounds_dual", DataType::Float64, true),
         Field::new("reverse_flow_bounds_dual", DataType::Float64, true),
     ]);
@@ -1300,6 +1303,16 @@ mod tests {
     type Column = (&'static str, DataType, bool);
     type TableColumns = (&'static str, fn() -> Arc<Schema>, &'static [Column]);
 
+    /// Non-dual columns a table gains after its `main` columns, before its duals.
+    const ADDED_COLUMNS: &[(&str, &[&str])] = &[(
+        "exchanges",
+        &[
+            "direct_capacity_mw",
+            "reverse_capacity_mw",
+            "loading_percent",
+        ],
+    )];
+
     /// The columns each table has on `main`, in order: the dual columns are
     /// appended after them, so a reader of the earlier layout keeps working.
     const MAIN_COLUMNS: &[TableColumns] = &[
@@ -1449,10 +1462,22 @@ mod tests {
                     "{table} column {i} moved or changed"
                 );
             }
-            for field in &schema.fields()[main.len()..] {
+            let added = ADDED_COLUMNS
+                .iter()
+                .find(|(name, _)| name == table)
+                .map_or(&[][..], |(_, columns)| *columns);
+            let rest = &schema.fields()[main.len()..];
+            for (field, name) in rest.iter().zip(added) {
+                assert!(
+                    field.name().as_str() == *name && field.is_nullable(),
+                    "{table} column {} after the main columns is not the nullable {name}",
+                    field.name()
+                );
+            }
+            for field in rest.iter().skip(added.len()) {
                 assert!(
                     field.name().ends_with("_dual") && field.is_nullable(),
-                    "{table} column {} after the main columns is not a nullable dual",
+                    "{table} column {} after the added columns is not a nullable dual",
                     field.name()
                 );
             }
@@ -1797,8 +1822,8 @@ mod tests {
         let schema = exchanges_schema();
         assert_eq!(
             schema.fields().len(),
-            15,
-            "exchanges schema must have 15 fields"
+            18,
+            "exchanges schema must have 18 fields"
         );
         assert!(is_nullable(&schema, "direct_flow_bounds_dual"));
         assert!(is_nullable(&schema, "reverse_flow_bounds_dual"));
@@ -2283,7 +2308,7 @@ mod tests {
             ("hydros", 55),
             ("hydro_bus_generation", 12),
             ("thermals", 13),
-            ("exchanges", 15),
+            ("exchanges", 18),
             ("buses", 12),
             ("pumping_stations", 11),
             ("contracts", 10),

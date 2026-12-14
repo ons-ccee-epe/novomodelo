@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `simulation/duals/` holds the duals no table has a column for, one row per
   LP row: generic constraints, FPHA planes, cuts, travel time and anticipated
   dispatch.
+- `direct_capacity_mw`, `reverse_capacity_mw` and `loading_percent` in
+  `exchanges`: the line's capacity in each direction for the block and its
+  loading in percent of that capacity.
 
 ### Changed
 

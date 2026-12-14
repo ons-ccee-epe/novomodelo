@@ -833,6 +833,21 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("exchanges", "operative_state_code", "Operative state code"),
     (
         "exchanges",
+        "direct_capacity_mw",
+        "Line capacity in direct direction",
+    ),
+    (
+        "exchanges",
+        "reverse_capacity_mw",
+        "Line capacity in reverse direction",
+    ),
+    (
+        "exchanges",
+        "loading_percent",
+        "Line loading: larger of flow over capacity in each direction",
+    ),
+    (
+        "exchanges",
         "direct_flow_bounds_dual",
         "Reduced cost of the direct-flow column, divided by the block hours: the price of the active direct flow bound; null when the exchange_benefit family is not exported",
     ),
@@ -3274,8 +3289,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 306,
-            "variables.csv must have exactly 306 data rows (one per column across all schemas)"
+            row_count, 309,
+            "variables.csv must have exactly 309 data rows (one per column across all schemas)"
         );
     }
 
