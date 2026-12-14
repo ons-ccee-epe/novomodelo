@@ -1428,9 +1428,9 @@ impl PtBr {
                 match file {
                     RemovedInput::ExchangeFactors => format!(
                         "{path} não é mais lido; a capacidade da linha por patamar agora é declarada \
-                         em MW absolutos em constraints/line_bounds.parquet, por linhas direct_mw / \
-                         reverse_mw com um block_id (use base_capacity * factor para cada patamar). \
-                         Remova o arquivo."
+                         em MW absolutos em constraints/line_bounds.parquet, por meio de linhas \
+                         direct_mw / reverse_mw que trazem um block_id (use base_capacity * factor \
+                         para cada patamar). Remova o arquivo."
                     ),
                     RemovedInput::ScalarParametersJson => format!(
                         "{path} não é mais lido; os parâmetros escalares agora são lidos de \
@@ -1464,8 +1464,8 @@ impl PtBr {
                 );
                 format!(
                     "'boundary_conditions.json' está presente junto com {legacy_word} {}; \
-                     mantenha um só conjunto: 'boundary_conditions.json' ou o \
-                     'initial_conditions.json' obsoleto, com um 'post_study_stages.json' opcional",
+                     mantenha um só conjunto: 'boundary_conditions.json', ou o \
+                     'initial_conditions.json' obsoleto com um 'post_study_stages.json' opcional",
                     legacy_present.join(" e ")
                 )
             }
@@ -1614,7 +1614,7 @@ impl PtBr {
                 id,
                 field,
             } => format!(
-                "{} referencia {target_entity} {id} inexistente pelo campo '{field}'",
+                "{} referencia, pelo campo '{field}', {target_entity} {id}, que não existe",
                 entity_locator(location)
             ),
             ReferentialDiagnostic::UnknownCorrelationEntityType { entity_type } => format!(
@@ -1662,7 +1662,7 @@ impl PtBr {
                 entity,
                 id,
             } => format!(
-                "{} referencia {entity} {id} inexistente",
+                "{} referencia {entity} {id}, que não existe",
                 entity_locator(location)
             ),
             ReferentialDiagnostic::BusWithoutUnitGroup {
@@ -1672,7 +1672,7 @@ impl PtBr {
                 hydro_id,
             } => format!(
                 "{} referencia, pelo campo 'bus_id', o barramento {bus_id}, no qual Hydro \
-                 {hydro_id} não tem grupo de unidades geradoras; um seletor de barramento nomeia \
+                 {hydro_id} não tem grupo de unidades geradoras; um seletor de barramento indica \
                  um dos lados de uma usina dividida entre barramentos, e não qualquer barramento \
                  do sistema",
                 entity_locator(&EntityLocator::ConstraintTerm {

@@ -2999,6 +2999,58 @@ fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
     assert!(!lead.contains("resolve para"), "{lead}");
 }
 
+#[test]
+fn pt_br_structural_reference_diagnostics_print_the_decided_wording() {
+    let structural = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Structural(named_sample(
+            StructuralDiagnostic::samples(),
+            name,
+        )))
+    };
+    let referential = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Referential(named_sample(
+            ReferentialDiagnostic::samples(),
+            name,
+        )))
+    };
+    let mixed = structural("BoundaryFileSetsMixed");
+    assert!(
+        mixed.contains(
+            "'boundary_conditions.json', ou o 'initial_conditions.json' obsoleto com um \
+             'post_study_stages.json' opcional"
+        ),
+        "{mixed}"
+    );
+    assert!(!mixed.contains("obsoleto, com um"), "{mixed}");
+    let removed = structural("RemovedFilePresent");
+    assert!(
+        removed.contains("por meio de linhas direct_mw / reverse_mw que trazem um block_id"),
+        "{removed}"
+    );
+    assert!(!removed.contains("por linhas direct_mw"), "{removed}");
+    let undeclared = referential("UndeclaredEntity");
+    assert!(
+        undeclared.contains("referencia, pelo campo 'source_bus_id', Bus 99, que não existe"),
+        "{undeclared}"
+    );
+    assert!(!undeclared.contains("inexistente"), "{undeclared}");
+    let undeclared_term = referential("UndeclaredTermEntity");
+    assert!(
+        undeclared_term.contains("referencia Hydro 99, que não existe"),
+        "{undeclared_term}"
+    );
+    assert!(
+        !undeclared_term.contains("inexistente"),
+        "{undeclared_term}"
+    );
+    let bus = referential("BusWithoutUnitGroup");
+    assert!(
+        bus.contains("um seletor de barramento indica um dos lados"),
+        "{bus}"
+    );
+    assert!(!bus.contains("nomeia"), "{bus}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
