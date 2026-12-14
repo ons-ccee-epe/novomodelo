@@ -1,8 +1,6 @@
 //! Brazilian Portuguese text of the library payloads; terminology follows
 //! `novomodelo-docs/.claude/rules/glossario-traducao-ptbr.md`, section `Mensagens do terminal`.
 
-use std::sync::OnceLock;
-
 use novomodelo_core::ValidationError;
 use novomodelo_io::config::{InflowResidualDistribution, RawSamplingScheme};
 use novomodelo_io::deficit_curve::DeficitCurveDefect;
@@ -551,14 +549,11 @@ fn validation_reason(reason: &ValidationReason) -> String {
     }
 }
 
-fn policy_checkpoint_remedy_pt_br() -> &'static str {
-    static REMEDY: OnceLock<String> = OnceLock::new();
-    REMEDY.get_or_init(|| {
-        format!(
-            "execute novamente o programa que o produziu com {SOFTWARE_NAME} {SOFTWARE_VERSION}; \
-             para uma política de fronteira convertida, converta-a novamente"
-        )
-    })
+fn policy_checkpoint_remedy_pt_br() -> String {
+    format!(
+        "execute novamente o programa que o produziu com {SOFTWARE_NAME} {SOFTWARE_VERSION}; \
+         para uma política de fronteira convertida, converta-a novamente"
+    )
 }
 
 fn season_cycle_label(label: SeasonCycleLabel) -> &'static str {
