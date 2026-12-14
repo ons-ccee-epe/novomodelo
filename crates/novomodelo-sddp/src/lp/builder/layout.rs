@@ -1803,7 +1803,6 @@ pub(crate) fn contract_family_slot(
 }
 
 /// The structural row families of a stage LP, in the order the builder allocates them.
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowFamily {
     /// Water-balance rows.
@@ -1951,7 +1950,6 @@ impl StageLayout<'_> {
 
     /// Every structural row family with its range, in allocation order; empty
     /// families stay in the list.
-    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub(crate) fn row_families(&self) -> Vec<(RowFamily, Range<usize>)> {
         let evap_start = self.row_evap_start();

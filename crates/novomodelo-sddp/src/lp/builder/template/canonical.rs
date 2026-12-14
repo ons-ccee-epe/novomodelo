@@ -377,8 +377,7 @@ pub(crate) fn encode_stage_templates_facts(
         state_boxes,
         #[cfg(any(test, feature = "test-support"))]
             pre_scaling_templates: _,
-        #[cfg(any(test, feature = "test-support"))]
-            row_families: _,
+        row_families: _,
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,
