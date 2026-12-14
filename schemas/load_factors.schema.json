@@ -10,8 +10,9 @@
           "type": "integer"
         },
         "factor": {
-          "description": "Scaling factor. Must be strictly positive (> 0.0) and finite.",
+          "description": "Scaling factor. Non-negative and finite; `0.0` zeroes the block load.",
           "format": "double",
+          "minimum": 0.0,
           "type": "number"
         }
       },

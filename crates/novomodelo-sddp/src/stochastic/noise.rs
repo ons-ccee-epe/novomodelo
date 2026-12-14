@@ -442,7 +442,9 @@ mod tests {
     use novomodelo_stochastic::context::{
         ClassSchemes, OpeningTreeInputs, build_stochastic_context,
     };
-    use novomodelo_stochastic::{StochasticContext, evaluate_lognormal_noise_term_batch};
+    use novomodelo_stochastic::{
+        BlockFactorPair, StochasticContext, evaluate_lognormal_noise_term_batch,
+    };
     use std::collections::BTreeMap;
 
     use crate::test_support::builders::{self, BusSpec, HydroSpec, NcsSpec, StageSpec};
@@ -1502,5 +1504,109 @@ mod tests {
         let expected_upper = 100.0_f64 * (0.5 + 0.1 * 0.37_f64).clamp(0.0, 1.0);
         assert_eq!(lower, &[0.0]);
         assert!((upper[0] - expected_upper).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_transform_ncs_noise_zero_factor_yields_zero_column() {
+        let ncs_entity_id = EntityId(10);
+        let bus = builders::make_bus(
+            EntityId(0),
+            BusSpec {
+                name: "B0".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 1000.0,
+                }],
+                ..BusSpec::default()
+            },
+        );
+        let ncs_source = builders::make_ncs(
+            ncs_entity_id,
+            NcsSpec {
+                name: "W1".to_string(),
+                ..NcsSpec::default()
+            },
+        );
+        let stage = builders::make_stage(
+            0,
+            StageSpec {
+                season_id: Some(0),
+                blocks: vec![Block {
+                    index: 0,
+                    name: "S".to_string(),
+                    duration_hours: 744.0,
+                }],
+                state_config: StageStateConfig {
+                    storage: false,
+                    inflow_lags: false,
+                },
+                ..StageSpec::default()
+            },
+        );
+        let ncs_model = NcsModel {
+            ncs_id: ncs_entity_id,
+            stage_id: 0,
+            mean: 0.5,
+            std: 0.1,
+        };
+        let mut profiles = BTreeMap::new();
+        profiles.insert(
+            "default".to_string(),
+            CorrelationProfile {
+                groups: vec![CorrelationGroup {
+                    name: "ncs_group".to_string(),
+                    entities: vec![CorrelationEntity {
+                        entity_type: "ncs".to_string(),
+                        id: ncs_entity_id,
+                    }],
+                    matrix: vec![vec![1.0]],
+                }],
+            },
+        );
+        let correlation = CorrelationModel {
+            method: "spectral".to_string(),
+            profiles,
+            schedule: vec![],
+        };
+        let system = SystemBuilder::new()
+            .buses(vec![bus])
+            .non_controllable_sources(vec![ncs_source])
+            .stages(vec![stage])
+            .ncs_models(vec![ncs_model])
+            .correlation(correlation)
+            .build()
+            .unwrap();
+        let zero_factor: &[BlockFactorPair] = &[(0, 0.0)];
+        let stoch = build_stochastic_context(
+            &system,
+            42,
+            None,
+            &[],
+            &[(ncs_entity_id, 0, zero_factor)],
+            OpeningTreeInputs::default(),
+            ClassSchemes {
+                inflow: None,
+                load: None,
+                ncs: Some(SamplingScheme::InSample),
+            },
+        )
+        .unwrap();
+        assert_eq!(stoch.n_stochastic_ncs(), 1);
+
+        let mut scratch = ScratchBuffers::for_test(0);
+        transform_ncs_noise(
+            &[0.37],
+            &stoch,
+            StageIdx(0),
+            1,
+            &[100.0],
+            &[false],
+            &mut scratch.ncs_col_lower_buf,
+            &mut scratch.ncs_col_upper_buf,
+        );
+
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&scratch.ncs_col_upper_buf), [0.0_f64.to_bits()]);
+        assert_eq!(bits(&scratch.ncs_col_lower_buf), [0.0_f64.to_bits()]);
     }
 }

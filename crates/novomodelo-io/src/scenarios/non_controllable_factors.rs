@@ -45,7 +45,8 @@ struct RawNcsFactorEntry {
 struct RawBlockFactor {
     /// Block identifier.
     block_id: i32,
-    /// Scaling factor. Must be strictly positive (> 0.0) and finite.
+    /// Scaling factor. Non-negative and finite; `0.0` zeroes the block generation limit.
+    #[cfg_attr(feature = "schema", schemars(range(min = 0.0)))]
     factor: f64,
 }
 
@@ -95,7 +96,7 @@ pub struct NcsFactorEntry {
 /// | ----------------------------------------------------- | -------------------------- |
 /// | File not found / read failure                         | [`LoadError::IoError`]     |
 /// | Invalid JSON syntax or missing required field         | [`LoadError::ParseError`]  |
-/// | `factor` not finite or `<= 0.0`                       | [`LoadError::SchemaError`] |
+/// | `factor` not finite or `< 0.0`                        | [`LoadError::SchemaError`] |
 /// | Duplicate `(ncs_id, stage_id)` pair                   | [`LoadError::SchemaError`] |
 ///
 /// # Examples
@@ -157,11 +158,11 @@ fn validate_block_factors(
     path: &Path,
 ) -> Result<(), LoadError> {
     for (j, bf) in block_factors.iter().enumerate() {
-        if !bf.factor.is_finite() || bf.factor <= 0.0 {
+        if !bf.factor.is_finite() || bf.factor < 0.0 {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
                 field: format!("non_controllable_factors[{entry_idx}].block_factors[{j}].factor"),
-                message: format!("factor must be finite and > 0.0, got {}", bf.factor),
+                message: format!("factor must be finite and >= 0.0, got {}", bf.factor),
             });
         }
     }
@@ -207,6 +208,7 @@ fn convert(raw: RawNcsFactorsFile) -> Vec<NcsFactorEntry> {
 #[cfg(test)]
 #[allow(
     clippy::doc_markdown,
+    clippy::float_cmp,
     clippy::panic,
     clippy::too_many_lines,
     clippy::unwrap_used
@@ -282,20 +284,15 @@ mod tests {
     }
 
     #[test]
-    fn test_zero_factor_rejected() {
+    fn test_zero_factor_accepted() {
         let json = r#"{
   "non_controllable_factors": [
     { "ncs_id": 0, "stage_id": 0, "block_factors": [{ "block_id": 0, "factor": 0.0 }] }
   ]
 }"#;
         let tmp = write_json(json);
-        let err = parse_non_controllable_factors(tmp.path()).unwrap_err();
-        match &err {
-            LoadError::SchemaError { field, .. } => {
-                assert!(field.contains("factor"), "field: {field}");
-            }
-            other => panic!("expected SchemaError, got: {other:?}"),
-        }
+        let entries = parse_non_controllable_factors(tmp.path()).unwrap();
+        assert_eq!(entries[0].block_factors[0].factor, 0.0);
     }
 
     #[test]

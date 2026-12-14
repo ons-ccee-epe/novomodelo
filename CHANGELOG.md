@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `scenarios/non_controllable_factors.json` and `scenarios/load_factors.json`
+  accept a block `factor` of `0.0`, which zeroes that block's limit; only a
+  negative or non-finite factor is refused.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed
