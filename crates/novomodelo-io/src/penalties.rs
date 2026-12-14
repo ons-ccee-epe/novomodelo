@@ -19,6 +19,7 @@ use std::path::Path;
 
 use crate::LoadError;
 use crate::deficit_curve::check_deficit_curve;
+use crate::penalty_range::PenaltyRange;
 
 /// Root object of `penalties.json`.
 #[derive(Deserialize)]
@@ -173,13 +174,7 @@ fn validate_raw(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 fn validate_bus(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
     let bus = &raw.bus;
 
-    if bus.excess_cost <= 0.0 {
-        return Err(LoadError::SchemaError {
-            path: path.to_path_buf(),
-            field: "bus.excess_cost".to_string(),
-            message: format!("penalty value must be > 0.0, got {}", bus.excess_cost),
-        });
-    }
+    check_global(path, "bus", "excess_cost", bus.excess_cost)?;
 
     check_deficit_curve(bus.deficit_segments.iter().map(|s| (s.depth_mw, s.cost))).map_err(
         |defect| LoadError::SchemaError {
@@ -191,17 +186,7 @@ fn validate_bus(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 }
 
 fn validate_line(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
-    if raw.line.exchange_cost <= 0.0 {
-        return Err(LoadError::SchemaError {
-            path: path.to_path_buf(),
-            field: "line.exchange_cost".to_string(),
-            message: format!(
-                "penalty value must be > 0.0, got {}",
-                raw.line.exchange_cost
-            ),
-        });
-    }
-    Ok(())
+    check_global(path, "line", "exchange_cost", raw.line.exchange_cost)
 }
 
 fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
@@ -269,17 +254,22 @@ fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 }
 
 fn validate_ncs(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
-    if raw.non_controllable_source.curtailment_cost < 0.0 {
-        return Err(LoadError::SchemaError {
+    check_global(
+        path,
+        "non_controllable_source",
+        "curtailment_cost",
+        raw.non_controllable_source.curtailment_cost,
+    )
+}
+
+fn check_global(path: &Path, section: &str, key: &str, value: f64) -> Result<(), LoadError> {
+    PenaltyRange::of(key)
+        .check(value)
+        .map_err(|message| LoadError::SchemaError {
             path: path.to_path_buf(),
-            field: "non_controllable_source.curtailment_cost".to_string(),
-            message: format!(
-                "penalty value must be >= 0.0, got {}",
-                raw.non_controllable_source.curtailment_cost
-            ),
-        });
-    }
-    Ok(())
+            field: format!("{section}.{key}"),
+            message,
+        })
 }
 
 /// Convert into [`GlobalPenaltyDefaults`]; assumes [`validate_raw`] returned `Ok`.
@@ -344,7 +334,7 @@ fn convert(raw: RawPenalties) -> GlobalPenaltyDefaults {
 )]
 mod tests {
     use super::*;
-    use crate::test_support::write_json;
+    use crate::test_support::{VALID_PENALTIES_JSON, write_json};
 
     const VALID_JSON: &str = r#"{
       "$schema": "https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/penalties.schema.json",
@@ -923,6 +913,47 @@ mod tests {
                 assert!(message.contains(">= 0.0"), "got: {message}");
             }
             other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn global_bus_line_ncs_refusals_keep_their_messages() {
+        for (pointer, field, value, message) in [
+            (
+                "/bus/excess_cost",
+                "bus.excess_cost",
+                0.0,
+                "penalty value must be > 0.0, got 0",
+            ),
+            (
+                "/line/exchange_cost",
+                "line.exchange_cost",
+                0.0,
+                "penalty value must be > 0.0, got 0",
+            ),
+            (
+                "/non_controllable_source/curtailment_cost",
+                "non_controllable_source.curtailment_cost",
+                -1.0,
+                "penalty value must be >= 0.0, got -1",
+            ),
+        ] {
+            let mut json: serde_json::Value = serde_json::from_str(VALID_PENALTIES_JSON).unwrap();
+            *json.pointer_mut(pointer).unwrap() = serde_json::json!(value);
+
+            let f = write_json(&json.to_string());
+            let err = parse_penalties(f.path()).unwrap_err();
+            match &err {
+                LoadError::SchemaError {
+                    field: got_field,
+                    message: got_message,
+                    ..
+                } => {
+                    assert_eq!(got_field, field);
+                    assert_eq!(got_message, message);
+                }
+                other => panic!("{field}: expected SchemaError, got: {other:?}"),
+            }
         }
     }
 

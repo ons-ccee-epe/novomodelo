@@ -51,6 +51,7 @@ pub(crate) mod legacy;
 pub mod output;
 pub(crate) mod parquet_helpers;
 pub mod penalties;
+pub(crate) mod penalty_range;
 pub(crate) mod pipeline;
 pub mod report;
 pub mod resolution;
