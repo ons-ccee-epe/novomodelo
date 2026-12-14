@@ -69,6 +69,7 @@ novomodelo-sddp = { version = "0.23.2", path = "../novomodelo-sddp", default-fea
     "test-support",
 ] }
 novomodelo-solver = { version = "0.23.2", path = "../novomodelo-solver", default-features = false }
+novomodelo-stochastic = { version = "0.23.2", path = "../novomodelo-stochastic", features = ["test-support"] }
 parquet = { version = "60", default-features = false, features = ["arrow"] }
 predicates = "3"
 tempfile = "3"

@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use novomodelo_core::{CorrelationModel, EntityId};
 
 use crate::{
-    ClassDimensions, StochasticError,
+    ClassDimensions, CorrelationResolveReason, InvalidCorrelationReason, StochasticError,
+    correlation::partial_groups::{PartialGroup, encode_partial_groups},
     correlation::spectral::{ClipDiagnostics, SpectralFactor},
 };
 
@@ -147,6 +148,7 @@ impl DecomposedCorrelation {
     /// let dims = ClassDimensions { n_hydros: 2, n_load_buses: 0, n_ncs: 0 };
     /// let dc = DecomposedCorrelation::build(&model, &entity_order, dims).unwrap();
     /// ```
+    #[allow(clippy::too_many_lines)]
     pub fn build(
         model: &CorrelationModel,
         entity_order: &[EntityId],
@@ -155,7 +157,9 @@ impl DecomposedCorrelation {
         if model.profiles.is_empty() {
             return Err(StochasticError::InvalidCorrelation {
                 profile_name: String::new(),
-                reason: "correlation model contains no profiles".into(),
+                reason: InvalidCorrelationReason::Internal(
+                    "correlation model contains no profiles".into(),
+                ),
             });
         }
 
@@ -166,10 +170,10 @@ impl DecomposedCorrelation {
         } else {
             return Err(StochasticError::InvalidCorrelation {
                 profile_name: String::new(),
-                reason: format!(
-                    "no 'default' profile found and {} profiles exist; \
-                     add a profile named 'default' or reduce to a single profile",
-                    model.profiles.len()
+                reason: InvalidCorrelationReason::Resolve(
+                    CorrelationResolveReason::AmbiguousDefaultProfile {
+                        profile_count: model.profiles.len(),
+                    },
                 ),
             });
         };
@@ -199,12 +203,12 @@ impl DecomposedCorrelation {
                     {
                         return Err(StochasticError::InvalidCorrelation {
                             profile_name: profile_name.clone(),
-                            reason: format!(
+                            reason: InvalidCorrelationReason::Internal(format!(
                                 "correlation group '{}' contains mixed entity types: \
                                  found '{}' and '{}'; \
                                  all entities in a group must share the same entity_type",
                                 group.name, first_type, mixed.entity_type,
-                            ),
+                            )),
                         });
                     }
                 }
@@ -217,10 +221,11 @@ impl DecomposedCorrelation {
                     if !seen.insert(entity.id) {
                         return Err(StochasticError::InvalidCorrelation {
                             profile_name: profile_name.clone(),
-                            reason: format!(
-                                "entity ID {} appears in more than one correlation group \
-                                 within profile '{}'; groups must be disjoint",
-                                entity.id.0, profile_name,
+                            reason: InvalidCorrelationReason::Resolve(
+                                CorrelationResolveReason::EntityInSeveralGroups {
+                                    entity_id: entity.id.0,
+                                    profile_name: profile_name.clone(),
+                                },
                             ),
                         });
                     }
@@ -247,17 +252,21 @@ impl DecomposedCorrelation {
                     .first()
                     .ok_or_else(|| StochasticError::InvalidCorrelation {
                         profile_name: profile_name.clone(),
-                        reason: format!("correlation group '{}' has no entities", group.name),
+                        reason: InvalidCorrelationReason::Resolve(
+                            CorrelationResolveReason::GroupWithoutEntities {
+                                group_name: group.name.clone(),
+                            },
+                        ),
                     })?
                     .entity_type;
                 let entity_type = EntityClass::from_wire(entity_type_str).ok_or_else(|| {
                     StochasticError::InvalidCorrelation {
                         profile_name: profile_name.clone(),
-                        reason: format!(
+                        reason: InvalidCorrelationReason::Internal(format!(
                             "correlation group '{}' has unknown entity_type '{}'; \
                              valid types are: inflow, load, ncs",
                             group.name, entity_type_str,
-                        ),
+                        )),
                     }
                 })?;
 
@@ -442,7 +451,7 @@ fn warn_partially_resolved_groups<'a>(
     factors: &BTreeMap<String, Vec<GroupFactor>>,
     class_order: impl Fn(EntityClass) -> &'a [EntityId],
 ) {
-    let mut partial: Vec<String> = Vec::new();
+    let mut partial: Vec<PartialGroup> = Vec::new();
     for (profile_name, profile) in &model.profiles {
         let Some(group_factors) = factors.get(profile_name) else {
             continue;
@@ -459,21 +468,26 @@ fn warn_partially_resolved_groups<'a>(
                 .filter(|id| !order.contains(id))
                 .map(|id| id.0)
                 .collect();
-            partial.push(format!(
-                "'{}' of profile '{}' ({} id(s) {missing:?} carry no noise)",
-                group.name,
-                profile_name,
-                gf.entity_type.as_str(),
-            ));
+            partial.push(PartialGroup {
+                name: group.name.clone(),
+                profile: profile_name.clone(),
+                class: gf.entity_type,
+                missing,
+            });
         }
     }
     if partial.is_empty() {
         return;
     }
-    let groups = partial.join(", ");
+    let groups = partial
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
     tracing::warn!(
         code = "stochastic.correlation.groups_partially_resolved",
-        arg.groups = %groups,
+        arg.groups = %encode_partial_groups(&partial),
+        arg.count = partial.len(),
         "correlation group(s) {groups} resolve only part of their entities; \
          only their resolved entities are correlated"
     );
@@ -803,6 +817,7 @@ mod tests {
         let result = build_two_entity_inflow(&model);
         match result {
             Err(StochasticError::InvalidCorrelation { reason, .. }) => {
+                let reason = reason.to_string();
                 assert!(
                     reason.contains("mixed entity types"),
                     "expected 'mixed entity types' in reason, got: {reason}"
@@ -862,6 +877,7 @@ mod tests {
                     profile_name, "default",
                     "expected profile_name 'default', got: {profile_name}"
                 );
+                let reason = reason.to_string();
                 assert!(
                     reason.contains("mixed_group"),
                     "expected group name 'mixed_group' in reason, got: {reason}"
@@ -882,6 +898,7 @@ mod tests {
         let result = build_two_entity_inflow(&model);
         match result {
             Err(StochasticError::InvalidCorrelation { reason, .. }) => {
+                let reason = reason.to_string();
                 assert!(
                     reason.contains("bad_group")
                         && reason.contains("hydro_unit_group")
@@ -1462,6 +1479,7 @@ mod tests {
                 reason,
             }) => {
                 assert_eq!(profile_name, "dry");
+                let reason = reason.to_string();
                 assert!(reason.contains("not symmetric"), "reason: {reason}");
             }
             other => panic!("expected InvalidCorrelation, got: {other:?}"),

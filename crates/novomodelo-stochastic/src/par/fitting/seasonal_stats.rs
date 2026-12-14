@@ -10,7 +10,7 @@ use novomodelo_core::{
     temporal::{SeasonMap, Stage},
 };
 
-use crate::StochasticError;
+use crate::{EstimationReason, InsufficientDataReason, StochasticError};
 
 /// Build the season-aware stage index `(start_date, end_date, stage_id, season_id)`.
 ///
@@ -255,11 +255,11 @@ pub fn estimate_seasonal_stats_with_season_map(
         // observations predating the study horizon.
         let season_id = find_season_for_date(&stage_index, date)
             .or_else(|| season_map.and_then(|sm| sm.season_for_date(date)))
-            .ok_or_else(|| StochasticError::InsufficientData {
-                context: format!(
+            .ok_or_else(|| {
+                InsufficientDataReason::Internal(format!(
                     "observation date {date} for entity {entity_id} \
                      does not match any stage date range or season definition"
-                ),
+                ))
             })?;
 
         // Skip a resolved season with no study stage: its stats are never
@@ -281,12 +281,14 @@ pub fn estimate_seasonal_stats_with_season_map(
     for ((entity_id, _season_id), (values, stage_id)) in group_map {
         let n = values.len();
         if n < 2 {
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "entity {entity_id} season mapped to stage {stage_id} \
-                     has {n} observation(s); need at least 2 for std estimation"
-                ),
-            });
+            return Err(InsufficientDataReason::Estimation(
+                EstimationReason::TooFewSeasonObservations {
+                    entity_id: entity_id.0,
+                    stage_id,
+                    observation_count: n,
+                },
+            )
+            .into());
         }
 
         // Rationale: n (observation count) is far within f64's 2^53 exact range,

@@ -28,7 +28,7 @@ use novomodelo_sddp::SddpError;
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::test_support::unmigrated_inputs::{Generation, deck_keys, materialize_twin};
 use novomodelo_sddp::validation_reason::PolicyLoadWarning;
-use novomodelo_stochastic::StochasticError;
+use novomodelo_stochastic::{HistoricalLibraryReason, InsufficientDataReason, StochasticError};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use predicates::prelude::*;
 use tempfile::TempDir;
@@ -1990,9 +1990,11 @@ fn stochastic_data_refusal_exits_1_without_a_bug_report_request() {
         .failure()
         .code(1)
         .stderr(predicate::str::contains(T.sddp_error(
-            &SddpError::Stochastic(StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            }),
+            &SddpError::Stochastic(StochasticError::from(
+                InsufficientDataReason::HistoricalLibrary(
+                    HistoricalLibraryReason::NoCompleteWindow,
+                ),
+            )),
         )))
         .stderr(predicate::str::contains(T::VALIDATE_HINT))
         .stderr(predicate::str::contains(T::REPORT_HINT).not());

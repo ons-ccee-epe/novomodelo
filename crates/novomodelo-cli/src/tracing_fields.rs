@@ -2,7 +2,8 @@
 //!
 //! The `code` and `arg.*` fields identify a library warning and carry its translation
 //! arguments; they are not message text, so they never print as `name=value`. When the
-//! active locale has text for the code, that text replaces the event's message.
+//! active locale has text for the code, that text replaces the event's message and the
+//! plain fields whose value an `arg.` field repeats.
 
 use std::fmt;
 
@@ -33,9 +34,10 @@ fn format_with<R: RecordFields>(
     let mut visitor = match text {
         Some(text) => {
             writer.write_str(&text)?;
-            LibraryVisitor::new(DefaultVisitor::new(writer, false), true)
+            let twinned = captured.args.iter().map(|(name, _)| *name).collect();
+            LibraryVisitor::new(DefaultVisitor::new(writer, false), true, twinned)
         }
-        None => LibraryVisitor::new(DefaultVisitor::new(writer, true), false),
+        None => LibraryVisitor::new(DefaultVisitor::new(writer, true), false, Vec::new()),
     };
     fields.record(&mut visitor);
     visitor.inner.finish()
@@ -88,19 +90,24 @@ impl Visit for Captured {
 struct LibraryVisitor<'a> {
     inner: DefaultVisitor<'a>,
     skip_message: bool,
+    twinned: Vec<&'static str>,
 }
 
 impl<'a> LibraryVisitor<'a> {
-    fn new(inner: DefaultVisitor<'a>, skip_message: bool) -> Self {
+    fn new(inner: DefaultVisitor<'a>, skip_message: bool, twinned: Vec<&'static str>) -> Self {
         Self {
             inner,
             skip_message,
+            twinned,
         }
     }
 
     fn is_hidden(&self, field: &Field) -> bool {
         let name = field.name();
-        name == "code" || name.starts_with("arg.") || (self.skip_message && name == "message")
+        name == "code"
+            || name.starts_with("arg.")
+            || (self.skip_message && name == "message")
+            || self.twinned.contains(&name)
     }
 }
 
@@ -139,7 +146,8 @@ mod tests {
     use tracing_subscriber::fmt::format::{DefaultFields, FormatFields, Writer};
 
     use super::{LibraryFields, format_with};
-    use crate::i18n::WarningValue;
+    use crate::i18n::pt_br::PtBr;
+    use crate::i18n::{DiagnosticText, WarningValue};
 
     type Translate = fn(&str, &[(&'static str, WarningValue)]) -> Option<String>;
 
@@ -214,6 +222,106 @@ mod tests {
         let stock = render(DefaultFields::new(), || warn!(hydro_id = 3, "answer"));
         assert!(stock.contains("hydro_id"));
         assert_eq!(translated, stock);
+    }
+
+    #[test]
+    fn translated_event_hides_plain_fields_twinned_by_an_arg() {
+        let translated = render(Stub(|_, _| Some("answer".to_owned())), || {
+            warn!(code = "x", arg.n = 5, n = 5, hydro_id = 3, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || warn!(hydro_id = 3, "answer"));
+        assert!(stock.contains("hydro_id"));
+        assert_eq!(translated, stock);
+    }
+
+    #[test]
+    fn untranslated_event_keeps_plain_fields_twinned_by_an_arg() {
+        let unanswered = render(Stub(|_, _| None), || {
+            warn!(code = "x", arg.n = 5, n = 5, hydro_id = 3, "cap reached");
+        });
+        let stock = render(DefaultFields::new(), || {
+            warn!(n = 5, hydro_id = 3, "cap reached");
+        });
+        let without_n = render(DefaultFields::new(), || {
+            warn!(hydro_id = 3, "cap reached");
+        });
+        assert_ne!(stock, without_n);
+        assert_eq!(unanswered, stock);
+    }
+
+    #[test]
+    fn pt_br_sentence_renders_every_value_a_hidden_plain_field_would_print() {
+        let twinned: [(&str, &[&str]); 13] = [
+            (
+                "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
+                &["entity_class", "n_scenarios", "forward_passes"],
+            ),
+            (
+                "stochastic.sampling.fewer_windows_than_forward_passes",
+                &["n_windows", "forward_passes"],
+            ),
+            (
+                "stochastic.sampling.historical_library_fewer_windows_than_forward_passes",
+                &["n_windows", "forward_passes"],
+            ),
+            (
+                "stochastic.tree.moment_matching_untouched_coordinates",
+                &["coordinates", "stages"],
+            ),
+            (
+                "stochastic.tree.moment_matching_copy_opening_count_mismatch",
+                &["stages"],
+            ),
+            (
+                "stochastic.tree.external_scenarios_below_branching_factor",
+                &["stage_id"],
+            ),
+            (
+                "stochastic.tree.historical_windows_below_branching_factor",
+                &["stage_id"],
+            ),
+            (
+                "stochastic.correlation.jacobi_not_converged",
+                &["dim", "max_sweeps", "off_diagonal_norm"],
+            ),
+            (
+                "stochastic.estimation.majority_negative_observations",
+                &["hydro_id", "season", "negative_fraction"],
+            ),
+            (
+                "stochastic.estimation.constant_series",
+                &["hydro_id", "season", "value"],
+            ),
+            (
+                "stochastic.estimation.near_zero_standardized_variance",
+                &["hydro_id", "season", "series_std"],
+            ),
+            (
+                "sddp.solve.stage_lp_hard_generic_constraints",
+                &["stage", "scenario", "iteration", "constraints"],
+            ),
+            ("sddp.training.fused_terminal_slice_missing", &["node"]),
+        ];
+        for (code, names) in twinned {
+            let (_, arg_names) = novomodelo_sddp::WARNING_CODES
+                .iter()
+                .chain(novomodelo_stochastic::WARNING_CODES)
+                .find(|(exported, _)| *exported == code)
+                .unwrap();
+            let args: Vec<_> = arg_names
+                .iter()
+                .zip(90_001u64..)
+                .map(|(name, value)| (*name, WarningValue::UInt(value)))
+                .collect();
+            let text = PtBr.library_warning(code, &args).unwrap();
+            for name in names {
+                let (_, value) = args.iter().find(|(arg, _)| arg == name).unwrap();
+                assert!(
+                    text.contains(&value.to_string()),
+                    "{code}: the sentence omits `{name}`"
+                );
+            }
+        }
     }
 
     #[test]

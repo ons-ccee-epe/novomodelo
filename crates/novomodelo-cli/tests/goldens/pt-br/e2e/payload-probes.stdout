@@ -20,7 +20,7 @@ erro: config.json: erro de validação da configuração: modeling.inflow_residu
 
 # case: stochastic-error
 Validação: 1 erro, 0 avisos em <CASE>
-erro: scenarios/: erro estocástico: dados insuficientes: no valid historical windows found: ensure that inflow history covers the required seasons for at least one starting year
+erro: scenarios/: erro estocástico: dados insuficientes: nenhuma janela histórica válida encontrada: garanta que o histórico de afluências cubra os períodos sazonais exigidos em pelo menos um ano inicial
 
 # case: policy-load-warning
 Caso válido: 1 barramento, 1 UHE, 2 UTE, 0 linhas

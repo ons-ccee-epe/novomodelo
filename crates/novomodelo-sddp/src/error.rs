@@ -300,7 +300,10 @@ mod tests {
         ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOFTWARE_VERSION, SchemaReason,
     };
     use novomodelo_solver::SolverError;
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{
+        InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+        StochasticError, UnsupportedNoiseMethodReason,
+    };
     use std::path::PathBuf;
 
     use crate::SimulationError;
@@ -370,9 +373,9 @@ mod tests {
 
     #[test]
     fn display_stochastic_variant_contains_stochastic_and_underlying_message() {
-        let inner = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let inner = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let err = SddpError::Stochastic(inner);
         let msg = err.to_string();
         assert!(msg.contains("stochastic"), "{msg}");
@@ -538,9 +541,9 @@ mod tests {
 
     #[test]
     fn from_stochastic_error() {
-        let inner = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let inner = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let err: SddpError = inner.into();
         assert!(matches!(err, SddpError::Stochastic(_)));
     }
@@ -587,9 +590,9 @@ mod tests {
         let variants: Vec<SddpError> = vec![
             SddpError::Solver(SolverError::Infeasible),
             SddpError::Communication(CommError::InvalidCommunicator),
-            SddpError::Stochastic(StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            }),
+            SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no data".to_owned(),
+            ))),
             SddpError::Io(LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
                 entries: Vec::new(),
@@ -622,7 +625,7 @@ mod tests {
             SddpError::Communication(CommError::InvalidCommunicator),
             SddpError::Stochastic(StochasticError::InvalidCorrelation {
                 profile_name: "test".to_string(),
-                reason: "bad value".to_string(),
+                reason: InvalidCorrelationReason::Internal("bad value".to_owned()),
             }),
             SddpError::Io(LoadError::ConstraintError {
                 reason: ConstraintReason::SchemaPhaseIncomplete,
@@ -655,19 +658,17 @@ mod tests {
             StochasticError::InvalidParParameters {
                 hydro_id: 1,
                 stage_id: 2,
-                reason: "bad order".to_string(),
+                reason: InvalidParParametersReason::Internal("bad order".to_owned()),
             },
             StochasticError::InvalidCorrelation {
                 profile_name: "test".to_string(),
-                reason: "bad value".to_string(),
+                reason: InvalidCorrelationReason::Internal("bad value".to_owned()),
             },
-            StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            },
+            StochasticError::from(InsufficientDataReason::Internal("no data".to_owned())),
             StochasticError::UnsupportedNoiseMethod {
                 method: "sobol".to_string(),
                 stage_id: 0,
-                reason: "unsupported".to_string(),
+                reason: UnsupportedNoiseMethodReason::Internal("unsupported".to_owned()),
             },
             StochasticError::DimensionExceedsCapacity {
                 dim: 10,
@@ -689,9 +690,9 @@ mod tests {
     fn every_error_variant_has_its_class() {
         let table = [
             (
-                SddpError::Stochastic(StochasticError::InsufficientData {
-                    context: "no data".to_string(),
-                }),
+                SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                    "no data".to_owned(),
+                ))),
                 ErrorClass::InvalidInput,
             ),
             (
@@ -851,9 +852,9 @@ mod tests {
                 ErrorClass::Solver,
             ),
             (
-                SimulationError::Stochastic(StochasticError::InsufficientData {
-                    context: "no data".to_string(),
-                }),
+                SimulationError::Stochastic(StochasticError::from(
+                    InsufficientDataReason::Internal("no data".to_owned()),
+                )),
                 ErrorClass::InvalidInput,
             ),
             (

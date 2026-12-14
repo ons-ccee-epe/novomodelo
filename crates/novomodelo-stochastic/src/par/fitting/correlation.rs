@@ -17,7 +17,7 @@ use novomodelo_core::{
 use super::ar_coefficients::{SeasonLookups, build_season_lookups};
 use super::cycle_positions::CyclePositions;
 use super::seasonal_stats::{SeasonalStats, find_season_for_date};
-use crate::StochasticError;
+use crate::{EstimationReason, InsufficientDataReason, StochasticError};
 
 // ---------------------------------------------------------------------------
 // Correlation estimation
@@ -135,11 +135,10 @@ pub fn estimate_correlation_with_season_map(
     }
 
     if seasonal_stats.is_empty() {
-        return Err(StochasticError::InsufficientData {
-            context: "seasonal_stats is empty but hydro_ids is non-empty; \
-                      cannot estimate correlation without seasonal statistics"
-                .to_string(),
-        });
+        return Err(InsufficientDataReason::Estimation(
+            EstimationReason::NoSeasonalStatsForCorrelation,
+        )
+        .into());
     }
 
     let series_correlations = match CyclePositions::new(season_map) {
@@ -313,6 +312,9 @@ fn warn_degenerate_hydros(
             if neg_frac > 0.5 {
                 tracing::warn!(
                     code = "stochastic.estimation.majority_negative_observations",
+                    arg.hydro_id = hydro_id.0,
+                    arg.season = season_label,
+                    arg.negative_fraction = neg_frac,
                     hydro_id = hydro_id.0,
                     season = season_label,
                     negative_fraction = neg_frac,
@@ -325,6 +327,9 @@ fn warn_degenerate_hydros(
             if vals.iter().all(|&v| (v - first).abs() < f64::EPSILON) {
                 tracing::warn!(
                     code = "stochastic.estimation.constant_series",
+                    arg.hydro_id = hydro_id.0,
+                    arg.season = season_label,
+                    arg.value = first,
                     hydro_id = hydro_id.0,
                     season = season_label,
                     value = first,
@@ -351,6 +356,9 @@ fn warn_degenerate_hydros(
                 if s_std < 1e-8 {
                     tracing::warn!(
                         code = "stochastic.estimation.near_zero_standardized_variance",
+                        arg.hydro_id = hydro_id.0,
+                        arg.season = season_label,
+                        arg.series_std = s_std,
                         hydro_id = hydro_id.0,
                         season = season_label,
                         series_std = s_std,

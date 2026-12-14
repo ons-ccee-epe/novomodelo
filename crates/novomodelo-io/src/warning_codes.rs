@@ -40,6 +40,48 @@ mod tests {
         }
     }
 
+    fn field_names(list: &str) -> Vec<String> {
+        let mut elements = Vec::new();
+        let (mut depth, mut start) = (0_usize, 0);
+        for (at, c) in list.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    elements.push(&list[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        elements.push(&list[start..]);
+
+        let is_ident = |segment: &str| {
+            segment
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        elements
+            .into_iter()
+            .map(str::trim)
+            .filter(|element| !element.is_empty())
+            .map(|element| {
+                let name = element
+                    .split_once(" = ")
+                    .map_or_else(|| element.trim_start_matches(['%', '?']), |(name, _)| name);
+                assert!(
+                    name.split('.').all(is_ident),
+                    "unparseable field `{element}`"
+                );
+                name.to_string()
+            })
+            .collect()
+    }
+
     #[test]
     fn warning_codes_match_the_sources() {
         let mut sources = Vec::new();
@@ -79,6 +121,32 @@ mod tests {
                     text.contains(&format!("arg.{arg} = ")),
                     "{code}: argument `{arg}` is absent from {path}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_plain_field_of_a_coded_event_has_an_arg_twin() {
+        let mut sources = Vec::new();
+        collect_sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+
+        let needle = "code = \"";
+        for (path, text) in &sources {
+            for (at, _) in text.match_indices(needle) {
+                let rest = &text[at + needle.len()..];
+                let code_end = rest.find('"').unwrap();
+                let after = &rest[code_end + 1..];
+                let names = field_names(&after[..after.find('"').unwrap()]);
+                for name in names.iter().filter(|name| !name.starts_with("arg.")) {
+                    assert!(
+                        names.contains(&format!("arg.{name}")),
+                        "{}: plain field `{name}` has no `arg.{name}` twin in {path}",
+                        &rest[..code_end]
+                    );
+                }
             }
         }
     }

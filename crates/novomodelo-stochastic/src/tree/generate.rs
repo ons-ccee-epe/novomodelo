@@ -9,7 +9,8 @@ use rand::RngExt;
 use rand_distr::StandardNormal;
 
 use crate::{
-    StochasticError,
+    InsufficientDataReason, OpeningTreeDataReason, OpeningTreeMethodReason, StochasticError,
+    UnsupportedNoiseMethodReason,
     correlation::resolve::{DecomposedCorrelation, EntityClass, GroupFactor},
     noise::{
         rng::rng_from_seed,
@@ -142,6 +143,7 @@ fn compute_effective_opening_counts(
                         code = "stochastic.tree.external_scenarios_below_branching_factor",
                         arg.raw_scenarios = raw,
                         arg.branching_factor = s.scenario_config.branching_factor,
+                        arg.stage_id = s.id,
                         stage_id = s.id,
                         "External scenarios: {} raw scenarios < branching_factor {}; \
                          opening tree clamped to {} openings",
@@ -176,14 +178,15 @@ fn reject_group_stage_larger_than_first(
         let k_src = openings_per_stage[first];
         if k_dst > k_src {
             let (dst_id, src_id) = (stages[stage_idx].id, stages[first].id);
-            return Err(StochasticError::InsufficientData {
-                context: format!(
-                    "stage {dst_id} has {k_dst} openings but shares a noise group with stage \
-                     {src_id}, which has {k_src}; a stage cannot have more openings than the \
-                     first stage of its noise group: lower num_openings of stage {dst_id} in \
-                     stages.json to {k_src}"
-                ),
-            });
+            return Err(InsufficientDataReason::OpeningTree(
+                OpeningTreeDataReason::GroupStageExceedsFirstStageOpenings {
+                    stage_id: dst_id,
+                    openings: k_dst,
+                    first_stage_id: src_id,
+                    first_stage_openings: k_src,
+                },
+            )
+            .into());
         }
     }
     Ok(())
@@ -269,7 +272,9 @@ fn generate_stage_raw_noise(
             return Err(StochasticError::UnsupportedNoiseMethod {
                 method: "selective".to_string(),
                 stage_id: stage.id,
-                reason: "selective/representative sampling is not supported by the opening tree generator; provide a pre-built tree instead".to_string(),
+                reason: UnsupportedNoiseMethodReason::OpeningTree(
+                    OpeningTreeMethodReason::SelectiveNotGenerated,
+                ),
             });
         }
         NoiseMethod::HistoricalResiduals => {
@@ -277,10 +282,11 @@ fn generate_stage_raw_noise(
                 historical_library.ok_or_else(|| StochasticError::UnsupportedNoiseMethod {
                     method: "historical_residuals".to_string(),
                     stage_id: stage.id,
-                    reason:
+                    reason: UnsupportedNoiseMethodReason::Internal(
                         "HistoricalResiduals noise method requires a HistoricalScenarioLibrary \
-                             but none was provided"
-                            .to_string(),
+                         but none was provided"
+                            .to_owned(),
+                    ),
                 })?;
             let n_windows = lib.n_windows();
 
@@ -289,6 +295,7 @@ fn generate_stage_raw_noise(
                     code = "stochastic.tree.historical_windows_below_branching_factor",
                     arg.n_windows = n_windows,
                     arg.branching_factor = stage.scenario_config.branching_factor,
+                    arg.stage_id = stage.id,
                     stage_id = stage.id,
                     "HistoricalResiduals: {} historical windows < branching_factor {}; \
                      opening tree clamped to {} openings",
@@ -538,7 +545,7 @@ mod tests {
     };
 
     use crate::{
-        StochasticError,
+        InsufficientDataReason, OpeningTreeDataReason, StochasticError,
         correlation::resolve::{DecomposedCorrelation, EntityClass},
         noise::{rng::rng_from_seed, seed::derive_window_permutation_seed},
         sampling::historical::HistoricalScenarioLibrary,
@@ -2519,12 +2526,19 @@ mod tests {
                 },
             );
             match result {
-                Err(StochasticError::InsufficientData { context }) => assert!(
-                    context.contains(&format!(
-                        "stage 1 has {k_dst} openings but shares a noise group with stage 0, \
-                         which has 5"
-                    )),
-                    "{context}"
+                Err(StochasticError::InsufficientData {
+                    context:
+                        InsufficientDataReason::OpeningTree(
+                            OpeningTreeDataReason::GroupStageExceedsFirstStageOpenings {
+                                stage_id,
+                                openings,
+                                first_stage_id,
+                                first_stage_openings,
+                            },
+                        ),
+                }) => assert_eq!(
+                    (stage_id, openings, first_stage_id, first_stage_openings),
+                    (1, k_dst, 0, 5)
                 ),
                 Ok(_) => panic!("expected Err but got Ok"),
                 Err(other) => panic!("expected InsufficientData, got {other:?}"),

@@ -261,7 +261,10 @@ fn report_hard_generic_constraints(
             scenario,
             iteration,
             constraints = ?ids,
-            arg.ids = ?ids,
+            arg.stage = stage,
+            arg.scenario = scenario,
+            arg.iteration = iteration,
+            arg.constraints = ?ids,
             "the infeasible stage LP holds generic constraints without slack: {ids:?}"
         );
     }

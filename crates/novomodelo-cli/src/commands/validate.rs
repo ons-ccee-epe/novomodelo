@@ -513,10 +513,11 @@ mod tests {
 
     #[test]
     fn phase_failure_exit_code_follows_the_error_class() {
-        let stochastic =
-            SddpError::Stochastic(novomodelo_stochastic::StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            });
+        let stochastic = SddpError::Stochastic(novomodelo_stochastic::StochasticError::from(
+            novomodelo_stochastic::InsufficientDataReason::Internal(
+                "no valid historical windows found".to_owned(),
+            ),
+        ));
         let class = stochastic.class();
         let refusal = failure_cli_error(
             class,

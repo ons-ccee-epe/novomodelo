@@ -15,7 +15,10 @@ use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarnin
 use novomodelo_sddp::{
     DroppedSourceDetail, ParOrderDetail, SddpError, SimulationError, ValidationReason,
 };
-use novomodelo_stochastic::StochasticError;
+use novomodelo_stochastic::{
+    InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason, StochasticError,
+    UnsupportedNoiseMethodReason,
+};
 
 pub mod en;
 pub mod payload_en;
@@ -576,6 +579,18 @@ pub trait PayloadText {
 
     /// The PAR-order differences of a boundary load, one line each; the scheme value stays verbatim.
     fn par_order_detail(&self, detail: &ParOrderDetail) -> Vec<String>;
+
+    /// Why a correlation profile is invalid; profile and group names stay verbatim, and so does internal invariant text.
+    fn invalid_correlation_reason(&self, reason: &InvalidCorrelationReason) -> String;
+
+    /// Why PAR parameters are invalid; internal invariant text stays verbatim.
+    fn invalid_par_parameters_reason(&self, reason: &InvalidParParametersReason) -> String;
+
+    /// Why the input data cannot support the stochastic model; check codes, entity classes, field names and file names stay verbatim, and so does internal invariant text.
+    fn insufficient_data_reason(&self, reason: &InsufficientDataReason) -> String;
+
+    /// Why a noise method is unsupported; internal invariant text stays verbatim.
+    fn unsupported_noise_method_reason(&self, reason: &UnsupportedNoiseMethodReason) -> String;
 }
 
 #[cfg(not(feature = "pt-br"))]

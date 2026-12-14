@@ -17,7 +17,7 @@
 use novomodelo_core::temporal::NoiseMethod;
 
 use crate::{
-    StochasticError,
+    InsufficientDataReason, StochasticError,
     noise::seed::derive_forward_seed,
     sampling::{
         ClassNoiseTables, ExternalScenarioLibrary, HistoricalScenarioLibrary,
@@ -316,13 +316,11 @@ impl ClassSampler<'_> {
                 noise_methods,
             } => {
                 let noise_method = noise_methods.get(req.stage_idx).copied().ok_or_else(|| {
-                    StochasticError::InsufficientData {
-                        context: format!(
-                            "stage_idx {} out of bounds for {} noise methods",
-                            req.stage_idx,
-                            noise_methods.len(),
-                        ),
-                    }
+                    StochasticError::from(InsufficientDataReason::Internal(format!(
+                        "stage_idx {} out of bounds for {} noise methods",
+                        req.stage_idx,
+                        noise_methods.len(),
+                    )))
                 })?;
                 debug_assert!(
                     tables.built_for() == (req.iteration, req.total_scenarios),
@@ -333,12 +331,10 @@ impl ClassSampler<'_> {
                     req.total_scenarios,
                 );
                 let table = tables.table_at(req.stage_idx).ok_or_else(|| {
-                    StochasticError::InsufficientData {
-                        context: format!(
-                            "stage_idx {} out of bounds for the noise tables",
-                            req.stage_idx,
-                        ),
-                    }
+                    StochasticError::from(InsufficientDataReason::Internal(format!(
+                        "stage_idx {} out of bounds for the noise tables",
+                        req.stage_idx,
+                    )))
                 })?;
                 debug_assert!(
                     tables.group_at(req.stage_idx) == Some(req.noise_group_id),

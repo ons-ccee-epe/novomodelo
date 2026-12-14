@@ -26,7 +26,11 @@ use novomodelo_sddp::{
     SimulationError, SupersetSummary, ValidationReason,
 };
 use novomodelo_solver::SolverError;
-use novomodelo_stochastic::StochasticError;
+use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, encode_partial_groups};
+use novomodelo_stochastic::{
+    EntityClass, InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+    StochasticError, UnsupportedNoiseMethodReason,
+};
 
 use crate::ColorWhen;
 use crate::commands::run::CommBackendArg;
@@ -405,9 +409,9 @@ fn error_cases() -> Vec<Case> {
             stage_id: 3,
             solver_message: "primal infeasible".to_string(),
         })),
-        method!(stochastic_error(&StochasticError::InsufficientData {
-            context: "no valid historical windows found".to_string(),
-        })),
+        method!(stochastic_error(&StochasticError::from(
+            InsufficientDataReason::Internal("no valid historical windows found".to_owned())
+        ))),
         method!(policy_load_error(
             &FullFcfLoadError::MissingPolicyDirectory {
                 kind: FullFcfLoadKind::WarmStart,
@@ -661,6 +665,22 @@ fn payload_cases() -> Vec<Case> {
             "NegativeInflowPossible"
         ))),
         method!(boundary_dropped_detail(&dropped_source_detail_sample())),
+        method!(invalid_correlation_reason(&named_sample(
+            InvalidCorrelationReason::samples(),
+            "Resolve::AmbiguousDefaultProfile"
+        ))),
+        method!(invalid_par_parameters_reason(&named_sample(
+            InvalidParParametersReason::samples(),
+            "Validation::ZeroStdWithArOrder"
+        ))),
+        method!(insufficient_data_reason(&named_sample(
+            InsufficientDataReason::samples(),
+            "ExternalLibrary::StageRowsNotMultipleOfEntities"
+        ))),
+        method!(unsupported_noise_method_reason(&named_sample(
+            UnsupportedNoiseMethodReason::samples(),
+            "OpeningTree::SelectiveNotGenerated"
+        ))),
         Case {
             name: "par_order_detail",
             en: En.par_order_detail(&par_order_detail_sample()).join("\n"),
@@ -727,6 +747,13 @@ fn inflow_residual_warning_sample(name: &str) -> InflowResidualWarning {
 
 fn validation_reason_sample(name: &str) -> ValidationReason {
     ValidationReason::samples()
+        .into_iter()
+        .find_map(|(sample, reason)| (sample == name).then_some(reason))
+        .expect("the sample exists")
+}
+
+fn named_sample<R>(samples: Vec<(&'static str, R)>, name: &str) -> R {
+    samples
         .into_iter()
         .find_map(|(sample, reason)| (sample == name).then_some(reason))
         .expect("the sample exists")
@@ -902,6 +929,122 @@ fn payload_lines_match_golden() {
     );
 }
 
+const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";
+
+fn noise_method_args(
+    methods: &str,
+    count: u64,
+    stage_ids: &str,
+) -> [(&'static str, WarningValue); 4] {
+    [
+        ("class", WarningValue::Text("inflow".to_owned())),
+        ("count", WarningValue::UInt(count)),
+        ("methods", WarningValue::Text(methods.to_owned())),
+        ("stage_ids", WarningValue::Text(stage_ids.to_owned())),
+    ]
+}
+
+#[test]
+fn pt_br_noise_method_warning_joins_the_methods_with_ou() {
+    let args = noise_method_args("selective,historical_residuals", 2, "[3, 4]");
+    let text = PtBr
+        .library_warning(NOISE_METHOD_CODE, &args)
+        .expect("the code has a Portuguese text");
+    assert!(text.contains("selective ou historical_residuals"), "{text}");
+    assert!(!text.contains(" or "), "{text}");
+}
+
+const GROUPS_CODE: &str = "stochastic.correlation.groups_partially_resolved";
+
+fn sample_groups() -> [PartialGroup; 2] {
+    [
+        PartialGroup {
+            name: "south_loads".to_owned(),
+            profile: "default".to_owned(),
+            class: EntityClass::Load,
+            missing: vec![8, 9],
+        },
+        PartialGroup {
+            name: "north".to_owned(),
+            profile: "dry".to_owned(),
+            class: EntityClass::Inflow,
+            missing: vec![3],
+        },
+    ]
+}
+
+fn groups_args(groups: &[PartialGroup], count: u64) -> [(&'static str, WarningValue); 2] {
+    [
+        ("groups", WarningValue::Text(encode_partial_groups(groups))),
+        ("count", WarningValue::UInt(count)),
+    ]
+}
+
+#[test]
+fn pt_br_groups_warning_renders_each_group_in_portuguese() {
+    let text = PtBr
+        .library_warning(GROUPS_CODE, &groups_args(&sample_groups(), 2))
+        .expect("the code has a Portuguese text");
+    assert!(text.contains("os grupos de correlação"), "{text}");
+    assert!(text.contains("resolvem"), "{text}");
+    assert!(text.contains("'south_loads' do perfil 'default'"), "{text}");
+    assert!(!text.contains("of profile"), "{text}");
+    assert!(!text.contains("carry no noise"), "{text}");
+}
+
+#[test]
+fn pt_br_groups_warning_falls_back_on_undecodable_groups() {
+    let garbage = [
+        ("groups", WarningValue::Text("garbage".to_owned())),
+        ("count", WarningValue::UInt(1)),
+    ];
+    assert_eq!(PtBr.library_warning(GROUPS_CODE, &garbage), None);
+    let mismatched = groups_args(&sample_groups()[..1], 2);
+    assert_eq!(PtBr.library_warning(GROUPS_CODE, &mismatched), None);
+}
+
+#[test]
+fn warning_arg_lines_match_golden() {
+    let cases: Vec<(&str, Vec<String>)> = [
+        (
+            "noise-method-one",
+            NOISE_METHOD_CODE,
+            Vec::from(noise_method_args("selective", 1, "[3]")),
+        ),
+        (
+            "noise-method-two",
+            NOISE_METHOD_CODE,
+            Vec::from(noise_method_args(
+                "selective,historical_residuals",
+                2,
+                "[3, 4]",
+            )),
+        ),
+        (
+            "groups-one",
+            GROUPS_CODE,
+            Vec::from(groups_args(&sample_groups()[..1], 1)),
+        ),
+        (
+            "groups-two",
+            GROUPS_CODE,
+            Vec::from(groups_args(&sample_groups(), 2)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, code, args)| {
+        (
+            name,
+            vec![format!("{:?}", Active.library_warning(code, &args))],
+        )
+    })
+    .collect();
+    crate::golden::assert_golden(
+        "unit/warning-arg-lines.txt",
+        &crate::golden::render_cases(&cases),
+    );
+}
+
 #[test]
 fn pt_br_leak_cases_cover_every_item() {
     let mut seen_across_traits = BTreeSet::new();
@@ -1069,10 +1212,14 @@ fn pt_br_translates_every_library_warning_code() {
         "the fragment table and the exported code lists differ"
     );
     for (code, arg_names) in exported {
-        let args: Vec<_> = arg_names
-            .iter()
-            .map(|name| (*name, WarningValue::UInt(1)))
-            .collect();
+        let args: Vec<_> = if code == GROUPS_CODE {
+            Vec::from(groups_args(&sample_groups()[..1], 1))
+        } else {
+            arg_names
+                .iter()
+                .map(|name| (*name, WarningValue::UInt(1)))
+                .collect()
+        };
         assert!(
             En.library_warning(code, &args).is_none(),
             "{code}: the English locale must leave the stock text"
@@ -1088,6 +1235,114 @@ fn pt_br_translates_every_library_warning_code() {
             !text.contains(fragment),
             "{code}: the Portuguese text contains the English fragment `{fragment}`"
         );
+    }
+}
+
+fn assert_text_carries_args(code: &str, args: &[(&'static str, WarningValue)]) {
+    let text = PtBr
+        .library_warning(code, args)
+        .expect("the code has a Portuguese text");
+    for (name, value) in args {
+        assert!(
+            text.contains(&value.to_string()),
+            "{code}: the text omits `{name}`: {text}"
+        );
+    }
+}
+
+#[test]
+fn pt_br_correlation_warnings_carry_their_field_values() {
+    let cases: [(&str, [(&'static str, WarningValue); 3]); 4] = [
+        (
+            "stochastic.correlation.jacobi_not_converged",
+            [
+                ("dim", WarningValue::UInt(7)),
+                ("max_sweeps", WarningValue::UInt(100)),
+                ("off_diagonal_norm", WarningValue::Float(0.25)),
+            ],
+        ),
+        (
+            "stochastic.estimation.majority_negative_observations",
+            [
+                ("hydro_id", WarningValue::Int(12)),
+                ("season", WarningValue::UInt(3)),
+                ("negative_fraction", WarningValue::Float(0.75)),
+            ],
+        ),
+        (
+            "stochastic.estimation.constant_series",
+            [
+                ("hydro_id", WarningValue::Int(12)),
+                ("season", WarningValue::UInt(3)),
+                ("value", WarningValue::Float(42.5)),
+            ],
+        ),
+        (
+            "stochastic.estimation.near_zero_standardized_variance",
+            [
+                ("hydro_id", WarningValue::Int(12)),
+                ("season", WarningValue::UInt(3)),
+                ("series_std", WarningValue::Float(0.000_125)),
+            ],
+        ),
+    ];
+    for (code, args) in cases {
+        assert_text_carries_args(code, &args);
+    }
+}
+
+#[test]
+fn pt_br_sampling_and_tree_warnings_carry_their_field_values() {
+    let cases: [(&str, [(&'static str, WarningValue); 3]); 3] = [
+        (
+            "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
+            [
+                ("entity_class", WarningValue::Text("load".to_owned())),
+                ("n_scenarios", WarningValue::UInt(4_201)),
+                ("forward_passes", WarningValue::UInt(6_302)),
+            ],
+        ),
+        (
+            "stochastic.tree.external_scenarios_below_branching_factor",
+            [
+                ("raw_scenarios", WarningValue::UInt(7_301)),
+                ("branching_factor", WarningValue::UInt(8_402)),
+                ("stage_id", WarningValue::Int(9_503)),
+            ],
+        ),
+        (
+            "stochastic.tree.historical_windows_below_branching_factor",
+            [
+                ("n_windows", WarningValue::UInt(5_101)),
+                ("branching_factor", WarningValue::UInt(8_402)),
+                ("stage_id", WarningValue::Int(9_503)),
+            ],
+        ),
+    ];
+    for (code, args) in cases {
+        assert_text_carries_args(code, &args);
+    }
+}
+
+#[test]
+fn pt_br_sddp_warnings_carry_their_field_values() {
+    let cases: [(&str, Vec<(&'static str, WarningValue)>); 2] = [
+        (
+            "sddp.solve.stage_lp_hard_generic_constraints",
+            vec![
+                ("stage", WarningValue::UInt(4)),
+                ("scenario", WarningValue::UInt(9)),
+                ("iteration", WarningValue::UInt(17)),
+                ("constraints", WarningValue::Text("[3, 5]".to_owned())),
+            ],
+        ),
+        (
+            "sddp.training.fused_terminal_slice_missing",
+            vec![("node", WarningValue::Text("NodeId(6)".to_owned()))],
+        ),
+    ];
+    for (code, args) in cases {
+        assert_text_carries_args(code, &args);
     }
 }
 
@@ -1173,7 +1428,7 @@ fn pt_br_typed_renders_keep_verbatim_values() {
     let reason = PtBr.stochastic_error(&StochasticError::InvalidParParameters {
         hydro_id: 12,
         stage_id: 3,
-        reason: "coefficient matrix is singular".to_string(),
+        reason: InvalidParParametersReason::Internal("coefficient matrix is singular".to_owned()),
     });
     assert!(
         reason.contains("coefficient matrix is singular"),
@@ -1434,6 +1689,134 @@ fn pt_br_inflow_residual_warnings_differ_from_en() {
             collapse_whitespace(&pt),
             "{name}: the Portuguese text equals the English text"
         );
+    }
+}
+
+#[test]
+fn pt_br_stochastic_reasons_differ_from_en() {
+    let rendered: Vec<(&str, String, String)> = [
+        InvalidCorrelationReason::samples()
+            .into_iter()
+            .map(|(name, reason)| {
+                let en = En.invalid_correlation_reason(&reason);
+                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+                (name, en, PtBr.invalid_correlation_reason(&reason))
+            })
+            .collect::<Vec<_>>(),
+        InvalidParParametersReason::samples()
+            .into_iter()
+            .map(|(name, reason)| {
+                let en = En.invalid_par_parameters_reason(&reason);
+                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+                (name, en, PtBr.invalid_par_parameters_reason(&reason))
+            })
+            .collect(),
+        InsufficientDataReason::samples()
+            .into_iter()
+            .map(|(name, reason)| {
+                let en = En.insufficient_data_reason(&reason);
+                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+                (name, en, PtBr.insufficient_data_reason(&reason))
+            })
+            .collect(),
+        UnsupportedNoiseMethodReason::samples()
+            .into_iter()
+            .map(|(name, reason)| {
+                let en = En.unsupported_noise_method_reason(&reason);
+                assert_eq!(en, reason.to_string(), "{name}: English is not the Display");
+                (name, en, PtBr.unsupported_noise_method_reason(&reason))
+            })
+            .collect(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|(name, ..)| *name != "Internal")
+    .collect();
+    for (name, en, pt) in rendered {
+        assert_ne!(
+            collapse_whitespace(&en),
+            collapse_whitespace(&pt),
+            "{name}: the Portuguese text equals the English text"
+        );
+    }
+}
+
+#[test]
+fn pt_br_stochastic_internal_reasons_stay_english() {
+    let correlation = named_sample(InvalidCorrelationReason::samples(), "Internal");
+    assert_eq!(
+        PtBr.invalid_correlation_reason(&correlation),
+        En.invalid_correlation_reason(&correlation)
+    );
+    let par = named_sample(InvalidParParametersReason::samples(), "Internal");
+    assert_eq!(
+        PtBr.invalid_par_parameters_reason(&par),
+        En.invalid_par_parameters_reason(&par)
+    );
+    let data = named_sample(InsufficientDataReason::samples(), "Internal");
+    assert_eq!(
+        PtBr.insufficient_data_reason(&data),
+        En.insufficient_data_reason(&data)
+    );
+    let method = named_sample(UnsupportedNoiseMethodReason::samples(), "Internal");
+    assert_eq!(
+        PtBr.unsupported_noise_method_reason(&method),
+        En.unsupported_noise_method_reason(&method)
+    );
+}
+
+#[test]
+fn pt_br_stochastic_error_renders_the_typed_reasons() {
+    fn check(name: &str, rendered: &str, item: &str, plain: &str) {
+        assert!(rendered.contains(item), "{name}: {rendered}");
+        assert!(!rendered.contains(plain), "{name}: {rendered}");
+    }
+    for (name, reason) in InvalidCorrelationReason::samples()
+        .into_iter()
+        .filter(|(name, _)| *name != "Internal")
+    {
+        let item = PtBr.invalid_correlation_reason(&reason);
+        let plain = reason.to_string();
+        let err = StochasticError::InvalidCorrelation {
+            profile_name: "profile".to_owned(),
+            reason,
+        };
+        check(name, &PtBr.stochastic_error(&err), &item, &plain);
+    }
+    for (name, reason) in InvalidParParametersReason::samples()
+        .into_iter()
+        .filter(|(name, _)| *name != "Internal")
+    {
+        let item = PtBr.invalid_par_parameters_reason(&reason);
+        let plain = reason.to_string();
+        let err = StochasticError::InvalidParParameters {
+            hydro_id: 12,
+            stage_id: 3,
+            reason,
+        };
+        check(name, &PtBr.stochastic_error(&err), &item, &plain);
+    }
+    for (name, reason) in InsufficientDataReason::samples()
+        .into_iter()
+        .filter(|(name, _)| *name != "Internal")
+    {
+        let item = PtBr.insufficient_data_reason(&reason);
+        let plain = reason.to_string();
+        let err = StochasticError::from(reason);
+        check(name, &PtBr.stochastic_error(&err), &item, &plain);
+    }
+    for (name, reason) in UnsupportedNoiseMethodReason::samples()
+        .into_iter()
+        .filter(|(name, _)| *name != "Internal")
+    {
+        let item = PtBr.unsupported_noise_method_reason(&reason);
+        let plain = reason.to_string();
+        let err = StochasticError::UnsupportedNoiseMethod {
+            method: "sobol".to_owned(),
+            stage_id: 3,
+            reason,
+        };
+        check(name, &PtBr.stochastic_error(&err), &item, &plain);
     }
 }
 
@@ -1879,9 +2262,9 @@ fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
         ),
         (
             "SddpError::Stochastic",
-            SddpError::Stochastic(StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            }),
+            SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no valid historical windows found".to_owned(),
+            ))),
         ),
         (
             "SddpError::Io",
@@ -2009,9 +2392,9 @@ fn simulation_error_samples() -> Vec<(&'static str, SimulationError)> {
         ),
         (
             "SimulationError::Stochastic",
-            SimulationError::Stochastic(StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            }),
+            SimulationError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no valid historical windows found".to_owned(),
+            ))),
         ),
         (
             "SimulationError::InvalidConfiguration",
@@ -2027,28 +2410,32 @@ fn stochastic_error_samples() -> Vec<(&'static str, StochasticError)> {
             StochasticError::InvalidParParameters {
                 hydro_id: 12,
                 stage_id: 3,
-                reason: "coefficient matrix is singular".to_string(),
+                reason: InvalidParParametersReason::Internal(
+                    "coefficient matrix is singular".to_owned(),
+                ),
             },
         ),
         (
             "StochasticError::InvalidCorrelation",
             StochasticError::InvalidCorrelation {
                 profile_name: "se_ne_correlation".to_string(),
-                reason: "off-diagonal entry 1.5 is outside [-1.0, 1.0]".to_string(),
+                reason: InvalidCorrelationReason::Internal(
+                    "off-diagonal entry 1.5 is outside [-1.0, 1.0]".to_owned(),
+                ),
             },
         ),
         (
             "StochasticError::InsufficientData",
-            StochasticError::InsufficientData {
-                context: "no valid historical windows found".to_string(),
-            },
+            StochasticError::from(InsufficientDataReason::Internal(
+                "no valid historical windows found".to_owned(),
+            )),
         ),
         (
             "StochasticError::UnsupportedNoiseMethod",
             StochasticError::UnsupportedNoiseMethod {
                 method: "sobol".to_string(),
                 stage_id: 4,
-                reason: "dimension is too large".to_string(),
+                reason: UnsupportedNoiseMethodReason::Internal("dimension is too large".to_owned()),
             },
         ),
         (

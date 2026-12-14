@@ -572,6 +572,7 @@ fn warn_unsupported_forward_noise_methods(
     {
         methods.push("historical_residuals");
     }
+    let method_list = methods.join(",");
     let methods = methods.join(" or ");
     let class_str = class.as_str();
     let count = stage_ids.len();
@@ -580,7 +581,7 @@ fn warn_unsupported_forward_noise_methods(
         code = "stochastic.sampling.out_of_sample_noise_method_not_implemented",
         arg.class = %class_str,
         arg.count = count,
-        arg.methods = %methods,
+        arg.methods = %method_list,
         arg.stage_ids = ?stage_ids,
         "class '{class_str}' has {count} out-of-sample forward stage(s) selecting \
          {methods} noise, not implemented in the forward pass; falling back to the \

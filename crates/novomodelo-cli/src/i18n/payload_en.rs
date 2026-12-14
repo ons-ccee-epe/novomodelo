@@ -4,6 +4,10 @@ use novomodelo_core::ValidationError;
 use novomodelo_io::{ConstraintReason, ParseDetail, SchemaReason};
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
 use novomodelo_sddp::{DroppedSourceDetail, ParOrderDetail, ValidationReason};
+use novomodelo_stochastic::{
+    InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+    UnsupportedNoiseMethodReason,
+};
 
 use super::PayloadText;
 use super::en::En;
@@ -43,5 +47,21 @@ impl PayloadText for En {
 
     fn par_order_detail(&self, detail: &ParOrderDetail) -> Vec<String> {
         detail.lines()
+    }
+
+    fn invalid_correlation_reason(&self, reason: &InvalidCorrelationReason) -> String {
+        reason.to_string()
+    }
+
+    fn invalid_par_parameters_reason(&self, reason: &InvalidParParametersReason) -> String {
+        reason.to_string()
+    }
+
+    fn insufficient_data_reason(&self, reason: &InsufficientDataReason) -> String {
+        reason.to_string()
+    }
+
+    fn unsupported_noise_method_reason(&self, reason: &UnsupportedNoiseMethodReason) -> String {
+        reason.to_string()
     }
 }

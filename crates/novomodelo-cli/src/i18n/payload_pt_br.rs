@@ -46,7 +46,12 @@ use novomodelo_sddp::{
     DroppedSourceDetail, ParOrderDetail, Phase, StoredBasisMisfit, SupersetSummary,
     ValidationReason,
 };
-use novomodelo_stochastic::EntityClass;
+use novomodelo_stochastic::{
+    CorrelationResolveReason, EntityClass, EstimationReason, ExternalLibraryReason,
+    HistoricalLibraryReason, InsufficientDataReason, InvalidCorrelationReason,
+    InvalidParParametersReason, OpeningTreeDataReason, OpeningTreeMethodReason,
+    ParValidationReason, SeasonAggregationReason, UnsupportedNoiseMethodReason,
+};
 
 use super::pt_br::PtBr;
 use super::{ErrorText, PayloadText};
@@ -217,6 +222,182 @@ impl PayloadText for PtBr {
             lines.push(format!("... e mais {}", detail.more));
         }
         lines
+    }
+
+    fn invalid_correlation_reason(&self, reason: &InvalidCorrelationReason) -> String {
+        match reason {
+            InvalidCorrelationReason::Resolve(reason) => correlation_resolve_reason(reason),
+            InvalidCorrelationReason::Internal(text) => text.clone(),
+        }
+    }
+
+    fn invalid_par_parameters_reason(&self, reason: &InvalidParParametersReason) -> String {
+        match reason {
+            InvalidParParametersReason::Validation(reason) => par_validation_reason(reason),
+            InvalidParParametersReason::Internal(text) => text.clone(),
+        }
+    }
+
+    fn insufficient_data_reason(&self, reason: &InsufficientDataReason) -> String {
+        match reason {
+            InsufficientDataReason::HistoricalLibrary(reason) => historical_library_reason(reason),
+            InsufficientDataReason::ExternalLibrary(reason) => external_library_reason(reason),
+            InsufficientDataReason::SeasonAggregation(reason) => season_aggregation_reason(reason),
+            InsufficientDataReason::Estimation(reason) => estimation_reason(reason),
+            InsufficientDataReason::OpeningTree(reason) => opening_tree_data_reason(reason),
+            InsufficientDataReason::Internal(text) => text.clone(),
+        }
+    }
+
+    fn unsupported_noise_method_reason(&self, reason: &UnsupportedNoiseMethodReason) -> String {
+        match reason {
+            UnsupportedNoiseMethodReason::OpeningTree(reason) => opening_tree_method_reason(reason),
+            UnsupportedNoiseMethodReason::Internal(text) => text.clone(),
+        }
+    }
+}
+
+fn correlation_resolve_reason(reason: &CorrelationResolveReason) -> String {
+    match reason {
+        CorrelationResolveReason::AmbiguousDefaultProfile { profile_count } => format!(
+            "nenhum perfil 'default' encontrado e existem {profile_count} perfis; adicione um \
+             perfil chamado 'default' ou reduza a um único perfil"
+        ),
+        CorrelationResolveReason::EntityInSeveralGroups {
+            entity_id,
+            profile_name,
+        } => format!(
+            "a entidade de ID {entity_id} aparece em mais de um grupo de correlação no perfil \
+             '{profile_name}'; os grupos devem ser disjuntos"
+        ),
+        CorrelationResolveReason::GroupWithoutEntities { group_name } => {
+            format!("o grupo de correlação '{group_name}' não tem entidades")
+        }
+    }
+}
+
+fn par_validation_reason(reason: &ParValidationReason) -> String {
+    match reason {
+        ParValidationReason::ZeroStdWithArOrder { ar_order } => format!(
+            "desvio padrão zero com ar_order={ar_order}: o modelo AR exige variância não nula \
+             para normalizar os coeficientes"
+        ),
+    }
+}
+
+fn historical_library_reason(reason: &HistoricalLibraryReason) -> String {
+    match reason {
+        HistoricalLibraryReason::StageWithoutSeason {
+            stage_id,
+            stage_index,
+        } => format!(
+            "V2.1: o estágio {stage_id} (índice {stage_index}) tem season_id: None; todos os \
+             estágios do estudo devem ter um season_id atribuído"
+        ),
+        HistoricalLibraryReason::NoCompleteWindow => "nenhuma janela histórica válida \
+             encontrada: garanta que o histórico de afluências cubra os períodos sazonais \
+             exigidos em pelo menos um ano inicial"
+            .to_owned(),
+        HistoricalLibraryReason::NonFiniteEta {
+            value,
+            year,
+            stage_id,
+            hydro_id,
+        } => format!(
+            "V2.3: a biblioteca histórica contém eta não finito {value} na janela do ano \
+             {year}, estágio de id {stage_id}, usina hidrelétrica de id {hydro_id}"
+        ),
+    }
+}
+
+fn external_library_reason(reason: &ExternalLibraryReason) -> String {
+    match reason {
+        ExternalLibraryReason::EntityWithoutRows { class, entity_id } => format!(
+            "V3.2: a biblioteca externa de {class} não tem dados para {class} {entity_id}; a \
+             entidade tem zero linhas no arquivo externo"
+        ),
+        ExternalLibraryReason::StageWithoutRows { class, stage_index } => format!(
+            "V3.3: a biblioteca externa de {class} não tem linhas para o estágio \
+             {stage_index}; todo estágio do estudo deve ter pelo menos uma linha"
+        ),
+        ExternalLibraryReason::StageRowsNotMultipleOfEntities {
+            class,
+            row_count,
+            stage_index,
+            entity_count,
+        } => format!(
+            "V3.4: a biblioteca externa de {class} tem {row_count} linhas para o estágio \
+             {stage_index}, o que não é exatamente divisível por {entity_count} entidades; \
+             cada estágio deve ter um número inteiro de cenários"
+        ),
+        ExternalLibraryReason::NonFiniteEta {
+            class,
+            stage_index,
+            scenario,
+            entity_index,
+            value,
+        } => format!(
+            "V3.7: a biblioteca externa de {class} contém eta não finito no estágio \
+             {stage_index}, cenário {scenario}, entidade {entity_index} (valor = {value})"
+        ),
+    }
+}
+
+fn season_aggregation_reason(reason: &SeasonAggregationReason) -> String {
+    match reason {
+        SeasonAggregationReason::DateWithoutSeason { date, entity_id } => format!(
+            "a data de observação {date} da entidade {entity_id} não corresponde a nenhum \
+             intervalo de datas de estágio nem a nenhuma definição de período sazonal"
+        ),
+    }
+}
+
+fn estimation_reason(reason: &EstimationReason) -> String {
+    match reason {
+        EstimationReason::TooFewSeasonObservations {
+            entity_id,
+            stage_id,
+            observation_count,
+        } => format!(
+            "o período sazonal da entidade {entity_id} mapeado para o estágio {stage_id} tem \
+             {observation_count} observação(ões); são necessárias pelo menos 2 para estimar o \
+             desvio padrão"
+        ),
+        EstimationReason::TooFewObservationsForAnnualAverage {
+            entity_id,
+            observation_count,
+        } => format!(
+            "a entidade {entity_id} tem {observation_count} observação(ões); são necessárias \
+             pelo menos 13 para formar uma média móvel de 12 meses"
+        ),
+        EstimationReason::NoSeasonalStatsForCorrelation => "seasonal_stats está vazio, mas \
+             hydro_ids não está; não é possível estimar a correlação sem estatísticas sazonais"
+            .to_owned(),
+    }
+}
+
+fn opening_tree_data_reason(reason: &OpeningTreeDataReason) -> String {
+    match reason {
+        OpeningTreeDataReason::GroupStageExceedsFirstStageOpenings {
+            stage_id,
+            openings,
+            first_stage_id,
+            first_stage_openings,
+        } => format!(
+            "o estágio {stage_id} tem {openings} aberturas, mas compartilha um grupo de ruído \
+             com o estágio {first_stage_id}, que tem {first_stage_openings}; um estágio não \
+             pode ter mais aberturas do que o primeiro estágio do seu grupo de ruído: reduza \
+             num_openings do estágio {stage_id} em stages.json para {first_stage_openings}"
+        ),
+    }
+}
+
+fn opening_tree_method_reason(reason: &OpeningTreeMethodReason) -> String {
+    match reason {
+        OpeningTreeMethodReason::SelectiveNotGenerated => "a amostragem seletiva/representativa \
+             não é suportada pelo gerador da árvore de aberturas; forneça uma árvore \
+             pré-construída"
+            .to_owned(),
     }
 }
 

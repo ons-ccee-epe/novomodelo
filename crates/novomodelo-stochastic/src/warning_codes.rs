@@ -4,7 +4,7 @@
 pub const WARNING_CODES: &[(&str, &[&str])] = &[
     (
         "stochastic.sampling.external_library_fewer_scenarios_than_forward_passes",
-        &["class", "n_scenarios", "forward_passes"],
+        &["entity_class", "n_scenarios", "forward_passes"],
     ),
     (
         "stochastic.sampling.fewer_windows_than_forward_passes",
@@ -18,10 +18,13 @@ pub const WARNING_CODES: &[(&str, &[&str])] = &[
         "stochastic.sampling.out_of_sample_noise_method_not_implemented",
         &["class", "count", "methods", "stage_ids"],
     ),
-    ("stochastic.correlation.jacobi_not_converged", &[]),
+    (
+        "stochastic.correlation.jacobi_not_converged",
+        &["dim", "max_sweeps", "off_diagonal_norm"],
+    ),
     (
         "stochastic.correlation.groups_partially_resolved",
-        &["groups"],
+        &["groups", "count"],
     ),
     (
         "stochastic.tree.moment_matching_untouched_coordinates",
@@ -33,15 +36,24 @@ pub const WARNING_CODES: &[(&str, &[&str])] = &[
     ),
     (
         "stochastic.tree.external_scenarios_below_branching_factor",
-        &["raw_scenarios", "branching_factor"],
+        &["raw_scenarios", "branching_factor", "stage_id"],
     ),
     (
         "stochastic.tree.historical_windows_below_branching_factor",
-        &["n_windows", "branching_factor"],
+        &["n_windows", "branching_factor", "stage_id"],
     ),
-    ("stochastic.estimation.majority_negative_observations", &[]),
-    ("stochastic.estimation.constant_series", &[]),
-    ("stochastic.estimation.near_zero_standardized_variance", &[]),
+    (
+        "stochastic.estimation.majority_negative_observations",
+        &["hydro_id", "season", "negative_fraction"],
+    ),
+    (
+        "stochastic.estimation.constant_series",
+        &["hydro_id", "season", "value"],
+    ),
+    (
+        "stochastic.estimation.near_zero_standardized_variance",
+        &["hydro_id", "season", "series_std"],
+    ),
 ];
 
 #[cfg(test)]
@@ -68,6 +80,48 @@ mod tests {
                 ));
             }
         }
+    }
+
+    fn field_names(list: &str) -> Vec<String> {
+        let mut elements = Vec::new();
+        let (mut depth, mut start) = (0_usize, 0);
+        for (at, c) in list.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    elements.push(&list[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        elements.push(&list[start..]);
+
+        let is_ident = |segment: &str| {
+            segment
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        elements
+            .into_iter()
+            .map(str::trim)
+            .filter(|element| !element.is_empty())
+            .map(|element| {
+                let name = element
+                    .split_once(" = ")
+                    .map_or_else(|| element.trim_start_matches(['%', '?']), |(name, _)| name);
+                assert!(
+                    name.split('.').all(is_ident),
+                    "unparseable field `{element}`"
+                );
+                name.to_string()
+            })
+            .collect()
     }
 
     #[test]
@@ -109,6 +163,40 @@ mod tests {
                     text.contains(&format!("arg.{arg} = ")),
                     "{code}: argument `{arg}` is absent from {path}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn field_names_reads_bare_sigiled_and_assigned_fields() {
+        assert_eq!(
+            field_names(", stage, ?ids, arg.n = %x, off = a.sqrt(), "),
+            ["stage", "ids", "arg.n", "off"]
+        );
+    }
+
+    #[test]
+    fn every_plain_field_of_a_coded_event_has_an_arg_twin() {
+        let mut sources = Vec::new();
+        collect_sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut sources,
+        );
+
+        let needle = "code = \"";
+        for (path, text) in &sources {
+            for (at, _) in text.match_indices(needle) {
+                let rest = &text[at + needle.len()..];
+                let code_end = rest.find('"').unwrap();
+                let after = &rest[code_end + 1..];
+                let names = field_names(&after[..after.find('"').unwrap()]);
+                for name in names.iter().filter(|name| !name.starts_with("arg.")) {
+                    assert!(
+                        names.contains(&format!("arg.{name}")),
+                        "{}: plain field `{name}` has no `arg.{name}` twin in {path}",
+                        &rest[..code_end]
+                    );
+                }
             }
         }
     }

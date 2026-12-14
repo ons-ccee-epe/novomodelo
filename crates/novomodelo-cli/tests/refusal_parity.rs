@@ -336,7 +336,10 @@ const ROWS: &[ParityRow] = &[
         base_case: "1dtoy",
         mutate: historical_forward_scheme,
         outcome: Outcome::PlainRefusal,
-        fragment: "no valid historical windows found",
+        fragment: by_locale(
+            "no valid historical windows found",
+            "nenhuma janela histórica válida encontrada",
+        ),
     },
     ParityRow {
         name: "stopping_rules_without_iteration_limit_rule",

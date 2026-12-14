@@ -383,7 +383,7 @@ mod tests {
     use novomodelo_io::{ConstraintReason, SchemaReason};
     use novomodelo_sddp::SimulationError::{LpInfeasible, SolverError};
     use novomodelo_sddp::ValidationReason;
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use std::collections::BTreeSet;
 
     fn non_positive_voltage() -> LoadError {
@@ -820,9 +820,9 @@ mod tests {
 
     #[test]
     fn from_sddp_error_stochastic_maps_to_validation() {
-        let stoch_err = StochasticError::InsufficientData {
-            context: "hydro 7 has only 2 observations".to_string(),
-        };
+        let stoch_err = StochasticError::from(InsufficientDataReason::Internal(
+            "hydro 7 has only 2 observations".to_owned(),
+        ));
         let sddp_err = Stochastic(stoch_err);
         let text = T.sddp_error(&sddp_err);
         let cli_err = CliError::from(sddp_err);
@@ -846,9 +846,9 @@ mod tests {
         use std::path::PathBuf;
 
         let errors = vec![
-            Stochastic(StochasticError::InsufficientData {
-                context: "no data".to_string(),
-            }),
+            Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                "no data".to_owned(),
+            ))),
             Validation(ValidationReason::Internal("bad config".to_owned())),
             LpIndexOverflow {
                 stage_id: 0,

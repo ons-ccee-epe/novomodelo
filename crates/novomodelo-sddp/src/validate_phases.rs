@@ -608,7 +608,7 @@ mod tests {
 
     use novomodelo_io::output::write_inflow_seasonal_stats;
     use novomodelo_io::{InflowSeasonalStatsRow, OutputError};
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
@@ -871,9 +871,9 @@ mod tests {
 
     #[test]
     fn study_setup_phase_labels_stochastic_errors_with_the_scenarios_directory() {
-        let stochastic = SddpError::Stochastic(StochasticError::InsufficientData {
-            context: "no valid historical windows found".to_string(),
-        });
+        let stochastic = SddpError::Stochastic(StochasticError::from(
+            InsufficientDataReason::Internal("no valid historical windows found".to_owned()),
+        ));
         assert_eq!(
             prep_phase_metadata(PrepPhase::StudySetup, &stochastic),
             ("StudySetupError", "scenarios/")
@@ -987,9 +987,9 @@ mod tests {
 
     #[test]
     fn stochastic_phase_with_stochastic_error_returns_inflow_history() {
-        let err = SddpError::Stochastic(StochasticError::InsufficientData {
-            context: "only 2 years".to_string(),
-        });
+        let err = SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+            "only 2 years".to_owned(),
+        )));
         let (kind, file) = prep_phase_metadata(PrepPhase::Stochastic, &err);
         assert_eq!(kind, "StochasticPreparationError");
         assert_eq!(file, "scenarios/inflow_history.parquet");

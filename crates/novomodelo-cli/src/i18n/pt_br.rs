@@ -21,6 +21,7 @@ use novomodelo_io::{ConstraintReason, LoadError, OutputError, SOFTWARE_NAME, SOF
 use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::{SddpError, SimulationError};
 use novomodelo_stochastic::StochasticError;
+use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, decode_partial_groups};
 
 use super::en::En;
 use super::{
@@ -903,22 +904,30 @@ impl ErrorText for PtBr {
                 reason,
             } => format!(
                 "parâmetros PAR inválidos para a usina hidrelétrica {hydro_id} no estágio \
-                 {stage_id}: {reason}"
+                 {stage_id}: {}",
+                self.invalid_par_parameters_reason(reason)
             ),
             StochasticError::InvalidCorrelation {
                 profile_name,
                 reason,
-            } => format!("perfil de correlação '{profile_name}' inválido: {reason}"),
+            } => format!(
+                "perfil de correlação '{profile_name}' inválido: {}",
+                self.invalid_correlation_reason(reason)
+            ),
             StochasticError::InsufficientData { context } => {
-                format!("dados insuficientes: {context}")
+                format!(
+                    "dados insuficientes: {}",
+                    self.insufficient_data_reason(context)
+                )
             }
             StochasticError::UnsupportedNoiseMethod {
                 method,
                 stage_id,
                 reason,
-            } => {
-                format!("método de ruído '{method}' não suportado no estágio {stage_id}: {reason}")
-            }
+            } => format!(
+                "método de ruído '{method}' não suportado no estágio {stage_id}: {}",
+                self.unsupported_noise_method_reason(reason)
+            ),
             StochasticError::DimensionExceedsCapacity {
                 dim,
                 max_dim,
@@ -3771,11 +3780,12 @@ impl WarningArgs<'_> {
 impl PtBr {
     fn sddp_warning(&self, code: &str, args: &WarningArgs<'_>) -> Option<String> {
         Some(match code {
-            "sddp.training.fused_terminal_slice_missing" => "fatia terminal fundida ausente para \
-                 uma folha terminal External elegível pelo predicado; resolvendo diretamente o PL \
-                 deste nó filho (preserva a correção — a captura da simulação forward deveria tê-la \
-                 preenchido)"
-                .to_owned(),
+            "sddp.training.fused_terminal_slice_missing" => format!(
+                "fatia terminal fundida ausente para uma folha terminal External elegível pelo \
+                 predicado (nó {node}); resolvendo diretamente o PL deste nó filho (preserva a \
+                 correção — a captura da simulação forward deveria tê-la preenchido)",
+                node = args.get("node")?,
+            ),
             "sddp.lp.inert_plant_floor_override" => format!(
                 "usina hidrelétrica {id} ({name}): hydro_bounds reduz {field} abaixo da soma de \
                  {field} dos seus grupos de unidades geradoras em {n_stages} {stage_word}, o \
@@ -3890,8 +3900,12 @@ impl PtBr {
                 id = args.get("hydro_id")?,
             ),
             "sddp.solve.stage_lp_hard_generic_constraints" => format!(
-                "o PL do estágio inviável contém restrições genéricas sem folga: {ids}",
-                ids = args.get("ids")?,
+                "o PL do estágio {stage} (cenário {scenario}, iteração {iteration}) inviável \
+                 contém restrições genéricas sem folga: {constraints}",
+                stage = args.get("stage")?,
+                scenario = args.get("scenario")?,
+                iteration = args.get("iteration")?,
+                constraints = args.get("constraints")?,
             ),
             _ => return None,
         })
@@ -3903,7 +3917,7 @@ impl PtBr {
                 "a biblioteca externa de {class} tem menos cenários ({n_scenarios}) do que \
                  simulações forward ({forward_passes}); os cenários serão reutilizados entre as \
                  simulações forward",
-                class = args.get("class")?,
+                class = args.get("entity_class")?,
                 n_scenarios = args.get("n_scenarios")?,
                 forward_passes = args.get("forward_passes")?,
             ),
@@ -3931,19 +3945,42 @@ impl PtBr {
                         "estágio forward fora da amostra que seleciona",
                         "estágios forward fora da amostra que selecionam",
                     ),
-                    methods = args.get("methods")?,
+                    methods = args
+                        .get("methods")?
+                        .to_string()
+                        .split(',')
+                        .collect::<Vec<_>>()
+                        .join(" ou "),
                     ids_prefix = plural(count, "para o id de estágio", "para os ids de estágio"),
                     stage_ids = args.get("stage_ids")?,
                 )
             }
-            "stochastic.correlation.jacobi_not_converged" => "a decomposição espectral de Jacobi \
-                 não convergiu dentro do número máximo de varreduras"
-                .to_owned(),
-            "stochastic.correlation.groups_partially_resolved" => format!(
-                "o(s) grupo(s) de correlação {groups} resolve(m) apenas parte de suas entidades; \
-                 somente as entidades resolvidas são correlacionadas",
-                groups = args.get("groups")?,
+            "stochastic.correlation.jacobi_not_converged" => format!(
+                "a decomposição espectral de Jacobi não convergiu dentro do número máximo de \
+                 varreduras ({max_sweeps}) para a dimensão {dim}; norma fora da diagonal: \
+                 {off_diagonal_norm}",
+                max_sweeps = args.get("max_sweeps")?,
+                dim = args.get("dim")?,
+                off_diagonal_norm = args.get("off_diagonal_norm")?,
             ),
+            "stochastic.correlation.groups_partially_resolved" => {
+                let count = args.count("count")?;
+                let groups = decode_partial_groups(&args.get("groups")?.to_string())?;
+                if groups.len() as u64 != count {
+                    return None;
+                }
+                format!(
+                    "{subject} {list} {verb} apenas parte de suas entidades; somente as \
+                     entidades resolvidas são correlacionadas",
+                    subject = plural(count, "o grupo de correlação", "os grupos de correlação"),
+                    list = groups
+                        .iter()
+                        .map(Self::partial_group)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    verb = plural(count, "resolve", "resolvem"),
+                )
+            }
             "stochastic.tree.moment_matching_untouched_coordinates" => {
                 let coordinates = args.count("coordinates")?;
                 let stages = args.count("stages")?;
@@ -3969,8 +4006,10 @@ impl PtBr {
             "stochastic.tree.external_scenarios_below_branching_factor" => {
                 let raw = args.count("raw_scenarios")?;
                 format!(
-                    "Cenários externos: {raw} {scenario_word} < branching_factor \
-                     {branching_factor}; árvore de aberturas limitada a {raw} {opening_word}",
+                    "Cenários externos no estágio {stage_id}: {raw} {scenario_word} < \
+                     branching_factor {branching_factor}; árvore de aberturas limitada a {raw} \
+                     {opening_word}",
+                    stage_id = args.get("stage_id")?,
                     scenario_word = plural(raw, "cenário bruto", "cenários brutos"),
                     branching_factor = args.get("branching_factor")?,
                     opening_word = plural(raw, "abertura", "aberturas"),
@@ -3979,27 +4018,50 @@ impl PtBr {
             "stochastic.tree.historical_windows_below_branching_factor" => {
                 let n_windows = args.count("n_windows")?;
                 format!(
-                    "HistoricalResiduals: {n_windows} {window_word} < branching_factor \
-                     {branching_factor}; árvore de aberturas limitada a {n_windows} \
-                     {opening_word}",
+                    "HistoricalResiduals no estágio {stage_id}: {n_windows} {window_word} < \
+                     branching_factor {branching_factor}; árvore de aberturas limitada a \
+                     {n_windows} {opening_word}",
+                    stage_id = args.get("stage_id")?,
                     window_word = plural(n_windows, "janela histórica", "janelas históricas"),
                     branching_factor = args.get("branching_factor")?,
                     opening_word = plural(n_windows, "abertura", "aberturas"),
                 )
             }
-            "stochastic.estimation.majority_negative_observations" => "a usina hidrelétrica tem \
-                 maioria de observações negativas no período sazonal (incluída na correlação; a \
-                 decomposição espectral lida com isso)"
-                .to_owned(),
-            "stochastic.estimation.constant_series" => "a usina hidrelétrica tem série constante \
-                 no período sazonal (incluída na correlação; autovalor próximo de zero esperado)"
-                .to_owned(),
-            "stochastic.estimation.near_zero_standardized_variance" => "a usina hidrelétrica tem \
-                 variância padronizada de vazão afluente próxima de zero no período sazonal \
-                 (incluída na correlação; autovalor próximo de zero esperado)"
-                .to_owned(),
+            "stochastic.estimation.majority_negative_observations" => format!(
+                "a usina hidrelétrica {hydro_id} tem maioria de observações negativas (fração \
+                 {negative_fraction}) no período sazonal {season} (incluída na correlação; a \
+                 decomposição espectral lida com isso)",
+                hydro_id = args.get("hydro_id")?,
+                negative_fraction = args.get("negative_fraction")?,
+                season = args.get("season")?,
+            ),
+            "stochastic.estimation.constant_series" => format!(
+                "a usina hidrelétrica {hydro_id} tem série constante (valor {value}) no período \
+                 sazonal {season} (incluída na correlação; autovalor próximo de zero esperado)",
+                hydro_id = args.get("hydro_id")?,
+                value = args.get("value")?,
+                season = args.get("season")?,
+            ),
+            "stochastic.estimation.near_zero_standardized_variance" => format!(
+                "a usina hidrelétrica {hydro_id} tem variância padronizada de vazão afluente \
+                 próxima de zero (desvio padrão {series_std}) no período sazonal {season} \
+                 (incluída na correlação; autovalor próximo de zero esperado)",
+                hydro_id = args.get("hydro_id")?,
+                series_std = args.get("series_std")?,
+                season = args.get("season")?,
+            ),
             _ => return None,
         })
+    }
+
+    fn partial_group(group: &PartialGroup) -> String {
+        format!(
+            "'{name}' do perfil '{profile}' (id(s) {missing:?} de {class} sem ruído)",
+            name = group.name,
+            profile = group.profile,
+            missing = group.missing,
+            class = group.class.as_str(),
+        )
     }
 
     fn io_warning(&self, code: &str, args: &WarningArgs<'_>) -> Option<String> {

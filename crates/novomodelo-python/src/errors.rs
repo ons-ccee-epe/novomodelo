@@ -459,7 +459,7 @@ mod tests {
     use novomodelo_sddp::ValidationReason;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
     use novomodelo_solver::SolverError;
-    use novomodelo_stochastic::StochasticError;
+    use novomodelo_stochastic::{InsufficientDataReason, StochasticError};
     use pyo3::prelude::*;
 
     /// Assert the bound `PyErr` value is an instance of the supplied leaf class
@@ -617,9 +617,9 @@ mod tests {
     fn convert_error_sddp_follows_the_error_class() {
         let cases = [
             (
-                SddpError::Stochastic(StochasticError::InsufficientData {
-                    context: "no valid historical windows found".to_string(),
-                }),
+                SddpError::Stochastic(StochasticError::from(InsufficientDataReason::Internal(
+                    "no valid historical windows found".to_owned(),
+                ))),
                 "stochastic preprocessing error",
                 &VALIDATION_ERROR,
             ),

@@ -1,0 +1,11 @@
+# case: noise-method-one
+Some("a classe 'inflow' tem 1 estágio forward fora da amostra que seleciona ruído selective, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para o id de estágio [3]")
+
+# case: noise-method-two
+Some("a classe 'inflow' tem 2 estágios forward fora da amostra que selecionam ruído selective ou historical_residuals, não implementado na simulação forward; recorrendo ao método de aproximação por média amostral (SAA) para os ids de estágio [3, 4]")
+
+# case: groups-one
+Some("o grupo de correlação 'south_loads' do perfil 'default' (id(s) [8, 9] de load sem ruído) resolve apenas parte de suas entidades; somente as entidades resolvidas são correlacionadas")
+
+# case: groups-two
+Some("os grupos de correlação 'south_loads' do perfil 'default' (id(s) [8, 9] de load sem ruído), 'north' do perfil 'dry' (id(s) [3] de inflow sem ruído) resolvem apenas parte de suas entidades; somente as entidades resolvidas são correlacionadas")
