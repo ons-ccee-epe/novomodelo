@@ -893,6 +893,14 @@ fn simulated_pool(pool: SimulatedPool) -> String {
     }
 }
 
+fn iteration_window<N: Copy + PartialEq + From<u8> + std::fmt::Display>(count: N) -> String {
+    plural(
+        count,
+        "da última iteração".to_owned(),
+        format!("das últimas {count} iterações"),
+    )
+}
+
 fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
     match reason {
         FullFcfLoadReason::TrialStatesForUnknownPool { pool } => format!(
@@ -924,27 +932,15 @@ fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
              training.cut_selection.selection.method = level1 sem lookback_iterations; o \
              checkpoint contém somente os {stored_phrase}; defina \
              lookback_iterations como no máximo {stored} ou continue com policy.mode = warm_start",
-            stored_phrase = plural(
-                *stored,
-                "da última iteração".to_owned(),
-                format!("das últimas {stored} iterações")
-            )
+            stored_phrase = iteration_window(*stored)
         ),
         FullFcfLoadReason::ResumeStateWindowTooShort { window, stored } => format!(
             "a retomada exige os estados visitados {window_phrase} \
              (training.cut_selection.selection.lookback_iterations = {window}); o checkpoint \
              contém somente os {stored_phrase}; defina lookback_iterations como no \
              máximo {stored} ou continue com policy.mode = warm_start",
-            window_phrase = plural(
-                window.get(),
-                "da última iteração".to_owned(),
-                format!("das últimas {window} iterações")
-            ),
-            stored_phrase = plural(
-                *stored,
-                "da última iteração".to_owned(),
-                format!("das últimas {stored} iterações")
-            )
+            window_phrase = iteration_window(window.get()),
+            stored_phrase = iteration_window(*stored)
         ),
         FullFcfLoadReason::ResumeWithoutBindingCounters { reader } => format!(
             "a retomada exige os contadores de cortes ativos na solução lidos por {reader}; o \
