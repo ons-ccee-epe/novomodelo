@@ -3,12 +3,9 @@
 //! [`parse_penalties`] reads `penalties.json`, bridges the four nested JSON
 //! sections (`bus`, `line`, `hydro`, `non_controllable_source`) through
 //! intermediate serde types to the flat [`GlobalPenaltyDefaults`], and validates
-//! it. Every penalty is strictly positive except `hydro.turbined_cost`
-//! (constant-head plants have `gamma_v = 0`), `hydro.diversion_cost` (canal
-//! flow may be free) and `non_controllable_source.curtailment_cost` (curtailing
-//! is then free), which may be zero.
-//!
-//! See the penalty system spec §3 for the full requirements.
+//! it. Each cost must lie in the range its description in
+//! `schemas/penalties.schema.json` states, `Must be > 0.` or `Must be >= 0.`;
+//! the deficit segments follow the deficit-curve rules.
 
 use novomodelo_core::{
     entities::{DeficitSegment, HydroPenalties},
@@ -50,7 +47,7 @@ pub(crate) struct RawPenalties {
 pub(crate) struct RawBusPenalties {
     /// Piecewise-linear deficit cost segments.
     deficit_segments: Vec<RawDeficitSegment>,
-    /// Excess generation cost ($/`MWh`).
+    /// Excess generation cost ($/`MWh`). Must be > 0.
     excess_cost: f64,
 }
 
@@ -70,7 +67,7 @@ pub(crate) struct RawDeficitSegment {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawLinePenalties {
-    /// Exchange cost ($/`MWh`).
+    /// Exchange cost ($/`MWh`). Must be > 0.
     exchange_cost: f64,
 }
 
@@ -80,42 +77,42 @@ pub(crate) struct RawLinePenalties {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawHydroPenalties {
-    /// Spillage penalty ($/(m³/s·h)).
+    /// Spillage penalty ($/(m³/s·h)). Must be >= 0.
     spillage_cost: f64,
     /// Turbined-flow regularization cost ($/(m³/s·h)). Must be >= 0.
     turbined_cost: f64,
     /// Diversion flow penalty ($/(m³/s·h)). Must be >= 0.
     diversion_cost: f64,
-    /// Storage below-minimum violation penalty ($/hm³).
+    /// Storage below-minimum violation penalty ($/hm³). Must be > 0.
     storage_violation_below_cost: f64,
-    /// Filling-target violation penalty ($/hm³).
+    /// Filling-target violation penalty ($/hm³). Must be > 0.
     filling_target_violation_cost: f64,
-    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)).
+    /// Turbined-flow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     turbined_violation_below_cost: f64,
-    /// Outflow below-minimum violation penalty ($/(m³/s·h)).
+    /// Outflow below-minimum violation penalty ($/(m³/s·h)). Must be > 0.
     outflow_violation_below_cost: f64,
-    /// Outflow above-maximum violation penalty ($/(m³/s·h)).
+    /// Outflow above-maximum violation penalty ($/(m³/s·h)). Must be > 0.
     outflow_violation_above_cost: f64,
-    /// Generation below-minimum violation penalty ($/`MWh`).
+    /// Generation below-minimum violation penalty ($/`MWh`). Must be > 0.
     generation_violation_below_cost: f64,
     /// FPHA plane violation cost ($/`MWh`): the price of generation above an
-    /// FPHA plane, per MW and hour.
+    /// FPHA plane, per MW and hour. Must be > 0.
     fpha_violation_cost: f64,
     /// Symmetric evaporation violation penalty, the default of both directional
-    /// evaporation costs ($/(m³/s·h)).
+    /// evaporation costs ($/(m³/s·h)). Must be > 0.
     evaporation_violation_cost: f64,
     /// Symmetric water withdrawal violation penalty, the default of both
-    /// directional withdrawal costs ($/(m³/s·h)).
+    /// directional withdrawal costs ($/(m³/s·h)). Must be > 0.
     water_withdrawal_violation_cost: f64,
-    /// Over-withdrawal penalty ($/(m³/s·h)). Defaults to `water_withdrawal_violation_cost`.
+    /// Over-withdrawal penalty ($/(m³/s·h)). Must be > 0. Defaults to `water_withdrawal_violation_cost`.
     water_withdrawal_violation_pos_cost: Option<f64>,
-    /// Under-withdrawal penalty ($/(m³/s·h)). Defaults to `water_withdrawal_violation_cost`.
+    /// Under-withdrawal penalty ($/(m³/s·h)). Must be > 0. Defaults to `water_withdrawal_violation_cost`.
     water_withdrawal_violation_neg_cost: Option<f64>,
-    /// Over-evaporation penalty ($/(m³/s·h)). Defaults to `evaporation_violation_cost`.
+    /// Over-evaporation penalty ($/(m³/s·h)). Must be > 0. Defaults to `evaporation_violation_cost`.
     evaporation_violation_pos_cost: Option<f64>,
-    /// Under-evaporation penalty ($/(m³/s·h)). Defaults to `evaporation_violation_cost`.
+    /// Under-evaporation penalty ($/(m³/s·h)). Must be > 0. Defaults to `evaporation_violation_cost`.
     evaporation_violation_neg_cost: Option<f64>,
-    /// Inflow non-negativity penalty ($/(m³/s·h)). Defaults to 1000.0.
+    /// Inflow non-negativity penalty ($/(m³/s·h)). Must be > 0. Defaults to 1000.0.
     inflow_nonnegativity_cost: Option<f64>,
 }
 
@@ -132,14 +129,14 @@ pub(crate) struct RawNcsPenalties {
 ///
 /// # Errors
 ///
-/// | Condition                                      | Error variant              |
-/// | ---------------------------------------------- | -------------------------- |
-/// | File not found / read failure                  | [`LoadError::IoError`]     |
-/// | Invalid JSON syntax or missing required field  | [`LoadError::ParseError`]  |
-/// | Penalty < 0.0, or 0.0 where it must be > 0.0   | [`LoadError::SchemaError`] |
-/// | Last deficit segment has `depth_mw` set        | [`LoadError::SchemaError`] |
-/// | Deficit costs are not monotonically increasing | [`LoadError::SchemaError`] |
-/// | Non-last deficit `depth_mw` null or negative   | [`LoadError::SchemaError`] |
+/// | Condition                                       | Error variant              |
+/// | ----------------------------------------------- | -------------------------- |
+/// | File not found / read failure                   | [`LoadError::IoError`]     |
+/// | Invalid JSON syntax or missing required field   | [`LoadError::ParseError`]  |
+/// | A penalty cost outside its range, or non-finite | [`LoadError::SchemaError`] |
+/// | Last deficit segment has `depth_mw` set         | [`LoadError::SchemaError`] |
+/// | Deficit costs are not monotonically increasing  | [`LoadError::SchemaError`] |
+/// | Non-last deficit `depth_mw` null or negative    | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -190,66 +187,85 @@ fn validate_line(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 }
 
 fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
-    let h = &raw.hydro;
+    let RawHydroPenalties {
+        spillage_cost,
+        turbined_cost,
+        diversion_cost,
+        storage_violation_below_cost,
+        filling_target_violation_cost,
+        turbined_violation_below_cost,
+        outflow_violation_below_cost,
+        outflow_violation_above_cost,
+        generation_violation_below_cost,
+        fpha_violation_cost,
+        evaporation_violation_cost,
+        water_withdrawal_violation_cost,
+        water_withdrawal_violation_pos_cost,
+        water_withdrawal_violation_neg_cost,
+        evaporation_violation_pos_cost,
+        evaporation_violation_neg_cost,
+        inflow_nonnegativity_cost,
+    } = &raw.hydro;
 
-    for (field, value) in [
-        ("hydro.turbined_cost", h.turbined_cost),
-        ("hydro.diversion_cost", h.diversion_cost),
+    for (key, value) in [
+        ("spillage_cost", Some(*spillage_cost)),
+        ("turbined_cost", Some(*turbined_cost)),
+        ("diversion_cost", Some(*diversion_cost)),
+        (
+            "storage_violation_below_cost",
+            Some(*storage_violation_below_cost),
+        ),
+        (
+            "filling_target_violation_cost",
+            Some(*filling_target_violation_cost),
+        ),
+        (
+            "turbined_violation_below_cost",
+            Some(*turbined_violation_below_cost),
+        ),
+        (
+            "outflow_violation_below_cost",
+            Some(*outflow_violation_below_cost),
+        ),
+        (
+            "outflow_violation_above_cost",
+            Some(*outflow_violation_above_cost),
+        ),
+        (
+            "generation_violation_below_cost",
+            Some(*generation_violation_below_cost),
+        ),
+        ("fpha_violation_cost", Some(*fpha_violation_cost)),
+        (
+            "evaporation_violation_cost",
+            Some(*evaporation_violation_cost),
+        ),
+        (
+            "water_withdrawal_violation_cost",
+            Some(*water_withdrawal_violation_cost),
+        ),
+        (
+            "water_withdrawal_violation_pos_cost",
+            *water_withdrawal_violation_pos_cost,
+        ),
+        (
+            "water_withdrawal_violation_neg_cost",
+            *water_withdrawal_violation_neg_cost,
+        ),
+        (
+            "evaporation_violation_pos_cost",
+            *evaporation_violation_pos_cost,
+        ),
+        (
+            "evaporation_violation_neg_cost",
+            *evaporation_violation_neg_cost,
+        ),
+        ("inflow_nonnegativity_cost", *inflow_nonnegativity_cost),
     ] {
-        if value < 0.0 {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: field.to_string(),
-                message: format!("penalty value must be >= 0.0, got {value}"),
-            });
+        if let Some(value) = value {
+            check_global(path, "hydro", key, value)?;
         }
     }
-
-    for (field, value) in [
-        ("hydro.spillage_cost", h.spillage_cost),
-        (
-            "hydro.storage_violation_below_cost",
-            h.storage_violation_below_cost,
-        ),
-        (
-            "hydro.filling_target_violation_cost",
-            h.filling_target_violation_cost,
-        ),
-        (
-            "hydro.turbined_violation_below_cost",
-            h.turbined_violation_below_cost,
-        ),
-        (
-            "hydro.outflow_violation_below_cost",
-            h.outflow_violation_below_cost,
-        ),
-        (
-            "hydro.outflow_violation_above_cost",
-            h.outflow_violation_above_cost,
-        ),
-        (
-            "hydro.generation_violation_below_cost",
-            h.generation_violation_below_cost,
-        ),
-        ("hydro.fpha_violation_cost", h.fpha_violation_cost),
-        (
-            "hydro.evaporation_violation_cost",
-            h.evaporation_violation_cost,
-        ),
-        (
-            "hydro.water_withdrawal_violation_cost",
-            h.water_withdrawal_violation_cost,
-        ),
-    ] {
-        if value <= 0.0 {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: field.to_string(),
-                message: format!("penalty value must be > 0.0, got {value}"),
-            });
-        }
-    }
-
     Ok(())
 }
 
@@ -334,7 +350,7 @@ fn convert(raw: RawPenalties) -> GlobalPenaltyDefaults {
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{VALID_PENALTIES_JSON, write_json};
+    use crate::test_support::{PENALTY_RANGE_ORACLE, VALID_PENALTIES_JSON, write_json};
 
     const VALID_JSON: &str = r#"{
       "$schema": "https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/penalties.schema.json",
@@ -955,6 +971,55 @@ mod tests {
                 other => panic!("{field}: expected SchemaError, got: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn test_parse_penalties_every_hydro_cost_follows_its_range() {
+        let hydro_keys: Vec<(&str, bool)> = PENALTY_RANGE_ORACLE
+            .into_iter()
+            .filter(|(key, _)| {
+                !matches!(*key, "excess_cost" | "exchange_cost" | "curtailment_cost")
+            })
+            .collect();
+        assert_eq!(hydro_keys.len(), 17);
+
+        for (key, zero_ok) in hydro_keys {
+            let load = |value: f64| {
+                let mut json: serde_json::Value =
+                    serde_json::from_str(VALID_PENALTIES_JSON).unwrap();
+                json["hydro"][key] = serde_json::json!(value);
+                let f = write_json(&json.to_string());
+                parse_penalties(f.path())
+            };
+
+            match load(-1.0) {
+                Err(LoadError::SchemaError { field, .. }) => {
+                    assert_eq!(field, format!("hydro.{key}"));
+                }
+                other => panic!("{key} = -1.0: expected SchemaError, got: {other:?}"),
+            }
+
+            match (load(0.0), zero_ok) {
+                (Ok(_), true) => {}
+                (Err(LoadError::SchemaError { field, message, .. }), false) => {
+                    assert_eq!(field, format!("hydro.{key}"));
+                    assert_eq!(message, "penalty value must be > 0.0, got 0");
+                }
+                (other, _) => panic!("{key} = 0.0 (zero_ok = {zero_ok}): got: {other:?}"),
+            }
+
+            load(1e-6).unwrap_or_else(|e| panic!("{key} = 1e-6 should load, got: {e:?}"));
+        }
+    }
+
+    #[test]
+    fn test_parse_penalties_absent_optional_costs_load() {
+        let f = write_json(VALID_PENALTIES_JSON);
+        let defaults = parse_penalties(f.path()).unwrap();
+        assert_eq!(
+            defaults.hydro.inflow_nonnegativity_cost.to_bits(),
+            1000.0_f64.to_bits()
+        );
     }
 
     // ── unknown fields → ParseError ──────────────────────────────────────────

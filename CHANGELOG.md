@@ -11,7 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- `spillage_cost` may be 0 in `system/hydros.json`, with no warning.
+- **BREAKING:** `penalties.json` refuses a penalty cost of 0 or less.
+  `turbined_cost`, `diversion_cost`, `spillage_cost` and `curtailment_cost` may
+  be 0 there, and `spillage_cost` may be 0 in `system/hydros.json`, with no
+  warning. Set a cost above 0 or remove it to take the default.
 
 ## [0.23.2] - 2026-12-08
 
