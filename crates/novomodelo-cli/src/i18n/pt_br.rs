@@ -1078,7 +1078,7 @@ impl ErrorText for PtBr {
         "root_config era None no processo 0 \u{2014} invariante interna violada";
 
     fn rank_panicked(&self, rank: usize) -> String {
-        format!("processo {rank}: entrou em pânico; abortando a execução MPI")
+        format!("processo (rank) {rank}: ocorreu um panic; abortando a execução MPI")
     }
 
     fn rank_prefix(&self, rank: usize) -> String {
@@ -1118,11 +1118,11 @@ impl ErrorText for PtBr {
     }
 
     fn signal_handler_registration_failed(&self, err: impl Display) -> String {
-        format!("falha ao registrar o tratador de sinais: {err}")
+        format!("falha ao registrar o manipulador de sinais: {err}")
     }
 
     fn signal_reraise_failed(&self, signal: usize, err: impl Display) -> String {
-        format!("falha ao reemitir o sinal {signal}: {err}")
+        format!("falha ao reenviar o sinal {signal}: {err}")
     }
 
     fn post_write_reconcile_error(&self, err: impl Display) -> String {
@@ -1130,14 +1130,14 @@ impl ErrorText for PtBr {
     }
 
     const SIMULATION_DRAIN_PANICKED: &'static str =
-        "a thread de drenagem da simulação entrou em pânico";
+        "a thread de gravação da simulação sofreu um panic";
     const SIMULATION_PEER_FAILED: &'static str =
-        "um processo par falhou na simulação; falha em todos os processos em sincronia";
+        "outro processo (rank) falhou na simulação; falha em todos os processos em sincronia";
     const SIMULATION_PATH_CONTEXT: &'static str = "caminho da simulação";
     const SIMULATION_SOLVER_STATS_CONTEXT: &'static str = "estatísticas do solver da simulação";
 
     fn simulation_pool_init_failed(&self, solver: impl Display, err: impl Display) -> String {
-        format!("falha ao inicializar {solver} para o conjunto da simulação: {err}")
+        format!("falha ao inicializar {solver} para o pool da simulação: {err}")
     }
 
     fn simulation_write_error(&self, err: impl Display) -> String {
@@ -1182,9 +1182,9 @@ impl ErrorText for PtBr {
 
     const CASE_DIR_DOES_NOT_EXIST: &'static str = "diretório do caso não existe";
     const RAYON_ZERO_THREADS: &'static str =
-        "o rayon reportou zero threads ativas \u{2014} estado inesperado";
+        "o rayon informou zero threads ativas \u{2014} estado inesperado";
     const RAYON_POOL_INIT_FAILED: &'static str =
-        "falha ao inicializar o conjunto global de threads do rayon; usando o conjunto existente";
+        "falha ao inicializar o pool global de threads do rayon; usando o pool existente";
     const STOCHASTIC_CONTEXT_MISSING_ON_ROOT: &'static str =
         "contexto estocástico ausente no processo 0 após o carregamento bem-sucedido";
     const HYDRO_MODELS_MISSING_ON_ROOT: &'static str =

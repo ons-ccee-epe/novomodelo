@@ -2584,6 +2584,61 @@ fn pt_br_summary_and_progress_labels_print_the_decided_wording() {
     assert!(!completed.contains("Falhos"), "{completed}");
 }
 
+#[test]
+fn pt_br_runtime_failure_errors_print_the_decided_wording() {
+    let panicked = PtBr.rank_panicked(3);
+    assert!(
+        panicked.contains("processo (rank) 3: ocorreu um panic;"),
+        "{panicked}"
+    );
+    assert!(!panicked.contains("pânico"), "{panicked}");
+    let drain = PtBr::SIMULATION_DRAIN_PANICKED;
+    assert!(
+        drain.contains("a thread de gravação da simulação sofreu um panic"),
+        "{drain}"
+    );
+    assert!(
+        !drain.contains("drenagem") && !drain.contains("pânico"),
+        "{drain}"
+    );
+    let peer = PtBr::SIMULATION_PEER_FAILED;
+    assert!(
+        peer.contains("outro processo (rank) falhou na simulação"),
+        "{peer}"
+    );
+    assert!(!peer.contains("processo par"), "{peer}");
+    let reraise = PtBr.signal_reraise_failed(15, "bad signal");
+    assert!(
+        reraise.contains("falha ao reenviar o sinal 15: bad signal"),
+        "{reraise}"
+    );
+    assert!(!reraise.contains("reemitir"), "{reraise}");
+    let registration = PtBr.signal_handler_registration_failed("denied");
+    assert!(
+        registration.contains("falha ao registrar o manipulador de sinais: denied"),
+        "{registration}"
+    );
+    assert!(!registration.contains("tratador"), "{registration}");
+    let zero = PtBr::RAYON_ZERO_THREADS;
+    assert!(
+        zero.contains("o rayon informou zero threads ativas"),
+        "{zero}"
+    );
+    assert!(!zero.contains("reportou"), "{zero}");
+    let sim_pool = PtBr.simulation_pool_init_failed("CLP", "no license");
+    assert!(
+        sim_pool.contains("falha ao inicializar CLP para o pool da simulação: no license"),
+        "{sim_pool}"
+    );
+    assert!(!sim_pool.contains("conjunto"), "{sim_pool}");
+    let rayon_pool = PtBr::RAYON_POOL_INIT_FAILED;
+    assert!(
+        rayon_pool.contains("o pool global de threads do rayon; usando o pool existente"),
+        "{rayon_pool}"
+    );
+    assert!(!rayon_pool.contains("conjunto"), "{rayon_pool}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
