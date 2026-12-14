@@ -2639,6 +2639,43 @@ fn pt_br_runtime_failure_errors_print_the_decided_wording() {
     assert!(!rayon_pool.contains("conjunto"), "{rayon_pool}");
 }
 
+#[test]
+fn pt_br_color_help_prints_the_decided_wording() {
+    let long = PtBr::COLOR_LONG_HELP;
+    assert!(
+        long.contains("(útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY)"),
+        "{long}"
+    );
+    assert!(
+        long.contains(
+            "- auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)"
+        ),
+        "{long}"
+    );
+    assert!(
+        long.contains(
+            "- always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY"
+        ),
+        "{long}"
+    );
+    assert!(
+        !long.contains("sob `mpiexec`") && !long.contains("fluxo") && !long.contains("seja um TTY"),
+        "{long}"
+    );
+    let auto = PtBr::COLOR_AUTO_HELP;
+    assert!(
+        auto.contains("Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)"),
+        "{auto}"
+    );
+    assert!(!auto.contains("seja um TTY"), "{auto}");
+    let always = PtBr::COLOR_ALWAYS_HELP;
+    assert!(
+        always.contains("mesmo quando a saída não é um TTY"),
+        "{always}"
+    );
+    assert!(!always.contains("fluxo"), "{always}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (

@@ -4316,11 +4316,11 @@ impl HelpText for PtBr {
     const WRITES_VALUE_LISTS: bool = true;
     const ABOUT: &'static str = "Otimização de sistemas elétricos em Rust";
     const COLOR_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr [padrão: auto] [valores possíveis: auto, always, never]";
-    const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil sob `mpiexec`, que encaminha a saída por um fluxo que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.\n\nValores possíveis:\n- auto:   Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)\n- always: Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY\n- never:  Nunca emite sequências de escape de cor ANSI\n\n[padrão: auto]";
+    const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.\n\nValores possíveis:\n- auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)\n- always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY\n- never:  Nunca emite sequências de escape de cor ANSI\n\n[padrão: auto]";
     const COLOR_AUTO_HELP: &'static str =
-        "Ativa a cor em cada um de stdout e stderr que seja um TTY (padrão)";
+        "Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)";
     const COLOR_ALWAYS_HELP: &'static str =
-        "Sempre emite sequências de escape de cor ANSI, mesmo em um fluxo que não é um TTY";
+        "Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY";
     const COLOR_NEVER_HELP: &'static str = "Nunca emite sequências de escape de cor ANSI";
     const INIT_ABOUT: &'static str =
         "Cria a estrutura de um novo diretório do caso a partir de um modelo de caso embutido";
