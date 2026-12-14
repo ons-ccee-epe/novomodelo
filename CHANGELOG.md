@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `spillage_cost` may be 0 in `system/hydros.json`, with no warning.
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed
