@@ -1155,9 +1155,6 @@ fn convert_efficiency(raw: RawEfficiency) -> EfficiencyModel {
     }
 }
 
-// Clippy flags this as needless_pass_by_value; the struct fields (Option<f64>) are
-// all Copy, but taking by reference would require dereferencing every field.
-// By-value is idiomatic for this conversion pattern.
 #[allow(clippy::needless_pass_by_value)]
 fn convert_penalty_overrides(raw: RawHydroPenaltyOverrides) -> HydroPenaltyOverrides {
     HydroPenaltyOverrides {

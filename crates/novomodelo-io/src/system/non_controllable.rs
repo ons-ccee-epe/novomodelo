@@ -388,7 +388,6 @@ mod tests {
 
     // ── negative capacity → SchemaError ───────────────────────────────────────
 
-    /// Negative `max_generation_mw` → `SchemaError`.
     #[test]
     fn test_negative_max_generation_mw() {
         let json = r#"{
@@ -502,8 +501,6 @@ mod tests {
 
     // ── file not found → IoError ─────────────────────────────────────────────
 
-    /// Given a nonexistent path, `parse_non_controllable_sources` returns
-    /// `Err(LoadError::IoError)`.
     #[test]
     fn test_file_not_found() {
         let path = Path::new("/nonexistent/system/non_controllable_sources.json");
@@ -519,8 +516,6 @@ mod tests {
 
     // ── invalid JSON → ParseError ─────────────────────────────────────────────
 
-    /// Given invalid JSON, `parse_non_controllable_sources` returns
-    /// `Err(LoadError::ParseError)`.
     #[test]
     fn test_invalid_json() {
         let f = write_json(r#"{"non_controllable_sources": [not valid json}}"#);

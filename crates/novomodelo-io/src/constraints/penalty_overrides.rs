@@ -1182,7 +1182,6 @@ mod tests {
         assert!(r.water_withdrawal_violation_cost.is_none());
     }
 
-    /// Only 2 of 11 optional columns present in the Parquet schema.
     #[test]
     fn test_hydro_only_2_columns_in_schema() {
         let schema = Arc::new(Schema::new(vec![
@@ -1205,7 +1204,6 @@ mod tests {
         let rows = parse_penalty_overrides_hydro(tmp.path()).unwrap();
 
         assert_eq!(rows.len(), 2);
-        // The other 9 columns absent from schema -> all None.
         assert!(rows[0].turbined_cost.is_none());
         assert!(rows[0].diversion_cost.is_none());
         assert!(rows[0].filling_target_violation_cost.is_none());
@@ -1349,8 +1347,6 @@ mod tests {
         assert!(rows.is_empty());
     }
 
-    /// A Parquet file containing the 5 directional override columns parses each
-    /// into its matching struct field.
     #[test]
     fn test_hydro_directional_columns_parsed() {
         let schema = Arc::new(Schema::new(vec![
@@ -1410,12 +1406,10 @@ mod tests {
             (r.inflow_nonnegativity_cost.unwrap() - 200.0).abs() < f64::EPSILON,
             "inflow_nonnegativity_cost must be 200.0"
         );
-        // Columns absent from file schema -> None.
         assert!(r.spillage_cost.is_none());
         assert!(r.water_withdrawal_violation_cost.is_none());
     }
 
-    /// Negative value in a directional column -> SchemaError mentioning the column name.
     #[test]
     fn test_hydro_directional_column_negative_rejected() {
         let schema = Arc::new(Schema::new(vec![
