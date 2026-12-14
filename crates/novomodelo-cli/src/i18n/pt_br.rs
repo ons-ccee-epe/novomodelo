@@ -225,11 +225,11 @@ impl SummaryText for PtBr {
         let thread_word = plural(n_threads, "thread rayon", "threads rayon");
         match thread_level {
             Some(level) => format!(
-                "{}{level}, {n_threads} {thread_word} por processo",
+                "{}{level}, {n_threads} {thread_word} por processo (rank)",
                 Self::EXECUTION_THREADS_LABEL
             ),
             None => format!(
-                "{}{n_threads} {thread_word} por processo",
+                "{}{n_threads} {thread_word} por processo (rank)",
                 Self::EXECUTION_THREADS_LABEL
             ),
         }
@@ -681,8 +681,8 @@ impl ErrorText for PtBr {
     const INTERNAL_HINT: &'static str = "isto pode indicar um problema de software ou do ambiente";
     const REPORT_HINT: &'static str =
         "relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues";
-    const PEER_FAILURE_MESSAGE: &'static str = "o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia";
-    const PEER_FAILURE_CONTEXT: &'static str = "processo 0";
+    const PEER_FAILURE_MESSAGE: &'static str = "o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia";
+    const PEER_FAILURE_CONTEXT: &'static str = "processo (rank) 0";
     const TRACING_WARN_LABEL: &'static str = "AVISO";
     const TRACING_ERROR_LABEL: &'static str = " ERRO";
 
@@ -740,7 +740,7 @@ impl ErrorText for PtBr {
                 plural(*expected, "elemento", "elementos")
             ),
             CommError::InvalidRoot { root, size } => format!(
-                "processo raiz {root} inválido: o comunicador tem apenas {size} {}",
+                "processo (rank) raiz {root} inválido: o comunicador tem apenas {size} {}",
                 plural(*size, "processo", "processos")
             ),
             CommError::InvalidCommunicator => {
@@ -882,7 +882,7 @@ impl ErrorText for PtBr {
                 Self::generic_constraint_location(location)
             ),
             SimulationError::Communication(source) => format!(
-                "falha na troca coletiva entre processos durante a agregação da simulação: {}",
+                "falha na troca coletiva entre processos (ranks) durante a agregação da simulação: {}",
                 self.comm_error(source)
             ),
             SimulationError::ChannelClosed => {
@@ -1075,14 +1075,14 @@ impl ErrorText for PtBr {
     }
 
     const ROOT_CONFIG_MISSING: &'static str =
-        "root_config era None no processo 0 \u{2014} invariante interna violada";
+        "root_config era None no processo (rank) 0 \u{2014} invariante interna violada";
 
     fn rank_panicked(&self, rank: usize) -> String {
         format!("processo (rank) {rank}: ocorreu um panic; abortando a execução MPI")
     }
 
     fn rank_prefix(&self, rank: usize) -> String {
-        format!("processo {rank}:")
+        format!("processo (rank) {rank}:")
     }
 
     fn solver_stats_counter_overflow(&self, label: impl Display, value: u64) -> String {
@@ -1099,7 +1099,7 @@ impl ErrorText for PtBr {
         format!("treinamento falhou após {iterations} {iteration_word}: {error}")
     }
 
-    const BOUNDARY_POLICY_MISSING: &'static str = "o processo 0 não tem policy.boundary embora boundary_requirements indique presença \u{2014} invariante interna violada";
+    const BOUNDARY_POLICY_MISSING: &'static str = "o processo (rank) 0 não tem policy.boundary embora boundary_requirements indique presença \u{2014} invariante interna violada";
 
     fn boundary_reconciliation_write_failed(&self, err: impl Display) -> String {
         format!("falha ao gravar a reconciliação da fronteira: {err}")

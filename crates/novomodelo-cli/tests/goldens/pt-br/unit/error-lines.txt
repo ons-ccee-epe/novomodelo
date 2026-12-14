@@ -20,20 +20,20 @@ erro: channel closed unexpectedly
   -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
 
 # case: peer-failure-1
-erro: o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
   -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
 
 # case: peer-failure-2
-erro: erro de E/S em processo 0: o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+erro: erro de E/S em processo (rank) 0: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
   -> verifique se o caminho existe e se há permissão de leitura e escrita
 
 # case: peer-failure-3
-erro: o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
   -> verifique os limites das restrições (usinas hidrelétricas podem ter armazenamento mínimo e máximo conflitantes)
   -> execute `novomodelo validate <CASE_DIR>` para um relatório de diagnóstico completo
 
 # case: peer-failure-4
-erro: o processo 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
+erro: o processo (rank) 0 falhou ao gravar os arquivos de saída da execução; falha em todos os processos em sincronia
   -> isto pode indicar um problema de software ou do ambiente
   -> relate o problema em https://github.com/ons-ccee-epe/novomodelo/issues
 

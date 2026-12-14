@@ -16,7 +16,7 @@ Execução
 Execução
   Solver:       CLP 1.17.9
   Backend:      MPI (Open MPI v4.1.6, MPI 4.0)
-  Threads:      Funneled, 1 thread rayon por processo
+  Threads:      Funneled, 1 thread rayon por processo (rank)
   Distribuição: 1 processo em node-a
   SLURM:        job 4242
 
@@ -24,7 +24,7 @@ Execução
 Execução
   Solver:       CLP 1.17.9
   Backend:      MPI (MPICH 4.2.1, MPI 4.1)
-  Threads:      Funneled, 8 threads rayon por processo
+  Threads:      Funneled, 8 threads rayon por processo (rank)
   Distribuição: 4 processos em 2 nós
     node-a: processos 0–2  (3 processos)
     node-b: processo 3  (1 processo)
@@ -34,7 +34,7 @@ Execução
 Execução
   Solver:       CLP 1.17.9
   Backend:      MPI
-  Threads:      2 threads rayon por processo
+  Threads:      2 threads rayon por processo (rank)
   Distribuição: 2 processos em node-a
 
 # case: auto-backend

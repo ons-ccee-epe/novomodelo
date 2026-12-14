@@ -2761,6 +2761,69 @@ fn pt_br_slogan_says_sistemas_eletricos_de_potencia() {
     assert!(!about.contains("elétricos em Rust"), "{about}");
 }
 
+#[test]
+fn pt_br_rank_marker_in_topology_and_rank_zero_messages() {
+    let leveled = PtBr.execution_threads_per_rank(Some("Funneled"), 8);
+    assert!(
+        leveled.ends_with("Funneled, 8 threads rayon por processo (rank)"),
+        "{leveled}"
+    );
+    let unleveled = PtBr.execution_threads_per_rank(None::<&str>, 1);
+    assert!(
+        unleveled.ends_with("1 thread rayon por processo (rank)"),
+        "{unleveled}"
+    );
+    let peer = PtBr::PEER_FAILURE_MESSAGE;
+    assert!(
+        peer.starts_with("o processo (rank) 0 falhou ao gravar os arquivos de saída da execução;"),
+        "{peer}"
+    );
+    assert!(
+        peer.ends_with("falha em todos os processos em sincronia"),
+        "{peer}"
+    );
+    assert!(!peer.contains("o processo 0"), "{peer}");
+    assert_eq!(PtBr::PEER_FAILURE_CONTEXT, "processo (rank) 0");
+    let root = PtBr.comm_error(&named_sample(
+        comm_error_samples(),
+        "CommError::InvalidRoot",
+    ));
+    assert!(
+        root.starts_with("processo (rank) raiz 4 inválido: o comunicador tem apenas 2 processos"),
+        "{root}"
+    );
+    assert!(!root.contains("processo raiz"), "{root}");
+    let exchange = PtBr.simulation_error(&named_sample(
+        simulation_error_samples(),
+        "SimulationError::Communication",
+    ));
+    assert!(
+        exchange.starts_with(
+            "falha na troca coletiva entre processos (ranks) durante a agregação da simulação:"
+        ),
+        "{exchange}"
+    );
+    let missing_config = PtBr::ROOT_CONFIG_MISSING;
+    assert!(
+        missing_config.starts_with("root_config era None no processo (rank) 0 "),
+        "{missing_config}"
+    );
+    assert!(
+        !missing_config.contains("no processo 0"),
+        "{missing_config}"
+    );
+    assert_eq!(PtBr.rank_prefix(3), "processo (rank) 3:");
+    let missing_boundary = PtBr::BOUNDARY_POLICY_MISSING;
+    assert!(
+        missing_boundary.starts_with("o processo (rank) 0 não tem policy.boundary "),
+        "{missing_boundary}"
+    );
+    assert!(
+        !missing_boundary.contains("o processo 0"),
+        "{missing_boundary}"
+    );
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
