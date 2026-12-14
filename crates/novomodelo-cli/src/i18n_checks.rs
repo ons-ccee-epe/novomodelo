@@ -186,10 +186,6 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
         "carries the library error's full text verbatim",
     ),
     (
-        "GenericConstraint",
-        "names the generic-constraint file family, kept verbatim",
-    ),
-    (
         "SchemaPhaseIncomplete",
         "internal text, kept in English in every locale",
     ),
@@ -896,11 +892,6 @@ fn payload_lines_match_golden() {
                 block_id: 5,
                 block_count: 3,
             });
-            let token = family.to_string();
-            assert!(
-                !PtBr.diagnostic(&diagnostic).contains(&token) || is_identical_allowed(&token),
-                "{name}: the Portuguese line keeps the English family token {token}"
-            );
             (name, vec![Active.diagnostic(&diagnostic)])
         })
         .chain(
@@ -924,6 +915,50 @@ fn payload_lines_match_golden() {
         "unit/payload-lines.txt",
         &crate::golden::render_cases(&cases),
     );
+}
+
+#[test]
+fn pt_br_bound_family_labels_open_with_the_english_entity_name() {
+    const REPLACED: [&str; 8] = [
+        "Usina termelétrica",
+        "Usina hidrelétrica",
+        "Linha",
+        "Usina elevatória",
+        "Contrato de energia",
+        "Grupo de unidades geradoras",
+        "Barramento",
+        "Fonte não despachável",
+    ];
+    for family in [
+        BoundFamily::Thermal,
+        BoundFamily::Hydro,
+        BoundFamily::Line,
+        BoundFamily::Pumping,
+        BoundFamily::Contract,
+        BoundFamily::HydroUnitGroup,
+        BoundFamily::GenericConstraint,
+        BoundFamily::Bus,
+        BoundFamily::NonControllableSource,
+    ] {
+        let label = if matches!(family, BoundFamily::HydroUnitGroup) {
+            "Hydro".to_owned()
+        } else {
+            family.to_string()
+        };
+        let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
+            BlockBoundsDiagnostic::BlockIdOutOfRange {
+                family,
+                entity_id: 3,
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            },
+        ));
+        assert!(text.starts_with(&format!("{label} 3")), "{text}");
+        assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
+    }
 }
 
 const NOISE_METHOD_CODE: &str = "stochastic.sampling.out_of_sample_noise_method_not_implemented";

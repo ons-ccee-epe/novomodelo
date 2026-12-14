@@ -1,29 +1,29 @@
 # case: thermal
-Usina termelétrica 3: a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Thermal 3: a linha de thermal_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro
-Usina hidrelétrica 3: a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Hydro 3: a linha de hydro_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: line
-Linha 3: a linha de line_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Line 3: a linha de line_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: pumping
-Usina elevatória 3: a linha de pumping_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Pumping 3: a linha de pumping_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: contract
-Contrato de energia 3: a linha de contract_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Contract 3: a linha de contract_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: hydro-unit-group
-Grupo de unidades geradoras 3, grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Hydro 3, grupo de unidades geradoras 2: a linha de hydro_unit_group_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: generic-constraint
 GenericConstraint 3: a linha de generic_constraint_bounds em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: bus
-Barramento 3: a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+Bus 3: a linha de penalty_overrides_bus em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: non-controllable-source
-Fonte não despachável 3: a linha de penalty_overrides_ncs em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
+NonControllableSource 3: a linha de penalty_overrides_ncs em stage_id=2 tem block_id=5, mas o estágio 2 declara apenas 3 patamares (intervalo válido: 0..3)
 
 # case: season-cycle-monthly
 o estudo fornece 2 linhas de componente anual de afluência sob um ciclo sazonal mensal; o modelo PAR(p)-A (a extensão anual, de memória longa) é exclusivo do ciclo mensal por projeto — declare um ciclo sazonal mensal (`cycle_type` igual a `monthly` em `season_definitions` de 'stages.json') ou remova o componente anual

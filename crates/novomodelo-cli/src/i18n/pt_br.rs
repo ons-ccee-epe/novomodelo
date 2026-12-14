@@ -2704,15 +2704,14 @@ impl PtBr {
 
     fn bound_family(family: BoundFamily) -> &'static str {
         match family {
-            BoundFamily::Thermal => "Usina termelétrica",
-            BoundFamily::Hydro => "Usina hidrelétrica",
-            BoundFamily::Line => "Linha",
-            BoundFamily::Pumping => "Usina elevatória",
-            BoundFamily::Contract => "Contrato de energia",
-            BoundFamily::HydroUnitGroup => "Grupo de unidades geradoras",
+            BoundFamily::Thermal => "Thermal",
+            BoundFamily::Hydro | BoundFamily::HydroUnitGroup => "Hydro",
+            BoundFamily::Line => "Line",
+            BoundFamily::Pumping => "Pumping",
+            BoundFamily::Contract => "Contract",
             BoundFamily::GenericConstraint => "GenericConstraint",
-            BoundFamily::Bus => "Barramento",
-            BoundFamily::NonControllableSource => "Fonte não despachável",
+            BoundFamily::Bus => "Bus",
+            BoundFamily::NonControllableSource => "NonControllableSource",
         }
     }
 

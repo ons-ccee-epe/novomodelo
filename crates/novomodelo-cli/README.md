@@ -96,9 +96,11 @@ Published release binaries are English.
 - Free-form details that some errors carry, printed as received inside a
   translated frame: the reason of an invalid reservoir-filling setting, the
   detail of a violated file constraint, the reason of a missing scenario
-  source, the message of an invalid forebay table, the operation named by an
-  oversized MPI payload, and the generic-constraint family name in a
-  block-bounds finding.
+  source, the message of an invalid forebay table, and the operation named by
+  an oversized MPI payload.
+- The entity names that open a block-bounds finding: `Thermal`, `Hydro` (also
+  the name of a hydro unit group), `Line`, `Pumping`, `Contract`, `Bus`,
+  `NonControllableSource` and `GenericConstraint`.
 - The details of an error while writing output files or reading a policy
   checkpoint (the message and the operating-system cause), printed after a
   Portuguese sentence that names the file or entity; for example
