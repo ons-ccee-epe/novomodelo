@@ -1,6 +1,7 @@
 //! Cross-locale checks of the terminal text catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
@@ -20,17 +21,18 @@ use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
 use novomodelo_sddp::validation_reason::{
-    InflowResidualWarning, PolicyLoadWarning, ProductionModelReason, SetupReason,
+    InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning, ProductionModelReason, SetupReason,
 };
 use novomodelo_sddp::{
     DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, ParOrderDifference, SddpError,
-    SimulationError, SupersetSummary, ValidationReason,
+    SimulationError, StoredBasisMisfit, SupersetSummary, ValidationReason,
 };
 use novomodelo_solver::SolverError;
 use novomodelo_stochastic::correlation::partial_groups::{PartialGroup, encode_partial_groups};
 use novomodelo_stochastic::{
-    EntityClass, InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
-    StochasticError, UnsupportedNoiseMethodReason,
+    EntityClass, ExternalLibraryReason, InsufficientDataReason, InvalidCorrelationReason,
+    InvalidParParametersReason, OpeningTreeDataReason, StochasticError,
+    UnsupportedNoiseMethodReason,
 };
 
 use crate::ColorWhen;
@@ -2001,6 +2003,139 @@ fn pt_br_superset_and_par_order_counts_inflect() {
         assert!(text.contains(wanted), "`{wanted}` not in {text}");
         assert!(!text.contains("(s)") && !text.contains("(es)"), "{text}");
         assert!(!text.contains("linha correspondente"), "{text}");
+    }
+}
+
+#[test]
+fn pt_br_payload_counts_inflect_their_nouns() {
+    const REPLACED: [&str; 10] = [
+        "1 nós",
+        "1 arestas",
+        "1 slots",
+        "1 períodos sazonais",
+        "1 ordens do modelo PAR",
+        "1 linhas",
+        "1 entidades",
+        "1 aberturas",
+        "1 colunas",
+        "1 entradas básicas",
+    ];
+    let load = |reason| PtBr.validation_reason(&ValidationReason::PolicyLoad(reason));
+    let nodes =
+        |source, current| load(PolicyLoadReason::GraphNodeCountMismatch { source, current });
+    let edges =
+        |source, current| load(PolicyLoadReason::GraphEdgeCountMismatch { source, current });
+    let slots =
+        |source, current| load(PolicyLoadReason::ManifestLengthMismatch { source, current });
+    let seasons = |study, source| {
+        let path = PathBuf::from("boundary");
+        load(PolicyLoadReason::SeasonCountMismatch {
+            path,
+            study,
+            source,
+        })
+    };
+    let par_orders = |study, source| {
+        let path = PathBuf::from("boundary");
+        load(PolicyLoadReason::ParOrderCountMismatch {
+            path,
+            hydro: 7,
+            study,
+            source,
+        })
+    };
+    let rows = |row_count, entity_count| {
+        PtBr.insufficient_data_reason(&InsufficientDataReason::ExternalLibrary(
+            ExternalLibraryReason::StageRowsNotMultipleOfEntities {
+                class: "ncs".to_owned(),
+                row_count,
+                stage_index: 1,
+                entity_count,
+            },
+        ))
+    };
+    let openings = |openings| {
+        PtBr.insufficient_data_reason(&InsufficientDataReason::OpeningTree(
+            OpeningTreeDataReason::GroupStageExceedsFirstStageOpenings {
+                stage_id: 3,
+                openings,
+                first_stage_id: 1,
+                first_stage_openings: 1,
+            },
+        ))
+    };
+    let misfit = |first_reason| {
+        let mut warning = policy_load_warning_sample("UnusedStoredBases::Columns");
+        if let PolicyLoadWarning::UnusedStoredBases(unused) = &mut warning {
+            unused.first_reason = first_reason;
+        }
+        PtBr.policy_load_warning(&warning)
+    };
+    let stored_columns = |found| {
+        misfit(StoredBasisMisfit::Columns {
+            expected: 40,
+            found,
+        })
+    };
+    let stored_rows = |found| {
+        misfit(StoredBasisMisfit::Rows {
+            expected: 25,
+            found,
+        })
+    };
+    let stored_basic = |expected, found| misfit(StoredBasisMisfit::BasicCount { expected, found });
+    let in_sample = |count| {
+        let mut reason = named_sample(SetupReason::samples(), "InSampleClassUnderExternalNodes");
+        if let SetupReason::InSampleClassUnderExternalNodes { count: sampled, .. } = &mut reason {
+            *sampled = count;
+        }
+        PtBr.validation_reason(&ValidationReason::Setup(reason))
+    };
+    let cases = [
+        (nodes(1, 2), "a origem tem 1 nó, o estudo atual tem 2"),
+        (nodes(2, 1), "a origem tem 2 nós, o estudo atual tem 1"),
+        (edges(1, 2), "a origem tem 1 aresta, o estudo atual tem 2"),
+        (edges(2, 1), "a origem tem 2 arestas, o estudo atual tem 1"),
+        (slots(1, 2), "a origem tem 1 slot, o estudo atual tem 2"),
+        (slots(2, 1), "a origem tem 2 slots, o estudo atual tem 1"),
+        (
+            seasons(1, 2),
+            "o estudo tem 1 período sazonal, a origem tem 2",
+        ),
+        (
+            seasons(2, 1),
+            "o estudo tem 2 períodos sazonais, a origem tem 1",
+        ),
+        (
+            par_orders(1, 2),
+            "traz 1 ordem do modelo PAR no estudo atual, mas 2 na origem",
+        ),
+        (
+            par_orders(2, 1),
+            "traz 2 ordens do modelo PAR no estudo atual, mas 1 na origem",
+        ),
+        (
+            rows(1, 2),
+            "tem 1 linha para o estágio 1, o que não é exatamente divisível por 2 entidades",
+        ),
+        (
+            rows(2, 1),
+            "tem 2 linhas para o estágio 1, o que não é exatamente divisível por 1 entidade",
+        ),
+        (openings(1), "o estágio 3 tem 1 abertura, mas"),
+        (openings(2), "o estágio 3 tem 2 aberturas, mas"),
+        (stored_columns(1), "1 coluna, o PL tem 40"),
+        (stored_columns(2), "2 colunas, o PL tem 40"),
+        (stored_rows(1), "1 linha, o PL espera 25"),
+        (stored_rows(2), "2 linhas, o PL espera 25"),
+        (stored_basic(2, 1), "1 entrada básica para 2 linhas"),
+        (stored_basic(1, 2), "2 entradas básicas para 1 linha"),
+        (in_sample(1), "sorteia 1 entidade sob seleção"),
+        (in_sample(2), "sorteia 2 entidades sob seleção"),
+    ];
+    for (text, wanted) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
     }
 }
 

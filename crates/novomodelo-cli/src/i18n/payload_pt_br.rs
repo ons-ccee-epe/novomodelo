@@ -337,9 +337,11 @@ fn external_library_reason(reason: &ExternalLibraryReason) -> String {
             stage_index,
             entity_count,
         } => format!(
-            "V3.4: a biblioteca externa de {class} tem {row_count} linhas para o estágio \
-             {stage_index}, o que não é exatamente divisível por {entity_count} entidades; \
-             cada estágio deve ter um número inteiro de cenários"
+            "V3.4: a biblioteca externa de {class} tem {row_count} {rows} para o estágio \
+             {stage_index}, o que não é exatamente divisível por {entity_count} {entities}; \
+             cada estágio deve ter um número inteiro de cenários",
+            rows = plural(*row_count, "linha", "linhas"),
+            entities = plural(*entity_count, "entidade", "entidades")
         ),
         ExternalLibraryReason::NonFiniteEta {
             class,
@@ -395,10 +397,11 @@ fn opening_tree_data_reason(reason: &OpeningTreeDataReason) -> String {
             first_stage_id,
             first_stage_openings,
         } => format!(
-            "o estágio {stage_id} tem {openings} aberturas, mas compartilha um grupo de ruído \
+            "o estágio {stage_id} tem {openings} {noun}, mas compartilha um grupo de ruído \
              com o estágio {first_stage_id}, que tem {first_stage_openings}; um estágio não \
              pode ter mais aberturas do que o primeiro estágio do seu grupo de ruído: reduza \
-             num_openings do estágio {stage_id} em stages.json para {first_stage_openings}"
+             num_openings do estágio {stage_id} em stages.json para {first_stage_openings}",
+            noun = plural(*openings, "abertura", "aberturas")
         ),
     }
 }
@@ -461,13 +464,23 @@ fn policy_load_warning(warning: &PolicyLoadWarning) -> String {
         PolicyLoadWarning::UnusedStoredBases(unused) => {
             let misfit = match unused.first_reason {
                 StoredBasisMisfit::Columns { expected, found } => {
-                    format!("{found} colunas, o PL tem {expected}")
+                    format!(
+                        "{found} {}, o PL tem {expected}",
+                        plural(found, "coluna", "colunas")
+                    )
                 }
                 StoredBasisMisfit::Rows { expected, found } => {
-                    format!("{found} linhas, o PL espera {expected}")
+                    format!(
+                        "{found} {}, o PL espera {expected}",
+                        plural(found, "linha", "linhas")
+                    )
                 }
                 StoredBasisMisfit::BasicCount { expected, found } => {
-                    format!("{found} entradas básicas para {expected} linhas")
+                    format!(
+                        "{found} {} para {expected} {}",
+                        plural(found, "entrada básica", "entradas básicas"),
+                        plural(expected, "linha", "linhas")
+                    )
                 }
                 StoredBasisMisfit::UnmappedSlot { slot } => {
                     format!("uma linha de corte no slot {slot}, que não contém corte carregado")
@@ -660,7 +673,8 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
         ),
         PolicyLoadReason::GraphNodeCountMismatch { source, current } => format!(
             "incompatibilidade na contagem de nós do manifesto do grafo: a origem tem {source} \
-             nós, o estudo atual tem {current}"
+             {nodes}, o estudo atual tem {current}",
+            nodes = plural(*source, "nó", "nós")
         ),
         PolicyLoadReason::GraphNodeMismatch {
             index,
@@ -673,7 +687,8 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
         ),
         PolicyLoadReason::GraphEdgeCountMismatch { source, current } => format!(
             "incompatibilidade na contagem de arestas do manifesto do grafo: a origem tem \
-             {source} arestas, o estudo atual tem {current}"
+             {source} {edges}, o estudo atual tem {current}",
+            edges = plural(*source, "aresta", "arestas")
         ),
         PolicyLoadReason::GraphEdgeMismatch {
             index,
@@ -684,8 +699,9 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
              {source_to}) != atual ({current_from} -> {current_to})"
         ),
         PolicyLoadReason::ManifestLengthMismatch { source, current } => format!(
-            "incompatibilidade no tamanho do manifesto de entidades: a origem tem {source} slots, \
-             o estudo atual tem {current}"
+            "incompatibilidade no tamanho do manifesto de entidades: a origem tem {source} \
+             {slots}, o estudo atual tem {current}",
+            slots = plural(*source, "slot", "slots")
         ),
         PolicyLoadReason::SlotIdentityMismatch {
             index,
@@ -794,8 +810,9 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             source,
         } => format!(
             "política de fronteira em {}: incompatibilidade na contagem de períodos sazonais (o \
-             estudo tem {study} períodos sazonais, a origem tem {source})",
-            path.display()
+             estudo tem {study} {}, a origem tem {source})",
+            path.display(),
+            plural(*study, "período sazonal", "períodos sazonais")
         ),
         PolicyLoadReason::HydroMissingFromBoundarySeasons { path, hydro } => format!(
             "política de fronteira em {}: a UHE {hydro} tem um item modelado de período \
@@ -810,9 +827,10 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             study,
             source,
         } => format!(
-            "política de fronteira em {}: a UHE {hydro} traz {study} ordens do modelo PAR no \
-             estudo atual, mas {source} na origem da fronteira",
-            path.display()
+            "política de fronteira em {}: a UHE {hydro} traz {study} {} no estudo atual, mas \
+             {source} na origem da fronteira",
+            path.display(),
+            plural(*study, "ordem do modelo PAR", "ordens do modelo PAR")
         ),
         PolicyLoadReason::BoundaryPlantsNotPriced { hydros } => {
             let names = hydros
@@ -1563,10 +1581,11 @@ fn setup_reason(reason: &SetupReason) -> String {
             let class = class.as_str();
             format!(
                 "o nó {node} (estágio {stage}) fixa uma coluna de cenários externa, mas a classe \
-                 {class} sorteia {count} entidades sob seleção dentro da amostra (in-sample); um \
+                 {class} sorteia {count} {entities} sob seleção dentro da amostra (in-sample); um \
                  grafo de nós com coluna externa admite apenas classes não vazias totalmente \
                  externas (uma classe sem entidades é isenta) — defina a classe {class} como \
-                 seleção externa"
+                 seleção externa",
+                entities = plural(*count, "entidade", "entidades")
             )
         }
         SetupReason::WithinNodeOpeningsUnderEnumeration {
