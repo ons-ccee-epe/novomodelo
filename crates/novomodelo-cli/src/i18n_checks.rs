@@ -198,6 +198,12 @@ const IDENTICAL_ALLOWED: &[(&str, &str)] = &[
     ),
 ];
 
+fn is_identical_allowed(name: &str) -> bool {
+    IDENTICAL_ALLOWED
+        .iter()
+        .any(|(allowed, _)| *allowed == name)
+}
+
 fn number_cases() -> Vec<Case> {
     vec![method!(num_sci(1.5e6)), method!(num_fixed(2.5, 1))]
 }
@@ -394,6 +400,8 @@ fn error_cases() -> Vec<Case> {
         constant!(REPORT_HINT),
         constant!(PEER_FAILURE_MESSAGE),
         constant!(PEER_FAILURE_CONTEXT),
+        constant!(TRACING_WARN_LABEL),
+        constant!(TRACING_ERROR_LABEL),
         method!(io_error("system/hydros.json", "not found")),
         method!(backend_error(&BackendError::InvalidBackend {
             requested: "foobar".to_string(),
@@ -514,6 +522,15 @@ fn error_cases() -> Vec<Case> {
         method!(parse_similar_arguments(1, "'--output'")),
         method!(parse_similar_subcommands(1, "'validate'")),
         method!(parse_trailing_value_tip("'--bogus'", "'-- --bogus'")),
+        method!(parse_integer_error(&"abc".parse::<i64>().unwrap_err())),
+        method!(parse_out_of_range(0, 1, 4_294_967_295)),
+        method!(parse_subcommand_argument_tip("'run --comm-backend'")),
+        method!(parse_double_dash_tip("'run'", "'--'")),
+        method!(parse_missing_subcommand("'novomodelo'")),
+        method!(parse_subcommand_values("init, run")),
+        method!(parse_unexpected_value("'yes'", "'--quiet'")),
+        method!(parse_argument_conflicts("'--list'")),
+        constant!(PARSE_INVALID_UTF8),
     ]
 }
 
@@ -827,7 +844,7 @@ fn pt_br_differs_from_en() {
         .iter()
         .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
     for (trait_name, case) in covered {
-        if IDENTICAL_ALLOWED.iter().any(|(name, _)| *name == case.name) {
+        if is_identical_allowed(case.name) {
             continue;
         }
         assert_ne!(
@@ -1534,10 +1551,7 @@ fn pt_br_io_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.output_error(&err), PtBr.output_error(&err)));
     for (name, en, pt) in load.chain(output) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(
@@ -2215,10 +2229,7 @@ fn pt_br_comm_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.backend_error(&err), PtBr.backend_error(&err)));
     for (name, en, pt) in comm.chain(backend) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(
@@ -2525,10 +2536,7 @@ fn pt_br_sddp_errors_differ_from_en() {
         .into_iter()
         .map(|(name, err)| (name, En.stochastic_error(&err), PtBr.stochastic_error(&err)));
     for (name, en, pt) in sddp.chain(simulation).chain(stochastic) {
-        if IDENTICAL_ALLOWED
-            .iter()
-            .any(|(allowed, _)| *allowed == name)
-        {
+        if is_identical_allowed(name) {
             continue;
         }
         assert_ne!(

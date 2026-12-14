@@ -1,0 +1,20 @@
+[31mERROR[0m level label
+[31mERROR[0m level label [3mhydro_id[0m[2m=[0m3
+[33m WARN[0m level label
+[33m WARN[0m level label [3mhydro_id[0m[2m=[0m3
+[32m INFO[0m level label
+[32m INFO[0m level label [3mhydro_id[0m[2m=[0m3
+[34mDEBUG[0m level label
+[34mDEBUG[0m level label [3mhydro_id[0m[2m=[0m3
+[35mTRACE[0m level label
+[35mTRACE[0m level label [3mhydro_id[0m[2m=[0m3
+ERROR level label
+ERROR level label hydro_id=3
+ WARN level label
+ WARN level label hydro_id=3
+ INFO level label
+ INFO level label hydro_id=3
+DEBUG level label
+DEBUG level label hydro_id=3
+TRACE level label
+TRACE level label hydro_id=3

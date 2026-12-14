@@ -101,13 +101,11 @@ Published release binaries are English.
   dropped source slots after the translated label or prefix, and the PAR-order
   differences.
 - Library `info` and `debug` events.
-- Tracing level labels and field names.
+- Tracing field names, and the `INFO`, `DEBUG` and `TRACE` level labels.
 - Solver, serde, postcard and operating-system messages.
 - Rust panic messages.
-- The parser's detail after a command-line value error, printed as received (for
-  example the accepted range of a numeric value).
 - A command-line parse error whose shape the build does not translate, printed
-  whole in English (for example an option that exists only on a subcommand).
+  whole in English.
 - Identifiers: command and flag names, usage syntax (`[OPTIONS]`, `<COMMAND>`,
   `<CASE_DIR>`), possible-value names, file and directory paths, JSON keys and
   values, rule IDs, and `termination_reason` values.

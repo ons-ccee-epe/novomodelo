@@ -1,0 +1,6 @@
+erro: 'novomodelo schema' requer um subcomando, mas nenhum foi informado
+  [subcomandos: export, help]
+
+Uso: novomodelo schema [OPTIONS] <COMMAND>
+
+Para mais informações, tente '--help'.
