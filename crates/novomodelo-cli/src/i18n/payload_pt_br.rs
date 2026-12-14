@@ -51,7 +51,7 @@ use novomodelo_stochastic::{
     ParValidationReason, SeasonAggregationReason, UnsupportedNoiseMethodReason,
 };
 
-use super::pt_br::PtBr;
+use super::pt_br::{PtBr, plural};
 use super::{DiagnosticText, ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
@@ -154,9 +154,11 @@ impl PayloadText for PtBr {
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join(", ");
+                let (hydros, pronoun) =
+                    plural(hydro_ids.len(), ("a UHE", "ela"), ("as UHEs", "elas"));
                 format!(
-                    "estimação parcial: os coeficientes AR foram estimados para a(s) UHE(s) \
-                     [{ids}], mas inflow_seasonal_stats.parquet não tem linha correspondente; \
+                    "estimação parcial: os coeficientes AR foram estimados para {hydros} \
+                     [{ids}], mas inflow_seasonal_stats.parquet não tem linha para {pronoun}; \
                      todas as UHEs com AR estimado devem ter estatísticas fornecidas pelo usuário"
                 )
             }
@@ -213,9 +215,10 @@ impl PayloadText for PtBr {
         };
         let mut lines = Vec::with_capacity(detail.shown.len() + 2);
         lines.push(format!(
-            "a ordem do modelo PAR difere da origem em {} par(es) UHE-período sazonal; cortes \
+            "a ordem do modelo PAR difere da origem em {} {} UHE-período sazonal; cortes \
              carregados sem alteração (esquema de afluência do destino: {scheme})",
-            detail.total
+            detail.total,
+            plural(detail.total, "par", "pares")
         ));
         lines.extend(detail.shown.iter().map(|difference| {
             format!(
@@ -426,8 +429,13 @@ fn superset_summary(summary: &SupersetSummary) -> String {
         .map(|(family, count)| format!("{}: {count}", state_family(*family)))
         .collect::<Vec<_>>()
         .join(", ");
+    let (slots, verb) = plural(
+        summary.total,
+        ("slot", "precifica"),
+        ("slots", "precificam"),
+    );
     format!(
-        "{} slot(s) da origem precificam entidades que este estudo não modela ({per_family})",
+        "{} {slots} da origem {verb} entidades que este estudo não modela ({per_family})",
         summary.total
     )
 }

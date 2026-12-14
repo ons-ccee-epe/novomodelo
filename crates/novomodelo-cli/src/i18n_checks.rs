@@ -1956,6 +1956,55 @@ fn pt_br_state_family_tokens_match_the_report() {
 }
 
 #[test]
+fn pt_br_superset_and_par_order_counts_inflect() {
+    let superset = |total: usize| {
+        PtBr.boundary_dropped_detail(&DroppedSourceDetail {
+            summary: SupersetSummary {
+                total,
+                per_family: vec![(Some(StateFamily::HydroStorage), total)],
+            },
+            ..dropped_source_detail_sample()
+        })
+    };
+    let par_order = |total: usize| {
+        PtBr.par_order_detail(&ParOrderDetail {
+            total,
+            ..par_order_detail_sample()
+        })
+        .remove(0)
+    };
+    let uncovered = |hydro_ids: Vec<EntityId>| {
+        PtBr.constraint_reason(&ConstraintReason::EstimationStatsUncovered { hydro_ids })
+    };
+    let cases = [
+        (superset(1), "1 slot da origem precifica entidades"),
+        (superset(2), "2 slots da origem precificam entidades"),
+        (par_order(1), "em 1 par UHE-período sazonal;"),
+        (par_order(2), "em 2 pares UHE-período sazonal;"),
+        (
+            uncovered(vec![EntityId(3)]),
+            "para a UHE [3], mas inflow_seasonal_stats.parquet não tem linha para ela;",
+        ),
+        (
+            uncovered(vec![EntityId(3), EntityId(5)]),
+            "para as UHEs [3, 5], mas inflow_seasonal_stats.parquet não tem linha para elas;",
+        ),
+        (
+            PtBr.constraint_reason(&named_sample(
+                ConstraintReason::samples(),
+                "EstimationStatsUncovered",
+            )),
+            "para as UHEs [1, 2], mas",
+        ),
+    ];
+    for (text, wanted) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains("(s)") && !text.contains("(es)"), "{text}");
+        assert!(!text.contains("linha correspondente"), "{text}");
+    }
+}
+
+#[test]
 fn pt_br_sddp_validation_renders_the_typed_reason() {
     let reason = validation_reason_sample("LognormalUnsupportedCombinations");
     let rendered = PtBr.validation_reason(&reason);
