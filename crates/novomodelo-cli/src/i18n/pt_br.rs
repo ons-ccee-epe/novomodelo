@@ -2370,12 +2370,12 @@ impl PtBr {
     }
 
     fn leading_delivery_stages(count: usize) -> String {
-        let word = plural(
+        let (article, word) = plural(
             count,
-            "estágio de entrega inicial",
-            "estágios de entrega iniciais",
+            ("o", "estágio de entrega inicial"),
+            ("os", "estágios de entrega iniciais"),
         );
-        format!("{count} {word}")
+        format!("{article} {count} {word}")
     }
 
     // RATIONALE: one arm per thermal diagnostic variant, so a new variant fails to compile here.
@@ -2454,9 +2454,9 @@ impl PtBr {
                 "Thermal {thermal_id}: a janela ativa de anticipated_config.lead_stages={lead_stages} \
                  abrange uma transição de cadência de estágios entre o estágio {stage_index} \
                  ({previous_hours}h) e o estágio {} ({next_hours}h); uma antecedência fixa em \
-                 número de estágios entrega uma antecedência física diferente de cada lado da \
-                 transição. Considere anticipated_config.lead_time, que ancora a antecedência em \
-                 horas físicas em vez de um número de estágios.",
+                 número de estágios corresponde a uma antecedência física diferente de cada lado \
+                 da transição. Considere anticipated_config.lead_time, que ancora a antecedência \
+                 em horas físicas em vez de um número de estágios.",
                 stage_index + 1
             ),
             ThermalDiagnostic::CommitmentWindowStraddlesHorizon {
@@ -2467,10 +2467,11 @@ impl PtBr {
                 horizon_end,
             } => format!(
                 "{}: a janela [{window_start}, {window_end}) atravessa o fim do horizonte de \
-                 estudo ({horizon_end}); uma única janela não pode cobrir a entrega dentro do \
-                 estudo e a entrega pós-estudo. Em vez disso, declare duas janelas divididas no \
-                 horizonte: uma terminando em {horizon_end}, para a cobertura dentro do estudo, e \
-                 outra começando em {horizon_end}, para a cobertura pós-estudo.",
+                 estudo ({horizon_end}); uma única janela não pode cobrir ao mesmo tempo a \
+                 entrega dentro do estudo e a entrega pós-estudo. Em vez disso, declare duas \
+                 janelas divididas no fim do horizonte: uma terminando em {horizon_end}, para a \
+                 cobertura dentro do estudo, e outra começando em {horizon_end}, para a cobertura \
+                 pós-estudo.",
                 Self::commitments_subject(*legacy_format, *thermal_id)
             ),
             ThermalDiagnostic::CommitmentsDoNotTileLeadingStages {
@@ -2479,7 +2480,7 @@ impl PtBr {
                 leading_stage_count,
                 uncovered_stage_ids,
             } => format!(
-                "{} não ladrilham {} com cobertura 1.0; {} {} exatamente uma vez. Escreva uma \
+                "{} não cobrem {} com cobertura 1.0; {} {} exatamente uma vez. Escreva uma \
                  janela de compromisso (um compromisso de 0 MW é explícito) para cada estágio de \
                  entrega inicial.",
                 Self::commitments_subject(*legacy_format, *thermal_id),
@@ -2497,9 +2498,9 @@ impl PtBr {
                 leading_stage_count,
                 stage_ids,
             } => format!(
-                "{} cobrem {}, além de {} {} do calendário; uma janela de compromisso não pode \
+                "{} cobrem {}, além d{} {} do calendário; uma janela de compromisso não pode \
                  cobrir um estágio do estudo que o próprio estudo decide. Encurte a antecedência \
-                 de anticipated_config da usina para que sua janela fique dentro de {}.",
+                 de anticipated_config da usina para que sua janela fique dentro d{}.",
                 Self::commitments_subject(*legacy_format, *thermal_id),
                 Self::study_stage_ids(stage_ids),
                 Self::leading_delivery_stages(*leading_stage_count),
@@ -2565,8 +2566,8 @@ impl PtBr {
                  à maturação no estágio do estudo com id {stage_id}, fora da janela de entrada em \
                  operação da usina [entry={entry_stage_id:?}, exit={exit_stage_id:?}); a coluna \
                  de geração maturada é fixada em [0, 0] nesse estágio, de modo que a igualdade de \
-                 fishing fica 0 == {value_mw} e o PL é inviável. Comprometa uma taxa zero nesse \
-                 estágio ou amplie a janela.",
+                 entrega (fishing) fica 0 == {value_mw} e o PL é inviável. Comprometa uma taxa \
+                 zero nesse estágio ou amplie a janela.",
                 Self::commitments_subject(*legacy_format, *thermal_id)
             ),
             ThermalDiagnostic::FixedCommitmentOutsideCommissioningWindow {
@@ -2628,7 +2629,7 @@ impl PtBr {
                 legacy_format,
                 stages,
             } => format!(
-                "{} não ladrilham {} com cobertura 1.0; declare o compromisso fixo de cada um \
+                "{} não cobrem {} com cobertura 1.0; declare o compromisso fixo de cada um \
                  (um compromisso de 0 MW é explícito).",
                 Self::commitments_subject(*legacy_format, *thermal_id),
                 Self::post_study_stages(*legacy_format, stages)

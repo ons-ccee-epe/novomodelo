@@ -11,7 +11,7 @@ use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
-    StructuralDiagnostic,
+    StructuralDiagnostic, ThermalDiagnostic,
 };
 use novomodelo_io::validation::referential::{DataReadKind, EntityLocator};
 use novomodelo_io::{
@@ -2865,6 +2865,79 @@ fn pt_br_rank_marker_in_root_load_and_fingerprint_messages() {
         PtBr::BROADCAST_ROOT_VALUE_LOST,
         "broadcast_value: o valor do processo (rank) raiz desapareceu após a serialização"
     );
+}
+
+#[test]
+fn pt_br_thermal_commitment_diagnostics_print_the_decided_wording() {
+    let render = |name: &str| {
+        PtBr.diagnostic(&Diagnostic::Thermal(named_sample(
+            ThermalDiagnostic::samples(),
+            name,
+        )))
+    };
+    let beyond = render("CommitmentsCoverStagesBeyondLead");
+    assert!(
+        beyond.contains(", além dos 2 estágios de entrega iniciais derivados do calendário;"),
+        "{beyond}"
+    );
+    assert!(
+        beyond.ends_with("fique dentro dos 2 estágios de entrega iniciais."),
+        "{beyond}"
+    );
+    assert!(!beyond.contains("além de 2"), "{beyond}");
+    assert!(!beyond.contains("dentro de 2"), "{beyond}");
+    let beyond_single = PtBr.diagnostic(&Diagnostic::Thermal(
+        ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
+            thermal_id: 7,
+            legacy_format: false,
+            leading_stage_count: 1,
+            stage_ids: vec![1],
+        },
+    ));
+    assert!(
+        beyond_single.contains(", além do 1 estágio de entrega inicial derivado do calendário;"),
+        "{beyond_single}"
+    );
+    assert!(
+        beyond_single.ends_with("fique dentro do 1 estágio de entrega inicial."),
+        "{beyond_single}"
+    );
+    let leading = render("CommitmentsDoNotTileLeadingStages");
+    assert!(
+        leading.contains(" não cobrem os 3 estágios de entrega iniciais com cobertura 1.0;"),
+        "{leading}"
+    );
+    assert!(!leading.contains("ladrilham"), "{leading}");
+    let post_study = render("FixedCommitmentsDoNotTilePostStudyStages");
+    assert!(
+        post_study.contains(" não cobrem os estágios pós-estudo [4, 5] com cobertura 1.0;"),
+        "{post_study}"
+    );
+    assert!(!post_study.contains("ladrilham"), "{post_study}");
+    let fishing = render("CommittedValueOutsideCommissioningWindow");
+    assert!(
+        fishing.contains("a igualdade de entrega (fishing) fica 0 == 100.5"),
+        "{fishing}"
+    );
+    assert!(!fishing.contains("igualdade de fishing"), "{fishing}");
+    let cadence = render("CadenceTransitionInLeadWindow");
+    assert!(
+        cadence.contains("corresponde a uma antecedência física diferente de cada lado"),
+        "{cadence}"
+    );
+    assert!(!cadence.contains("entrega uma antecedência"), "{cadence}");
+    let straddle = render("CommitmentWindowStraddlesHorizon");
+    assert!(
+        straddle.contains(
+            "não pode cobrir ao mesmo tempo a entrega dentro do estudo e a entrega pós-estudo."
+        ),
+        "{straddle}"
+    );
+    assert!(
+        straddle.contains("duas janelas divididas no fim do horizonte:"),
+        "{straddle}"
+    );
+    assert!(!straddle.contains("divididas no horizonte"), "{straddle}");
 }
 
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
