@@ -1,6 +1,7 @@
 //! Cross-locale checks of the terminal text catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use clap::ValueEnum;
@@ -21,7 +22,8 @@ use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
 use novomodelo_sddp::validation_reason::{
-    InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning, ProductionModelReason, SetupReason,
+    FullFcfLoadReason, InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning,
+    ProductionModelReason, SetupReason,
 };
 use novomodelo_sddp::{
     DroppedSourceDetail, DroppedSourceGroup, ParOrderDetail, ParOrderDifference, SddpError,
@@ -2136,6 +2138,40 @@ fn pt_br_payload_counts_inflect_their_nouns() {
     for (text, wanted) in cases {
         assert!(text.contains(wanted), "`{wanted}` not in {text}");
         assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
+    }
+}
+
+#[test]
+fn pt_br_resume_window_inflects_the_iteration_phrase() {
+    let render = |reason| PtBr.validation_reason(&ValidationReason::FullFcfLoad(reason));
+    let whole = |stored| render(FullFcfLoadReason::ResumeNeedsWholeStateHistory { stored });
+    let short = |window, stored| {
+        let window = NonZeroU64::new(window).expect("the window is nonzero");
+        render(FullFcfLoadReason::ResumeStateWindowTooShort { window, stored })
+    };
+    let cases = [
+        (whole(1), "contém somente os da última iteração; defina"),
+        (
+            whole(3),
+            "contém somente os das últimas 3 iterações; defina",
+        ),
+        (
+            short(1, 3),
+            "exige os estados visitados da última iteração (",
+        ),
+        (
+            short(1, 3),
+            "contém somente os das últimas 3 iterações; defina",
+        ),
+        (
+            short(3, 1),
+            "exige os estados visitados das últimas 3 iterações (",
+        ),
+        (short(3, 1), "contém somente os da última iteração; defina"),
+    ];
+    for (text, wanted) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains("das últimas 1 iterações"), "{text}");
     }
 }
 

@@ -922,14 +922,29 @@ fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
         FullFcfLoadReason::ResumeNeedsWholeStateHistory { stored } => format!(
             "a retomada exige todos os estados visitados da execução sob \
              training.cut_selection.selection.method = level1 sem lookback_iterations; o \
-             checkpoint contém somente os das últimas {stored} iterações; defina \
-             lookback_iterations como no máximo {stored} ou continue com policy.mode = warm_start"
+             checkpoint contém somente os {stored_phrase}; defina \
+             lookback_iterations como no máximo {stored} ou continue com policy.mode = warm_start",
+            stored_phrase = plural(
+                *stored,
+                "da última iteração".to_owned(),
+                format!("das últimas {stored} iterações")
+            )
         ),
         FullFcfLoadReason::ResumeStateWindowTooShort { window, stored } => format!(
-            "a retomada exige os estados visitados das últimas {window} iterações \
+            "a retomada exige os estados visitados {window_phrase} \
              (training.cut_selection.selection.lookback_iterations = {window}); o checkpoint \
-             contém somente os das últimas {stored} iterações; defina lookback_iterations como no \
-             máximo {stored} ou continue com policy.mode = warm_start"
+             contém somente os {stored_phrase}; defina lookback_iterations como no \
+             máximo {stored} ou continue com policy.mode = warm_start",
+            window_phrase = plural(
+                window.get(),
+                "da última iteração".to_owned(),
+                format!("das últimas {window} iterações")
+            ),
+            stored_phrase = plural(
+                *stored,
+                "da última iteração".to_owned(),
+                format!("das últimas {stored} iterações")
+            )
         ),
         FullFcfLoadReason::ResumeWithoutBindingCounters { reader } => format!(
             "a retomada exige os contadores de cortes ativos na solução lidos por {reader}; o \
