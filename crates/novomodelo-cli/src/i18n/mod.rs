@@ -562,7 +562,7 @@ pub trait HelpText {
     const HELP_SUBCOMMAND_ARG_HELP: &'static str;
 }
 
-/// Text of the typed payloads that the io library hands to the CLI to render.
+/// Text of the typed payloads that the library crates hand to the CLI to render.
 pub trait PayloadText {
     /// The reason an input or report could not be parsed or serialized; serde and Parquet reader text stays verbatim.
     fn parse_detail(&self, detail: &ParseDetail) -> String;

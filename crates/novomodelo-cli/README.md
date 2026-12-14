@@ -85,21 +85,27 @@ Published release binaries are English.
 
 ### Text that stays in English
 
-- Free-form details inside translated error and finding messages, printed as
-  received: parse and schema error messages, configuration and simulation
-  setup messages, stochastic-model error details, the descriptions of
-  non-validation constraint errors, the defect text of an invalid bus-deficit
-  curve, the message for a stage that cannot be resolved, and the entity family
-  that some block-bounds findings name (for example `Hydro unit group N`).
-- Season-cycle names (`Monthly`, `Weekly`, `Custom`), printed as identifiers.
-- Parts of some library warnings: the method list in the warning for an
-  out-of-sample noise method that is not implemented (joined with `or`), the
-  named fields printed after the Portuguese sentence, and the `grupo(s)` form
-  of the partially-resolved-groups warning.
-- The `validate` warnings about a loaded policy and about inflow residuals.
-- The boundary detail text from the library, in `run` and `validate`: the
-  dropped source slots after the translated label or prefix, and the PAR-order
-  differences.
+- Internal invariant text that only a software defect can trigger, printed as
+  received inside the translated error message.
+- Text from the JSON reader (serde) inside a parse or schema error, printed
+  after the Portuguese position (for example `dado inválido na linha 30, coluna
+  23: unknown variant ...`).
+- Text from the Arrow and Parquet reader inside a parse error.
+- Free-form details that some errors carry, printed as received inside a
+  translated frame: the reason of an invalid reservoir-filling setting, the
+  detail of a violated file constraint, the reason of a missing scenario
+  source, the message of an invalid forebay table, the operation named by an
+  oversized MPI payload, and the generic-constraint family name in a
+  block-bounds finding.
+- The details of an error while writing output files (the message and the
+  operating-system cause), printed after a Portuguese sentence that names the
+  file or entity.
+- Warnings from the stochastic-model export step, printed after the
+  translated label.
+- The `HistoricalResiduals` token in the warning about a scenario tree with
+  fewer historical windows than the branching factor.
+- The stock English text of the partially-resolved-groups warning, printed
+  only when the build cannot decode the groups it carries.
 - Library `info` and `debug` events.
 - Tracing field names, and the `INFO`, `DEBUG` and `TRACE` level labels.
 - Solver, serde, postcard and operating-system messages.
