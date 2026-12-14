@@ -1,7 +1,7 @@
 # case: 1dtoy
 Diretório do caso case criado a partir do modelo de caso '1dtoy':
 
-  ✔ config.json  Configuração do algoritmo: treinamento (simulações forward, critérios de parada) e configurações da simulação
+  ✔ config.json  Configuração do algoritmo: treinamento (simulações forward, critérios de parada) e parâmetros da simulação
   ✔ boundary_conditions.json  Condições de contorno: armazenamento inicial do reservatório de cada usina hidrelétrica no início do horizonte de estudo
   ✔ penalties.json  Custos globais de penalidade por violação de restrições (déficit, excesso, vertimento, limites de armazenamento etc.)
   ✔ stages.json  Definição do horizonte de estudo: tipo de grafo da política, taxa de desconto, datas dos estágios, patamares de carga e número de cenários
@@ -9,7 +9,7 @@ Diretório do caso case criado a partir do modelo de caso '1dtoy':
   ✔ system/hydros.json  Definições das usinas hidrelétricas: limites do reservatório, limites de vazão defluente, modelo da turbina e limites de geração
   ✔ system/hydro_production_models.json  Configuração do modelo de produção por (UHE, estágio), com o coeficiente de produtibilidade
   ✔ system/lines.json  Definições das linhas de transmissão (vazias neste exemplo de barramento único)
-  ✔ system/thermals.json  Definições das usinas termelétricas com custo por partes (segmentos) e limites de geração
+  ✔ system/thermals.json  Definições das usinas termelétricas com segmentos de custo por partes e limites de geração
   ✔ scenarios/inflow_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHE (média, desvio padrão, correlações por defasagem)
   ✔ scenarios/load_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de carga elétrica (média, desvio padrão, correlações por defasagem)
 

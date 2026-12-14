@@ -19,4 +19,4 @@ Política de fronteira
 Política de fronteira
   Cortes carregados: 500 (política precificada em 2030-02-01)
   Origem:            /case/boundary
-  Reconciliação:     carga apenas das dimensões (manifesto de entidades ausente)
+  Reconciliação:     carregamento verificado apenas pelas dimensões (manifesto de entidades ausente)

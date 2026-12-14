@@ -379,7 +379,7 @@ impl SummaryText for PtBr {
     const BOUNDARY_RECONCILIATION_LABEL: &'static str = "  Reconciliação:     ";
     const BOUNDARY_DROPPED_LABEL: &'static str = "  Descartados:       ";
     const BOUNDARY_DIMENSION_ONLY: &'static str =
-        "carga apenas das dimensões (manifesto de entidades ausente)";
+        "carregamento verificado apenas pelas dimensões (manifesto de entidades ausente)";
 
     fn boundary_cuts_loaded(&self, loaded: usize, boundary_date: impl Display) -> String {
         format!(
@@ -1059,7 +1059,7 @@ impl ErrorText for PtBr {
         "argumento do diretório ausente apesar do contrato do clap";
 
     fn init_unknown_template(&self, name: impl Display, available: impl Display) -> String {
-        format!("modelo de caso desconhecido '{name}'. Modelos de caso disponíveis: {available}")
+        format!("modelo de caso '{name}' desconhecido. Modelos de caso disponíveis: {available}")
     }
 
     fn init_directory_not_empty(&self, path: impl Display) -> String {
@@ -4189,8 +4189,7 @@ impl CommandText for PtBr {
         format!("política de fronteira precificada em {boundary_date}")
     }
 
-    const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str =
-        "carga apenas das dimensões (manifesto de entidades ausente); sem contagem por família";
+    const VALIDATE_BOUNDARY_DIMENSION_ONLY: &'static str = "carregamento verificado apenas pelas dimensões (manifesto de entidades ausente); sem contagem por família";
 
     fn validate_boundary_reconciliation(&self, detail: impl Display) -> String {
         format!("reconciliação da política de fronteira: {detail}")
@@ -4234,7 +4233,7 @@ impl CommandText for PtBr {
     }
 
     const INIT_1DTOY_DESCRIPTION: &'static str = "Sistema hidrotérmico de barramento único, com uma usina hidrelétrica e duas usinas termelétricas, em um horizonte finito de 4 estágios";
-    const INIT_1DTOY_CONFIG_DESCRIPTION: &'static str = "Configuração do algoritmo: treinamento (simulações forward, critérios de parada) e configurações da simulação";
+    const INIT_1DTOY_CONFIG_DESCRIPTION: &'static str = "Configuração do algoritmo: treinamento (simulações forward, critérios de parada) e parâmetros da simulação";
     const INIT_1DTOY_BOUNDARY_CONDITIONS_DESCRIPTION: &'static str = "Condições de contorno: armazenamento inicial do reservatório de cada usina hidrelétrica no início do horizonte de estudo";
     const INIT_1DTOY_PENALTIES_DESCRIPTION: &'static str = "Custos globais de penalidade por violação de restrições (déficit, excesso, vertimento, limites de armazenamento etc.)";
     const INIT_1DTOY_STAGES_DESCRIPTION: &'static str = "Definição do horizonte de estudo: tipo de grafo da política, taxa de desconto, datas dos estágios, patamares de carga e número de cenários";
@@ -4244,8 +4243,7 @@ impl CommandText for PtBr {
     const INIT_1DTOY_HYDRO_PRODUCTION_MODELS_DESCRIPTION: &'static str = "Configuração do modelo de produção por (UHE, estágio), com o coeficiente de produtibilidade";
     const INIT_1DTOY_LINES_DESCRIPTION: &'static str =
         "Definições das linhas de transmissão (vazias neste exemplo de barramento único)";
-    const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str =
-        "Definições das usinas termelétricas com custo por partes (segmentos) e limites de geração";
+    const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str = "Definições das usinas termelétricas com segmentos de custo por partes e limites de geração";
     const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str = "Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHE (média, desvio padrão, correlações por defasagem)";
     const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str = "Estatísticas sazonais do modelo PAR(p) para a geração de cenários de carga elétrica (média, desvio padrão, correlações por defasagem)";
     const INIT_NEXT_STEPS: &'static str = "Próximos passos:";
@@ -4282,10 +4280,12 @@ impl CommandText for PtBr {
         "Treinamento desabilitado. Carregando a política para o modo somente simulação...";
 
     fn policy_warm_start_loaded(&self, cuts_per_stage: usize) -> String {
-        let cut_word = plural(cuts_per_stage, "corte carregado", "cortes carregados");
-        format!(
-            "Partida a quente (warm-start): {cuts_per_stage} {cut_word} por estágio da política anterior."
-        )
+        let cut_word = plural(
+            cuts_per_stage,
+            "corte por estágio carregado",
+            "cortes por estágio carregados",
+        );
+        format!("Partida a quente (warm-start): {cuts_per_stage} {cut_word} da política anterior.")
     }
 
     fn policy_resume_already_complete(&self, completed: u64, max_iterations: u64) -> String {
@@ -4350,7 +4350,7 @@ impl HelpText for PtBr {
         "Backend MPI; requer que o binário tenha sido compilado com a feature `mpi`";
     const VALIDATE_CASE_DIR_HELP: &'static str = "Caminho do diretório do caso a validar";
     const VALIDATE_JSON_HELP: &'static str = "Emite o resultado da reconciliação da fronteira como um único objeto JSON no stdout, em vez do relatório legível por humanos";
-    const VALIDATE_OUTPUT_HELP: &'static str = "Diretório de saída contra cuja política é verificado o carregamento configurado de partida a quente (warm-start), retomada ou modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)";
+    const VALIDATE_OUTPUT_HELP: &'static str = "Diretório de saída com a política contra a qual é verificado o carregamento configurado de partida a quente (warm-start), de retomada ou do modo somente simulação (padrão: `<CASE_DIR>/output/`, como em `novomodelo run`)";
     const INIT_TEMPLATE_HELP: &'static str =
         "Nome do modelo de caso a partir do qual gerar a estrutura (por exemplo `1dtoy`)";
     const INIT_LIST_HELP: &'static str = "Lista todos os modelos de caso disponíveis e encerra";

@@ -3106,6 +3106,57 @@ fn pt_br_stage_graph_diagnostics_print_the_decided_wording() {
     assert!(!spread.contains("que o sobrepõe"), "{spread}");
 }
 
+#[test]
+fn pt_br_command_summary_lines_print_the_decided_wording() {
+    let summary = PtBr::BOUNDARY_DIMENSION_ONLY;
+    assert!(
+        summary.contains("carregamento verificado apenas pelas dimensões (manifesto"),
+        "{summary}"
+    );
+    assert!(!summary.contains("carga apenas"), "{summary}");
+    let validate = PtBr::VALIDATE_BOUNDARY_DIMENSION_ONLY;
+    assert!(
+        validate.contains("carregamento verificado apenas pelas dimensões (manifesto"),
+        "{validate}"
+    );
+    assert!(!validate.contains("carga apenas"), "{validate}");
+    let output = PtBr::VALIDATE_OUTPUT_HELP;
+    assert!(
+        output.contains(
+            "Diretório de saída com a política contra a qual é verificado o carregamento \
+             configurado de partida a quente (warm-start), de retomada ou do modo somente simulação"
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("contra cuja política"), "{output}");
+    let template = PtBr.init_unknown_template("bogus", "1dtoy, other");
+    assert!(
+        template.starts_with("modelo de caso 'bogus' desconhecido. Modelos de caso disponíveis:"),
+        "{template}"
+    );
+    assert!(!template.contains("caso desconhecido"), "{template}");
+    let many = PtBr.policy_warm_start_loaded(12);
+    assert!(
+        many.contains("12 cortes por estágio carregados da política anterior."),
+        "{many}"
+    );
+    assert!(!many.contains("carregados por estágio"), "{many}");
+    let one = PtBr.policy_warm_start_loaded(1);
+    assert!(
+        one.contains("1 corte por estágio carregado da política anterior."),
+        "{one}"
+    );
+    let thermals = PtBr::INIT_1DTOY_THERMALS_DESCRIPTION;
+    assert!(
+        thermals.contains("termelétricas com segmentos de custo por partes e limites"),
+        "{thermals}"
+    );
+    assert!(!thermals.contains("(segmentos)"), "{thermals}");
+    let config = PtBr::INIT_1DTOY_CONFIG_DESCRIPTION;
+    assert!(config.ends_with("e parâmetros da simulação"), "{config}");
+    assert!(!config.contains("configurações da simulação"), "{config}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
