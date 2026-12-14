@@ -2418,14 +2418,14 @@ impl PtBr {
             } => format!(
                 "Thermal {thermal_id}: falta uma entrada em \
                  initial_conditions.past_anticipated_commitments; toda usina termelétrica com \
-                 antecipação de despacho deve ter ao menos uma janela de compromisso"
+                 despacho antecipado deve ter ao menos uma janela de compromisso"
             ),
             ThermalDiagnostic::CommitmentsMissing {
                 thermal_id,
                 legacy_format: false,
             } => format!(
                 "thermal {thermal_id}: nenhum compromisso de despacho em boundary_conditions.json; \
-                 toda usina termelétrica com antecipação de despacho deve ter ao menos uma \
+                 toda usina termelétrica com despacho antecipado deve ter ao menos uma \
                  janela de compromisso"
             ),
             ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
@@ -2433,7 +2433,7 @@ impl PtBr {
                 legacy_format: true,
             } => format!(
                 "Thermal {thermal_id}: é referenciada em past_anticipated_commitments, mas não é \
-                 uma usina termelétrica com antecipação de despacho (anticipated_config é None \
+                 uma usina termelétrica com despacho antecipado (anticipated_config é None \
                  ou a usina termelétrica não existe)"
             ),
             ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
@@ -2441,7 +2441,7 @@ impl PtBr {
                 legacy_format: false,
             } => format!(
                 "thermal {thermal_id}: é referenciada em commitments, mas não é uma usina \
-                 termelétrica com antecipação de despacho (anticipated_config é None ou a usina \
+                 termelétrica com despacho antecipado (anticipated_config é None ou a usina \
                  termelétrica não existe)"
             ),
             ThermalDiagnostic::CadenceTransitionInLeadWindow {
@@ -2593,8 +2593,8 @@ impl PtBr {
                 thermal_id,
             } => format!(
                 "Constraint \"{constraint_name}\": anticipated_decision({thermal_id}) referencia \
-                 Thermal {thermal_id}, que não é uma usina termelétrica com antecipação de \
-                 despacho (anticipated_config é None). A coluna anticipated_decision só existe \
+                 Thermal {thermal_id}, que não é uma usina termelétrica com despacho \
+                 antecipado (anticipated_config é None). A coluna anticipated_decision só existe \
                  para usinas com anticipated_config definido."
             ),
             ThermalDiagnostic::ThermalGenerationOnAnticipatedThermal {
@@ -2602,7 +2602,7 @@ impl PtBr {
                 thermal_id,
             } => format!(
                 "Constraint \"{constraint_name}\": thermal_generation({thermal_id}) referencia \
-                 uma usina termelétrica com antecipação de despacho. thermal_generation se \
+                 uma usina termelétrica com despacho antecipado. thermal_generation se \
                  refere à geração por patamar no estágio de entrega, e não ao compromisso \
                  antecipado. Para restringir o próprio compromisso, use \
                  anticipated_decision({thermal_id})."
@@ -3879,7 +3879,7 @@ impl PtBr {
             ),
             "sddp.setup.anticipated_thermal_sub_stage_lead" => format!(
                 "usina termelétrica com despacho antecipado {id} ({name}): o estágio {stage} \
-                 resolve para uma antecedência de subestágio K=0 (lead_stages == 0 neste \
+                 resulta em uma antecedência de subestágio K=0 (lead_stages == 0 neste \
                  estágio); nenhuma antecipação se aplica e a geração desta usina é despachada \
                  como geração térmica comum, sem restrições",
                 id = args.get("thermal_id")?,

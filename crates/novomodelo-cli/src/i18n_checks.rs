@@ -2940,6 +2940,65 @@ fn pt_br_thermal_commitment_diagnostics_print_the_decided_wording() {
     assert!(!straddle.contains("divididas no horizonte"), "{straddle}");
 }
 
+#[test]
+fn pt_br_anticipated_thermal_diagnostics_print_the_decided_wording() {
+    let render = |diagnostic: ThermalDiagnostic| PtBr.diagnostic(&Diagnostic::Thermal(diagnostic));
+    let sample = |name: &str| render(named_sample(ThermalDiagnostic::samples(), name));
+    for legacy_format in [true, false] {
+        let missing = render(ThermalDiagnostic::CommitmentsMissing {
+            thermal_id: 7,
+            legacy_format,
+        });
+        assert!(
+            missing.contains("toda usina termelétrica com despacho antecipado deve ter"),
+            "{missing}"
+        );
+        assert!(!missing.contains("antecipação de despacho"), "{missing}");
+        let unanticipated = render(ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
+            thermal_id: 7,
+            legacy_format,
+        });
+        assert!(
+            unanticipated.contains("não é uma usina termelétrica com despacho antecipado"),
+            "{unanticipated}"
+        );
+        assert!(
+            !unanticipated.contains("antecipação de despacho"),
+            "{unanticipated}"
+        );
+    }
+    let decision = sample("AnticipatedDecisionOnUnanticipatedThermal");
+    assert!(
+        decision.contains("que não é uma usina termelétrica com despacho antecipado"),
+        "{decision}"
+    );
+    assert!(!decision.contains("antecipação de despacho"), "{decision}");
+    let generation = sample("ThermalGenerationOnAnticipatedThermal");
+    assert!(
+        generation.contains("referencia uma usina termelétrica com despacho antecipado."),
+        "{generation}"
+    );
+    assert!(
+        !generation.contains("antecipação de despacho"),
+        "{generation}"
+    );
+    let lead = PtBr
+        .library_warning(
+            "sddp.setup.anticipated_thermal_sub_stage_lead",
+            &[
+                ("thermal_id", WarningValue::UInt(7)),
+                ("thermal_name", WarningValue::Text("Angra".to_owned())),
+                ("stage", WarningValue::UInt(3)),
+            ],
+        )
+        .expect("the code has a Portuguese text");
+    assert!(
+        lead.contains("o estágio 3 resulta em uma antecedência de subestágio K=0"),
+        "{lead}"
+    );
+    assert!(!lead.contains("resolve para"), "{lead}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
