@@ -4193,7 +4193,7 @@ impl CommandText for PtBr {
         format!("reconciliação da política de fronteira: {detail}")
     }
 
-    const BANNER_TAGLINE: &'static str = "Sistemas elétricos em Rust";
+    const BANNER_TAGLINE: &'static str = "Sistemas elétricos de potência em Rust";
 
     const VERSION_SOLVER_LABEL: &'static str = "solver:      ";
     const VERSION_COMM_LABEL: &'static str = "comunicação: ";
@@ -4314,7 +4314,7 @@ impl CommandText for PtBr {
 
 impl HelpText for PtBr {
     const WRITES_VALUE_LISTS: bool = true;
-    const ABOUT: &'static str = "Otimização de sistemas elétricos em Rust";
+    const ABOUT: &'static str = "Otimização de sistemas elétricos de potência em Rust";
     const COLOR_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr [padrão: auto] [valores possíveis: auto, always, never]";
     const COLOR_LONG_HELP: &'static str = "Controla a saída colorida ANSI no stdout e no stderr.\n\n`always` força a ativação da cor (útil com `mpiexec`, que encaminha a saída por um canal que não é um TTY). `never` desativa toda a cor. `auto` deixa a detecção do terminal decidir.\n\nValores possíveis:\n- auto:   Ativa a cor no stdout e no stderr, em cada um que for um TTY (padrão)\n- always: Sempre emite sequências de escape de cor ANSI, mesmo quando a saída não é um TTY\n- never:  Nunca emite sequências de escape de cor ANSI\n\n[padrão: auto]";
     const COLOR_AUTO_HELP: &'static str =

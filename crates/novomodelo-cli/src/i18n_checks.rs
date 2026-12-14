@@ -2745,6 +2745,22 @@ fn pt_br_init_help_and_tip_print_the_decided_wording() {
     assert!(!tip.contains("existe"), "{tip}");
 }
 
+#[test]
+fn pt_br_slogan_says_sistemas_eletricos_de_potencia() {
+    let tagline = PtBr::BANNER_TAGLINE;
+    assert!(
+        tagline.contains("Sistemas elétricos de potência em Rust"),
+        "{tagline}"
+    );
+    assert!(!tagline.contains("elétricos em Rust"), "{tagline}");
+    let about = PtBr::ABOUT;
+    assert!(
+        about.contains("sistemas elétricos de potência em Rust"),
+        "{about}"
+    );
+    assert!(!about.contains("elétricos em Rust"), "{about}");
+}
+
 fn sddp_error_samples() -> Vec<(&'static str, SddpError)> {
     vec![
         (
