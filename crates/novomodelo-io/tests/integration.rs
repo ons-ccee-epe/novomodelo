@@ -1881,6 +1881,81 @@ fn test_bus_deficit_override_negative_depth_rejected_by_load_case() {
     }
 }
 
+// ── inflow non-negativity cost range ─────────────────────────────────────────
+
+fn edit_json(path: &Path, pointer_parent: &str, key: &str, value: serde_json::Value) {
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    doc.pointer_mut(pointer_parent)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert(key.to_owned(), value);
+    std::fs::write(path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn inflow_nonnegativity_cost_must_be_positive_under_every_method() {
+    use serde_json::json;
+
+    let global_refusal = "penalties.json: field hydro.inflow_nonnegativity_cost: \
+                          penalty value must be > 0.0, got 0";
+    let entity_refusal = "system/hydros.json: field hydros[0].penalties.inflow_nonnegativity_cost: \
+                          penalty value must be > 0.0, got 0 (hydro 1)";
+
+    for method in ["none", "truncation", "penalty", "truncation_with_penalty"] {
+        let build_case = |global: Option<f64>, entity: Option<f64>| {
+            let dir = TempDir::new().unwrap();
+            helpers::make_multi_entity_case(&dir);
+            let root = dir.path();
+            edit_json(
+                &root.join("config.json"),
+                "",
+                "modeling",
+                json!({ "inflow_non_negativity": { "method": method } }),
+            );
+            if let Some(cost) = global {
+                edit_json(
+                    &root.join("penalties.json"),
+                    "/hydro",
+                    "inflow_nonnegativity_cost",
+                    json!(cost),
+                );
+            }
+            if let Some(cost) = entity {
+                edit_json(
+                    &root.join("system/hydros.json"),
+                    "/hydros/0",
+                    "penalties",
+                    json!({ "inflow_nonnegativity_cost": cost }),
+                );
+            }
+            dir
+        };
+
+        for (dir, expected) in [
+            (build_case(Some(0.0), None), global_refusal),
+            (build_case(None, Some(0.0)), entity_refusal),
+        ] {
+            match load_case(dir.path()) {
+                Err(err) => {
+                    let display = err.to_string();
+                    assert!(
+                        display.contains(expected),
+                        "method {method}: expected `{expected}` in: {display}"
+                    );
+                }
+                Ok(_) => panic!("method {method}: expected Err for a cost of 0, got Ok"),
+            }
+        }
+
+        let dir = build_case(Some(1e-6), Some(1e-6));
+        if let Err(err) = load_case(dir.path()) {
+            panic!("method {method}: a cost of 1e-6 must load, got Err: {err}");
+        }
+    }
+}
+
 fn collect_case_dirs(dir: &Path, found: &mut Vec<PathBuf>) {
     let entries =
         std::fs::read_dir(dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()));
