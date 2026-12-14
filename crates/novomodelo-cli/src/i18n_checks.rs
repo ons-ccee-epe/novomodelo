@@ -6,6 +6,7 @@ use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
+use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, Diagnostic, InflowSeedingDiagnostic, ReferentialDiagnostic,
     StructuralDiagnostic,
@@ -1878,6 +1879,17 @@ fn pt_br_sddp_validation_renders_the_typed_reason() {
     let text = PtBr.sddp_error(&SddpError::Validation(reason));
     assert!(text.contains(&rendered), "{text}");
     assert!(!text.contains(&english), "{text}");
+}
+
+#[test]
+fn pt_br_checkpoint_interval_zero_says_nenhum_valor_recebido() {
+    let absent = PtBr.schema_reason(&SchemaReason::Config(
+        ConfigReason::CheckpointIntervalZero { found: None },
+    ));
+    assert!(absent.ends_with("; nenhum valor recebido"), "{absent}");
+    assert!(!absent.contains("recebido nenhum valor"), "{absent}");
+    let present = PtBr.schema_reason(&schema_reason_sample("CheckpointIntervalZero"));
+    assert!(present.ends_with("; recebido 0"), "{present}");
 }
 
 #[test]

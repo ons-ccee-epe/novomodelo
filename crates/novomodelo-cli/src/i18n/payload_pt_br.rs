@@ -1992,11 +1992,11 @@ fn config_reason(reason: &ConfigReason) -> String {
             format!("no intervalo, 'from' ({from}) deve ser <= 'to' ({to})")
         }
         ConfigReason::CheckpointIntervalZero { found } => {
-            let found = found.map_or_else(|| "nenhum valor".to_owned(), |n| n.to_string());
-            format!(
-                "deve ser pelo menos 1 quando policy.checkpointing.enabled é true; recebido \
-                 {found}"
-            )
+            let received = found.map_or_else(
+                || "nenhum valor recebido".to_owned(),
+                |n| format!("recebido {n}"),
+            );
+            format!("deve ser pelo menos 1 quando policy.checkpointing.enabled é true; {received}")
         }
         ConfigReason::OverrideBaseNotObject => {
             "a configuração base deve ser um objeto JSON".to_owned()
