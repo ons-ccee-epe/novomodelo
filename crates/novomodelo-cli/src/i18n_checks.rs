@@ -1848,20 +1848,20 @@ fn pt_br_stochastic_error_renders_the_typed_reasons() {
 #[test]
 fn pt_br_boundary_details_differ_from_en() {
     let families = [
-        (Some(StateFamily::HydroStorage), "storage"),
-        (Some(StateFamily::HydroInflowLag), "inflow-lag"),
-        (Some(StateFamily::HydroTransitBucket), "transit-bucket"),
-        (Some(StateFamily::AnticipatedThermalState), "anticipated"),
-        (None, "other-identity"),
+        Some(StateFamily::HydroStorage),
+        Some(StateFamily::HydroInflowLag),
+        Some(StateFamily::HydroTransitBucket),
+        Some(StateFamily::AnticipatedThermalState),
+        None,
     ];
     let detail = DroppedSourceDetail {
         summary: SupersetSummary {
             total: 15,
-            per_family: families.iter().map(|(family, _)| (*family, 3)).collect(),
+            per_family: families.iter().map(|family| (*family, 3)).collect(),
         },
         groups: families
             .iter()
-            .map(|(family, _)| DroppedSourceGroup {
+            .map(|family| DroppedSourceGroup {
                 family: *family,
                 ids: vec![1, 2],
                 span: Some((date(2025, 1, 1), date(2025, 2, 1))),
@@ -1873,12 +1873,6 @@ fn pt_br_boundary_details_differ_from_en() {
     let pt = PtBr.boundary_dropped_detail(&detail);
     assert_ne!(collapse_whitespace(&en), collapse_whitespace(&pt));
     assert_eq!(pt.lines().count(), en.lines().count());
-    for (_, label) in families {
-        assert!(
-            !pt.contains(label),
-            "the English family label {label} leaks: {pt}"
-        );
-    }
     assert!(pt.contains("@ [2025-01-01, 2025-02-01)"), "{pt}");
 
     for (scheme, spelling) in [
@@ -1904,6 +1898,46 @@ fn pt_br_boundary_details_differ_from_en() {
         assert!(pt[1].starts_with("  UHE 4 "), "{}", pt[1]);
         assert_eq!(pt[2], "... e mais 2");
     }
+}
+
+#[test]
+fn pt_br_state_family_tokens_match_the_report() {
+    const REPLACED: [&str; 5] = [
+        "armazenamento",
+        "defasagem de afluência",
+        "água em trânsito",
+        "despacho antecipado",
+        "outra identidade",
+    ];
+    let detail = DroppedSourceDetail {
+        summary: SupersetSummary {
+            total: 15,
+            per_family: [
+                Some(StateFamily::HydroStorage),
+                Some(StateFamily::HydroInflowLag),
+                Some(StateFamily::HydroTransitBucket),
+                Some(StateFamily::AnticipatedThermalState),
+                None,
+            ]
+            .map(|family| (family, 3))
+            .to_vec(),
+        },
+        groups: Vec::new(),
+    };
+    let en = En.boundary_dropped_detail(&detail);
+    let pt = PtBr.boundary_dropped_detail(&detail);
+    for token in [
+        "storage",
+        "inflow-lag",
+        "transit-bucket",
+        "anticipated",
+        "other-identity",
+    ] {
+        let entry = format!("{token}: 3");
+        assert!(en.contains(&entry), "{en}");
+        assert!(pt.contains(&entry), "{pt}");
+    }
+    assert!(REPLACED.iter().all(|old| !pt.contains(old)), "{pt}");
 }
 
 #[test]

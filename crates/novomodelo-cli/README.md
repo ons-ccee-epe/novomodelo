@@ -101,6 +101,9 @@ Published release binaries are English.
 - The entity names that open a block-bounds finding: `Thermal`, `Hydro` (also
   the name of a hydro unit group), `Line`, `Pumping`, `Contract`, `Bus`,
   `NonControllableSource` and `GenericConstraint`.
+- The state-family names of the boundary reconciliation report, printed as the
+  report's tokens: `storage`, `inflow-lag`, `transit-bucket`, `anticipated` and
+  `other-identity`.
 - The details of an error while writing output files or reading a policy
   checkpoint (the message and the operating-system cause), printed after a
   Portuguese sentence that names the file or entity; for example

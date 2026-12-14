@@ -411,11 +411,11 @@ fn opening_tree_method_reason(reason: &OpeningTreeMethodReason) -> String {
 
 fn state_family(family: Option<StateFamily>) -> &'static str {
     match family {
-        Some(StateFamily::HydroStorage) => "armazenamento",
-        Some(StateFamily::HydroInflowLag) => "defasagem de afluência",
-        Some(StateFamily::HydroTransitBucket) => "água em trânsito",
-        Some(StateFamily::AnticipatedThermalState) => "despacho antecipado",
-        None => "outra identidade",
+        Some(StateFamily::HydroStorage) => "storage",
+        Some(StateFamily::HydroInflowLag) => "inflow-lag",
+        Some(StateFamily::HydroTransitBucket) => "transit-bucket",
+        Some(StateFamily::AnticipatedThermalState) => "anticipated",
+        None => "other-identity",
     }
 }
 
