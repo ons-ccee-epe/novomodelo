@@ -133,6 +133,176 @@
         }
       ]
     },
+    "DualFamily": {
+      "description": "A family of simulation duals: the duals of one family of LP rows, or the\nreduced costs of one family of column bounds.",
+      "oneOf": [
+        {
+          "const": "water_balance",
+          "description": "Water-balance rows (the water value).",
+          "type": "string"
+        },
+        {
+          "const": "travel_time",
+          "description": "Water travel-time rows.",
+          "type": "string"
+        },
+        {
+          "const": "load_balance",
+          "description": "Load-balance rows (the marginal cost of demand).",
+          "type": "string"
+        },
+        {
+          "const": "fpha",
+          "description": "Hydro production-function plane rows.",
+          "type": "string"
+        },
+        {
+          "const": "evaporation",
+          "description": "Evaporation rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_outflow",
+          "description": "Minimum-outflow rows.",
+          "type": "string"
+        },
+        {
+          "const": "max_outflow",
+          "description": "Maximum-outflow rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_turbine",
+          "description": "Per-cell minimum turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "min_generation",
+          "description": "Per-cell minimum generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_min_turbine",
+          "description": "Plant minimum turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_min_generation",
+          "description": "Plant minimum generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_max_turbine",
+          "description": "Plant maximum turbined-flow rows.",
+          "type": "string"
+        },
+        {
+          "const": "plant_max_generation",
+          "description": "Plant maximum generation rows.",
+          "type": "string"
+        },
+        {
+          "const": "filling_target",
+          "description": "Reservoir filling-target rows.",
+          "type": "string"
+        },
+        {
+          "const": "filled_min_storage_floor",
+          "description": "Minimum-storage floor rows of a filled reservoir.",
+          "type": "string"
+        },
+        {
+          "const": "anticipated_dispatch",
+          "description": "The three anticipated-dispatch row families, together.",
+          "type": "string"
+        },
+        {
+          "const": "generic_constraint",
+          "description": "Generic constraint rows.",
+          "type": "string"
+        },
+        {
+          "const": "cuts",
+          "description": "Cut rows of the future-cost function.",
+          "type": "string"
+        },
+        {
+          "const": "interchange_benefit",
+          "description": "Reduced costs of the line flow bounds, direct and reverse (the\ninterchange benefit).",
+          "type": "string"
+        },
+        {
+          "const": "storage_bounds",
+          "description": "Reduced costs of the final-storage bounds.",
+          "type": "string"
+        },
+        {
+          "const": "thermal_generation_bounds",
+          "description": "Reduced costs of the thermal generation bounds.",
+          "type": "string"
+        },
+        {
+          "const": "cell_turbine_bounds",
+          "description": "Reduced costs of the per-cell turbined-flow bounds.",
+          "type": "string"
+        }
+      ]
+    },
+    "DualsExportConfig": {
+      "description": "Simulation dual export settings (`config.json → exports.duals`), keyed by\n`method`.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The families in [`DualFamily::DEFAULT`].",
+          "properties": {
+            "method": {
+              "const": "default",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The listed families.",
+          "properties": {
+            "families": {
+              "description": "Families to export, each listed once; at least one.",
+              "items": {
+                "$ref": "#/$defs/DualFamily"
+              },
+              "type": "array"
+            },
+            "method": {
+              "const": "selected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method",
+            "families"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every family.",
+          "properties": {
+            "method": {
+              "const": "all",
+              "type": "string"
+            }
+          },
+          "required": [
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "EstimationConfig": {
       "additionalProperties": false,
       "description": "Time series estimation settings (`config.json → estimation`).\n\nControls automatic parameter estimation when historical inflow data is\nprovided without explicit model statistics or coefficients.",
@@ -184,6 +354,13 @@
       "additionalProperties": false,
       "description": "Export flags controlling which outputs are written to disk\n(`config.json → exports`).",
       "properties": {
+        "duals": {
+          "$ref": "#/$defs/DualsExportConfig",
+          "default": {
+            "method": "default"
+          },
+          "description": "Simulation duals to export, keyed by `method`. Absent selects\n`default`; `selected` and `all` require `simulation.enabled`."
+        },
         "forward_passes": {
           "anyOf": [
             {
@@ -1504,6 +1681,9 @@
     "exports": {
       "$ref": "#/$defs/ExportsConfig",
       "default": {
+        "duals": {
+          "method": "default"
+        },
         "forward_passes": null,
         "fpha_deviation_points": false,
         "states": false,
