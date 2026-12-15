@@ -85,20 +85,28 @@ pub enum IterationSelection {
 
 /// Simulation dual export settings (`config.json → exports.duals`), keyed by
 /// `method`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+// `default` and `all` are empty struct variants, not unit variants: serde ignores
+// `deny_unknown_fields` on an internally tagged unit variant, so `families` under them
+// would pass unread.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DualsExportConfig {
     /// The families in [`DualFamily::DEFAULT`].
-    #[default]
-    Default,
+    Default {},
     /// The listed families.
     Selected {
         /// Families to export, each listed once; at least one.
         families: Vec<DualFamily>,
     },
     /// Every family.
-    All,
+    All {},
+}
+
+impl Default for DualsExportConfig {
+    fn default() -> Self {
+        Self::Default {}
+    }
 }
 
 impl DualsExportConfig {
@@ -106,9 +114,9 @@ impl DualsExportConfig {
     #[must_use]
     pub fn exports(&self, family: DualFamily) -> bool {
         match self {
-            Self::Default => DualFamily::DEFAULT.contains(&family),
+            Self::Default {} => DualFamily::DEFAULT.contains(&family),
             Self::Selected { families } => families.contains(&family),
-            Self::All => true,
+            Self::All {} => true,
         }
     }
 }
@@ -198,7 +206,9 @@ impl ExportsConfig {
             })
         };
         match &self.duals {
-            DualsExportConfig::Selected { .. } | DualsExportConfig::All if !simulation.enabled => {
+            DualsExportConfig::Selected { .. } | DualsExportConfig::All {}
+                if !simulation.enabled =>
+            {
                 refuse(
                     "exports.duals",
                     "duals are exported only by a run that simulates, but \
@@ -209,7 +219,7 @@ impl ExportsConfig {
             }
             DualsExportConfig::Selected { families } => check_family_list(families)
                 .map_or(Ok(()), |message| refuse("exports.duals.families", message)),
-            DualsExportConfig::Default | DualsExportConfig::All => Ok(()),
+            DualsExportConfig::Default {} | DualsExportConfig::All {} => Ok(()),
         }
     }
 
@@ -566,13 +576,13 @@ mod tests {
     fn absent_duals_key_selects_the_default_families() {
         for simulation_enabled in [true, false] {
             let duals = load_duals(simulation_enabled, None).unwrap().exports.duals;
-            assert_eq!(duals, DualsExportConfig::Default);
+            assert_eq!(duals, DualsExportConfig::Default {});
         }
     }
 
     #[test]
     fn default_duals_export_the_water_value_cmo_travel_time_anticipated_and_interchange() {
-        let duals = DualsExportConfig::Default;
+        let duals = DualsExportConfig::Default {};
         for family in [
             DualFamily::WaterBalance,
             DualFamily::LoadBalance,
@@ -599,14 +609,14 @@ mod tests {
                 .unwrap()
                 .exports
                 .duals,
-            DualsExportConfig::Default
+            DualsExportConfig::Default {}
         );
         assert_eq!(
             load_duals(true, Some(r#"{"method": "all"}"#))
                 .unwrap()
                 .exports
                 .duals,
-            DualsExportConfig::All
+            DualsExportConfig::All {}
         );
         assert_eq!(
             load_duals(
@@ -629,7 +639,7 @@ mod tests {
         };
         assert!(duals.exports(DualFamily::Fpha));
         assert!(!duals.exports(DualFamily::WaterBalance));
-        assert!(DualsExportConfig::All.exports(DualFamily::CellTurbineBounds));
+        assert!(DualsExportConfig::All {}.exports(DualFamily::CellTurbineBounds));
     }
 
     #[test]
@@ -668,12 +678,23 @@ mod tests {
     }
 
     #[test]
+    fn families_under_default_or_all_are_refused_at_parse() {
+        for duals in [
+            r#"{"method": "default", "families": ["fpha"]}"#,
+            r#"{"method": "all", "families": ["fpha"]}"#,
+        ] {
+            let json = duals_config_json(true, Some(duals));
+            assert!(serde_json::from_str::<Config>(&json).is_err(), "{duals}");
+        }
+    }
+
+    #[test]
     fn an_unknown_family_or_method_is_refused_at_parse() {
         for duals in [
             r#"{"method": "selected", "families": ["gnl"]}"#,
             r#"{"method": "some"}"#,
             r#"{"method": "selected"}"#,
-            r#"{}"#,
+            "{}",
         ] {
             let json = duals_config_json(true, Some(duals));
             assert!(serde_json::from_str::<Config>(&json).is_err(), "{duals}");

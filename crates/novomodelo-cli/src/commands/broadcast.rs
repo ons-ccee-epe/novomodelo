@@ -133,9 +133,9 @@ pub(crate) enum BroadcastDualsExport {
 impl From<DualsExportConfig> for BroadcastDualsExport {
     fn from(value: DualsExportConfig) -> Self {
         match value {
-            DualsExportConfig::Default => Self::Default,
+            DualsExportConfig::Default {} => Self::Default,
             DualsExportConfig::Selected { families } => Self::Selected { families },
-            DualsExportConfig::All => Self::All,
+            DualsExportConfig::All {} => Self::All,
         }
     }
 }
@@ -143,9 +143,9 @@ impl From<DualsExportConfig> for BroadcastDualsExport {
 impl From<BroadcastDualsExport> for DualsExportConfig {
     fn from(value: BroadcastDualsExport) -> Self {
         match value {
-            BroadcastDualsExport::Default => Self::Default,
+            BroadcastDualsExport::Default => Self::Default {},
             BroadcastDualsExport::Selected { families } => Self::Selected { families },
-            BroadcastDualsExport::All => Self::All,
+            BroadcastDualsExport::All => Self::All {},
         }
     }
 }
@@ -1059,8 +1059,8 @@ mod tests {
         use super::{BroadcastConfig, BroadcastDualsExport};
 
         let cases = [
-            (None, DualsExportConfig::Default),
-            (Some(r#"{ "method": "all" }"#), DualsExportConfig::All),
+            (None, DualsExportConfig::Default {}),
+            (Some(r#"{ "method": "all" }"#), DualsExportConfig::All {}),
             (
                 Some(r#"{ "method": "selected", "families": ["fpha", "interchange_benefit"] }"#),
                 DualsExportConfig::Selected {

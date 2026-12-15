@@ -4764,7 +4764,7 @@ mod anticipated_convergence_slow {
             export_states: false,
             checkpoint_schedule: None,
             forward_pass_iterations: None,
-            duals_export: novomodelo_io::config::DualsExportConfig::Default,
+            duals_export: novomodelo_io::config::DualsExportConfig::Default {},
             scalar_parameters: Vec::new(),
             generic_scenario: novomodelo_io::constraints::ScenarioLayer::default(),
             training_solver_backward: None,
