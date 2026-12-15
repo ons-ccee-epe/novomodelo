@@ -75,6 +75,8 @@ const ENTITY_TYPES: &[(&str, &str, &str)] = &[
         "a restrição genérica",
     ),
     ("Stage", "estágio", "o estágio"),
+    ("stage", "estágio", "o estágio"),
+    ("node", "nó", "o nó"),
 ];
 
 #[cfg_attr(
@@ -3829,6 +3831,30 @@ fn entity_locator(l: &EntityLocator) -> String {
                 None => format!("{kind}({id})"),
             }
         }
+        EntityLocator::NamedEntity {
+            entity_type,
+            name,
+            id,
+        } => format!("{} {name} (id={id})", entity_type_label(entity_type)),
+        EntityLocator::CorrelationGroup { name, quoted: true } => {
+            format!("grupo de correlação '{name}'")
+        }
+        EntityLocator::CorrelationGroup {
+            name,
+            quoted: false,
+        } => format!("grupo de correlação {name}"),
+        EntityLocator::CorrelationProfileGroup { group, profile } => {
+            format!("grupo '{group}' do perfil '{profile}'")
+        }
+        EntityLocator::ScenarioTransition {
+            source_id,
+            target_id,
+        } => format!("transição {source_id}->{target_id}"),
+        EntityLocator::ExternalScenarioEntity {
+            class,
+            entity_id,
+            stage_id,
+        } => format!("entidade {entity_id} de {class} no estágio {stage_id}"),
     }
 }
 

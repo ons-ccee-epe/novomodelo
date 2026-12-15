@@ -120,8 +120,8 @@ pub enum ReferentialDiagnostic {
     },
 }
 
-/// Where a finding was found: a row, entity, unit group, season, term or data read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a finding was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntityLocator {
     /// An indexed row of an input table.
     Row {
@@ -152,7 +152,7 @@ pub enum EntityLocator {
     /// An entry of the correlation entity list.
     CorrelationEntity {
         /// Entity type as written in the correlation entry.
-        entity_type: &'static str,
+        entity_type: String,
         /// Entity id.
         id: i32,
     },
@@ -180,6 +180,45 @@ pub enum EntityLocator {
         kind: DataReadKind,
         /// Id of the entity the read names.
         id: i32,
+    },
+    /// An entity named by its type, user-written name and id.
+    NamedEntity {
+        /// Entity type.
+        entity_type: &'static str,
+        /// Entity name.
+        name: String,
+        /// Entity id.
+        id: i32,
+    },
+    /// A correlation group, named by its user-written name.
+    CorrelationGroup {
+        /// Group name.
+        name: String,
+        /// Whether the name is shown in single quotes.
+        quoted: bool,
+    },
+    /// A group of a correlation profile.
+    CorrelationProfileGroup {
+        /// Group name.
+        group: String,
+        /// Profile name.
+        profile: String,
+    },
+    /// A transition of the scenario tree.
+    ScenarioTransition {
+        /// Source node id.
+        source_id: i32,
+        /// Target node id.
+        target_id: i32,
+    },
+    /// An entity of an external scenario at a stage.
+    ExternalScenarioEntity {
+        /// Scenario class: `inflow`, `load` or `ncs`.
+        class: &'static str,
+        /// Entity id.
+        entity_id: i32,
+        /// Stage id.
+        stage_id: i32,
     },
 }
 
@@ -225,7 +264,7 @@ impl ReferentialDiagnostic {
     pub fn locator(&self) -> Option<EntityLocator> {
         match self {
             Self::UndeclaredEntity { location, .. }
-            | Self::UndeclaredTermEntity { location, .. } => Some(*location),
+            | Self::UndeclaredTermEntity { location, .. } => Some(location.clone()),
             Self::BusWithoutUnitGroup {
                 constraint_id,
                 term_index,
@@ -453,6 +492,30 @@ impl fmt::Display for EntityLocator {
                 kind,
                 id,
             } => write!(f, "{kind}({id})"),
+            Self::NamedEntity {
+                entity_type,
+                name,
+                id,
+            } => write!(f, "{entity_type} {name} (id={id})"),
+            Self::CorrelationGroup { name, quoted: true } => {
+                write!(f, "CorrelationGroup '{name}'")
+            }
+            Self::CorrelationGroup {
+                name,
+                quoted: false,
+            } => write!(f, "CorrelationGroup {name}"),
+            Self::CorrelationProfileGroup { group, profile } => {
+                write!(f, "group '{group}' in profile '{profile}'")
+            }
+            Self::ScenarioTransition {
+                source_id,
+                target_id,
+            } => write!(f, "edge {source_id}->{target_id}"),
+            Self::ExternalScenarioEntity {
+                class,
+                entity_id,
+                stage_id,
+            } => write!(f, "{class} entity {entity_id} stage {stage_id}"),
         }
     }
 }
@@ -585,7 +648,7 @@ fn emit_dangling_ref_at(
 ) {
     ctx.record_at(
         descriptor.file,
-        location,
+        location.clone(),
         ReferentialDiagnostic::UndeclaredEntity {
             location,
             target_entity: descriptor.target_entity,
@@ -823,7 +886,12 @@ fn check_line_references(data: &ParsedData, ctx: &mut ValidationContext, bus_ids
         };
 
         if !bus_ids.contains(&line.source_bus_id.0) {
-            emit_dangling_ref_at(&LINE_SOURCE_BUS, location, line.source_bus_id.0, ctx);
+            emit_dangling_ref_at(
+                &LINE_SOURCE_BUS,
+                location.clone(),
+                line.source_bus_id.0,
+                ctx,
+            );
         }
 
         if !bus_ids.contains(&line.target_bus_id.0) {
@@ -848,7 +916,12 @@ fn check_hydro_references(
         if let Some(downstream_id) = hydro.downstream_id
             && !hydro_ids.contains(&downstream_id.0)
         {
-            emit_dangling_ref_at(&HYDRO_DOWNSTREAM_HYDRO, location, downstream_id.0, ctx);
+            emit_dangling_ref_at(
+                &HYDRO_DOWNSTREAM_HYDRO,
+                location.clone(),
+                downstream_id.0,
+                ctx,
+            );
         }
 
         if let Some(ref diversion) = hydro.diversion
@@ -856,7 +929,7 @@ fn check_hydro_references(
         {
             emit_dangling_ref_at(
                 &HYDRO_DIVERSION_DOWNSTREAM_HYDRO,
-                location,
+                location.clone(),
                 diversion.downstream_id.0,
                 ctx,
             );
@@ -866,7 +939,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_OUTFLOW_INFLUENCE,
-                    location,
+                    location.clone(),
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -877,7 +950,7 @@ fn check_hydro_references(
             if !hydro_ids.contains(&influence.hydro_id.0) {
                 emit_dangling_ref_at(
                     &HYDRO_TAILRACE_INCREMENTAL_INFLOW_INFLUENCE,
-                    location,
+                    location.clone(),
                     influence.hydro_id.0,
                     ctx,
                 );
@@ -953,13 +1026,13 @@ fn check_pumping_references(
         };
 
         if !bus_ids.contains(&station.bus_id.0) {
-            emit_dangling_ref_at(&PUMPING_BUS, location, station.bus_id.0, ctx);
+            emit_dangling_ref_at(&PUMPING_BUS, location.clone(), station.bus_id.0, ctx);
         }
 
         if !hydro_ids.contains(&station.source_hydro_id.0) {
             emit_dangling_ref_at(
                 &PUMPING_SOURCE_HYDRO,
-                location,
+                location.clone(),
                 station.source_hydro_id.0,
                 ctx,
             );
@@ -1134,7 +1207,7 @@ fn check_scenario_references(
                     };
                     if !valid {
                         let location = EntityLocator::CorrelationEntity {
-                            entity_type: type_label,
+                            entity_type: type_label.to_owned(),
                             id: entity.id.0,
                         };
                         let descriptor = DanglingRefDescriptor {
@@ -1766,7 +1839,7 @@ fn emit_undeclared_term_entity(
 ) {
     ctx.record_at(
         file,
-        location,
+        location.clone(),
         ReferentialDiagnostic::UndeclaredTermEntity {
             location,
             entity,
@@ -4999,7 +5072,7 @@ mod tests {
             ),
             (
                 EntityLocator::CorrelationEntity {
-                    entity_type: "inflow",
+                    entity_type: "inflow".into(),
                     id: 3,
                 },
                 "CorrelationEntity(inflow, 3)",
@@ -5058,6 +5131,81 @@ mod tests {
                     id: 5,
                 },
                 "hydro_availability(5)",
+            ),
+        ];
+
+        for (locator, text) in table {
+            assert_eq!(locator.to_string(), text, "{locator:?}");
+        }
+    }
+
+    #[test]
+    fn locator_shapes_display_the_recorded_english_entity() {
+        let table = [
+            (
+                EntityLocator::NamedEntity {
+                    entity_type: "Hydro",
+                    name: "Furnas".into(),
+                    id: 3,
+                },
+                "Hydro Furnas (id=3)",
+            ),
+            (
+                EntityLocator::CorrelationGroup {
+                    name: "sul".into(),
+                    quoted: false,
+                },
+                "CorrelationGroup sul",
+            ),
+            (
+                EntityLocator::CorrelationGroup {
+                    name: "sul".into(),
+                    quoted: true,
+                },
+                "CorrelationGroup 'sul'",
+            ),
+            (
+                EntityLocator::CorrelationProfileGroup {
+                    group: "g1".into(),
+                    profile: "wet".into(),
+                },
+                "group 'g1' in profile 'wet'",
+            ),
+            (
+                EntityLocator::ScenarioTransition {
+                    source_id: 1,
+                    target_id: 2,
+                },
+                "edge 1->2",
+            ),
+            (
+                EntityLocator::ExternalScenarioEntity {
+                    class: "inflow",
+                    entity_id: 4,
+                    stage_id: 2,
+                },
+                "inflow entity 4 stage 2",
+            ),
+            (
+                EntityLocator::CorrelationEntity {
+                    entity_type: "wind".into(),
+                    id: 7,
+                },
+                "CorrelationEntity(wind, 7)",
+            ),
+            (
+                EntityLocator::Entity {
+                    entity_type: "stage",
+                    id: 3,
+                },
+                "stage 3",
+            ),
+            (
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: 4,
+                },
+                "node 4",
             ),
         ];
 

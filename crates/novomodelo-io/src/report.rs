@@ -169,7 +169,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
-            locator: entry.locator().copied(),
+            locator: entry.locator().cloned(),
             diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
@@ -182,7 +182,7 @@ pub fn generate_report(ctx: &ValidationContext) -> ValidationReport {
             file: entry.file.display().to_string(),
             entity: entry.entity.clone(),
             message: entry.message(),
-            locator: entry.locator().copied(),
+            locator: entry.locator().cloned(),
             diagnostic: Some(entry.diagnostic().clone()),
         })
         .collect();
@@ -259,7 +259,7 @@ mod tests {
         let mut ctx = ValidationContext::new();
         ctx.record_at(
             "system/seasons.json",
-            locator,
+            locator.clone(),
             ReferentialDiagnostic::UndeclaredStubContract {
                 constraint_id: 1,
                 term_index: 0,

@@ -2309,6 +2309,91 @@ fn pt_br_locators_translate_prose_and_keep_identifiers() {
     assert!(term.starts_with("restrição genérica 7"), "{term}");
 }
 
+#[cfg(feature = "pt-br")]
+#[test]
+fn pt_br_renders_the_named_and_structural_locators() {
+    let locate = |location| {
+        let finding = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
+            location,
+            target_entity: "Bus",
+            id: 1,
+            field: "bus_id",
+        });
+        PtBr.entity(&finding, None)
+            .expect("a located finding has an entity")
+    };
+    let table = [
+        (
+            EntityLocator::NamedEntity {
+                entity_type: "Hydro",
+                name: "Furnas".into(),
+                id: 3,
+            },
+            "UHE Furnas (id=3)",
+        ),
+        (
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: false,
+            },
+            "grupo de correlação sul",
+        ),
+        (
+            EntityLocator::CorrelationGroup {
+                name: "sul".into(),
+                quoted: true,
+            },
+            "grupo de correlação 'sul'",
+        ),
+        (
+            EntityLocator::CorrelationProfileGroup {
+                group: "g1".into(),
+                profile: "wet".into(),
+            },
+            "grupo 'g1' do perfil 'wet'",
+        ),
+        (
+            EntityLocator::ScenarioTransition {
+                source_id: 1,
+                target_id: 2,
+            },
+            "transição 1->2",
+        ),
+        (
+            EntityLocator::ExternalScenarioEntity {
+                class: "inflow",
+                entity_id: 4,
+                stage_id: 2,
+            },
+            "entidade 4 de inflow no estágio 2",
+        ),
+        (
+            EntityLocator::CorrelationEntity {
+                entity_type: "wind".into(),
+                id: 7,
+            },
+            "entidade de correlação (wind, 7)",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "stage",
+                id: 3,
+            },
+            "estágio 3",
+        ),
+        (
+            EntityLocator::Entity {
+                entity_type: "node",
+                id: 4,
+            },
+            "nó 4",
+        ),
+    ];
+    for (location, text) in table {
+        assert_eq!(locate(location), text);
+    }
+}
+
 #[test]
 fn pt_br_entity_type_table_maps_every_library_label() {
     const SOURCES: [&str; 4] = [
@@ -2396,7 +2481,7 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
     );
     assert_eq!(
         locate(EntityLocator::CorrelationEntity {
-            entity_type: "inflow",
+            entity_type: "inflow".into(),
             id: 3
         }),
         "entidade de correlação (inflow, 3)"

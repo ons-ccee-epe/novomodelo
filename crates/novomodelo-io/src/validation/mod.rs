@@ -341,8 +341,16 @@ mod tests {
         let season = EntityLocator::Season { id: 2 };
 
         let mut ctx = ValidationContext::new();
-        ctx.record_at("system/hydros.json", hydro, undeclared(hydro));
-        ctx.record_at("system/seasons.json", season, undeclared(season));
+        ctx.record_at(
+            "system/hydros.json",
+            hydro.clone(),
+            undeclared(hydro.clone()),
+        );
+        ctx.record_at(
+            "system/seasons.json",
+            season.clone(),
+            undeclared(season.clone()),
+        );
         ctx.record(
             "system/buses.json",
             Some("x"),
