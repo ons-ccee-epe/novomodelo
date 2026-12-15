@@ -56,6 +56,12 @@ files = [
 ]
 pattern = '(?<= )cobrem?(?= )'
 
+# The same verb in the pt-BR wording tests, where a fragment can end at the
+# verb inside a string literal ("não cobre"). Only right after "não ".
+[[keep_span]]
+files = ["crates/novomodelo-cli/src/i18n_checks.rs"]
+pattern = '(?<=não )cobrem?(?=[ "])'
+
 # Address rules, tried before the name rule. At a given position the first
 # listed rule that matches wins, so specific addresses come before general ones.
 # Each rule takes exactly one action:
