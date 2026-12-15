@@ -2445,17 +2445,11 @@ fn legacy_reason(reason: &LegacyReason) -> String {
         LegacyReason::DurationNotPositive { value } => {
             format!("duration_hours deve ser um número finito > 0.0; recebido {value}")
         }
-        LegacyReason::StageIndexOutOfRange { index, num_stages } => {
-            let stage_word = if *num_stages == 1 {
-                "estágio pós-estudo"
-            } else {
-                "estágios pós-estudo"
-            };
-            format!(
-                "post_study_stage_index {index} está fora do intervalo para {num_stages} \
-                 {stage_word}"
-            )
-        }
+        LegacyReason::StageIndexOutOfRange { index, num_stages } => format!(
+            "post_study_stage_index {index} está fora do intervalo para {num_stages} \
+             {stage_word}",
+            stage_word = plural(*num_stages, "estágio pós-estudo", "estágios pós-estudo")
+        ),
         LegacyReason::DuplicateThermalBound { thermal_id, index } => format!(
             "(thermal_id {thermal_id}, post_study_stage_index {index}) duplicado em thermal_bounds"
         ),
@@ -2711,13 +2705,11 @@ fn scenarios_external_reason(reason: &ScenariosExternalReason) -> String {
             row,
             columns,
             expected,
-        } => {
-            let column_word = if *columns == 1 { "coluna" } else { "colunas" };
-            format!(
-                "a matriz não é quadrada: a linha {row} tem {columns} {column_word}, mas o \
-                 esperado é {expected}"
-            )
-        }
+        } => format!(
+            "a matriz não é quadrada: a linha {row} tem {columns} {column_word}, mas o \
+             esperado é {expected}",
+            column_word = plural(*columns, "coluna", "colunas")
+        ),
         ScenariosExternalReason::CorrelationOutOfRange { value } => {
             format!("o valor de correlação {value} está fora do intervalo [-1.0, 1.0]")
         }
