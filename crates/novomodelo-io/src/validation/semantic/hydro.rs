@@ -11,6 +11,7 @@ use novomodelo_core::{EntityId, Hydro, ResolvedBounds, TailraceFlow};
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
@@ -1220,12 +1221,15 @@ pub(super) fn check_cascade_acyclic(data: &ParsedData, ctx: &mut ValidationConte
 /// `Some`), generation, and spillage (when both `Some`) bounds.
 pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro.id.0,
+        };
 
         if hydro.min_storage_hm3 > hydro.max_storage_hm3 {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::StorageBoundsInverted {
                     hydro_id: hydro.id.0,
                     min_storage_hm3: hydro.min_storage_hm3,
@@ -1235,9 +1239,9 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
         }
 
         if hydro.min_turbined_m3s > hydro.max_turbined_m3s {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::TurbinedBoundsInverted {
                     hydro_id: hydro.id.0,
                     min_turbined_m3s: hydro.min_turbined_m3s,
@@ -1249,9 +1253,9 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
         if let Some(max_outflow) = hydro.max_outflow_m3s
             && hydro.min_outflow_m3s > max_outflow
         {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::OutflowBoundsInverted {
                     hydro_id: hydro.id.0,
                     min_outflow_m3s: hydro.min_outflow_m3s,
@@ -1264,9 +1268,9 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
             (hydro.min_spillage_m3s, hydro.max_spillage_m3s)
             && min_spillage > max_spillage
         {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::SpillageBoundsInverted {
                     hydro_id: hydro.id.0,
                     min_spillage_m3s: min_spillage,
@@ -1276,9 +1280,9 @@ pub(super) fn check_hydro_bounds(data: &ParsedData, ctx: &mut ValidationContext)
         }
 
         if hydro.min_generation_mw > hydro.max_generation_mw {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::GenerationBoundsInverted {
                     hydro_id: hydro.id.0,
                     min_generation_mw: hydro.min_generation_mw,
@@ -1341,7 +1345,10 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
         if hydro.diversion.is_some() {
             continue;
         }
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro.id.0,
+        };
         for (field, value) in [
             ("min_diversion_m3s", row.min_diversion_m3s),
             ("max_diversion_m3s", row.max_diversion_m3s),
@@ -1349,9 +1356,9 @@ pub(super) fn check_diversion_requires_channel(data: &ParsedData, ctx: &mut Vali
             let Some(value) = value.filter(|&v| v > 0.0) else {
                 continue;
             };
-            ctx.record(
+            ctx.record_at(
                 "constraints/hydro_bounds.parquet",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::DiversionWithoutChannel {
                     hydro_id: hydro.id.0,
                     stage_id: row.stage_id,
@@ -1375,10 +1382,12 @@ fn check_entry_precedes_exit(
     if let (Some(entry), Some(exit)) = (entry, exit)
         && entry >= exit
     {
-        let entity_str = format!("{entity_kind} {id}");
-        ctx.record(
+        ctx.record_at(
             file,
-            Some(&entity_str),
+            EntityLocator::Entity {
+                entity_type: entity_kind,
+                id,
+            },
             HydroDiagnostic::EntryNotBeforeExit {
                 entity_kind,
                 id,
@@ -1484,10 +1493,12 @@ pub(super) fn check_filling_config(data: &ParsedData, ctx: &mut ValidationContex
         if let Some(filling) = &hydro.filling
             && !study_stage_ids.contains(&filling.start_stage_id)
         {
-            let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro.id.0,
+                },
                 HydroDiagnostic::FillingStartStageUnknown {
                     hydro_id: hydro.id.0,
                     start_stage_id: filling.start_stage_id,
@@ -1524,12 +1535,15 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
     let legacy_format = matches!(data.boundary_format, BoundaryFormat::Legacy(_));
 
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro.id.0,
+        };
 
         if hydro.filling.is_some() && hydro.entry_stage_id.is_none() {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::FillingWithoutEntry {
                     hydro_id: hydro.id.0,
                 },
@@ -1546,9 +1560,9 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
             if let Some(entry) = hydro.entry_stage_id
                 && filling.start_stage_id >= entry
             {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::FillingStartNotBeforeEntry {
                         hydro_id: hydro.id.0,
                         start_stage_id: filling.start_stage_id,
@@ -1560,9 +1574,9 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
             if let Some(seed) = seed
                 && !(seed.value_hm3 >= 0.0 && seed.value_hm3 < hydro.min_storage_hm3)
             {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::FillingSeedNotBelowDeadVolume {
                         hydro_id: hydro.id.0,
                         legacy_format,
@@ -1573,9 +1587,9 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
             }
 
             if let Some(exit) = hydro.exit_stage_id {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::FillingHydroHasExit {
                         hydro_id: hydro.id.0,
                         exit_stage_id: exit,
@@ -1587,9 +1601,9 @@ pub(super) fn check_filling_guards(data: &ParsedData, ctx: &mut ValidationContex
                 && let Some(seed) = seed
                 && seed.value_hm3 != 0.0
             {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::FillingSeedNotEmpty {
                         hydro_id: hydro.id.0,
                         legacy_format,
@@ -1621,10 +1635,12 @@ pub(super) fn check_initial_storage_range(data: &ParsedData, ctx: &mut Validatio
         }
         if seed < floor - envelope_tolerance(floor) || seed > ceiling + envelope_tolerance(ceiling)
         {
-            let entity_str = format!("Hydro {}", hydro.id.0);
-            ctx.record(
+            ctx.record_at(
                 format.plant_values_file(),
-                Some(&entity_str),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro.id.0,
+                },
                 HydroDiagnostic::InitialStorageOutOfRange {
                     hydro_id: hydro.id.0,
                     legacy_format,
@@ -1666,8 +1682,14 @@ pub(super) fn check_initial_storage_array(data: &ParsedData, ctx: &mut Validatio
             } else {
                 HydroDiagnostic::NonFillingHydroSeedInFillingStorage { hydro_id }
             };
-            let entity_str = format!("Hydro {hydro_id}");
-            ctx.record("initial_conditions.json", Some(&entity_str), diagnostic);
+            ctx.record_at(
+                "initial_conditions.json",
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
+                diagnostic,
+            );
         }
     }
 }
@@ -1722,8 +1744,14 @@ pub(super) fn check_initial_storage_first_stage_bounds(
         } else {
             continue;
         };
-        let entity_str = format!("Hydro {}", hydro.id.0);
-        ctx.record(format.plant_values_file(), Some(&entity_str), diagnostic);
+        ctx.record_at(
+            format.plant_values_file(),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hydro.id.0,
+            },
+            diagnostic,
+        );
     }
 }
 
@@ -1869,7 +1897,10 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
             i += 1;
         }
         let group = &rows[group_start..i];
-        let entity_str = format!("Hydro {current_hydro_id}");
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: current_hydro_id,
+        };
 
         for pair in group.windows(2) {
             let prev = &pair[0];
@@ -1883,9 +1914,9 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
             // no arithmetic upstream, so there is no computed-vs-computed
             // residual for a tolerance to absorb.
             if curr.volume_hm3 <= prev.volume_hm3 {
-                ctx.record(
+                ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::GeometryVolumeNotIncreasing {
                         hydro_id: current_hydro_id,
                         previous_volume_hm3: prev.volume_hm3,
@@ -1896,9 +1927,9 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
 
             let height_tolerance = envelope_tolerance(prev.height_m);
             if curr.height_m < prev.height_m - height_tolerance {
-                ctx.record(
+                ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::GeometryHeightDecreasing {
                         hydro_id: current_hydro_id,
                         previous_height_m: prev.height_m,
@@ -1909,9 +1940,9 @@ pub(super) fn check_geometry_monotonicity(data: &ParsedData, ctx: &mut Validatio
 
             let area_tolerance = envelope_tolerance(prev.area_km2);
             if curr.area_km2 < prev.area_km2 - area_tolerance {
-                ctx.record(
+                ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::GeometryAreaDecreasing {
                         hydro_id: current_hydro_id,
                         previous_area_km2: prev.area_km2,
@@ -1932,9 +1963,13 @@ pub(super) fn check_evaporation_geometry_coverage(data: &ParsedData, ctx: &mut V
     for hydro in &data.hydros {
         if hydro.evaporation_coefficients_mm.is_some() && !geometry_hydro_ids.contains(&hydro.id.0)
         {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(format!("Hydro {} (id={})", hydro.name, hydro.id.0)),
+                EntityLocator::NamedEntity {
+                    entity_type: "Hydro",
+                    name: hydro.name.clone(),
+                    id: hydro.id.0,
+                },
                 HydroDiagnostic::EvaporationWithoutGeometry {
                     hydro_name: hydro.name.clone(),
                     hydro_id: hydro.id.0,
@@ -1978,10 +2013,13 @@ pub(super) fn check_fpha_geometry_coverage(data: &ParsedData, ctx: &mut Validati
             hydro.min_storage_hm3,
             hydro.max_storage_hm3,
         ) {
-            let entity = format!("Hydro {} (id={})", hydro.name, hydro.id.0);
-            ctx.record(
+            ctx.record_at(
                 "system/hydro_geometry.parquet",
-                Some(&entity),
+                EntityLocator::NamedEntity {
+                    entity_type: "Hydro",
+                    name: hydro.name.clone(),
+                    id: hydro.id.0,
+                },
                 HydroDiagnostic::FphaGeometryDoesNotCoverStorage {
                     hydro_name: hydro.name.clone(),
                     hydro_id: hydro.id.0,
@@ -2003,12 +2041,15 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
     }
 
     for row in &data.fpha_hyperplanes {
-        let entity_str = format!("Hydro {}", row.hydro_id.0);
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: row.hydro_id.0,
+        };
 
         if row.gamma_v < 0.0 {
-            ctx.record(
+            ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::FphaVolumeCoefficientNegative {
                     hydro_id: row.hydro_id.0,
                     stage_id: row.stage_id,
@@ -2019,9 +2060,9 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
         }
 
         if row.gamma_s > 0.0 {
-            ctx.record(
+            ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::FphaSpillageCoefficientPositive {
                     hydro_id: row.hydro_id.0,
                     stage_id: row.stage_id,
@@ -2050,10 +2091,12 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
         let plane_count = i - group_start;
 
         if plane_count < 1 {
-            let entity_str = format!("Hydro {current_hydro_id}");
-            ctx.record(
+            ctx.record_at(
                 "system/fpha_hyperplanes.parquet",
-                Some(&entity_str),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: current_hydro_id,
+                },
                 HydroDiagnostic::FphaStageWithoutPlanes {
                     hydro_id: current_hydro_id,
                     stage_id: current_stage_id,
@@ -2084,10 +2127,13 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
         if uses_fpha {
             continue;
         }
-        let entity = format!("Hydro {} (id={})", hydro.name, hydro.id.0);
-        ctx.record(
+        ctx.record_at(
             "system/hydros.json",
-            Some(&entity),
+            EntityLocator::NamedEntity {
+                entity_type: "Hydro",
+                name: hydro.name.clone(),
+                id: hydro.id.0,
+            },
             HydroDiagnostic::TailraceFlowNoEffect {
                 hydro_name: hydro.name.clone(),
                 hydro_id: hydro.id.0,
@@ -2118,14 +2164,17 @@ pub(super) fn check_tailrace_flow_effect(data: &ParsedData, ctx: &mut Validation
 /// message shapes.
 pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationContext) {
     for hydro in &data.hydros {
-        let entity_str = format!("Hydro {}", hydro.id.0);
+        let locator = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro.id.0,
+        };
 
         let mut seen_group_ids: HashSet<i32> = HashSet::new();
         for group in &hydro.unit_groups {
             if !seen_group_ids.insert(group.id.0) {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&entity_str),
+                    locator.clone(),
                     HydroDiagnostic::UnitGroupDuplicateId {
                         hydro_id: hydro.id.0,
                         unit_group_id: group.id.0,
@@ -2135,12 +2184,15 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         }
 
         for group in &hydro.unit_groups {
-            let group_str = format!("{entity_str} unit group {}", group.id.0);
+            let group_locator = EntityLocator::UnitGroup {
+                hydro_id: hydro.id.0,
+                unit_group_id: group.id.0,
+            };
 
             if group.min_turbined_m3s > group.max_turbined_m3s {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&group_str),
+                    group_locator.clone(),
                     HydroDiagnostic::UnitGroupTurbinedBoundsInverted {
                         hydro_id: hydro.id.0,
                         unit_group_id: group.id.0,
@@ -2151,9 +2203,9 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
             }
 
             if group.min_generation_mw > group.max_generation_mw {
-                ctx.record(
+                ctx.record_at(
                     "system/hydros.json",
-                    Some(&group_str),
+                    group_locator.clone(),
                     HydroDiagnostic::UnitGroupGenerationBoundsInverted {
                         hydro_id: hydro.id.0,
                         unit_group_id: group.id.0,
@@ -2167,9 +2219,9 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.max_turbined_m3s).sum();
         let turbined_tolerance = envelope_tolerance(hydro.max_turbined_m3s);
         if turbined_sum > hydro.max_turbined_m3s + turbined_tolerance {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::UnitGroupTurbinedMaximaExceedPlant {
                     hydro_id: hydro.id.0,
                     unit_group_sum_m3s: turbined_sum,
@@ -2182,9 +2234,9 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let generation_sum: f64 = hydro.unit_groups.iter().map(|g| g.max_generation_mw).sum();
         let generation_tolerance = envelope_tolerance(hydro.max_generation_mw);
         if generation_sum > hydro.max_generation_mw + generation_tolerance {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::UnitGroupGenerationMaximaExceedPlant {
                     hydro_id: hydro.id.0,
                     unit_group_sum_mw: generation_sum,
@@ -2201,9 +2253,9 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let min_turbined_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_turbined_m3s).sum();
         let min_turbined_tolerance = envelope_tolerance(hydro.min_turbined_m3s);
         if min_turbined_sum < hydro.min_turbined_m3s - min_turbined_tolerance {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::UnitGroupTurbinedMinimaBelowPlant {
                     hydro_id: hydro.id.0,
                     unit_group_sum_m3s: min_turbined_sum,
@@ -2216,9 +2268,9 @@ pub(super) fn check_hydro_unit_groups(data: &ParsedData, ctx: &mut ValidationCon
         let min_generation_sum: f64 = hydro.unit_groups.iter().map(|g| g.min_generation_mw).sum();
         let min_generation_tolerance = envelope_tolerance(hydro.min_generation_mw);
         if min_generation_sum < hydro.min_generation_mw - min_generation_tolerance {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(&entity_str),
+                locator.clone(),
                 HydroDiagnostic::UnitGroupGenerationMinimaBelowPlant {
                     hydro_id: hydro.id.0,
                     unit_group_sum_mw: min_generation_sum,
@@ -5860,6 +5912,84 @@ mod tests {
             assert!(
                 table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
                 "sample {name} has no row in the oracle table"
+            );
+        }
+    }
+
+    #[test]
+    fn hydro_findings_carry_their_entity_locator() {
+        use crate::validation::referential::EntityLocator;
+
+        let mut inverted = make_hydro(5, None);
+        inverted.min_storage_hm3 = 200.0;
+        inverted.max_storage_hm3 = 100.0;
+
+        let mut evaporating = make_hydro(6, None);
+        evaporating.evaporation_coefficients_mm = Some([1.0; 12]);
+
+        let mut grouped = make_hydro(7, None);
+        grouped.max_turbined_m3s = 400.0;
+        grouped.max_generation_mw = 400.0;
+        grouped.unit_groups = vec![make_unit_group(3, 1, 0.0, 400.0, 900.0, 400.0)];
+
+        let mut thermal = make_thermal(8, 0.0, 100.0);
+        thermal.entry_stage_id = Some(4);
+        thermal.exit_stage_id = Some(2);
+
+        let data = make_data(
+            vec![inverted, evaporating, grouped],
+            vec![thermal],
+            vec![],
+            make_stages(vec![0]),
+            vec![],
+            vec![],
+        );
+        let mut ctx = ValidationContext::new();
+        validate_semantic_hydro_thermal(&data, &mut ctx);
+        let entries: Vec<&ValidationEntry> =
+            ctx.errors().into_iter().chain(ctx.warnings()).collect();
+
+        for (locator, entity) in [
+            (
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: 5,
+                },
+                "Hydro 5",
+            ),
+            (
+                EntityLocator::Entity {
+                    entity_type: "Thermal",
+                    id: 8,
+                },
+                "Thermal 8",
+            ),
+            (
+                EntityLocator::UnitGroup {
+                    hydro_id: 7,
+                    unit_group_id: 3,
+                },
+                "Hydro 7 unit group 3",
+            ),
+            (
+                EntityLocator::NamedEntity {
+                    entity_type: "Hydro",
+                    name: "Hydro 6".to_owned(),
+                    id: 6,
+                },
+                "Hydro Hydro 6 (id=6)",
+            ),
+        ] {
+            assert_eq!(locator.to_string(), entity);
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
+                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
+                entries
+                    .iter()
+                    .map(|e| (&e.entity, e.locator()))
+                    .collect::<Vec<_>>()
             );
         }
     }
