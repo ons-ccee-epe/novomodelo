@@ -1168,8 +1168,8 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             };
             format!(
                 "a UHE {hydro_name} (id={hydro_id}) tem source: \"computed\", mas não tem \
-                 {missing}. O ajuste calculado da FPHA exige tailrace, hydraulic_losses, \
-                 efficiency e dados de geometria do reservatório."
+                 {missing}. O ajuste da FPHA com source: \"computed\" exige tailrace, \
+                 hydraulic_losses, efficiency e dados de geometria do reservatório."
             )
         }
         ProductionModelReason::FphaWithoutConfigEntry {
@@ -1194,7 +1194,7 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             hydro_id,
             stage,
         } => format!(
-            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: nenhum hiperplano tem \
+            "UHE {hydro_name} (id={hydro_id}), estágio {stage}: nenhum hiperplano tem \
              gamma_q > 0, então a geração não dependeria da vazão turbinada"
         ),
         ProductionModelReason::TurbinedCoefficientNegative {
@@ -1204,7 +1204,7 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             stage,
             gamma_q,
         } => format!(
-            "a UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: gamma_q deve \
+            "UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: gamma_q deve \
              ser >= 0 (mais vazão turbinada não pode diminuir a geração); recebido gamma_q = \
              {gamma_q}"
         ),
@@ -1215,7 +1215,7 @@ fn production_model_reason(reason: &ProductionModelReason) -> String {
             stage,
             kappa,
         } => format!(
-            "a UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: kappa deve \
+            "UHE {hydro_name} (id={hydro_id}), plano {plane}, estágio {stage}: kappa deve \
              estar em (0, 1] (faixa do fator de correção); recebido kappa = {kappa}"
         ),
         ProductionModelReason::ProductivityOverride(source) => PtBr.load_error(source),
@@ -1243,7 +1243,7 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             v_min,
             v_max,
         } => format!(
-            "UHE '{hydro_name}': a janela de ajuste é vazia após a resolução: \
+            "UHE '{hydro_name}': a janela de ajuste fica vazia depois de resolvida: \
              v_min={v_min} >= v_max={v_max}"
         ),
         FphaFittingError::InsufficientDiscretization {
@@ -1295,8 +1295,8 @@ fn fpha_fitting_error(err: &FphaFittingError) -> String {
             outflow_min_curr,
         } => format!(
             "UHE '{hydro_name}': os segmentos do canal de fuga deixam uma lacuna ou sobreposição \
-             na fronteira: o outflow_max={outflow_max_prev} anterior não coincide com o \
-             outflow_min={outflow_min_curr} seguinte"
+             na junção entre segmentos: o outflow_max={outflow_max_prev} anterior não coincide \
+             com o outflow_min={outflow_min_curr} seguinte"
         ),
         FphaFittingError::TailraceDiscontinuity {
             hydro_name,
@@ -1383,7 +1383,7 @@ fn evaporation_reason(reason: &EvaporationReason) -> String {
             stage,
             volume_slope_m3s_per_hm3,
         } => format!(
-            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: o \
+            "UHE {hydro_name} (id={hydro_id}), estágio {stage}: o \
              volume_slope_m3s_per_hm3 calculado ({volume_slope_m3s_per_hm3}) não é finito. \
              Verifique se os dados de geometria do reservatório têm pontos degenerados na curva \
              área-volume."
@@ -1394,7 +1394,7 @@ fn evaporation_reason(reason: &EvaporationReason) -> String {
             stage,
             intercept_m3s,
         } => format!(
-            "a UHE {hydro_name} (id={hydro_id}), estágio {stage}: o intercept_m3s calculado \
+            "UHE {hydro_name} (id={hydro_id}), estágio {stage}: o intercept_m3s calculado \
              ({intercept_m3s}) não é finito. Verifique se os dados de geometria do reservatório \
              têm pontos degenerados na curva área-volume."
         ),
@@ -1826,8 +1826,8 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             hydro_name,
             stage,
         } => format!(
-            "a UHE FPHA {hydro_name} (id={hydro_id}) não consegue derivar ρ_eq para o estágio \
-             {stage}: não há um par de geometria VHA + ρ_esp e não existe linha de \
+            "não é possível derivar ρ_eq da UHE {hydro_name} (id={hydro_id}), com modelo FPHA, \
+             para o estágio {stage}: não há um par de geometria VHA + ρ_esp e não existe linha de \
              substituição. Correção: (1) forneça linhas de geometria do reservatório (VHA) e \
              specific_productivity (ρ_esp) para esta UHE, (2) adicione uma linha em \
              system/hydro_energy_productivity.parquet ou (3) altere o generation_model da UHE \

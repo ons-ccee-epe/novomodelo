@@ -1922,6 +1922,64 @@ fn pt_br_loop_parameter_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_production_model_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let cases = [
+        (
+            reason("NoPositiveTurbinedCoefficient"),
+            "UHE Furnas (id=3), estágio 5: nenhum hiperplano tem gamma_q > 0",
+            "a UHE Furnas",
+        ),
+        (
+            reason("TurbinedCoefficientNegative"),
+            "UHE Furnas (id=3), plano 2, estágio 5: gamma_q deve ser >= 0",
+            "a UHE Furnas",
+        ),
+        (
+            reason("CorrectionFactorOutOfRange"),
+            "UHE Furnas (id=3), plano 2, estágio 5: kappa deve estar em (0, 1]",
+            "a UHE Furnas",
+        ),
+        (
+            reason("SlopeNotFinite"),
+            "UHE Furnas (id=3), estágio 5: o volume_slope_m3s_per_hm3 calculado",
+            "a UHE Furnas",
+        ),
+        (
+            reason("InterceptNotFinite"),
+            "UHE Furnas (id=3), estágio 5: o intercept_m3s calculado",
+            "a UHE Furnas",
+        ),
+        (
+            reason("FphaFitting::TailraceGap"),
+            "deixam uma lacuna ou sobreposição na junção entre segmentos: o \
+             outflow_max=1000 anterior",
+            "na fronteira",
+        ),
+        (
+            reason("ComputedPrerequisiteMissing"),
+            "O ajuste da FPHA com source: \"computed\" exige tailrace, hydraulic_losses, \
+             efficiency e dados de geometria do reservatório.",
+            "O ajuste calculado da FPHA",
+        ),
+        (
+            reason("EnergyConversion::FphaMissingEquivalentProductivity"),
+            "não é possível derivar ρ_eq da UHE Furnas (id=5), com modelo FPHA, para o estágio 2:",
+            "a UHE FPHA Furnas",
+        ),
+        (
+            reason("FphaFitting::EmptyFittingWindow"),
+            "a janela de ajuste fica vazia depois de resolvida: v_min=100 >= v_max=50",
+            "é vazia após a resolução",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
