@@ -2299,7 +2299,160 @@ fn pt_br_locators_translate_prose_and_keep_identifiers() {
         constraint_id: 7,
         term_index: 2,
     });
-    assert!(term.starts_with("GenericConstraint 7"), "{term}");
+    assert!(term.starts_with("restrição genérica 7"), "{term}");
+}
+
+#[test]
+fn pt_br_entity_type_table_maps_every_library_label() {
+    const SOURCES: [&str; 4] = [
+        include_str!("../../novomodelo-io/src/validation/referential.rs"),
+        include_str!("../../novomodelo-core/src/system/validate.rs"),
+        include_str!("../../novomodelo-core/src/system/builder.rs"),
+        include_str!("../../novomodelo-core/src/system/mod.rs"),
+    ];
+    const LABEL_FIELDS: [&str; 5] = [
+        "entity_type: \"",
+        "source_entity_type: \"",
+        "expected_type: \"",
+        "target_entity: \"",
+        "entity: \"",
+    ];
+    let mut labels = BTreeSet::new();
+    for source in SOURCES {
+        let production = source
+            .split_once("#[cfg(test)]")
+            .map_or(source, |(head, _)| head);
+        for field in LABEL_FIELDS {
+            for (at, _) in production.match_indices(field) {
+                let rest = &production[at + field.len()..];
+                if let Some(end) = rest.find('"') {
+                    labels.insert(&rest[..end]);
+                }
+            }
+        }
+    }
+    let has_row = |label: &'static str| {
+        PtBr.core_validation_error(&ValidationError::DuplicateId {
+            entity_type: label,
+            id: EntityId(1),
+        }) != format!("id de {label} duplicado: 1")
+    };
+    for label in &labels {
+        if label.starts_with(|c: char| c.is_ascii_uppercase()) {
+            assert!(
+                has_row(label),
+                "{label} has no row in the entity-type table"
+            );
+        }
+    }
+    for label in ["hydro", "thermal"] {
+        assert!(
+            has_row(label),
+            "{label} has no row in the entity-type table"
+        );
+    }
+    assert!(labels.len() >= 9, "{labels:?}");
+}
+
+#[test]
+fn pt_br_entity_type_labels_translate_locators_and_references() {
+    let locate = |location| {
+        let finding = Diagnostic::Referential(ReferentialDiagnostic::UndeclaredEntity {
+            location,
+            target_entity: "Bus",
+            id: 1,
+            field: "bus_id",
+        });
+        PtBr.entity(&finding, None)
+            .expect("a located finding has an entity")
+    };
+    assert_eq!(
+        locate(EntityLocator::Entity {
+            entity_type: "Bus",
+            id: 3
+        }),
+        "barramento 3"
+    );
+    assert_eq!(
+        locate(EntityLocator::UnitGroup {
+            hydro_id: 5,
+            unit_group_id: 2
+        }),
+        "grupo de unidades geradoras 2 da UHE 5"
+    );
+    assert_eq!(
+        locate(EntityLocator::ConstraintTerm {
+            constraint_id: 7,
+            term_index: 2
+        }),
+        "restrição genérica 7 termo[2]"
+    );
+    assert_eq!(
+        locate(EntityLocator::CorrelationEntity {
+            entity_type: "inflow",
+            id: 3
+        }),
+        "entidade de correlação (inflow, 3)"
+    );
+    assert_eq!(
+        locate(EntityLocator::BoundaryPlant {
+            collection: "hydros",
+            key: "hydro_id",
+            id: 3
+        }),
+        "hydros[hydro_id=3]"
+    );
+    let undeclared = PtBr.diagnostic(&Diagnostic::Referential(
+        ReferentialDiagnostic::UndeclaredEntity {
+            location: EntityLocator::Entity {
+                entity_type: "Line",
+                id: 1,
+            },
+            target_entity: "Bus",
+            id: 99,
+            field: "source_bus_id",
+        },
+    ));
+    assert!(
+        undeclared
+            .contains("referencia, pelo campo 'source_bus_id', o barramento 99, que não existe"),
+        "{undeclared}"
+    );
+    let stub = PtBr.diagnostic(&Diagnostic::Referential(
+        ReferentialDiagnostic::UndeclaredStubContract {
+            constraint_id: 7,
+            term_index: 2,
+            contract_id: 4,
+        },
+    ));
+    assert!(
+        stub.contains("referencia o contrato de energia 4, que é uma entidade fictícia"),
+        "{stub}"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::DuplicateId {
+            entity_type: "Thermal",
+            id: EntityId(4)
+        }),
+        "id de UTE duplicado: 4"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::DuplicateId {
+            entity_type: "Widget",
+            id: EntityId(4)
+        }),
+        "id de Widget duplicado: 4"
+    );
+    assert_eq!(
+        PtBr.core_validation_error(&ValidationError::InvalidReference {
+            source_entity_type: "Line",
+            source_id: EntityId(1),
+            field_name: "source_bus_id",
+            referenced_id: EntityId(9),
+            expected_type: "Bus"
+        }),
+        "linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9"
+    );
 }
 
 #[test]
@@ -3201,9 +3354,9 @@ fn pt_br_core_validation_errors_keep_identifiers_verbatim() {
     let verbatim: [(&str, &[&str]); 6] = [
         (
             "InvalidReference",
-            &["Hydro", "id 3", "'bus_id'", "id 99", "Bus"],
+            &["UHE 3", "'bus_id'", "barramento com id 99"],
         ),
-        ("DuplicateId", &["Thermal", ": 5"]),
+        ("DuplicateId", &["UTE", ": 5"]),
         ("CascadeCycle", &["[1, 2, 3]"]),
         (
             "InvalidFillingConfig",
@@ -3883,13 +4036,14 @@ fn pt_br_structural_reference_diagnostics_print_the_decided_wording() {
     assert!(!removed.contains("por linhas direct_mw"), "{removed}");
     let undeclared = referential("UndeclaredEntity");
     assert!(
-        undeclared.contains("referencia, pelo campo 'source_bus_id', Bus 99, que não existe"),
+        undeclared
+            .contains("referencia, pelo campo 'source_bus_id', o barramento 99, que não existe"),
         "{undeclared}"
     );
     assert!(!undeclared.contains("inexistente"), "{undeclared}");
     let undeclared_term = referential("UndeclaredTermEntity");
     assert!(
-        undeclared_term.contains("referencia Hydro 99, que não existe"),
+        undeclared_term.contains("referencia a UHE 99, que não existe"),
         "{undeclared_term}"
     );
     assert!(

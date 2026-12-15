@@ -51,7 +51,7 @@ use novomodelo_stochastic::{
     UnsupportedNoiseMethodReason,
 };
 
-use super::pt_br::{PtBr, plural};
+use super::pt_br::{PtBr, entity_type_label, plural};
 use super::{DiagnosticText, ErrorText, PayloadText};
 
 impl PayloadText for PtBr {
@@ -97,11 +97,13 @@ impl PayloadText for PtBr {
                 referenced_id,
                 expected_type,
             } => format!(
-                "{source_entity_type} com id {source_id} tem referência inválida no campo \
-                 '{field_name}': o id {referenced_id} de {expected_type} não existe"
+                "{} {source_id} tem referência inválida no campo '{field_name}': não existe {} com \
+                 id {referenced_id}",
+                entity_type_label(source_entity_type),
+                entity_type_label(expected_type)
             ),
             ValidationError::DuplicateId { entity_type, id } => {
-                format!("id de {entity_type} duplicado: {id}")
+                format!("id de {} duplicado: {id}", entity_type_label(entity_type))
             }
             ValidationError::CascadeCycle { cycle_ids } => {
                 let ids = cycle_ids

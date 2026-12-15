@@ -51,6 +51,61 @@ pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -
     if n == N::from(1) { one } else { many }
 }
 
+const ENTITY_TYPES: &[(&str, &str, &str)] = &[
+    ("Hydro", "UHE", "a UHE"),
+    ("hydro", "UHE", "a UHE"),
+    ("Thermal", "UTE", "a UTE"),
+    ("thermal", "UTE", "a UTE"),
+    ("Bus", "barramento", "o barramento"),
+    ("Line", "linha", "a linha"),
+    (
+        "NonControllableSource",
+        "fonte não despachável",
+        "a fonte não despachável",
+    ),
+    ("PumpingStation", "usina elevatória", "a usina elevatória"),
+    (
+        "EnergyContract",
+        "contrato de energia",
+        "o contrato de energia",
+    ),
+    (
+        "GenericConstraint",
+        "restrição genérica",
+        "a restrição genérica",
+    ),
+    ("Stage", "estágio", "o estágio"),
+];
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+pub(super) fn entity_type_label(label: &str) -> &str {
+    ENTITY_TYPES
+        .iter()
+        .find(|(known, ..)| *known == label)
+        .map_or(label, |(_, term, _)| term)
+}
+
+#[cfg_attr(
+    not(feature = "pt-br"),
+    allow(
+        dead_code,
+        reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
+    )
+)]
+fn entity_type_reference(label: &str) -> String {
+    ENTITY_TYPES
+        .iter()
+        .find(|(known, ..)| *known == label)
+        .map_or(label, |(_, _, term)| term)
+        .to_owned()
+}
+
 impl NumberText for PtBr {
     fn num_sci(&self, v: f64) -> String {
         En.num_sci(v)
@@ -1616,8 +1671,9 @@ impl PtBr {
                 id,
                 field,
             } => format!(
-                "{} referencia, pelo campo '{field}', {target_entity} {id}, que não existe",
-                entity_locator(location)
+                "{} referencia, pelo campo '{field}', {} {id}, que não existe",
+                entity_locator(location),
+                entity_type_reference(target_entity)
             ),
             ReferentialDiagnostic::UnknownCorrelationEntityType { entity_type } => format!(
                 "entity_type '{entity_type}' desconhecido; os tipos válidos são: inflow, load, ncs"
@@ -1664,8 +1720,9 @@ impl PtBr {
                 entity,
                 id,
             } => format!(
-                "{} referencia {entity} {id}, que não existe",
-                entity_locator(location)
+                "{} referencia {} {id}, que não existe",
+                entity_locator(location),
+                entity_type_reference(entity)
             ),
             ReferentialDiagnostic::BusWithoutUnitGroup {
                 constraint_id,
@@ -1687,8 +1744,8 @@ impl PtBr {
                 term_index,
                 contract_id,
             } => format!(
-                "{} referencia Contract {contract_id}, que é uma entidade fictícia (stub) sem \
-                 efeito no PL",
+                "{} referencia o contrato de energia {contract_id}, que é uma entidade fictícia \
+                 (stub) sem efeito no PL",
                 entity_locator(&EntityLocator::ConstraintTerm {
                     constraint_id: *constraint_id,
                     term_index: *term_index,
@@ -3736,13 +3793,15 @@ impl PtBr {
 fn entity_locator(l: &EntityLocator) -> String {
     match l {
         EntityLocator::Row { row_type, index } => format!("{row_type}[{index}]"),
-        EntityLocator::Entity { entity_type, id } => format!("{entity_type} {id}"),
+        EntityLocator::Entity { entity_type, id } => {
+            format!("{} {id}", entity_type_label(entity_type))
+        }
         EntityLocator::UnitGroup {
             hydro_id,
             unit_group_id,
-        } => format!("grupo de unidades geradoras {unit_group_id} de Hydro {hydro_id}"),
+        } => format!("grupo de unidades geradoras {unit_group_id} da UHE {hydro_id}"),
         EntityLocator::CorrelationEntity { entity_type, id } => {
-            format!("CorrelationEntity({entity_type}, {id})")
+            format!("entidade de correlação ({entity_type}, {id})")
         }
         EntityLocator::BoundaryPlant {
             collection,
@@ -3752,7 +3811,7 @@ fn entity_locator(l: &EntityLocator) -> String {
         EntityLocator::ConstraintTerm {
             constraint_id,
             term_index,
-        } => format!("GenericConstraint {constraint_id} term[{term_index}]"),
+        } => format!("restrição genérica {constraint_id} termo[{term_index}]"),
         EntityLocator::DataRead {
             constraint_id,
             kind,
@@ -3763,7 +3822,7 @@ fn entity_locator(l: &EntityLocator) -> String {
                 DataReadKind::HydroAvailability => "hydro_availability",
             };
             match constraint_id {
-                Some(constraint_id) => format!("GenericConstraint {constraint_id} {kind}({id})"),
+                Some(constraint_id) => format!("restrição genérica {constraint_id} {kind}({id})"),
                 None => format!("{kind}({id})"),
             }
         }
