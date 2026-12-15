@@ -15,6 +15,7 @@ use novomodelo_core::{
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -300,9 +301,12 @@ pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContex
         let hydro_id = hydro.id.0;
 
         if !t.is_finite() || t < 0.0 {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(format!("Hydro {hydro_id}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
                 TravelTimeDiagnostic::NotFiniteOrNegative {
                     hydro_id,
                     travel_time_hours: t,
@@ -312,9 +316,12 @@ pub(super) fn validate_travel_time(data: &ParsedData, ctx: &mut ValidationContex
         }
 
         if t == 0.0 {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(format!("Hydro {hydro_id}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
                 TravelTimeDiagnostic::ZeroTreatedAsUndeclared { hydro_id },
             );
             continue;
@@ -387,9 +394,12 @@ fn check_recourse_downstream_not_operating(
                 continue;
             }
             let window_end = anchor + arrival_depth(t, anchor, study_durations);
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(format!("Hydro {}", downstream_id.0)),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: downstream_id.0,
+                },
                 TravelTimeDiagnostic::DownstreamNotOperating {
                     downstream_id: downstream_id.0,
                     hydro_id: hydro.id.0,
@@ -448,9 +458,12 @@ fn check_chronological_confluence_heterogeneous_travel_time(
         if arcs.iter().all(|&(_, t)| (t - first_t).abs() < 1e-9) {
             continue;
         }
-        ctx.record(
+        ctx.record_at(
             "system/hydros.json",
-            Some(format!("Hydro {downstream_id}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: downstream_id.0,
+            },
             TravelTimeDiagnostic::HeterogeneousConfluence {
                 downstream_id: downstream_id.0,
                 arcs,
@@ -498,9 +511,12 @@ fn check_negligible_ratio(
     if max_ratio >= NEGLIGIBLE_RATIO_THRESHOLD {
         return;
     }
-    ctx.record(
+    ctx.record_at(
         "system/hydros.json",
-        Some(format!("Hydro {hydro_id}")),
+        EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro_id,
+        },
         TravelTimeDiagnostic::Negligible {
             hydro_id,
             travel_time_hours: t,
@@ -529,9 +545,12 @@ fn check_horizon_inertness(
         if window_reaches_any_period(t, future[0], future) {
             continue;
         }
-        ctx.record(
+        ctx.record_at(
             "system/hydros.json",
-            Some(format!("Hydro {hydro_id}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hydro_id,
+            },
             TravelTimeDiagnostic::BeyondHorizon {
                 hydro_id,
                 travel_time_hours: t,
@@ -589,9 +608,12 @@ fn check_defluence_coverage(
         .filter(|e| e.hydro_id.0 == hydro_id)
     {
         if w.end_date > start_0 {
-            ctx.record(
+            ctx.record_at(
                 seed_file,
-                Some(format!("Hydro {hydro_id}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
                 TravelTimeDiagnostic::DefluenceFutureDated {
                     hydro_id,
                     window_start: w.start_date,
@@ -621,9 +643,12 @@ fn check_defluence_coverage(
         return;
     }
 
-    ctx.record(
+    ctx.record_at(
         seed_file,
-        Some(format!("Hydro {hydro_id}")),
+        EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: hydro_id,
+        },
         TravelTimeDiagnostic::DefluencesUncovered {
             hydro_id,
             travel_time_hours: t,
@@ -1321,6 +1346,72 @@ mod tests {
                 table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
                 "sample {name} has no row in the oracle table"
             );
+        }
+    }
+
+    #[test]
+    fn travel_time_findings_carry_their_entity_locator() {
+        let arc_from_hydro_1 = |t: f64, past_defluences: Vec<HydroPastDefluence>| {
+            let stages = make_stages_with_pre_study(3, 720.0, 2, 720.0);
+            let mut data = make_data(
+                vec![make_hydro_with_travel_time(1, 2, Some(t))],
+                vec![],
+                vec![],
+                stages,
+                vec![],
+                vec![],
+            );
+            data.initial_conditions.past_defluences = past_defluences;
+            data
+        };
+        let future_window = vec![defluence_window(
+            1,
+            chrono::NaiveDate::from_ymd_opt(2023, 12, 30).unwrap(),
+            chrono::NaiveDate::from_ymd_opt(2024, 1, 5).unwrap(),
+        )];
+        let mut not_yet_entered = make_hydro(2, None);
+        not_yet_entered.entry_stage_id = Some(3);
+        let mut into_not_yet_entered = make_data(
+            vec![
+                make_hydro_with_travel_time(1, 2, Some(48.0)),
+                not_yet_entered,
+            ],
+            vec![],
+            vec![],
+            make_stages_with_pre_study(4, 720.0, 1, 720.0),
+            vec![],
+            vec![],
+        );
+        into_not_yet_entered.initial_conditions.past_defluences = covering_defluences(1, 48.0);
+
+        let cases = vec![
+            (arc_from_hydro_1(-5.0, vec![]), 1),
+            (arc_from_hydro_1(0.0, vec![]), 1),
+            (arc_from_hydro_1(6.0, covering_defluences(1, 6.0)), 1),
+            (arc_from_hydro_1(1500.0, covering_defluences(1, 1500.0)), 1),
+            (arc_from_hydro_1(48.0, vec![]), 1),
+            (arc_from_hydro_1(48.0, future_window), 1),
+            (into_not_yet_entered, 2),
+            (confluence_data(48.0, 96.0, true), 3),
+        ];
+        for (data, id) in cases {
+            let mut ctx = ValidationContext::new();
+            validate_travel_time(&data, &mut ctx);
+            let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+            let locator = EntityLocator::Entity {
+                entity_type: "Hydro",
+                id,
+            };
+
+            assert!(!entries.is_empty(), "no finding recorded for hydro {id}");
+            for entry in entries {
+                assert_eq!(entry.locator(), Some(&locator), "{entry:?}");
+                assert_eq!(
+                    entry.entity.as_deref(),
+                    Some(locator.to_string().as_str()),
+                    "{entry:?}"
+                );
+            }
         }
     }
 }

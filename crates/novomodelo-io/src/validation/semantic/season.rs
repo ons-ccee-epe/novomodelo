@@ -5,6 +5,7 @@ use std::fmt;
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -248,9 +249,12 @@ pub(super) fn check_season_id_consistency(data: &ParsedData, ctx: &mut Validatio
             continue;
         };
         if !valid_ids.contains(&sid) {
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("Stage {}", stage.id)),
+                EntityLocator::Entity {
+                    entity_type: "Stage",
+                    id: stage.id,
+                },
                 SeasonDiagnostic::StageSeasonUndefined {
                     stage_id: stage.id,
                     season_id: sid,
@@ -303,9 +307,9 @@ pub(super) fn check_season_id_consistency(data: &ParsedData, ctx: &mut Validatio
         let mut stage_durations: Vec<(i32, i64)> =
             members.iter().map(|s| (s.id, stage_days(s))).collect();
         stage_durations.sort_unstable();
-        ctx.record(
+        ctx.record_at(
             "stages.json",
-            Some(format!("Season {sid}")),
+            EntityLocator::Season { id: sid },
             SeasonDiagnostic::SeasonDurationSpread {
                 season_id: sid,
                 stage_days: stage_durations,
@@ -439,9 +443,12 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         .collect();
     finer_violations.sort_unstable();
     for (hid, sid, yr, count) in finer_violations {
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hid}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hid,
+            },
             SeasonDiagnostic::HistoryFinerThanSeason {
                 hydro_id: hid,
                 observation_count: count,
@@ -479,9 +486,12 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
     }
     coarser_violations.sort_unstable();
     for (hid, sid, yr) in coarser_violations {
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hid}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hid,
+            },
             SeasonDiagnostic::HistoryCoarserThanSeason {
                 hydro_id: hid,
                 season_id: sid,
@@ -538,9 +548,9 @@ pub(super) fn check_season_observation_coverage(
         .iter()
         .filter(|s| season_obs_count.get(&s.id).copied().unwrap_or(0) == 0)
     {
-        ctx.record(
+        ctx.record_at(
             "stages.json",
-            Some(format!("Season {}", season.id)),
+            EntityLocator::Season { id: season.id },
             SeasonDiagnostic::SeasonWithoutObservations {
                 season_id: season.id,
                 label: season.label.clone(),
@@ -565,9 +575,9 @@ pub(super) fn check_season_contiguity(
     let mut unreferenced: Vec<usize> = defined_ids.difference(&referenced_ids).copied().collect();
     unreferenced.sort_unstable();
     for sid in unreferenced {
-        ctx.record(
+        ctx.record_at(
             "stages.json",
-            Some(format!("Season {sid}")),
+            EntityLocator::Season { id: sid },
             SeasonDiagnostic::SeasonUnreferenced { season_id: sid },
         );
     }
@@ -2250,6 +2260,66 @@ mod tests {
             assert!(
                 table.iter().any(|(diagnostic, _, _)| *diagnostic == sample),
                 "sample {name} has no row in the oracle table"
+            );
+        }
+    }
+
+    #[test]
+    fn season_findings_carry_their_entity_locator() {
+        use chrono::NaiveDate;
+
+        let mut undefined = make_stages_with_explicit_season_map(3, 4);
+        undefined.stages[1].season_id = Some(15);
+        let spread = make_stages_for_resolution_check(vec![
+            (
+                0,
+                NaiveDate::from_ymd_opt(2024, 1, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2024, 1, 31).unwrap(),
+                0,
+            ),
+            (
+                1,
+                NaiveDate::from_ymd_opt(2024, 4, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2024, 7, 1).unwrap(),
+                0,
+            ),
+        ]);
+
+        let mut ctx = ValidationContext::new();
+        for stages in [undefined, spread] {
+            let data = make_data_5b(
+                vec![make_hydro_ordered_penalties(1)],
+                stages,
+                vec![make_bus_with_deficit(1, 10.0)],
+                vec![],
+                vec![],
+                None,
+            );
+            check_season_id_consistency(&data, &mut ctx);
+        }
+        let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+
+        for (locator, entity) in [
+            (
+                EntityLocator::Entity {
+                    entity_type: "Stage",
+                    id: 1,
+                },
+                "Stage 1",
+            ),
+            (EntityLocator::Season { id: 3 }, "Season 3"),
+            (EntityLocator::Season { id: 0 }, "Season 0"),
+        ] {
+            assert_eq!(locator.to_string(), entity);
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
+                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
+                entries
+                    .iter()
+                    .map(|e| (&e.entity, e.locator()))
+                    .collect::<Vec<_>>()
             );
         }
     }

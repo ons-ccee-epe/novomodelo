@@ -18,6 +18,7 @@ use novomodelo_stochastic::{DerivedInflowSeeds, derive_inflow_seeds};
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
@@ -529,9 +530,12 @@ fn check_conditioning_window_bound(data: &ParsedData, ctx: &mut ValidationContex
         if obs.end_date <= study_start {
             continue;
         }
-        ctx.record(
+        ctx.record_at(
             format.plant_values_file(),
-            Some(format!("Hydro {}", obs.hydro_id.0)),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: obs.hydro_id.0,
+            },
             InflowSeedingDiagnostic::ConditioningPastStudyStart {
                 hydro_id: obs.hydro_id.0,
                 window_start: obs.start_date,
@@ -569,9 +573,12 @@ fn check_inprogress_partial_coverage(
             continue;
         }
         let hydro_id = hydro.id.0;
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hydro_id}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hydro_id,
+            },
             InflowSeedingDiagnostic::PartialCurrentPeriod {
                 hydro_id,
                 period_start: in_progress.start,

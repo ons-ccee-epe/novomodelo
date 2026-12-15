@@ -1768,9 +1768,12 @@ fn check_generic_constraint_bounds_validity(data: &ParsedData, ctx: &mut Validat
         if (gc.bound_lower.is_some() || gc.bound_upper.is_some())
             && !constraints_with_rows.contains(&gc.id.0)
         {
-            ctx.record(
+            ctx.record_at(
                 "constraints/generic_constraints.json",
-                Some(format!("GenericConstraint {}", gc.id.0)),
+                EntityLocator::Entity {
+                    entity_type: "GenericConstraint",
+                    id: gc.id.0,
+                },
                 ReferentialDiagnostic::GenericBoundReferenceWithoutRows {
                     constraint_id: gc.id.0,
                 },

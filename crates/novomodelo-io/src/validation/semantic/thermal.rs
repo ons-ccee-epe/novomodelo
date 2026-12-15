@@ -17,6 +17,7 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::{BoundaryFormat, ParsedData},
 };
@@ -834,9 +835,12 @@ impl fmt::Display for ThermalDiagnostic {
 pub(super) fn check_thermal_generation_bounds(data: &ParsedData, ctx: &mut ValidationContext) {
     for thermal in &data.thermals {
         if thermal.min_generation_mw > thermal.max_generation_mw {
-            ctx.record(
+            ctx.record_at(
                 "system/thermals.json",
-                Some(format!("Thermal {}", thermal.id.0)),
+                EntityLocator::Entity {
+                    entity_type: "Thermal",
+                    id: thermal.id.0,
+                },
                 ThermalDiagnostic::GenerationBoundsInverted {
                     thermal_id: thermal.id.0,
                     min_generation_mw: thermal.min_generation_mw,

@@ -15,7 +15,7 @@ use novomodelo_core::Hydro;
 use novomodelo_core::entities::HydroGenerationModel;
 
 use super::rules::ValidationRule;
-use super::{ValidationContext, rules, schema::ParsedData};
+use super::{ValidationContext, referential::EntityLocator, rules, schema::ParsedData};
 use crate::extensions::ProductionModelConfig;
 
 // ── DimensionalDiagnostic ─────────────────────────────────────────────────────
@@ -243,9 +243,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 }
 
                 if !inflow_pairs.contains(&(hydro.id.0, stage_id)) {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/inflow_seasonal_stats.parquet",
-                        Some(format!("Hydro {}", hydro.id.0)),
+                        EntityLocator::Entity {
+                            entity_type: "Hydro",
+                            id: hydro.id.0,
+                        },
                         DimensionalDiagnostic::InflowStatsMissing {
                             hydro_id: hydro.id.0,
                             stage_id,
@@ -266,9 +269,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
         for bus in &data.buses {
             for &stage_id in &study_stage_ids {
                 if !load_pairs.contains(&(bus.id.0, stage_id)) {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/load_seasonal_stats.parquet",
-                        Some(format!("Bus {}", bus.id.0)),
+                        EntityLocator::Entity {
+                            entity_type: "Bus",
+                            id: bus.id.0,
+                        },
                         DimensionalDiagnostic::LoadStatsMissing {
                             bus_id: bus.id.0,
                             stage_id,
@@ -356,9 +362,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 continue;
             }
             if !hydros_with_hyperplanes.contains(&hydro_id) {
-                ctx.record(
+                ctx.record_at(
                     "system/fpha_hyperplanes.parquet",
-                    Some(format!("Hydro {hydro_id}")),
+                    EntityLocator::Entity {
+                        entity_type: "Hydro",
+                        id: hydro_id,
+                    },
                     DimensionalDiagnostic::FphaHyperplanesMissing { hydro_id },
                 );
             }
@@ -375,9 +384,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
 
         for &hydro_id in &fpha_hydro_ids {
             if !geometry_row_counts.contains_key(&hydro_id) {
-                ctx.record(
+                ctx.record_at(
                     "system/hydro_geometry.parquet",
-                    Some(format!("Hydro {hydro_id}")),
+                    EntityLocator::Entity {
+                        entity_type: "Hydro",
+                        id: hydro_id,
+                    },
                     DimensionalDiagnostic::GeometryRowsMissing { hydro_id },
                 );
             }

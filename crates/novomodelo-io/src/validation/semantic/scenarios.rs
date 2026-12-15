@@ -20,6 +20,7 @@ use crate::stage_resolve::StageResolveError;
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -1104,9 +1105,12 @@ pub(super) fn check_fpha_precomputed_plane_at_zero_turbining(
             plane_id,
             v_min,
         } = *lowest;
-        ctx.record(
+        ctx.record_at(
             "system/fpha_hyperplanes.parquet",
-            Some(format!("Hydro {}", hydro.id.0)),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id: hydro.id.0,
+            },
             ScenariosDiagnostic::FphaPlaneNegativeAtZeroTurbining {
                 hydro_id: hydro.id.0,
                 pair_count: n_pairs,
@@ -1153,9 +1157,12 @@ pub(super) fn check_scenario_models(data: &ParsedData, ctx: &mut ValidationConte
     }
     for row in &data.inflow_seasonal_stats {
         if row.std_m3s == 0.0 {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_seasonal_stats.parquet",
-                Some(format!("Hydro {}", row.hydro_id.0)),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: row.hydro_id.0,
+                },
                 ScenariosDiagnostic::InflowStdZero {
                     hydro_id: row.hydro_id.0,
                     stage_id: row.stage_id,
@@ -1270,9 +1277,12 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
             .copied()
             .collect();
         if !unresolved.is_empty() {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(format!("Hydro {hydro_id}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
                 ScenariosDiagnostic::ArCoefficientSeasonUnresolved {
                     hydro_id,
                     stage_ids: unresolved,
@@ -1312,9 +1322,12 @@ pub(super) fn check_par_stationarity(data: &ParsedData, ctx: &mut ValidationCont
         };
 
         if let Err(rejection) = result {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_ar_coefficients.parquet",
-                Some(format!("Hydro {hydro_id}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro_id,
+                },
                 par_rejection_diagnostic(hydro_id, &rejection),
             );
         }
@@ -1850,9 +1863,12 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         .collect();
     missing_hydros.sort_unstable();
     for id in missing_hydros {
-        ctx.record(
+        ctx.record_at(
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {id}")),
+            EntityLocator::Entity {
+                entity_type: "Hydro",
+                id,
+            },
             ScenariosDiagnostic::EstimationHydroWithoutHistory { hydro_id: id },
         );
     }
@@ -1889,9 +1905,12 @@ pub(super) fn check_estimation_prerequisites(data: &ParsedData, ctx: &mut Valida
         // Sort for deterministic output order.
         violations.sort_unstable_by_key(|&(hid, sid, _)| (hid, sid));
         for (hid, sid, n) in violations {
-            ctx.record(
+            ctx.record_at(
                 "scenarios/inflow_history.parquet",
-                Some(format!("Hydro {hid}")),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hid,
+                },
                 ScenariosDiagnostic::EstimationFewObservations {
                     hydro_id: hid,
                     season_id: sid,
@@ -2033,9 +2052,12 @@ pub(super) fn check_filling_sufficiency(data: &ParsedData, ctx: &mut ValidationC
         let tolerance = envelope_tolerance(required);
 
         if capacity < required - tolerance {
-            ctx.record(
+            ctx.record_at(
                 "system/hydros.json",
-                Some(format!("Hydro {}", hydro.id.0)),
+                EntityLocator::Entity {
+                    entity_type: "Hydro",
+                    id: hydro.id.0,
+                },
                 ScenariosDiagnostic::FillingScheduleShortOfDeadVolume {
                     hydro_id: hydro.id.0,
                     entry_stage_id: entry,

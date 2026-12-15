@@ -13,6 +13,7 @@ use novomodelo_core::{Hydro, PumpingStation};
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -118,9 +119,12 @@ impl fmt::Display for PumpingDiagnostic {
 pub(super) fn check_pumping_semantics(data: &ParsedData, ctx: &mut ValidationContext) {
     for station in &data.pumping_stations {
         if station.source_hydro_id == station.destination_hydro_id {
-            ctx.record(
+            ctx.record_at(
                 "system/pumping_stations.json",
-                Some(format!("PumpingStation {}", station.id.0)),
+                EntityLocator::Entity {
+                    entity_type: "PumpingStation",
+                    id: station.id.0,
+                },
                 PumpingDiagnostic::SameEndpoints {
                     station_id: station.id.0,
                     hydro_id: station.source_hydro_id.0,
@@ -152,9 +156,12 @@ pub(super) fn check_pumping_operating_window(data: &ParsedData, ctx: &mut Valida
             let Some(stage_id) = first_stage_outside_operating_window(data, station, hydro) else {
                 continue;
             };
-            ctx.record(
+            ctx.record_at(
                 "system/pumping_stations.json",
-                Some(format!("PumpingStation {}", station.id.0)),
+                EntityLocator::Entity {
+                    entity_type: "PumpingStation",
+                    id: station.id.0,
+                },
                 PumpingDiagnostic::EndpointNotOperating {
                     station_id: station.id.0,
                     stage_id,
