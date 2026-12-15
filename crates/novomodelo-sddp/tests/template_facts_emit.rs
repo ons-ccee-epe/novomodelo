@@ -32,7 +32,7 @@ const LP_FACT_GROUPS: [&str; 7] = [
     "lp.objective",
     "lp.scaling",
 ];
-const GOLDEN_CASES: [&str; 5] = ["D06", "D15", "D30", "D34", "D41"];
+const GOLDEN_CASES: [&str; 7] = ["D06", "D15", "D30", "D34", "D41", "S01", "S01C"];
 
 #[cfg(feature = "highs")]
 mod backend {

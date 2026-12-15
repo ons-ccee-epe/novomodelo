@@ -11,6 +11,28 @@ on:
         description: Head revision (a commit, a tag or origin/<branch>)
         required: true
         default: HEAD
+      all_decks:
+        description: Run every committed deck in the CLI layer instead of the fixed list (the job timeout becomes 180 minutes)
+        type: boolean
+        default: false
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/novomodelo-cli/**"
+      - "crates/novomodelo-comm/**"
+      - "crates/novomodelo-core/**"
+      - "crates/novomodelo-io/**"
+      - "crates/novomodelo-sddp/**"
+      - "crates/novomodelo-solver/**"
+      - "crates/novomodelo-stochastic/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "examples/**"
+      - "scripts/ci/run-differential.sh"
+      - "scripts/ci/differential_compare.py"
+      - "scripts/ci/differential-remap.txt"
+      - ".github/workflows/differential.yml"
 
 permissions:
   contents: read
@@ -27,7 +49,7 @@ jobs:
   differential:
     name: Differential (base vs head)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.all_decks && 180 || 60 }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -44,11 +66,16 @@ jobs:
       - name: Compare the base and head revisions
         env:
           DIFFERENTIAL_PYTHON: python
-          BASE_REV: ${{ inputs.base }}
-          HEAD_REV: ${{ inputs.head }}
+          BASE_REV: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.base }}
+          HEAD_REV: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || inputs.head }}
+          ALL_DECKS: ${{ inputs.all_decks }}
         run: |
+          args=()
+          if [[ "$ALL_DECKS" == "true" ]]; then
+            args+=(--all-decks)
+          fi
           status=0
-          bash scripts/ci/run-differential.sh --base "$BASE_REV" --head "$HEAD_REV" --out "${{ runner.temp }}/differential" || status=$?
+          bash scripts/ci/run-differential.sh --base "$BASE_REV" --head "$HEAD_REV" --out "${{ runner.temp }}/differential" "${args[@]}" || status=$?
           report="${{ runner.temp }}/differential/report/differential-report.md"
           if [[ -f "$report" ]]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"

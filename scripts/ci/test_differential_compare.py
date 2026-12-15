@@ -25,7 +25,16 @@ _EXPECTED_EXIT_CODE: dict[str, int] = {
     "empty": 1,
     "declared_rename": 0,
     "undeclared_rename": 1,
+    "declared_addition": 0,
+    "undeclared_addition": 1,
 }
+
+_ADDITIONS = [
+    "facts: examples/1dtoy lp.loads only in head",
+    "facts: examples/4ree lp.loads only in head",
+    "parity: highs/S01 only in head",
+    "outputs: examples/1dtoy/simulation/loads/summary.json only in head",
+]
 
 
 def _compare(root: Path, base: Path, head: Path, remap: Path) -> tuple[int, str]:
@@ -56,6 +65,20 @@ def _write_lines(path: Path, lines: list[str]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
     return path
+
+
+def _fenced(report: str, heading: str) -> list[str]:
+    lines = report.splitlines()
+    fence = lines.index(heading) + 2
+    return lines[fence + 1 : lines.index("```", fence + 1)]
+
+
+def _finding_keys(report: str) -> list[str]:
+    return [
+        line.split(" (")[0]
+        for line in _fenced(report, "## Findings")
+        if line.startswith(("facts:", "parity:", "outputs:"))
+    ]
 
 
 @pytest.mark.parametrize("case", list(_EXPECTED_EXIT_CODE))
@@ -111,6 +134,10 @@ def test_remap_syntax_error_exits_2_naming_the_file_and_line(
         "repeated overlay": ["overlay crates/a.rs", "overlay crates/./a.rs"],
         "source renamed twice": ["rename-group lp.a lp.b", "rename-group lp.a lp.c"],
         "rename onto itself": ["rename-group lp.a lp.a"],
+        "add with an unknown layer": ["add bogus *"],
+        "add without a pattern": ["add facts"],
+        "add without a layer": ["add"],
+        "repeated add": ["add facts lp.a*", "add facts lp.a*"],
     }
     for index, (name, entries) in enumerate(invalid.items()):
         remap = _write_lines(
@@ -139,6 +166,78 @@ def test_unused_remap_entry_is_reported_without_changing_the_exit_code(
         assert f"remap: unused {unused}" in lines, report
         assert f"remap: {unused}" not in lines, report
         assert f"remap: {overlay}" in lines, report
+
+
+def test_declared_addition_is_reported_and_is_not_a_finding(tmp_path: Path) -> None:
+    code, report = _compare_fixture(tmp_path, "declared_addition")
+    lines = report.splitlines()
+    assert code == 0, report
+    assert _fenced(report, "## Declared additions") == _ADDITIONS, report
+    assert _fenced(report, "## Findings") == ["(none)"], report
+    assert "remap: add facts lp.loads" in lines, report
+    assert not [line for line in lines if line.startswith("remap: unused")], report
+    assert "The trees differ only by declared additions. Exit code 0." in lines
+
+
+def test_undeclared_addition_is_a_finding(tmp_path: Path) -> None:
+    code, report = _compare_fixture(tmp_path, "undeclared_addition")
+    assert code == 1, report
+    assert "## Declared additions" not in report, report
+    assert _finding_keys(report) == [
+        "facts: examples/1dtoy lp.loads",
+        "facts: examples/4ree lp.loads",
+        *_ADDITIONS[2:],
+    ], report
+
+
+def test_add_covers_only_the_head_only_items_of_its_layer(tmp_path: Path) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", "declared_addition"
+    )
+    _write_lines(remap, ["add facts lp.loads", "add facts lp.unrelated"])
+    code, report = _compare(tmp_path, base, head, remap)
+    lines = report.splitlines()
+    assert code == 1, report
+    assert _fenced(report, "## Declared additions") == _ADDITIONS[:2], report
+    assert _fenced(report, "## Findings") == _ADDITIONS[2:], report
+    assert "remap: add facts lp.loads" in lines, report
+    assert "remap: unused add facts lp.unrelated" in lines, report
+
+
+def test_add_does_not_cover_an_item_only_in_the_base(tmp_path: Path) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", "declared_addition"
+    )
+    code, report = _compare(tmp_path, head, base, remap)
+    lines = report.splitlines()
+    assert code == 1, report
+    assert "## Declared additions" not in report, report
+    assert _finding_keys(report) == [
+        "facts: examples/1dtoy lp.loads",
+        "facts: examples/4ree lp.loads",
+        *(line.replace("in head", "in base") for line in _ADDITIONS[2:]),
+    ], report
+    for entry in ("facts lp.loads", "parity */S01", "outputs */simulation/loads/*"):
+        assert f"remap: unused add {entry}" in lines, report
+
+
+@pytest.mark.parametrize(
+    "case", ["identical", "fact_change", "parity_change", "unmasked_value"]
+)
+def test_unused_add_is_reported_and_masks_no_value_change(
+    tmp_path: Path, case: str
+) -> None:
+    base, head, remap = differential_compare.build_fixture_pair(
+        tmp_path / "trees", case
+    )
+    entries = ["add facts lp.*", "add parity *", "add outputs *"]
+    _write_lines(remap, entries)
+    code, report = _compare(tmp_path, base, head, remap)
+    lines = report.splitlines()
+    assert code == _EXPECTED_EXIT_CODE[case], report
+    assert "## Declared additions" not in report, report
+    for entry in entries:
+        assert f"remap: unused {entry}" in lines, report
 
 
 def test_remap_conflict_or_missing_file_exits_2_before_comparing(

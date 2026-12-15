@@ -205,6 +205,24 @@ mod parity_hash_highs {
     }
 
     #[test]
+    #[cfg_attr(
+        not(feature = "slow-tests"),
+        ignore = "slow: run with --features slow-tests"
+    )]
+    fn parity_hash_s01() {
+        run_case_with_permutation("S01");
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "slow-tests"),
+        ignore = "slow: run with --features slow-tests"
+    )]
+    fn parity_hash_s01c() {
+        run_case_with_permutation("S01C");
+    }
+
+    #[test]
     #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
     fn shuffle_matrix_d06() {
         run_shuffle_matrix("D06");
@@ -235,6 +253,18 @@ mod parity_hash_highs {
     }
 
     #[test]
+    #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
+    fn shuffle_matrix_s01() {
+        run_shuffle_matrix("S01");
+    }
+
+    #[test]
+    #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
+    fn shuffle_matrix_s01c() {
+        run_shuffle_matrix("S01C");
+    }
+
+    #[test]
     #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
     fn parity_regen_d06() {
         regen_case("D06");
@@ -262,6 +292,18 @@ mod parity_hash_highs {
     #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
     fn parity_regen_d41() {
         regen_case("D41");
+    }
+
+    #[test]
+    #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
+    fn parity_regen_s01() {
+        regen_case("S01");
+    }
+
+    #[test]
+    #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
+    fn parity_regen_s01c() {
+        regen_case("S01C");
     }
 }
 
@@ -364,6 +406,24 @@ mod parity_hash_clp {
     }
 
     #[test]
+    #[cfg_attr(
+        not(feature = "slow-tests"),
+        ignore = "slow: run with --features slow-tests"
+    )]
+    fn parity_hash_s01() {
+        run_case_with_permutation("S01");
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(feature = "slow-tests"),
+        ignore = "slow: run with --features slow-tests"
+    )]
+    fn parity_hash_s01c() {
+        run_case_with_permutation("S01C");
+    }
+
+    #[test]
     #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
     fn shuffle_matrix_d06() {
         run_shuffle_matrix("D06");
@@ -394,6 +454,18 @@ mod parity_hash_clp {
     }
 
     #[test]
+    #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
+    fn shuffle_matrix_s01() {
+        run_shuffle_matrix("S01");
+    }
+
+    #[test]
+    #[ignore = "full shuffle matrix — dispatched via invariance-shuffle.yml"]
+    fn shuffle_matrix_s01c() {
+        run_shuffle_matrix("S01C");
+    }
+
+    #[test]
     #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
     fn parity_regen_d06() {
         regen_case("D06");
@@ -421,6 +493,18 @@ mod parity_hash_clp {
     #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
     fn parity_regen_d41() {
         regen_case("D41");
+    }
+
+    #[test]
+    #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
+    fn parity_regen_s01() {
+        regen_case("S01");
+    }
+
+    #[test]
+    #[ignore = "rewrites committed parity baselines — run explicitly on the canonical machine"]
+    fn parity_regen_s01c() {
+        regen_case("S01C");
     }
 }
 

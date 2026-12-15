@@ -127,6 +127,7 @@ jobs:
           docker compose -f tests/slurm/docker-compose.yml cp tests/slurm/staging/novomodelo-mpi controller:/shared/novomodelo-mpi
           docker compose -f tests/slurm/docker-compose.yml cp tests/slurm/staging/4ree controller:/shared/4ree
           docker compose -f tests/slurm/docker-compose.yml cp tests/slurm/1dtoy-fan controller:/shared/1dtoy-fan
+          docker compose -f tests/slurm/docker-compose.yml cp crates/novomodelo-sddp/tests/fixtures/stochastic_load_golden controller:/shared/stochastic-load-golden
           docker compose -f tests/slurm/docker-compose.yml cp tests/slurm/run-tests.sh controller:/shared/run-tests.sh
           docker compose -f tests/slurm/docker-compose.yml exec controller chmod +x /shared/novomodelo-mpi
 

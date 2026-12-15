@@ -4,10 +4,18 @@
 #
 # Three layers are compared: the stage-LP template facts of every committed deck,
 # the parity hashes of the golden cases under HiGHS and under CLP, and the CLI
-# outputs of the golden cases and examples/4ree under HiGHS.
+# outputs of the golden cases and examples/4ree under HiGHS. With --all-decks the
+# CLI layer runs every committed deck instead: each directory with a config.json
+# directly under examples/deterministic and crates/novomodelo-sddp/tests/fixtures,
+# plus examples/1dtoy and examples/4ree, as each tree has them. Under --all-decks a
+# deck whose `novomodelo run` fails in a tree does not stop the others: its outputs
+# are dropped from both trees and a cli-failed-<tree>-exit-<code> marker left in the
+# failing tree surfaces as a finding naming the deck and the exit code. Without
+# --all-decks a failing deck aborts the run as a failed cli-run phase. The report's
+# outputs row cites how many decks ran in both trees.
 #
 # Usage: run-differential.sh --base REV --head REV [--out DIR] [--remap FILE]
-#                           [--synthetic-fact-change]
+#                           [--synthetic-fact-change] [--all-decks]
 #
 # The base tree is the merge base of the two revisions. Each tree is checked out
 # as a detached worktree under <out>/worktrees/, its submodules cloned from this
@@ -43,15 +51,18 @@
 #
 # Exit codes:
 #   0 — the comparator found no difference.
-#   1 — the comparator found a difference, or a layer compared nothing.
+#   1 — the comparator found a difference, or a layer compared nothing, or, under
+#       --all-decks, a CLI deck failed to run.
 #   2 — bad invocation, a missing tool, an invalid remap declaration or a
 #       declared overlay that is not a file of the head, a failed phase (named
-#       on stderr and in environment.txt), or the comparator's own exit 2.
+#       on stderr and in environment.txt; without --all-decks a failing CLI deck
+#       is one), or the comparator's own exit 2.
 #   129, 130, 143 — interrupted by SIGHUP, SIGINT or SIGTERM.
 
+# shellcheck disable=SC2329 # the exit path is reached through traps
 set -euo pipefail
 
-readonly USAGE="usage: $0 --base REV --head REV [--out DIR] [--remap FILE] [--synthetic-fact-change]"
+readonly USAGE="usage: $0 --base REV --head REV [--out DIR] [--remap FILE] [--synthetic-fact-change] [--all-decks]"
 readonly TREES=(base head)
 readonly OVERLAYS=(crates/novomodelo-sddp/tests/template_facts_emit.rs)
 readonly CLI_DECKS=(
@@ -62,6 +73,10 @@ readonly CLI_DECKS=(
     examples/deterministic/d41-energy-contracts
     examples/4ree
 )
+# --all-decks: every directory with a config.json directly under a scanned directory,
+# plus the single decks.
+readonly DECK_SCAN_DIRS=(examples/deterministic crates/novomodelo-sddp/tests/fixtures)
+readonly DECK_DIRS=(examples/1dtoy examples/4ree)
 # The thread count picks the execution path, so both trees must run with the same one.
 readonly CLI_THREADS=2
 readonly EMITTER=(--locked -p novomodelo-sddp --test template_facts_emit)
@@ -84,6 +99,7 @@ head_rev=""
 out="$ROOT/target/differential"
 remap=""
 synthetic=no
+all_decks=no
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --base)
@@ -108,6 +124,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --synthetic-fact-change)
             synthetic=yes
+            shift
+            ;;
+        --all-decks)
+            all_decks=yes
             shift
             ;;
         *) refuse "unknown argument '$1' ($USAGE)" ;;
@@ -164,6 +184,7 @@ readonly SHA WT
 created=()
 overlaid=()
 toolchains=()
+cli_failures=()
 phase_times=()
 phase=""
 phase_tree=""
@@ -208,6 +229,7 @@ write_environment() {
         echo "base: $base_sha (merge base of $base_rev and $head_rev)"
         echo "head: $head_sha ($head_rev)"
         echo "synthetic fact change: $synthetic"
+        echo "all decks in the CLI layer: $all_decks"
         echo "remap declaration: $REMAP_SOURCE"
         if [[ ${#overlaid[@]} -gt 0 ]]; then
             printf 'base overlay: %s\n' "${overlaid[@]}"
@@ -373,24 +395,87 @@ run_emitter() {
     end_phase
 }
 
+# The decks the CLI layer runs in a tree, one per line: the fixed list, or with
+# --all-decks every committed deck of the tree, sorted.
+cli_decks() {
+    local tree="$1" deck
+    if [[ "$all_decks" == no ]]; then
+        printf '%s\n' "${CLI_DECKS[@]}"
+        return
+    fi
+    (
+        cd "${WT[$tree]}"
+        find "${DECK_SCAN_DIRS[@]}" -mindepth 2 -maxdepth 2 -type f -name config.json | sed 's|/config\.json$||'
+        for deck in "${DECK_DIRS[@]}"; do
+            if [[ -f "$deck/config.json" ]]; then
+                echo "$deck"
+            fi
+        done
+    ) | LC_ALL=C sort
+}
+
 run_cli() {
-    local tree="$1" deck copy
+    local tree="$1" deck copy code listing
+    local -a decks=() run
+    listing="$(cli_decks "$tree")"
+    [[ -z "$listing" ]] || mapfile -t decks <<<"$listing"
     begin_phase cli-build "$tree"
     tree_cargo "$tree" build --locked --release -p novomodelo-cli
     end_phase
     begin_phase cli-run "$tree"
-    for deck in "${CLI_DECKS[@]}"; do
+    : >"$OUT/cli-decks-$tree.txt"
+    for deck in "${decks[@]}"; do
         # One copy path for both trees, so no output can differ by the path it records.
         copy="$OUT/case/$deck"
         rm -rf "$OUT/case"
         mkdir -p "$(dirname "$copy")"
         cp -R "${WT[$tree]}/$deck" "$copy"
         echo "--- novomodelo run $deck"
-        "$OUT/target-$tree/release/novomodelo" run "$copy" \
-            --threads "$CLI_THREADS" --quiet --output "$OUT/$tree/outputs/$deck"
+        run=("$OUT/target-$tree/release/novomodelo" run "$copy"
+            --threads "$CLI_THREADS" --quiet --output "$OUT/$tree/outputs/$deck")
+        code=0
+        if [[ "$all_decks" == yes ]]; then
+            "${run[@]}" || code=$?
+        else
+            "${run[@]}"
+        fi
+        if [[ "$code" -eq 0 ]]; then
+            echo "$deck" >>"$OUT/cli-decks-$tree.txt"
+        else
+            echo "FAIL: novomodelo run $deck exited with $code in the $tree tree" >&2
+            cli_failures+=("$tree $deck $code")
+        fi
     done
     rm -rf "$OUT/case"
     end_phase
+}
+
+# A deck that failed in one tree has outputs in the other that would only add noise:
+# drop the deck from both trees, and leave in the failing one a marker the comparator
+# reports as a file only in that tree, with the deck in its path and the exit code in
+# its name.
+settle_cli_failures() {
+    local failure tree deck code
+    for failure in "${cli_failures[@]}"; do
+        read -r _ deck _ <<<"$failure"
+        rm -rf "$OUT/base/outputs/$deck" "$OUT/head/outputs/$deck"
+    done
+    for failure in "${cli_failures[@]}"; do
+        read -r tree deck code <<<"$failure"
+        mkdir -p "$OUT/$tree/outputs/$deck"
+        : >"$OUT/$tree/outputs/$deck/cli-failed-$tree-exit-$code"
+    done
+}
+
+# Adds the number of decks that ran in both trees to the outputs row of the report.
+cite_cli_decks() {
+    local report="$REPORT/differential-report.md" count
+    count=$(($(comm -12 <(LC_ALL=C sort "$OUT/cli-decks-base.txt") <(LC_ALL=C sort "$OUT/cli-decks-head.txt") | wc -l)))
+    [[ -f "$report" ]] || refuse "the comparator wrote no $report"
+    sed -i -E "s/^\| outputs \| ([0-9]+) files \|\$/| outputs | \1 files from $count CLI decks |/" "$report"
+    grep -Fq "files from $count CLI decks |" "$report" \
+        || refuse "$report has no outputs row to cite the CLI decks in"
+    echo "CLI decks compared: $count"
 }
 
 trap 'on_signal SIGHUP 129' HUP
@@ -437,11 +522,17 @@ for tree in "${TREES[@]}"; do
     run_emitter "$tree" clp "${CLP_FEATURES[@]}"
     run_cli "$tree"
 done
+if [[ "$all_decks" == yes ]]; then
+    settle_cli_failures
+fi
 
 begin_phase compare
 status=0
 "$PY" "${WT[head]}/scripts/ci/differential_compare.py" \
     --base "$OUT/base" --head "$OUT/head" --out "$REPORT" "${REMAP_ARGS[@]}" || status=$?
+if [[ "$status" -le 1 ]]; then
+    cite_cli_decks
+fi
 compare_status="$status"
 end_phase
 exit "$compare_status"

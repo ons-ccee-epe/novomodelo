@@ -1,0 +1,46 @@
+{
+  "method": "spectral",
+  "profiles": {
+    "default": {
+      "correlation_groups": [
+        {
+          "name": "bus_loads",
+          "entities": [
+            {
+              "type": "load",
+              "id": 0
+            },
+            {
+              "type": "load",
+              "id": 1
+            }
+          ],
+          "matrix": [
+            [
+              1.0,
+              0.6
+            ],
+            [
+              0.6,
+              1.0
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "schedule": [
+    {
+      "stage_id": 0,
+      "profile_name": "default"
+    },
+    {
+      "stage_id": 1,
+      "profile_name": "default"
+    },
+    {
+      "stage_id": 2,
+      "profile_name": "default"
+    }
+  ]
+}

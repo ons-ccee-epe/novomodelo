@@ -2,10 +2,21 @@
 //! owner of the hash whitelist and its byte layout.
 //!
 //! The hash is deterministic: every field is little-endian, stages ascending,
-//! scenarios sorted by `scenario_id`, hydro/thermal records by
+//! scenarios sorted by `scenario_id`, hydro/thermal/bus records by
 //! `(block_id, id)`. Fields 4–6 are not redundant with storage/dual: each is an
 //! `n_blks`-dependent read kept specifically to surface an extraction/cost/base
 //! bug a uniform-block case cannot detect — do not drop them as duplicate.
+//!
+//! ## Stochastic facts (hashed first, before the whitelist)
+//!
+//! `base_seed_u64_le || hydro_count_u32_le || load_count_u32_le || ncs_count_u32_le`,
+//! then per noise-vector position `class_u8 || id_i32_le` (class 0 = inflow,
+//! 1 = load, 2 = NCS, deduced from the class-dimension ranges), then per stage
+//! `t` and opening `k`: `t_u32_le || k_u32_le || len_u32_le || value_f64_le[]`.
+//! Only observable, format-independent facts enter the hash, so no
+//! `PrecomputedNormal` field, `fingerprint()` or template digest is hashed: an
+//! internal-structure digest would move under a bit-exact refactor while no
+//! observable number does.
 //!
 //! ## Hash whitelist (in fixed order)
 //!
@@ -22,6 +33,11 @@
 //! 6. Anticipated decision (`anticipated_decision_mw`) — base is the per-stage
 //!    `thermal.end` (`n_blks`-dependent). `None` hashes as a 0-flag, so only
 //!    anticipated cases (D34) move this field.
+//! 7. Bus results (`deficit_mw`, `spot_price`) — the load-balance outcome the
+//!    hydro/thermal fields cannot see when a deficit absorbs a change on the
+//!    right-hand side of the bus balance. `load_mw` and `excess_mw` are not
+//!    hashed: `load_mw` is covered by the balance identity and its definition
+//!    is expected to change.
 
 #![allow(
     clippy::cast_possible_truncation,
@@ -40,11 +56,53 @@ use novomodelo_sddp::{
     hydro_models::prepare_hydro_models,
     setup::{StudyParams, prepare_stochastic},
 };
+use novomodelo_stochastic::StochasticContext;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
 use super::StubComm;
 use super::permute::permute_case;
+
+/// Hash the stochastic facts of the module doc: seed, class dimensions, the
+/// class and id of every noise-vector position, and every opening value.
+///
+/// # Panics
+///
+/// Panics if `entity_order()` is not as long as the sum of the class dimensions.
+fn hash_stochastic_facts(hasher: &mut Sha256, stochastic: &StochasticContext) {
+    let dims = stochastic.class_dimensions();
+    let order = stochastic.entity_order();
+    dims.assert_partitions(order);
+
+    hasher.update(stochastic.base_seed().to_le_bytes());
+    for n in [dims.n_hydros, dims.n_load_buses, dims.n_ncs] {
+        hasher.update((n as u32).to_le_bytes());
+    }
+    for (position, id) in order.iter().enumerate() {
+        let class: u8 = if dims.hydro_range().contains(&position) {
+            0
+        } else if dims.load_bus_range().contains(&position) {
+            1
+        } else {
+            2
+        };
+        hasher.update([class]);
+        hasher.update(i32::from(*id).to_le_bytes());
+    }
+
+    let tree = stochastic.opening_tree();
+    for t in 0..tree.n_stages() {
+        for k in 0..tree.n_openings(t) {
+            let opening = tree.opening(t, k);
+            hasher.update((t as u32).to_le_bytes());
+            hasher.update((k as u32).to_le_bytes());
+            hasher.update((opening.len() as u32).to_le_bytes());
+            for &value in opening {
+                hasher.update(value.to_le_bytes());
+            }
+        }
+    }
+}
 
 /// Compute the SHA-256 parity hash over the module-doc whitelist.
 pub fn compute_parity_hash(
@@ -52,6 +110,8 @@ pub fn compute_parity_hash(
     mut scenario_results: Vec<SimulationScenarioResult>,
 ) -> String {
     let mut hasher = Sha256::new();
+
+    hash_stochastic_facts(&mut hasher, &setup.inputs.stochastic);
 
     // Active cuts in ascending pool-id order (equal to stage order on a chain),
     // then active_cuts() slot order — fixed iteration order is what makes the
@@ -116,6 +176,19 @@ pub fn compute_parity_hash(
                 let (flag, value) = t.anticipated_decision_mw.map_or((0u8, 0.0), |v| (1u8, v));
                 hasher.update(flag.to_le_bytes());
                 hasher.update(value.to_le_bytes());
+            }
+
+            stage.buses.sort_by_key(|b| (b.block_id, b.bus_id));
+            let num_buses = stage.buses.len() as u32;
+            hasher.update(stage.stage_id.to_le_bytes());
+            hasher.update(num_buses.to_le_bytes());
+            for b in &stage.buses {
+                let (flag, block_id) = b.block_id.map_or((0u8, 0u32), |id| (1u8, id));
+                hasher.update(flag.to_le_bytes());
+                hasher.update(block_id.to_le_bytes());
+                hasher.update(b.bus_id.to_le_bytes());
+                hasher.update(b.deficit_mw.to_le_bytes());
+                hasher.update(b.spot_price.to_le_bytes());
             }
         }
     }
@@ -194,9 +267,9 @@ fn write_baseline(baseline_subdir: &str, case: &str, hash: &str) -> Result<(), S
     Ok(())
 }
 
-/// Map a golden-case label (e.g. `"D06"`) to its deterministic fixture directory.
+/// Map a golden-case label (e.g. `"D06"`) to its fixture directory.
 ///
-/// The five labels are deliberately non-sequential: they are the
+/// The five `D` labels are deliberately non-sequential: they are the
 /// feature-combined subset of the contiguous `d01..` deterministic suite whose
 /// union spans the cross-feature LP / scaling / cut / basis interactions that
 /// hide dormant bugs (the tier-1 golden-parity contract). Each pins a distinct
@@ -211,6 +284,12 @@ fn write_baseline(baseline_subdir: &str, case: &str, hash: &str) -> Result<(), S
 /// - `D34` (`d34-anticipated-varying-blocks`) — anticipated dispatch under
 ///   non-uniform per-stage block counts.
 /// - `D41` (`d41-energy-contracts`) — energy import/export contract columns.
+///
+/// `S01` is the stochastic-load golden case: its deck is
+/// `tests/fixtures/stochastic_load_golden` in this crate, not under `examples/`.
+/// `S01C` is its `CVaR` variant, `tests/fixtures/stochastic_load_golden_cvar`: a
+/// byte copy of that deck except `stages.json`, where every stage carries
+/// `{"cvar": {"alpha": 0.5, "lambda": 0.5}}`.
 ///
 /// The simpler `d01..d05` single-feature cases are covered at the behavioral
 /// tier (`deterministic.rs`); promoting a case into this golden set needs
@@ -235,6 +314,14 @@ fn write_baseline(baseline_subdir: &str, case: &str, hash: &str) -> Result<(), S
 /// untouched; only this one blessed value moved.
 pub fn case_dir(label: &str) -> PathBuf {
     let suffix = match label {
+        "S01" => {
+            return Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/stochastic_load_golden");
+        }
+        "S01C" => {
+            return Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/stochastic_load_golden_cvar");
+        }
         "D06" => "d06-fpha-variable-head",
         "D15" => "d15-non-controllable-source",
         "D30" => "d30-multi-resolution-monthly-quarterly",

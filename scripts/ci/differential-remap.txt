@@ -7,6 +7,7 @@
 #
 #     rename-group <group in base> <group in head>
 #     overlay <path relative to the repository root>
+#     add <facts|parity|outputs> <pattern>
 #
 # rename-group renames a template fact group in the base facts of every deck
 # before the facts are compared, for a change that renames the group on
@@ -20,3 +21,14 @@
 # The path is relative, has no `..` component and is declared once; the rest of
 # the line after `overlay ` is the path. `differential_compare.py
 # --list-overlays` prints these paths, one per line.
+#
+# add declares items that exist only in the head, for a change that adds them on
+# purpose. The pattern is an fnmatch glob, matched case-sensitively and with `*`
+# crossing `/`, against the key of the layer: a template fact group name for
+# facts, a parity label such as `highs/D06` for parity, and a path relative to
+# the outputs directory for outputs. The rest of the line after the layer is the
+# pattern. A covered item is listed under Declared additions in the report and
+# is not a finding. An item only in the base, or in both with different values,
+# is a finding whatever the entries say, and so is a whole deck present in one
+# side only. An add that covers nothing is reported as unused and fails nothing.
+# An add is declared once.

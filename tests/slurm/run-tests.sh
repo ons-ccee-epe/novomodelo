@@ -83,17 +83,29 @@
 # U2: mpiexec -n 2 --threads 2
 # U3: sbatch -N 2 -n 4           (mpiexec -n 4 --threads 2)
 #
+# The G cases train and simulate the stochastic-load golden case
+# (crates/novomodelo-sddp/tests/fixtures/stochastic_load_golden), whose loads
+# are correlated with each other and whose simulation reads external load
+# scenarios. Each G run starts cold and is compared against G1. They run in
+# both modes: the case is small.
+#
+# G1: mpiexec -n 1               (stochastic-load baseline)
+# G2: mpiexec -n 2
+# G4: sbatch -N 2 -n 4           (mpiexec -n 4)
+#
 # Usage:
 #   /shared/run-tests.sh [--mode reduced|full]
 #
-#   reduced   T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 only (mpiexec,
-#             no sbatch / SLURM cluster required).
-#   full      every T, L, R, F, S and U case (default — preserves prior behavior).
+#   reduced   T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1, U2, G1, G2 and G4
+#             only (mpiexec, plus the G4 sbatch case).
+#   full      every T, L, R, F, S, U and G case (default — preserves prior behavior).
 #
 # Prerequisites (satisfied by the Docker image):
 #   - /shared/novomodelo-mpi   (novomodelo binary built with --features mpi)
 #   - /shared/4ree        (example case directory)
 #   - /shared/1dtoy-fan   (branching case, copied from tests/slurm/1dtoy-fan)
+#   - /shared/stochastic-load-golden (copied from
+#     crates/novomodelo-sddp/tests/fixtures/stochastic_load_golden)
 #   - /opt/mpich/bin      (MPICH installation)
 #   - python3 with pyarrow
 set -euo pipefail
@@ -113,6 +125,7 @@ readonly RESUME_AT=128
 readonly FAN_CASE_DIR="/shared/1dtoy-fan"
 # Iteration whose final checkpoint the F cases resume.
 readonly FAN_RESUME_AT=24
+readonly GOLDEN_CASE_DIR="/shared/stochastic-load-golden"
 
 # Set by parse_mode(); read by main() and print_summary().
 MODE="full"
@@ -132,10 +145,10 @@ usage() {
     cat <<'USAGE'
 Usage: run-tests.sh [--mode reduced|full]
 
-  reduced   Run T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 (mpiexec
-            only); no sbatch.
+  reduced   Run T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1, U2, G1, G2
+            and G4; G4 is the only sbatch case.
   full      Run T1 through T5, L1 through L3, R0 through R3, F1 through F5,
-            S1 through S4 and U1 through U3 (default).
+            S1 through S4, U1 through U3 and G1, G2 and G4 (default).
 
   The L cases train a copy of the case with cut selection added to its
   config.json (level1, check_frequency 2, max_active_per_stage 100).
@@ -144,6 +157,8 @@ Usage: run-tests.sh [--mode reduced|full]
   F1 trains the branching case 1dtoy-fan; F2 and F4 stop copies of it at an
   earlier iteration, and F3 and F5 resume their checkpoint at another rank
   count and are compared against F1.
+  G1, G2 and G4 train and simulate the stochastic-load golden case on 1, 2
+  and 4 ranks; G2 and G4 are compared against G1.
 USAGE
 }
 
@@ -196,7 +211,7 @@ preflight_check() {
     fi
 
     local case_dir
-    for case_dir in "${CASE_DIR}" "${FAN_CASE_DIR}"; do
+    for case_dir in "${CASE_DIR}" "${FAN_CASE_DIR}" "${GOLDEN_CASE_DIR}"; do
         if [[ ! -d "${case_dir}" ]]; then
             echo "ERROR: case directory not found: ${case_dir}"
             ok=0
@@ -223,6 +238,7 @@ preflight_check() {
     echo "INFO: novomodelo binary: ${NOVOMODELO_BIN}"
     echo "INFO: case directory: ${CASE_DIR}"
     echo "INFO: branching case directory: ${FAN_CASE_DIR}"
+    echo "INFO: stochastic-load golden case directory: ${GOLDEN_CASE_DIR}"
     echo "INFO: work directory: ${WORK_DIR}"
     echo "INFO: mpiexec: $(command -v mpiexec)"
     echo "INFO: python3: $(command -v python3)"
@@ -1973,9 +1989,9 @@ SBEOF
 # print_summary
 #
 # Prints a pass/fail table of the tests attempted for the active MODE
-# (T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1 and U2 for "reduced", every
-# case for "full") so a "reduced" run is not marked FAILED merely for never
-# attempting the sbatch cases.
+# (T1, T2, L1, L2, R0, R1, F1, F2, F3, S1, S2, U1, U2, G1, G2 and G4 for
+# "reduced", every case for "full") so a "reduced" run is not marked FAILED
+# merely for never attempting the other sbatch cases.
 # ---------------------------------------------------------------------------
 print_summary() {
     local tests_to_check=("T1" "T2")
@@ -2002,6 +2018,7 @@ print_summary() {
     if [[ "${MODE}" == "full" ]]; then
         tests_to_check+=(U3)
     fi
+    tests_to_check+=(G1 G2 G4)
 
     echo ""
     echo "=============================="
@@ -2059,6 +2076,9 @@ main() {
     )
     local uneven_run=(
         "${WORK_DIR}/4ree-uneven-split" u1 training/convergence.parquet "" compare_outputs_bitwise
+    )
+    local golden_run=(
+        "${GOLDEN_CASE_DIR}" g1 training/convergence.parquet "" compare_outputs_bitwise
     )
 
     # T1: mpiexec single rank (baseline — no extra args)
@@ -2172,6 +2192,17 @@ main() {
         # U3: sbatch, 2 nodes x 2 ranks holding 3, 2, 2 and 2 forward passes
         run_sbatch_test "U3" "${uneven_run[@]}" 2 2 --threads 2
     fi
+
+    # The G cases run in both modes: the golden case is small.
+
+    # G1: mpiexec single rank (stochastic-load baseline)
+    run_mpiexec_test "G1" "${golden_run[@]}" 1
+
+    # G2: mpiexec 2 ranks
+    run_mpiexec_test "G2" "${golden_run[@]}" 2
+
+    # G4: sbatch, 2 nodes x 2 ranks
+    run_sbatch_test "G4" "${golden_run[@]}" 2 2
 
     print_summary
 }

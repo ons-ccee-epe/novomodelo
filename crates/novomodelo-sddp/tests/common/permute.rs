@@ -111,12 +111,13 @@ const SHUFFLE_WHITELIST: &[(&str, &[&str])] = &[
 /// `(constraint_id, stage_id, block_id)`.
 const BOUNDS_FILE: &str = "constraints/generic_constraint_bounds.parquet";
 
-/// `(case-relative path, top-level keys)` entries whose JSON array order IS
-/// semantically load-bearing and must never be shuffled by this axis. Empty
-/// today — every registry this axis has encountered resolves through an
-/// id-keyed lookup (see [`SHUFFLE_WHITELIST`]); add an entry here, with a
-/// one-line justification, the day one does not.
-const KEEP_ORDERED: &[(&str, &[&str])] = &[];
+/// `(case-relative path, top-level keys)` entries whose JSON array order
+/// reaches the LP or an output file, so this axis must never shuffle them.
+/// Every entry carries a one-line justification.
+const KEEP_ORDERED: &[(&str, &[&str])] = &[
+    // The stochastic export rewrites `schedule` in file order, so its order reaches an output file.
+    ("scenarios/correlation.json", &["schedule"]),
+];
 
 /// Copy `base_dir` into a fresh [`TempDir`], shuffling every classified array
 /// and the rows of [`BOUNDS_FILE`] with an RNG seeded from `seed`.

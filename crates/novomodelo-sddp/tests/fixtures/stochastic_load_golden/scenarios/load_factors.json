@@ -1,0 +1,88 @@
+{
+  "load_factors": [
+    {
+      "bus_id": 0,
+      "stage_id": 0,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.835
+        },
+        {
+          "block_id": 1,
+          "factor": 1.2
+        }
+      ]
+    },
+    {
+      "bus_id": 0,
+      "stage_id": 1,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.835
+        },
+        {
+          "block_id": 1,
+          "factor": 1.2
+        }
+      ]
+    },
+    {
+      "bus_id": 0,
+      "stage_id": 2,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.835
+        },
+        {
+          "block_id": 1,
+          "factor": 1.2
+        }
+      ]
+    },
+    {
+      "bus_id": 1,
+      "stage_id": 0,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.9175
+        },
+        {
+          "block_id": 1,
+          "factor": 1.1
+        }
+      ]
+    },
+    {
+      "bus_id": 1,
+      "stage_id": 1,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.9175
+        },
+        {
+          "block_id": 1,
+          "factor": 1.1
+        }
+      ]
+    },
+    {
+      "bus_id": 1,
+      "stage_id": 2,
+      "block_factors": [
+        {
+          "block_id": 0,
+          "factor": 0.9175
+        },
+        {
+          "block_id": 1,
+          "factor": 1.1
+        }
+      ]
+    }
+  ]
+}
