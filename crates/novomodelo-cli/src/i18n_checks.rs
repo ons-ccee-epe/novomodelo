@@ -927,33 +927,18 @@ fn payload_lines_match_golden() {
 }
 
 #[test]
-fn pt_br_bound_family_labels_open_with_the_english_entity_name() {
-    const REPLACED: [&str; 8] = [
-        "Usina termelétrica",
-        "Usina hidrelétrica",
-        "Linha",
-        "Usina elevatória",
-        "Contrato de energia",
-        "Grupo de unidades geradoras",
-        "Barramento",
-        "Fonte não despachável",
-    ];
-    for family in [
-        BoundFamily::Thermal,
-        BoundFamily::Hydro,
-        BoundFamily::Line,
-        BoundFamily::Pumping,
-        BoundFamily::Contract,
-        BoundFamily::HydroUnitGroup,
-        BoundFamily::GenericConstraint,
-        BoundFamily::Bus,
-        BoundFamily::NonControllableSource,
+fn pt_br_bound_family_labels_use_the_glossary_terms() {
+    for (family, label) in [
+        (BoundFamily::Thermal, "UTE"),
+        (BoundFamily::Hydro, "UHE"),
+        (BoundFamily::Line, "linha"),
+        (BoundFamily::Pumping, "usina elevatória"),
+        (BoundFamily::Contract, "contrato de energia"),
+        (BoundFamily::HydroUnitGroup, "UHE"),
+        (BoundFamily::GenericConstraint, "restrição genérica"),
+        (BoundFamily::Bus, "barramento"),
+        (BoundFamily::NonControllableSource, "fonte não despachável"),
     ] {
-        let label = if matches!(family, BoundFamily::HydroUnitGroup) {
-            "Hydro".to_owned()
-        } else {
-            family.to_string()
-        };
         let text = PtBr.diagnostic(&Diagnostic::BlockBounds(
             BlockBoundsDiagnostic::BlockIdOutOfRange {
                 family,
@@ -965,8 +950,8 @@ fn pt_br_bound_family_labels_open_with_the_english_entity_name() {
                 block_count: 3,
             },
         ));
-        assert!(text.starts_with(&format!("{label} 3")), "{text}");
-        assert!(REPLACED.iter().all(|old| !text.contains(old)), "{text}");
+        assert!(text.starts_with(&format!("{label} 3:")), "{text}");
+        assert!(!text.starts_with(&family.to_string()), "{text}");
     }
 }
 
