@@ -1642,6 +1642,19 @@ fn pt_br_stored_state_and_history_reasons_print_the_decided_wording() {
             "a entidade com id 7 aparece em mais de um grupo de correlação",
             "a entidade de ID 7",
         ),
+        (
+            PtBr.diagnostic(&Diagnostic::Scenarios(named_sample(
+                ScenariosDiagnostic::samples(),
+                "SpillageCostNotPositive",
+            ))),
+            "2 UHEs afetadas, pior caso",
+            "2 UHE afetadas",
+        ),
+        (
+            PtBr::INIT_1DTOY_INFLOW_STATS_DESCRIPTION.to_string(),
+            "cenários de afluência das UHEs (média",
+            "afluência das UHE (",
+        ),
     ];
     for (text, wanted, replaced) in cases {
         assert!(text.contains(wanted), "`{wanted}` not in {text}");

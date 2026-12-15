@@ -2948,7 +2948,7 @@ impl PtBr {
     }
 
     fn affected_hydros(count: usize) -> &'static str {
-        plural(count, "UHE afetada", "UHE afetadas")
+        plural(count, "UHE afetada", "UHEs afetadas")
     }
 
     fn stage_id_runs(ids: &[i32]) -> String {
@@ -4249,7 +4249,7 @@ impl CommandText for PtBr {
     const INIT_1DTOY_LINES_DESCRIPTION: &'static str =
         "Definições das linhas de transmissão (vazias neste exemplo de barramento único)";
     const INIT_1DTOY_THERMALS_DESCRIPTION: &'static str = "Definições das usinas termelétricas com segmentos de custo por partes e limites de geração";
-    const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str = "Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHE (média, desvio padrão, correlações por defasagem)";
+    const INIT_1DTOY_INFLOW_STATS_DESCRIPTION: &'static str = "Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHEs (média, desvio padrão, correlações por defasagem)";
     const INIT_1DTOY_LOAD_STATS_DESCRIPTION: &'static str = "Estatísticas sazonais do modelo PAR(p) para a geração de cenários de carga elétrica (média, desvio padrão, correlações por defasagem)";
     const INIT_NEXT_STEPS: &'static str = "Próximos passos:";
 

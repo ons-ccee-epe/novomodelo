@@ -10,7 +10,7 @@ Diretório do caso case criado a partir do modelo de caso '1dtoy':
   ✔ system/hydro_production_models.json  Configuração do modelo de produção por (UHE, estágio), com o coeficiente de produtibilidade
   ✔ system/lines.json  Definições das linhas de transmissão (vazias neste exemplo de barramento único)
   ✔ system/thermals.json  Definições das usinas termelétricas com segmentos de custo por partes e limites de geração
-  ✔ scenarios/inflow_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHE (média, desvio padrão, correlações por defasagem)
+  ✔ scenarios/inflow_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de afluência das UHEs (média, desvio padrão, correlações por defasagem)
   ✔ scenarios/load_seasonal_stats.parquet  Estatísticas sazonais do modelo PAR(p) para a geração de cenários de carga elétrica (média, desvio padrão, correlações por defasagem)
 
 Próximos passos:
