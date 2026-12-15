@@ -1062,9 +1062,9 @@ mod tests {
             (None, DualsExportConfig::Default {}),
             (Some(r#"{ "method": "all" }"#), DualsExportConfig::All {}),
             (
-                Some(r#"{ "method": "selected", "families": ["fpha", "interchange_benefit"] }"#),
+                Some(r#"{ "method": "selected", "families": ["fpha", "exchange_benefit"] }"#),
                 DualsExportConfig::Selected {
-                    families: vec![DualFamily::Fpha, DualFamily::InterchangeBenefit],
+                    families: vec![DualFamily::Fpha, DualFamily::ExchangeBenefit],
                 },
             ),
         ];

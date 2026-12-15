@@ -94,9 +94,10 @@ pub enum IterationSelection {
 pub enum DualsExportConfig {
     /// The families in [`DualFamily::DEFAULT`].
     Default {},
-    /// The listed families.
+    /// The families in [`DualFamily::DEFAULT`] and the listed ones.
     Selected {
-        /// Families to export, each listed once; at least one.
+        /// Families to export beside the default ones, each listed once; at
+        /// least one.
         families: Vec<DualFamily>,
     },
     /// Every family.
@@ -115,7 +116,9 @@ impl DualsExportConfig {
     pub fn exports(&self, family: DualFamily) -> bool {
         match self {
             Self::Default {} => DualFamily::DEFAULT.contains(&family),
-            Self::Selected { families } => families.contains(&family),
+            Self::Selected { families } => {
+                DualFamily::DEFAULT.contains(&family) || families.contains(&family)
+            }
             Self::All {} => true,
         }
     }
@@ -164,8 +167,8 @@ pub enum DualFamily {
     /// Cut rows of the future-cost function.
     Cuts,
     /// Reduced costs of the line flow bounds, direct and reverse (the
-    /// interchange benefit).
-    InterchangeBenefit,
+    /// exchange benefit).
+    ExchangeBenefit,
     /// Reduced costs of the final-storage bounds.
     StorageBounds,
     /// Reduced costs of the thermal generation bounds.
@@ -181,7 +184,7 @@ impl DualFamily {
         Self::LoadBalance,
         Self::TravelTime,
         Self::AnticipatedDispatch,
-        Self::InterchangeBenefit,
+        Self::ExchangeBenefit,
     ];
 
     fn config_name(self) -> String {
@@ -581,14 +584,14 @@ mod tests {
     }
 
     #[test]
-    fn default_duals_export_the_water_value_cmo_travel_time_anticipated_and_interchange() {
+    fn default_duals_export_the_water_value_cmo_travel_time_anticipated_and_exchange() {
         let duals = DualsExportConfig::Default {};
         for family in [
             DualFamily::WaterBalance,
             DualFamily::LoadBalance,
             DualFamily::TravelTime,
             DualFamily::AnticipatedDispatch,
-            DualFamily::InterchangeBenefit,
+            DualFamily::ExchangeBenefit,
         ] {
             assert!(duals.exports(family), "{family:?}");
         }
@@ -621,24 +624,29 @@ mod tests {
         assert_eq!(
             load_duals(
                 true,
-                Some(r#"{"method": "selected", "families": ["fpha", "interchange_benefit"]}"#)
+                Some(r#"{"method": "selected", "families": ["fpha", "exchange_benefit"]}"#)
             )
             .unwrap()
             .exports
             .duals,
             DualsExportConfig::Selected {
-                families: vec![DualFamily::Fpha, DualFamily::InterchangeBenefit]
+                families: vec![DualFamily::Fpha, DualFamily::ExchangeBenefit]
             }
         );
     }
 
     #[test]
-    fn selected_duals_export_only_the_listed_families() {
+    fn selected_duals_export_the_default_and_the_listed_families() {
         let duals = DualsExportConfig::Selected {
             families: vec![DualFamily::Fpha],
         };
         assert!(duals.exports(DualFamily::Fpha));
-        assert!(!duals.exports(DualFamily::WaterBalance));
+        assert!(
+            DualFamily::DEFAULT
+                .iter()
+                .all(|&family| duals.exports(family))
+        );
+        assert!(!duals.exports(DualFamily::Evaporation));
         assert!(DualsExportConfig::All {}.exports(DualFamily::CellTurbineBounds));
     }
 

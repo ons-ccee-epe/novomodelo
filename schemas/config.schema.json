@@ -227,8 +227,8 @@
           "type": "string"
         },
         {
-          "const": "interchange_benefit",
-          "description": "Reduced costs of the line flow bounds, direct and reverse (the\ninterchange benefit).",
+          "const": "exchange_benefit",
+          "description": "Reduced costs of the line flow bounds, direct and reverse (the\nexchange benefit).",
           "type": "string"
         },
         {
@@ -267,10 +267,10 @@
         },
         {
           "additionalProperties": false,
-          "description": "The listed families.",
+          "description": "The families in [`DualFamily::DEFAULT`] and the listed ones.",
           "properties": {
             "families": {
-              "description": "Families to export, each listed once; at least one.",
+              "description": "Families to export beside the default ones, each listed once; at\nleast one.",
               "items": {
                 "$ref": "#/$defs/DualFamily"
               },
