@@ -98,9 +98,7 @@ Published release binaries are English.
   detail of a violated file constraint, the reason of a missing scenario
   source, the message of an invalid forebay table, and the operation named by
   an oversized MPI payload.
-- The entity names that open a block-bounds finding: `Thermal`, `Hydro` (also
-  the name of a hydro unit group), `Line`, `Pumping`, `Contract`, `Bus`,
-  `NonControllableSource` and `GenericConstraint`.
+- Row addresses such as `HydroBoundsRow[3]` in the parentheses before a finding.
 - The state-family names of the boundary reconciliation report, printed as the
   report's tokens: `storage`, `inflow-lag`, `transit-bucket`, `anticipated` and
   `other-identity`.
