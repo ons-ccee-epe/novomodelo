@@ -22,6 +22,8 @@
 
 use chrono::NaiveDate;
 
+use novomodelo_io::output::simulation_writer::HydroRowDuals;
+
 use crate::setup::NodeId;
 
 /// Cost breakdown for one (stage, block) pair.
@@ -210,6 +212,8 @@ pub struct SimulationHydroResult {
     /// Net head in m at the block's mean storage; [`None`] with
     /// [`Self::tailrace_flow_m3s`].
     pub net_head_m: Option<f64>,
+    /// Duals of the plant's own rows; each `None` unless its family is exported.
+    pub duals: HydroRowDuals,
 }
 
 /// Per-cell hydro dispatch result for one (stage, block, hydro, bus) tuple —
@@ -763,6 +767,7 @@ mod tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
         };
 
         assert_eq!(r.hydro_id, 5);
@@ -825,6 +830,7 @@ mod tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
         };
 
         let json = serde_json::to_string(&original).expect("serialize");

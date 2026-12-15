@@ -351,6 +351,15 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "water_value_per_hm3", "$/hm3"),
     ("hydros", "tailrace_level_m", "m"),
     ("hydros", "net_head_m", "m"),
+    ("hydros", "evaporation_dual", "$/(m3/s.h)"),
+    ("hydros", "min_outflow_dual", "$/(m3/s.h)"),
+    ("hydros", "max_outflow_dual", "$/(m3/s.h)"),
+    ("hydros", "plant_min_turbine_dual", "$/(m3/s.h)"),
+    ("hydros", "plant_min_generation_dual", "$/MWh"),
+    ("hydros", "plant_max_turbine_dual", "$/(m3/s.h)"),
+    ("hydros", "plant_max_generation_dual", "$/MWh"),
+    ("hydros", "filling_target_dual", "$/hm3"),
+    ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
     ("convergence", "upper_bound_std", "$"),
@@ -687,6 +696,51 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "hydros",
         "net_head_m",
         "Net head: forebay level at the block-average storage minus the tailrace level and hydraulic losses, floored at 0; null unless the hydro uses computed FPHA at the stage.",
+    ),
+    (
+        "hydros",
+        "evaporation_dual",
+        "Dual of the plant's evaporation row, divided by the hours of its block, or of the stage on a parallel stage; null without evaporation or when the evaporation family is not exported",
+    ),
+    (
+        "hydros",
+        "min_outflow_dual",
+        "Dual of the plant's minimum-outflow row, divided by the block hours; null when the min_outflow family is not exported",
+    ),
+    (
+        "hydros",
+        "max_outflow_dual",
+        "Dual of the plant's maximum-outflow row, divided by the block hours; null when the max_outflow family is not exported",
+    ),
+    (
+        "hydros",
+        "plant_min_turbine_dual",
+        "Dual of the plant's minimum turbined-flow row, divided by the block hours; null without that row or when the plant_min_turbine family is not exported",
+    ),
+    (
+        "hydros",
+        "plant_min_generation_dual",
+        "Dual of the plant's minimum generation row, divided by the block hours; null without that row or when the plant_min_generation family is not exported",
+    ),
+    (
+        "hydros",
+        "plant_max_turbine_dual",
+        "Dual of the plant's maximum turbined-flow row, divided by the block hours; null without that row or when the plant_max_turbine family is not exported",
+    ),
+    (
+        "hydros",
+        "plant_max_generation_dual",
+        "Dual of the plant's maximum generation row, divided by the block hours; null without that row or when the plant_max_generation family is not exported",
+    ),
+    (
+        "hydros",
+        "filling_target_dual",
+        "Dual of the plant's filling-target row, repeated on every block row; null without that row or when the filling_target family is not exported",
+    ),
+    (
+        "hydros",
+        "filled_min_storage_floor_dual",
+        "Dual of the plant's minimum-storage floor row after filling, repeated on every block row; null without that row or when the filled_min_storage_floor family is not exported",
     ),
     ("hydro_bus_generation", "stage_id", "Stage index"),
     (
@@ -3136,8 +3190,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 280,
-            "variables.csv must have exactly 280 data rows (one per column across all schemas)"
+            row_count, 289,
+            "variables.csv must have exactly 289 data rows (one per column across all schemas)"
         );
     }
 
@@ -4242,6 +4296,15 @@ mod tests {
         ("hydros", "water_value_per_hm3", "$/hm3"),
         ("hydros", "tailrace_level_m", "m"),
         ("hydros", "net_head_m", "m"),
+        ("hydros", "evaporation_dual", "$/(m3/s.h)"),
+        ("hydros", "min_outflow_dual", "$/(m3/s.h)"),
+        ("hydros", "max_outflow_dual", "$/(m3/s.h)"),
+        ("hydros", "plant_min_turbine_dual", "$/(m3/s.h)"),
+        ("hydros", "plant_min_generation_dual", "$/MWh"),
+        ("hydros", "plant_max_turbine_dual", "$/(m3/s.h)"),
+        ("hydros", "plant_max_generation_dual", "$/MWh"),
+        ("hydros", "filling_target_dual", "$/hm3"),
+        ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),
         ("convergence", "upper_bound_std", "$"),
@@ -4693,6 +4756,7 @@ mod tests {
             "$",
             "$/MWh",
             "$/hm3",
+            "$/(m3/s.h)",
             "MW/(m3/s)",
             "MW/hm3",
             "(m3/s)/hm3",

@@ -591,6 +591,7 @@ fn simulate_fixture(
             result_tx: &result_tx,
             event_sender: None,
             extraction: StageExtraction {
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &fx.stage_templates.block_hours_per_stage,
                 entity_counts: &fx.entity_counts,

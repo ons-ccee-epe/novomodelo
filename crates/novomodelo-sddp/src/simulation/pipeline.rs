@@ -11,6 +11,7 @@ use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_core::{ContractType, EntityId, HydroPastDefluence, TrainingEvent};
+use novomodelo_io::config::DualsExportConfig;
 use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
 use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler, LibraryDraw};
 
@@ -35,6 +36,7 @@ use crate::{
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
             extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
         },
+        hydro_duals::fill_hydro_row_duals,
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
     },
@@ -135,6 +137,9 @@ pub struct StageExtraction<'a> {
 
     /// Study-level dates read by the `anticipated_lanes` extractor and the transit-bucket arrival fill.
     pub extended_stage_dates: &'a ExtendedStageDates,
+
+    /// The simulation dual families to export.
+    pub duals_export: &'a DualsExportConfig,
 }
 
 /// Inputs to the per-scenario rolling-seed emitter, borrowed from
@@ -599,6 +604,13 @@ pub(crate) fn extract_sim_stage_result(
         ids.node_id,
         hydro_lookup,
         &lookups.anticipated_plants,
+    );
+    fill_hydro_row_duals(
+        &mut result.hydros,
+        &view,
+        &spec,
+        hydro_lookup,
+        extraction.duals_export,
     );
     fill_tailrace_quantities(
         &mut result.hydros,

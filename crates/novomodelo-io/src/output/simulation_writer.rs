@@ -233,6 +233,34 @@ pub struct HydroWriteRecord {
     pub tailrace_level_m: Option<f64>,
     /// Net head in m.
     pub net_head_m: Option<f64>,
+    /// Duals of the plant's own rows.
+    pub duals: HydroRowDuals,
+}
+
+/// Duals of a hydro plant's own rows in one block, unscaled: a rate row's dual
+/// divided by the hours of its block (of the stage for a stage-level row), a
+/// volume row's undivided. `None` where the plant has no such row at the stage
+/// or its family is not exported.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HydroRowDuals {
+    /// Evaporation row, per (m³/s)·h.
+    pub evaporation: Option<f64>,
+    /// Minimum-outflow row, per (m³/s)·h.
+    pub min_outflow: Option<f64>,
+    /// Maximum-outflow row, per (m³/s)·h.
+    pub max_outflow: Option<f64>,
+    /// Plant minimum turbined-flow row, per (m³/s)·h.
+    pub plant_min_turbine: Option<f64>,
+    /// Plant minimum generation row, per MWh.
+    pub plant_min_generation: Option<f64>,
+    /// Plant maximum turbined-flow row, per (m³/s)·h.
+    pub plant_max_turbine: Option<f64>,
+    /// Plant maximum generation row, per MWh.
+    pub plant_max_generation: Option<f64>,
+    /// Filling-target row, per hm³.
+    pub filling_target: Option<f64>,
+    /// Minimum-storage floor row of a filled reservoir, per hm³.
+    pub filled_min_storage_floor: Option<f64>,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -1598,6 +1626,15 @@ struct HydroBuilders {
     tailrace_flow_m3s: Float64Builder,
     tailrace_level_m: Float64Builder,
     net_head_m: Float64Builder,
+    evaporation_dual: Float64Builder,
+    min_outflow_dual: Float64Builder,
+    max_outflow_dual: Float64Builder,
+    plant_min_turbine_dual: Float64Builder,
+    plant_min_generation_dual: Float64Builder,
+    plant_max_turbine_dual: Float64Builder,
+    plant_max_generation_dual: Float64Builder,
+    filling_target_dual: Float64Builder,
+    filled_min_storage_floor_dual: Float64Builder,
 }
 
 impl HydroBuilders {
@@ -1648,6 +1685,15 @@ impl HydroBuilders {
             tailrace_flow_m3s: Float64Builder::with_capacity(n),
             tailrace_level_m: Float64Builder::with_capacity(n),
             net_head_m: Float64Builder::with_capacity(n),
+            evaporation_dual: Float64Builder::with_capacity(n),
+            min_outflow_dual: Float64Builder::with_capacity(n),
+            max_outflow_dual: Float64Builder::with_capacity(n),
+            plant_min_turbine_dual: Float64Builder::with_capacity(n),
+            plant_min_generation_dual: Float64Builder::with_capacity(n),
+            plant_max_turbine_dual: Float64Builder::with_capacity(n),
+            plant_max_generation_dual: Float64Builder::with_capacity(n),
+            filling_target_dual: Float64Builder::with_capacity(n),
+            filled_min_storage_floor_dual: Float64Builder::with_capacity(n),
         }
     }
 }
@@ -1728,6 +1774,20 @@ fn fill_hydro_builders<'a>(
         b.tailrace_flow_m3s.append_option(r.tailrace_flow_m3s);
         b.tailrace_level_m.append_option(r.tailrace_level_m);
         b.net_head_m.append_option(r.net_head_m);
+        b.evaporation_dual.append_option(r.duals.evaporation);
+        b.min_outflow_dual.append_option(r.duals.min_outflow);
+        b.max_outflow_dual.append_option(r.duals.max_outflow);
+        b.plant_min_turbine_dual
+            .append_option(r.duals.plant_min_turbine);
+        b.plant_min_generation_dual
+            .append_option(r.duals.plant_min_generation);
+        b.plant_max_turbine_dual
+            .append_option(r.duals.plant_max_turbine);
+        b.plant_max_generation_dual
+            .append_option(r.duals.plant_max_generation);
+        b.filling_target_dual.append_option(r.duals.filling_target);
+        b.filled_min_storage_floor_dual
+            .append_option(r.duals.filled_min_storage_floor);
     }
 }
 
@@ -1790,6 +1850,15 @@ fn build_hydros_batch<'a>(
             Arc::new(b.tailrace_flow_m3s.finish()),
             Arc::new(b.tailrace_level_m.finish()),
             Arc::new(b.net_head_m.finish()),
+            Arc::new(b.evaporation_dual.finish()),
+            Arc::new(b.min_outflow_dual.finish()),
+            Arc::new(b.max_outflow_dual.finish()),
+            Arc::new(b.plant_min_turbine_dual.finish()),
+            Arc::new(b.plant_min_generation_dual.finish()),
+            Arc::new(b.plant_max_turbine_dual.finish()),
+            Arc::new(b.plant_max_generation_dual.finish()),
+            Arc::new(b.filling_target_dual.finish()),
+            Arc::new(b.filled_min_storage_floor_dual.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydros", e.to_string()))

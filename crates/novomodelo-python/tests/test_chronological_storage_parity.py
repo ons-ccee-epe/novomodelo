@@ -101,6 +101,15 @@ HYDROS_SCHEMA_FIELDS = {
     "tailrace_flow_m3s",
     "tailrace_level_m",
     "net_head_m",
+    "evaporation_dual",
+    "min_outflow_dual",
+    "max_outflow_dual",
+    "plant_min_turbine_dual",
+    "plant_min_generation_dual",
+    "plant_max_turbine_dual",
+    "plant_max_generation_dual",
+    "filling_target_dual",
+    "filled_min_storage_floor_dual",
 }
 
 

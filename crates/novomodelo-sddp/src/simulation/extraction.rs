@@ -16,6 +16,7 @@ use novomodelo_core::BlockMode;
 use novomodelo_core::ContractType;
 use novomodelo_core::EntityId;
 use novomodelo_core::HydroPastDefluence;
+use novomodelo_io::output::simulation_writer::HydroRowDuals;
 
 use crate::energy_conversion::{ENERGY_FACTOR_MWH_PER_HM3_PER_MW_PER_M3S, EnergyConversionSet};
 use crate::horizon_mode::HorizonMode;
@@ -25,7 +26,7 @@ use crate::lp::builder::{
 use crate::lp::indexer::{
     AnticipatedLocal, AnticipatedPlants, BlockIdx, Boundary, BusSys, EvapLocal, FillingTargetLocal,
     FloorLocal, FphaCellLocal, FphaLocal, HydroCell, HydroCellIndex, HydroSys, LineSys, NcsSys,
-    PlantFloorLocal, PumpingSys, StateSpace, StudyDimensions, ThermalSys,
+    PlantCapLocal, PlantFloorLocal, PumpingSys, StateSpace, StudyDimensions, ThermalSys,
     anticipated_resolution_for, is_anticipated_decision_active_for_delivery,
 };
 use crate::policy::resolved_generic_coefficients::RowBoundScratch;
@@ -65,6 +66,8 @@ pub(crate) struct HydroReverseLookup {
     pub(crate) filled_min_storage_floor: Vec<Option<FloorLocal>>,
     /// Plant residual floor slot per hydro, `None` if it owns no residual slack columns at this stage.
     pub(crate) plant_floor: Vec<Option<PlantFloorLocal>>,
+    /// Plant cap slot per hydro, `None` if it owns no cap rows at this stage.
+    pub(crate) plant_cap: Vec<Option<PlantCapLocal>>,
 }
 
 /// Map each system hydro index in `indices` to its local slot via `make`;
@@ -113,6 +116,11 @@ impl HydroReverseLookup {
             &geometry.plant_floor_hydro_indices,
             PlantFloorLocal::new,
         );
+        let plant_cap = build_reverse_slots(
+            n_hydros,
+            &geometry.plant_cap_hydro_indices,
+            PlantCapLocal::new,
+        );
         Self {
             fpha,
             fpha_cell_local_start,
@@ -120,6 +128,7 @@ impl HydroReverseLookup {
             filling_target,
             filled_min_storage_floor,
             plant_floor,
+            plant_cap,
         }
     }
 
@@ -1072,6 +1081,7 @@ fn extract_hydro_per_block<'a>(
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            duals: HydroRowDuals::default(),
         }
     })
 }
@@ -1997,8 +2007,8 @@ mod transit_seed_tests {
     use novomodelo_core::{EntityId, HydroPastDefluence};
 
     use super::{
-        SimulationHydroResult, SimulationStageResult, SimulationTransitSeedResult, TransitSeedArc,
-        build_transit_seed,
+        HydroRowDuals, SimulationHydroResult, SimulationStageResult, SimulationTransitSeedResult,
+        TransitSeedArc, build_transit_seed,
     };
     use crate::setup::NodeId;
     use crate::test_support::ymd;
@@ -2062,6 +2072,7 @@ mod transit_seed_tests {
             tailrace_flow_m3s: None,
             tailrace_level_m: None,
             net_head_m: None,
+            duals: HydroRowDuals::default(),
         }
     }
 

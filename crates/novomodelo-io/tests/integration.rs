@@ -1150,6 +1150,7 @@ fn make_hydro_write_record(
         tailrace_flow_m3s: None,
         tailrace_level_m: None,
         net_head_m: None,
+        duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
     }
 }
 

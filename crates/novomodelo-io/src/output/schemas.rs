@@ -162,6 +162,15 @@ fn build_hydros_schema() -> Schema {
         Field::new("tailrace_flow_m3s", DataType::Float64, true),
         Field::new("tailrace_level_m", DataType::Float64, true),
         Field::new("net_head_m", DataType::Float64, true),
+        Field::new("evaporation_dual", DataType::Float64, true),
+        Field::new("min_outflow_dual", DataType::Float64, true),
+        Field::new("max_outflow_dual", DataType::Float64, true),
+        Field::new("plant_min_turbine_dual", DataType::Float64, true),
+        Field::new("plant_min_generation_dual", DataType::Float64, true),
+        Field::new("plant_max_turbine_dual", DataType::Float64, true),
+        Field::new("plant_max_generation_dual", DataType::Float64, true),
+        Field::new("filling_target_dual", DataType::Float64, true),
+        Field::new("filled_min_storage_floor_dual", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -1352,8 +1361,8 @@ mod tests {
         let schema = hydros_schema();
         assert_eq!(
             schema.fields().len(),
-            45,
-            "hydros schema must have 45 fields"
+            54,
+            "hydros schema must have 54 fields"
         );
         let names = field_names(&schema);
         assert_eq!(
@@ -1404,6 +1413,15 @@ mod tests {
                 "tailrace_flow_m3s",
                 "tailrace_level_m",
                 "net_head_m",
+                "evaporation_dual",
+                "min_outflow_dual",
+                "max_outflow_dual",
+                "plant_min_turbine_dual",
+                "plant_min_generation_dual",
+                "plant_max_turbine_dual",
+                "plant_max_generation_dual",
+                "filling_target_dual",
+                "filled_min_storage_floor_dual",
             ]
         );
     }
@@ -1419,6 +1437,15 @@ mod tests {
             "tailrace_flow_m3s",
             "tailrace_level_m",
             "net_head_m",
+            "evaporation_dual",
+            "min_outflow_dual",
+            "max_outflow_dual",
+            "plant_min_turbine_dual",
+            "plant_min_generation_dual",
+            "plant_max_turbine_dual",
+            "plant_max_generation_dual",
+            "filling_target_dual",
+            "filled_min_storage_floor_dual",
         ] {
             assert!(is_nullable(&schema, col), "column {col} must be nullable");
         }
@@ -2013,7 +2040,7 @@ mod tests {
             .collect();
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
-            ("hydros", 45),
+            ("hydros", 54),
             ("hydro_bus_generation", 9),
             ("thermals", 12),
             ("exchanges", 13),

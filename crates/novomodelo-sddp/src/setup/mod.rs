@@ -39,7 +39,7 @@ use novomodelo_core::temporal::StageLagTransition;
 use novomodelo_core::temporal::StageStateConfig;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
-    BackwardScheduler, FirstIterationTrialStorage, InflowResidualDistribution,
+    BackwardScheduler, DualsExportConfig, FirstIterationTrialStorage, InflowResidualDistribution,
 };
 use novomodelo_solver::ActiveProfile;
 use novomodelo_stochastic::DerivedInflowSeeds;
@@ -263,6 +263,10 @@ pub struct StudySetup {
     /// Production functions and lateral terms threaded into the simulation's
     /// [`StageExtraction`](crate::simulation::StageExtraction).
     pub(crate) simulation_tailrace: SimulationTailrace,
+
+    /// The simulation dual families to export, threaded into the simulation's
+    /// [`StageExtraction`](crate::simulation::StageExtraction).
+    pub(crate) duals_export: DualsExportConfig,
 
     /// The bases and trial states of a loaded checkpoint, set by
     /// [`StudySetup::set_loaded_policy`] and moved into the training session
@@ -603,6 +607,7 @@ impl StudySetup {
             energy_conversion,
             hydro_min_storage_hm3: system.hydros().iter().map(|h| h.min_storage_hm3).collect(),
             simulation_tailrace,
+            duals_export: config.duals_export,
             loaded: LoadedPolicy::default(),
             boundary_requirements: config.boundary,
         })
@@ -3581,6 +3586,7 @@ mod transit_seed_round_trip_tests {
                 tailrace_flow_m3s: None,
                 tailrace_level_m: None,
                 net_head_m: None,
+                duals: novomodelo_io::output::simulation_writer::HydroRowDuals::default(),
             }],
             hydro_bus_generation: vec![],
             thermals: vec![],

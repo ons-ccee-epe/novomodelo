@@ -8,6 +8,7 @@ use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
 use novomodelo_core::{HydroPastDefluence, TrainingEvent};
 use novomodelo_io::TrainingOutput;
+use novomodelo_io::config::DualsExportConfig;
 use novomodelo_solver::{ActiveProfile, SolverError, SolverInterface, StageTemplate};
 use novomodelo_stochastic::LibraryDraw;
 
@@ -182,6 +183,7 @@ impl StudySetup {
                 &self.energy_conversion,
                 &self.hydro_min_storage_hm3,
                 &self.extended_stage_dates,
+                &self.duals_export,
             );
             let transit_seed = transit_seed_inputs_of(
                 &self.study_stage_dates,
@@ -285,6 +287,7 @@ impl StudySetup {
             &self.energy_conversion,
             &self.hydro_min_storage_hm3,
             &self.extended_stage_dates,
+            &self.duals_export,
         )
     }
 
@@ -375,6 +378,7 @@ fn stage_extraction_of<'a>(
     energy_conversion: &'a EnergyConversionSet,
     hydro_min_storage_hm3: &'a [f64],
     extended_stage_dates: &'a ExtendedStageDates,
+    duals_export: &'a DualsExportConfig,
 ) -> StageExtraction<'a> {
     StageExtraction {
         block_hours_per_stage: &inputs.stage_data.stage_templates.block_hours_per_stage,
@@ -396,6 +400,7 @@ fn stage_extraction_of<'a>(
         energy_conversion,
         hydro_min_storage_hm3,
         extended_stage_dates,
+        duals_export,
     }
 }
 
