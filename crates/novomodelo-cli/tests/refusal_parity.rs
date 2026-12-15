@@ -114,7 +114,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "overlap within one resolution level",
-            "se sobrepõem dentro de um nível de resolução",
+            "se sobrepõem dentro de um mesmo nível de resolução",
         ),
     },
     ParityRow {

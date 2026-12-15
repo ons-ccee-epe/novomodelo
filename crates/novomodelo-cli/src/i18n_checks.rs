@@ -9,6 +9,7 @@ use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::config::ConfigReason;
+use novomodelo_io::schema_reason::stages::StagesReason;
 use novomodelo_io::validation::diagnostic::{
     BlockBoundsDiagnostic, BoundFamily, ConstraintsDiagnostic, Diagnostic, HydroDiagnostic,
     InflowSeedingDiagnostic, PostStudyCalendarDiagnostic, PostStudyFormatDiagnostic,
@@ -2007,6 +2008,70 @@ fn pt_br_plane_reduction_and_risk_reasons_print_the_decided_wording() {
             reason("ReferenceVolumeNeither"),
             "exatamente um entre volume_hm3 e percentile",
             "exatamente um de volume_hm3 ou percentile",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
+fn pt_br_scenario_and_stage_count_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.schema_reason(&schema_reason_sample(name));
+    let beyond_i32 =
+        PtBr.schema_reason(&SchemaReason::Stages(StagesReason::PostStudyIdOutOfOrder {
+            start_date: date(2025, 1, 1),
+            id: 13,
+            expected: None,
+        }));
+    let cases = [
+        (
+            reason("StageCountMismatch"),
+            "incompatibilidade no número de estágios: esperado 3, encontrado 2",
+            "contagem de estágios",
+        ),
+        (
+            reason("OpeningCountMismatch"),
+            "incompatibilidade no número de aberturas do estágio 1: declarado 2, encontrado 3",
+            "contagem de aberturas no estágio",
+        ),
+        (
+            reason("OpeningCountOverflow"),
+            "o número de aberturas (4294967296) excede u32::MAX",
+            "a contagem de aberturas",
+        ),
+        (
+            PtBr.validation_reason(&validation_reason_sample(
+                "EnergyConversion::DimensionMismatch",
+            )),
+            "incompatibilidade de dimensão na conversão de energia",
+            "incompatibilidade de dimensões",
+        ),
+        (
+            reason("SeasonIdRequired"),
+            "um season_map com vários níveis de resolução não pode ser resolvido",
+            "multirresolução",
+        ),
+        (
+            reason("LagBelowOne"),
+            "lag deve ser >= 1 (contado a partir de 1); recebido 0",
+            "(base 1)",
+        ),
+        (
+            reason("NegativeScenarioId"),
+            "scenario_id deve ser >= 0 (contado a partir de 0); recebido -1",
+            "(base 0)",
+        ),
+        (
+            reason("SeasonsOverlap"),
+            "se sobrepõem dentro de um mesmo nível de resolução",
+            "dentro de um nível de resolução",
+        ),
+        (
+            beyond_i32,
+            "o esperado é um id além do limite de i32",
+            "um id além de i32",
         ),
     ];
     for (text, wanted, replaced) in cases {

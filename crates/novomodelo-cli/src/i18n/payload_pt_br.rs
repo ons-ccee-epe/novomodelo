@@ -1784,7 +1784,7 @@ fn resolved_parameters_error(err: &ResolvedParametersError) -> String {
 fn energy_conversion_error(err: &EnergyConversionError) -> String {
     match err {
         EnergyConversionError::DimensionMismatch { expected, got } => format!(
-            "incompatibilidade de dimensões na conversão de energia: esperado {expected}, \
+            "incompatibilidade de dimensão na conversão de energia: esperado {expected}, \
              recebido {got}"
         ),
         EnergyConversionError::InvalidStorageRange {
@@ -2644,25 +2644,25 @@ fn scenarios_reason(reason: &ScenariosReason) -> String {
              recebido {value}"
         ),
         ScenariosReason::LagBelowOne { lag } => {
-            format!("lag deve ser >= 1 (base 1); recebido {lag}")
+            format!("lag deve ser >= 1 (contado a partir de 1); recebido {lag}")
         }
         ScenariosReason::EntityCountMismatch { expected, actual } => format!(
             "incompatibilidade de dimensão: número de entidades esperado {expected}, \
              encontrado {actual}"
         ),
         ScenariosReason::StageCountMismatch { expected, actual } => format!(
-            "incompatibilidade de contagem de estágios: esperado {expected}, encontrado {actual}"
+            "incompatibilidade no número de estágios: esperado {expected}, encontrado {actual}"
         ),
         ScenariosReason::OpeningCountMismatch {
             stage_id,
             declared,
             found,
         } => format!(
-            "incompatibilidade de contagem de aberturas no estágio {stage_id}: declarado \
+            "incompatibilidade no número de aberturas do estágio {stage_id}: declarado \
              {declared}, encontrado {found}"
         ),
         ScenariosReason::OpeningCountOverflow { count } => {
-            format!("a contagem de aberturas {count} excede u32::MAX")
+            format!("o número de aberturas ({count}) excede u32::MAX")
         }
         ScenariosReason::MissingOpeningIndices { stage_id } => {
             format!("índices de abertura ausentes no estágio {stage_id}")
@@ -2683,7 +2683,7 @@ fn scenarios_external_reason(reason: &ScenariosExternalReason) -> String {
             format!("stage_id deve ser >= 0; recebido {stage_id}")
         }
         ScenariosExternalReason::NegativeScenarioId { scenario_id } => {
-            format!("scenario_id deve ser >= 0 (base 0); recebido {scenario_id}")
+            format!("scenario_id deve ser >= 0 (contado a partir de 0); recebido {scenario_id}")
         }
         ScenariosExternalReason::FieldNotFinite { name, value } => {
             format!("{name} deve ser finito; recebido {value}")
@@ -2778,8 +2778,10 @@ fn stages_reason(reason: &StagesReason) -> String {
             id,
             expected,
         } => {
-            let expected =
-                expected.map_or_else(|| "um id além de i32".to_owned(), |n| n.to_string());
+            let expected = expected.map_or_else(
+                || "um id além do limite de i32".to_owned(),
+                |n| n.to_string(),
+            );
             format!(
                 "o estágio que começa em {start_date} tem id {id}, mas o esperado é {expected} \
                  (o maior id de estágio do estudo + 1 + sua posição na ordem de start_date)"
@@ -2808,13 +2810,13 @@ fn stages_reason(reason: &StagesReason) -> String {
             b,
             tolerance_days,
         } => format!(
-            "os períodos sazonais {a} e {b} se sobrepõem dentro de um nível de resolução; \
+            "os períodos sazonais {a} e {b} se sobrepõem dentro de um mesmo nível de resolução; \
              períodos sazonais cujas durações diferem em no máximo {tolerance_days} dias formam \
              um só nível e não podem compartilhar um dia do calendário"
         ),
         StagesReason::SeasonIdRequired { stage_id } => format!(
-            "estágio {stage_id}: declare um season_id explícito; um season_map de multirresolução \
-             não pode ser resolvido automaticamente"
+            "estágio {stage_id}: declare um season_id explícito; um season_map com vários níveis \
+             de resolução não pode ser resolvido automaticamente"
         ),
         StagesReason::SeasonIdMismatch {
             stage_id,
