@@ -45,10 +45,10 @@ use novomodelo_sddp::{
     ValidationReason,
 };
 use novomodelo_stochastic::{
-    CorrelationResolveReason, EntityClass, EstimationReason, ExternalLibraryReason,
-    HistoricalLibraryReason, InsufficientDataReason, InvalidCorrelationReason,
-    InvalidParParametersReason, OpeningTreeDataReason, OpeningTreeMethodReason,
-    ParValidationReason, SeasonAggregationReason, UnsupportedNoiseMethodReason,
+    CorrelationResolveReason, EstimationReason, ExternalLibraryReason, HistoricalLibraryReason,
+    InsufficientDataReason, InvalidCorrelationReason, InvalidParParametersReason,
+    OpeningTreeDataReason, OpeningTreeMethodReason, ParValidationReason, SeasonAggregationReason,
+    UnsupportedNoiseMethodReason,
 };
 
 use super::pt_br::{PtBr, plural};
@@ -1037,7 +1037,7 @@ fn backward_pass_reason(reason: &BackwardPassReason) -> String {
             min,
             max,
         } => format!(
-            "n_workers_local não uniforme entre os processos MPI: local={local_workers}, \
+            "n_workers_local não uniforme entre os processos (ranks MPI): local={local_workers}, \
              mínimo={min}, máximo={max}; todos os processos devem ser executados com o mesmo \
              valor de --threads"
         ),
@@ -1053,9 +1053,9 @@ fn backward_pass_reason(reason: &BackwardPassReason) -> String {
              (pool_cut_stride), não uma garantia; um corte com forward_pass_index >= passo \
              endereçaria o bloco de slots da iteração seguinte, corrompendo a identidade do \
              slot. A ramificação realizada nesta iteração excedeu a margem configurada — a \
-             rejeição é reproduzível (determinística pela semente); aumentar forward_passes \
-             altera a margem de uma execução futura, mas os cortes desta execução não podem ser \
-             admitidos silenciosamente."
+             rejeição é reproduzível (determinística para uma mesma semente); aumentar \
+             forward_passes altera a margem de uma execução futura, mas os cortes desta execução \
+             não podem ser admitidos silenciosamente."
         ),
     }
 }
@@ -1068,15 +1068,11 @@ fn backward_lp_setup_reason(reason: &BackwardLpSetupReason) -> String {
             column,
             class,
         } => {
-            let class = match class {
-                EntityClass::Inflow => "afluência",
-                EntityClass::Load => "carga",
-                EntityClass::Ncs => "NCS",
-            };
+            let class = class.as_str();
             format!(
                 "o nó externo enumerado {node_id} no estágio {stage} realiza a coluna de \
                  cenários {column} para a classe {class}, mas nenhuma biblioteca externa de \
-                 cenários de {class} está presente"
+                 cenários da classe {class} está presente"
             )
         }
     }
@@ -1086,11 +1082,13 @@ fn training_reason(reason: &TrainingReason) -> String {
     match reason {
         TrainingReason::BasisPayloadExceedsMpiCount { operation, payload } => match payload {
             BasisPayload::RootBroadcast => {
-                format!("{operation}: a carga útil do processo 0 não cabe em uma contagem i32")
+                format!(
+                    "{operation}: a carga útil do processo (rank) 0 não cabe em uma contagem i32"
+                )
             }
             BasisPayload::Gathered { rank, node } => format!(
-                "{operation}: a carga útil da base do processo {rank} no nó {node} não cabe em \
-                 uma contagem i32"
+                "{operation}: a carga útil da base do processo (rank) {rank} no nó {node} não cabe \
+                 em uma contagem i32"
             ),
         },
     }
@@ -1099,13 +1097,13 @@ fn training_reason(reason: &TrainingReason) -> String {
 fn training_session_reason(reason: &TrainingSessionReason) -> String {
     match reason {
         TrainingSessionReason::EnumeratedInteriorBranchingAcrossRanks { node_id } => format!(
-            "o treinamento enumerado com dois ou mais processos (world >= 2) exige um grafo sem \
+            "o treinamento enumerado com dois ou mais processos (ranks) exige um grafo sem \
              ramificação interior (um tronco determinístico + leque terminal): o nó {node_id} é \
              um nó não folha que não é compartilhado por todos os caminhos da raiz à folha — o \
              intercâmbio de estados por processo do forward enumerado é omitido para ele, de modo \
              que o backward replicado geraria cortes sobre um estado de entrada zerado em qualquer \
-             processo que nunca o visite, até que a correção do intercâmbio de estados dos nós \
-             interiores seja feita"
+             processo que nunca o visite, enquanto a correção do intercâmbio de estados dos nós \
+             interiores não for feita"
         ),
     }
 }
@@ -1113,7 +1111,7 @@ fn training_session_reason(reason: &TrainingSessionReason) -> String {
 fn lower_bound_reason(reason: &LowerBoundReason) -> String {
     match reason {
         LowerBoundReason::SeveralRootNodes => "limite inferior: o estágio 0 contém mais de um nó; \
-             avaliar a raiz exige uma fonte de raiz reservada para P(raiz→n) entre nós irmãos, \
+             avaliar a raiz exige uma fonte de raiz reservada para P(root→n) entre nós irmãos, \
              ainda não construída"
             .to_owned(),
     }

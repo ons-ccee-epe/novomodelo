@@ -1663,6 +1663,59 @@ fn pt_br_stored_state_and_history_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_training_session_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let cases = [
+        (
+            reason("ExternalNodeClassWithoutLibrary"),
+            "para a classe inflow, mas nenhuma biblioteca externa de cenários da classe inflow \
+             está presente",
+            "afluência",
+        ),
+        (
+            reason("NonUniformWorkerCount"),
+            "entre os processos (ranks MPI): local=2",
+            "entre os processos MPI",
+        ),
+        (
+            reason("BasisPayloadExceedsMpiCount::RootBroadcast"),
+            "a carga útil do processo (rank) 0 não cabe",
+            "do processo 0",
+        ),
+        (
+            reason("BasisPayloadExceedsMpiCount::Gathered"),
+            "a carga útil da base do processo (rank) 1 no nó 4",
+            "base do processo 1",
+        ),
+        (
+            reason("EnumeratedInteriorBranchingAcrossRanks"),
+            "o treinamento enumerado com dois ou mais processos (ranks) exige um grafo",
+            "world >= 2",
+        ),
+        (
+            reason("EnumeratedInteriorBranchingAcrossRanks"),
+            "em qualquer processo que nunca o visite, enquanto a correção do intercâmbio de \
+             estados dos nós interiores não for feita",
+            "até que a correção",
+        ),
+        (
+            reason("SeveralRootNodes"),
+            "uma fonte de raiz reservada para P(root→n) entre nós irmãos",
+            "P(raiz→n)",
+        ),
+        (
+            reason("VisitBoundOverflow"),
+            "a rejeição é reproduzível (determinística para uma mesma semente)",
+            "determinística pela semente",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
