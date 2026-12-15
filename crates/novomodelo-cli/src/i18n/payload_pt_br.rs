@@ -1792,24 +1792,24 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             v_min,
             v_max,
         } => format!(
-            "a UHE (id={hydro_id}) tem faixa de armazenamento inválida: \
+            "a UHE {hydro_id} tem faixa de armazenamento inválida: \
              max_storage_hm3={v_max} < min_storage_hm3={v_min}"
         ),
         EnergyConversionError::NegativeMaxTurbined { hydro_id, q_max } => {
-            format!("a UHE (id={hydro_id}): max_turbined_m3s deve ser >= 0; recebido {q_max}")
+            format!("UHE {hydro_id}: max_turbined_m3s deve ser >= 0; recebido {q_max}")
         }
         EnergyConversionError::NonPositiveEquivalentHead { hydro_id, h_eq } => {
-            format!("a UHE (id={hydro_id}) tem queda equivalente não positiva h_eq={h_eq}")
+            format!("a UHE {hydro_id} tem queda equivalente não positiva h_eq={h_eq}")
         }
         EnergyConversionError::NonPositiveMeanEquivalentHead { hydro_id, h_mean } => format!(
-            "a UHE (id={hydro_id}) tem queda equivalente média não positiva na faixa útil, \
+            "a UHE {hydro_id} tem queda equivalente média não positiva na faixa útil, \
              h_mean={h_mean}; corrija sua geometria ou o canal de fuga, ou forneça \
              integrated_equivalent_productivity_mw_per_m3s em \
              system/hydro_energy_productivity.parquet"
         ),
-        EnergyConversionError::ForebayTableInvalid { hydro_id, message } => format!(
-            "a UHE (id={hydro_id}): falha ao construir a tabela de nível de montante: {message}"
-        ),
+        EnergyConversionError::ForebayTableInvalid { hydro_id, message } => {
+            format!("UHE {hydro_id}: falha ao construir a tabela de nível de montante: {message}")
+        }
         EnergyConversionError::CascadeIndexMismatch { expected, got } => format!(
             "o tamanho da ordem topológica da cascata ({got}) não corresponde ao tamanho da \
              lista de UHEs ({expected})"
@@ -1818,8 +1818,8 @@ fn energy_conversion_error(err: &EnergyConversionError) -> String {
             hydro_id,
             downstream_id,
         } => format!(
-            "a cascata referencia uma UHE a jusante inexistente: a UHE (id={hydro_id}) aponta \
-             para a UHE (id={downstream_id}), que não está na lista de UHEs"
+            "a cascata referencia uma UHE a jusante inexistente: a UHE {hydro_id} aponta \
+             para a UHE {downstream_id}, que não está na lista de UHEs"
         ),
         EnergyConversionError::FphaMissingEquivalentProductivity {
             hydro_id,
@@ -2364,7 +2364,7 @@ fn expression_reason(reason: &ExpressionReason) -> String {
 
 fn data_read(read: DataRead) -> &'static str {
     match read {
-        DataRead::PlantCapacity => "a capacidade da usina",
+        DataRead::PlantCapacity => "a capacidade de uma usina",
         DataRead::ScenarioData => "dados de cenário",
     }
 }
@@ -2381,7 +2381,7 @@ fn token_description(token: &TokenDescription) -> String {
 fn hydro_physics_reason(reason: &HydroPhysicsReason) -> String {
     match reason {
         HydroPhysicsReason::TailraceOutflowBoundsInverted { max, min } => format!(
-            "o limite superior deve ser maior ou igual ao limite inferior; recebido \
+            "o limite superior deve ser >= o limite inferior; recebido \
              outflow_max_m3s={max} < outflow_min_m3s={min}"
         ),
         HydroPhysicsReason::CoefficientNotFinite { value } => {
@@ -2901,7 +2901,7 @@ fn retired_column_instruction(instruction: RetiredColumnInstruction) -> &'static
              \"start_date\"/\"end_date\"; a coluna \"date\", de data pontual, não é lida"
         }
         RetiredColumnInstruction::DerivedResidualStdRatio => {
-            "ela é derivada dos coeficientes AR no carregamento; remova a coluna"
+            "ela é derivada dos coeficientes AR na carga de dados; remova a coluna"
         }
         RetiredColumnInstruction::ReferenceVolumeMoved => {
             "declare reference_volume em system/hydro_production_models.json em seu lugar"

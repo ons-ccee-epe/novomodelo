@@ -2081,6 +2081,70 @@ fn pt_br_scenario_and_stage_count_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_energy_conversion_reasons_print_the_decided_wording() {
+    let conversion = |name: &str| {
+        PtBr.validation_reason(&validation_reason_sample(&format!(
+            "EnergyConversion::{name}"
+        )))
+    };
+    let schema = |name| PtBr.schema_reason(&schema_reason_sample(name));
+    let cases = [
+        (
+            conversion("InvalidStorageRange"),
+            "a UHE 5 tem faixa de armazenamento inválida: max_storage_hm3=50 < \
+             min_storage_hm3=100",
+            "(id=5)",
+        ),
+        (
+            conversion("NegativeMaxTurbined"),
+            "UHE 5: max_turbined_m3s deve ser >= 0; recebido -1.5",
+            "a UHE 5: max_turbined_m3s",
+        ),
+        (
+            conversion("NonPositiveEquivalentHead"),
+            "a UHE 5 tem queda equivalente não positiva h_eq=-2.5",
+            "(id=5)",
+        ),
+        (
+            conversion("NonPositiveMeanEquivalentHead"),
+            "a UHE 5 tem queda equivalente média não positiva na faixa útil, h_mean=-2.5; corrija",
+            "(id=5)",
+        ),
+        (
+            conversion("ForebayTableInvalid"),
+            "UHE 5: falha ao construir a tabela de nível de montante: volumes must be strictly \
+             increasing",
+            "a UHE 5: falha",
+        ),
+        (
+            conversion("DanglingDownstream"),
+            "a UHE 5 aponta para a UHE 9, que não está na lista de UHEs",
+            "(id=",
+        ),
+        (
+            schema("TailraceOutflowBoundsInverted"),
+            "o limite superior deve ser >= o limite inferior; recebido outflow_max_m3s=500 < \
+             outflow_min_m3s=1000",
+            "maior ou igual",
+        ),
+        (
+            schema("RetiredColumn"),
+            "ela é derivada dos coeficientes AR na carga de dados; remova a coluna",
+            "no carregamento",
+        ),
+        (
+            schema("ScalarParameterCannotRead"),
+            "lê a capacidade de uma usina, que um parâmetro escalar não pode ler",
+            "a capacidade da usina",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
