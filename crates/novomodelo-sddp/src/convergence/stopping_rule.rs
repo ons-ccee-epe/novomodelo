@@ -37,14 +37,24 @@ pub const RULE_GAP: &str = "gap";
 /// Rule name for the graceful-shutdown stopping rule.
 pub const RULE_GRACEFUL_SHUTDOWN: &str = "graceful_shutdown";
 
-/// Guarded denominator for the RELATIVE gap: `|lower_bound|` floored at `1.0`.
-/// Both the reported gap ([`crate::ConvergenceMonitor::gap`]) and the
-/// [`StoppingRule::Gap`] relative arm divide by this — normalized by the LOWER
-/// bound, never the upper, so the two never disagree on what "relative gap"
-/// means. The floor only matters near startup / a zero-cost study; a converged
-/// lower bound is far larger than `1.0`.
+/// Guarded denominator for the relative gap: `|lower_bound|` floored at `1.0`,
+/// never `|upper_bound|`, shared by [`crate::ConvergenceMonitor::gap`] and the
+/// [`StoppingRule::Gap`] relative arm; [`StoppingRule::Gap`] names where the
+/// two still differ. The floor only matters near startup / a zero-cost study; a
+/// converged lower bound is far larger than `1.0`.
 pub(crate) fn relative_gap_denominator(lower_bound: f64) -> f64 {
     lower_bound.abs().max(1.0_f64)
+}
+
+/// Relative size of the `LB > UB` crossing that [`StoppingRule::Gap`] still
+/// reads as the floating-point noise of a closed gap: the order of the LP
+/// feasibility tolerances.
+pub(crate) const GAP_CROSSING_RELATIVE_ALLOWANCE: f64 = 1e-7;
+
+/// The largest `LB − UB` that [`StoppingRule::Gap`] clamps to a zero gap,
+/// scaled by [`relative_gap_denominator`].
+pub(crate) fn gap_crossing_allowance(lower_bound: f64) -> f64 {
+    GAP_CROSSING_RELATIVE_ALLOWANCE * relative_gap_denominator(lower_bound)
 }
 
 // ---------------------------------------------------------------------------
@@ -129,26 +139,29 @@ pub enum StoppingRule {
     /// `Δ = (lb_current - lb_window_start) / max(1.0, |lb_current|)`.
     /// Triggers when `|Δ| < tolerance`.
     BoundStalling {
-        /// Relative improvement tolerance. Triggers when relative improvement
-        /// over the window is below this value.
+        /// Relative improvement tolerance, finite and >= 0. Triggers when
+        /// relative improvement over the window is below this value.
         tolerance: f64,
 
-        /// Number of past iterations over which to measure improvement (τ).
+        /// Number of past iterations over which to measure improvement (τ), >= 1.
         iterations: u64,
     },
 
-    /// Terminate once the clamped canonical-R$ gap `UB_exact − LB` satisfies the
-    /// disjunction of the configured tolerance arms. Admissible only under
-    /// enumerated forwards + an expectation measure (enforced by the setup
-    /// admission gate); at least one tolerance arm is required (enforced at
-    /// config mapping).
+    /// Terminate once the canonical-R$ gap `UB_exact − LB`, clamped at 0,
+    /// satisfies the disjunction of the configured tolerance arms; a crossing
+    /// `LB − UB` beyond `gap_crossing_allowance(LB)` satisfies neither arm.
+    /// Admissible only under enumerated forwards + an expectation measure
+    /// (enforced by the setup admission gate); at least one tolerance arm is
+    /// required (enforced at config mapping).
     Gap {
         /// Absolute gap tolerance, canonical R$.
         tolerance: Option<f64>,
 
         /// Relative gap tolerance in PERCENT: stops when
-        /// `100·gap / max(1, |LB|) ≤ relative_tolerance`. A value of `0.01` means
-        /// 0.01%, directly comparable to the reported `gap_percent`.
+        /// `100·gap / max(1, |LB|) ≤ relative_tolerance`, with `gap` clamped at 0.
+        /// It reads like the reported `gap_percent` only while `LB > 0` and
+        /// `UB ≥ LB`: `gap_percent` is null at `LB ≤ 0` and negative when
+        /// `LB > UB`.
         relative_tolerance: Option<f64>,
     },
 }
@@ -193,7 +206,8 @@ impl StoppingRule {
 
     /// The [`StoppingRule::BoundStalling`] condition.
     fn bound_stalling_triggered(state: &MonitorState, tolerance: f64, iterations: u64) -> bool {
-        // `iterations` is config-validated <= u32::MAX, so the cast cannot truncate.
+        // `StudyParams::from_config` validates `iterations` as >= 1 and <= u32::MAX, so the
+        // window is never empty and the cast cannot truncate.
         #[allow(clippy::cast_possible_truncation)]
         let window = iterations as usize;
         let history_len = state.lower_bound_history.len();
@@ -210,18 +224,22 @@ impl StoppingRule {
         delta.abs() < tolerance
     }
 
-    /// The [`StoppingRule::Gap`] condition: the clamped canonical-R$ gap
-    /// `UB_exact − LB` against the disjunction of the configured tolerance arms
+    /// The [`StoppingRule::Gap`] condition: the canonical-R$ gap `UB_exact − LB`
+    /// against the disjunction of the configured tolerance arms
     /// (`gap ≤ tolerance` OR `100·gap / max(1, |LB|) ≤ relative_tolerance`). The
     /// relative arm normalizes by the LOWER bound
-    /// ([`relative_gap_denominator`]) and is expressed in percent, the same
-    /// convention the reported `gap_percent` uses. A small negative gap (float
-    /// noise at a closed gap) is clamped to `0` before comparing.
+    /// ([`relative_gap_denominator`]) and is expressed in percent. A crossing
+    /// `LB − UB` within [`gap_crossing_allowance`] (float noise at a closed
+    /// gap) is clamped to a zero gap; a larger one triggers neither arm, since
+    /// it is a bound defect, not convergence.
     fn gap_triggered(
         state: &MonitorState,
         tolerance: Option<f64>,
         relative_tolerance: Option<f64>,
     ) -> bool {
+        if state.lower_bound - state.upper_bound > gap_crossing_allowance(state.lower_bound) {
+            return false;
+        }
         let gap = (state.upper_bound - state.lower_bound).max(0.0);
         let absolute_hit = tolerance.is_some_and(|t| gap <= t);
         let relative_hit = relative_tolerance
@@ -456,8 +474,9 @@ impl StoppingRuleSet {
 #[cfg(test)]
 mod tests {
     use super::{
-        MonitorState, RULE_GRACEFUL_SHUTDOWN, RULE_ITERATION_LIMIT, RULE_TIME_LIMIT, StopDecision,
-        StopMask, StoppingMode, StoppingRule, StoppingRuleSet,
+        GAP_CROSSING_RELATIVE_ALLOWANCE, MonitorState, RULE_GRACEFUL_SHUTDOWN,
+        RULE_ITERATION_LIMIT, RULE_TIME_LIMIT, StopDecision, StopMask, StoppingMode, StoppingRule,
+        StoppingRuleSet, gap_crossing_allowance,
     };
 
     fn make_state(iteration: u64, wall_time: f64, lb: f64, history: Vec<f64>) -> MonitorState {
@@ -642,6 +661,48 @@ mod tests {
     }
 
     #[test]
+    fn gap_crossing_beyond_the_allowance_does_not_converge() {
+        for (tolerance, relative_tolerance) in [
+            (Some(1e9), None),
+            (None, Some(100.0)),
+            (Some(1e9), Some(100.0)),
+        ] {
+            let rule = StoppingRule::Gap {
+                tolerance,
+                relative_tolerance,
+            };
+            assert!(
+                !rule.is_triggered(&gap_state(100.0, 99.0)),
+                "LB 1% above UB must not converge under {rule:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gap_crossing_allowance_scales_with_the_lower_bound() {
+        for lb in [0.0_f64, 0.5, -0.5, 1.0, 1e6, -1e6] {
+            assert_eq!(
+                gap_crossing_allowance(lb),
+                GAP_CROSSING_RELATIVE_ALLOWANCE * lb.abs().max(1.0),
+                "LB {lb}"
+            );
+        }
+        let rule = StoppingRule::Gap {
+            tolerance: Some(0.0),
+            relative_tolerance: None,
+        };
+        let crossing = 0.5 * gap_crossing_allowance(1e6);
+        assert!(
+            rule.is_triggered(&gap_state(1e6, 1e6 - crossing)),
+            "a crossing within the allowance at |LB| = 1e6 clamps to 0"
+        );
+        assert!(
+            !rule.is_triggered(&gap_state(1.0, 1.0 - crossing)),
+            "the same crossing is beyond the allowance at |LB| = 1"
+        );
+    }
+
+    #[test]
     fn rule_set_any_mode_stops_on_first_triggered_rule() {
         let rule_set = StoppingRuleSet {
             rules: vec![
@@ -735,15 +796,7 @@ mod tests {
     }
 
     #[test]
-    fn ac_iteration_limit_triggered_at_10() {
-        let rule = StoppingRule::IterationLimit { limit: 10 };
-        let state = make_state(10, 0.0, 0.0, vec![]);
-        assert!(rule.is_triggered(&state));
-        assert_eq!(rule.name(), "iteration_limit");
-    }
-
-    #[test]
-    fn ac_bound_stalling_with_6_history_entries() {
+    fn bound_stalling_with_6_history_entries() {
         let rule = StoppingRule::BoundStalling {
             tolerance: 0.01,
             iterations: 5,
@@ -751,19 +804,6 @@ mod tests {
         let history = vec![80.0, 99.1, 99.4, 99.7, 99.9, 100.0];
         let state = make_state(6, 0.0, 100.0, history);
         assert!(rule.is_triggered(&state));
-    }
-
-    #[test]
-    fn ac_rule_set_any_mode_stops_at_iteration_100() {
-        let rule_set = StoppingRuleSet {
-            rules: vec![
-                StoppingRule::IterationLimit { limit: 100 },
-                StoppingRule::TimeLimit { seconds: 3600.0 },
-            ],
-            mode: StoppingMode::Any,
-        };
-        let state = make_state(100, 1000.0, 0.0, vec![]);
-        assert!(rule_set.evaluate(&state).should_stop());
     }
 
     #[test]

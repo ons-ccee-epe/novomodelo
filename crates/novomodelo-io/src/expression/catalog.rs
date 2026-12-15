@@ -1,9 +1,9 @@
 use novomodelo_core::{EntityId, Line, VariableRef};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 
 use super::parser::{Arg, VariableCall};
-use crate::LoadError;
 
 // ── Line bus-pair addressing ────────────────────────────────────────────────
 
@@ -24,83 +24,81 @@ pub(crate) enum LinePairOrientation {
 /// no line topology passes.
 #[derive(Debug, Clone, Default)]
 pub struct LineBusPairIndex {
-    by_pair: HashMap<(EntityId, EntityId), (EntityId, LinePairOrientation)>,
+    by_pair: HashMap<(EntityId, EntityId), PairLines>,
+}
+
+/// The lines a directed bus pair reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PairLines {
+    One(EntityId, LinePairOrientation),
+    Several,
 }
 
 impl LineBusPairIndex {
+    /// # Errors
+    ///
+    /// When no line connects the buses, or more than one does: a pair two lines share does not
+    /// identify either of them.
     pub(crate) fn resolve(
         &self,
         source_bus: EntityId,
         target_bus: EntityId,
-    ) -> Option<(EntityId, LinePairOrientation)> {
-        self.by_pair.get(&(source_bus, target_bus)).copied()
+    ) -> Result<(EntityId, LinePairOrientation), String> {
+        match self.by_pair.get(&(source_bus, target_bus)) {
+            Some(PairLines::One(line_id, orientation)) => Ok((*line_id, *orientation)),
+            Some(PairLines::Several) => Err(format!(
+                "buses {source_bus} and {target_bus} are connected by more than one line, so \
+                 (source_bus={source_bus}, target_bus={target_bus}) does not identify a single \
+                 line; reference the intended line by its id, or sum the lines with a named \
+                 expression"
+            )),
+            None => Err(format!(
+                "no line connects buses source_bus={source_bus} and target_bus={target_bus}"
+            )),
+        }
     }
 }
 
-/// Build the `(source_bus, target_bus) → (line_id, orientation)` index from the loaded
-/// lines. Each line contributes its declared pair (`Forward`) and the reversed pair
-/// (`Reversed`), so an author may address a line from either endpoint.
-///
-/// # Errors
-///
-/// [`LoadError::SchemaError`] when two distinct lines share one unordered bus pair: the
-/// pair no longer identifies a single line, so it is rejected loudly (pointing the author
-/// at a named-expression sum) rather than resolved to an arbitrary line.
-pub fn build_line_bus_pair_index(lines: &[Line]) -> Result<LineBusPairIndex, LoadError> {
-    let mut by_pair: HashMap<(EntityId, EntityId), (EntityId, LinePairOrientation)> =
-        HashMap::with_capacity(lines.len().saturating_mul(2));
+/// Build the `(source_bus, target_bus) → line` index from the loaded lines. Each line
+/// contributes its declared pair (`Forward`) and the reversed pair (`Reversed`), so an
+/// author may address a line from either endpoint. A pair two lines share resolves to neither,
+/// whatever their orientations or order; each line stays addressable by its id.
+#[must_use]
+pub fn build_line_bus_pair_index(lines: &[Line]) -> LineBusPairIndex {
+    let mut by_pair = HashMap::with_capacity(lines.len().saturating_mul(2));
     for line in lines {
         insert_line_pair(
             &mut by_pair,
             (line.source_bus_id, line.target_bus_id),
             line.id,
             LinePairOrientation::Forward,
-        )?;
+        );
         insert_line_pair(
             &mut by_pair,
             (line.target_bus_id, line.source_bus_id),
             line.id,
             LinePairOrientation::Reversed,
-        )?;
+        );
     }
-    Ok(LineBusPairIndex { by_pair })
+    LineBusPairIndex { by_pair }
 }
 
-/// Insert one directed pair, rejecting a key already claimed by a different line. A key
-/// re-inserted by the same line (a degenerate `source == target` self-loop) keeps its
-/// first entry rather than erroring.
+/// A key re-inserted by the same line (a `source == target` self-loop) keeps its first entry.
 fn insert_line_pair(
-    by_pair: &mut HashMap<(EntityId, EntityId), (EntityId, LinePairOrientation)>,
+    by_pair: &mut HashMap<(EntityId, EntityId), PairLines>,
     key: (EntityId, EntityId),
     line_id: EntityId,
     orientation: LinePairOrientation,
-) -> Result<(), LoadError> {
-    match by_pair.get(&key) {
-        Some((existing, _)) if *existing != line_id => Err(duplicate_line_pair_error(key)),
-        Some(_) => Ok(()),
-        None => {
-            by_pair.insert(key, (line_id, orientation));
-            Ok(())
+) {
+    match by_pair.entry(key) {
+        Entry::Vacant(slot) => {
+            slot.insert(PairLines::One(line_id, orientation));
         }
-    }
-}
-
-/// Order-invariant duplicate-pair error: names the buses sorted so the message is
-/// identical regardless of which line or direction triggered the collision.
-fn duplicate_line_pair_error(key: (EntityId, EntityId)) -> LoadError {
-    let (a, b) = if key.0.0 <= key.1.0 {
-        (key.0, key.1)
-    } else {
-        (key.1, key.0)
-    };
-    LoadError::SchemaError {
-        path: PathBuf::from("system/lines.json"),
-        field: format!("lines[source_bus={a},target_bus={b}]"),
-        message: format!(
-            "buses {a} and {b} are connected by more than one line, so \
-             (source_bus={a}, target_bus={b}) does not identify a single line; \
-             reference the intended line by its id, or sum the lines with a named expression"
-        ),
+        Entry::Occupied(mut slot) => {
+            if matches!(slot.get(), PairLines::One(existing, _) if *existing != line_id) {
+                slot.insert(PairLines::Several);
+            }
+        }
     }
 }
 
@@ -292,15 +290,8 @@ pub(crate) fn build_variable_ref(
         )),
     }?;
 
-    if bus_id.is_some()
-        && !matches!(
-            variable,
-            VariableRef::HydroTurbined { .. } | VariableRef::HydroGeneration { .. }
-        )
-    {
-        return Err(format!(
-            "variable \"{name}\" does not accept a bus selector; only \"hydro_turbined\" and \"hydro_generation\" accept a \"bus=\" argument"
-        ));
+    if bus_id.is_some() && !matches!(name, "hydro_turbined" | "hydro_generation") {
+        return Err(bus_selector_error(name));
     }
 
     Ok(variable)
@@ -408,27 +399,77 @@ pub(crate) fn variable_call(variable: &VariableRef) -> String {
     format!("{name}({id}{block}{bus})")
 }
 
-/// Resolves a parsed variable call: a positional entity id, an optional positional block and
-/// an optional `bus=` after them, or the `line_exchange(source_bus=, target_bus=)` pair form,
-/// which reads its line and orientation from `line_index`. The direct forms are `Forward`.
-pub(crate) fn variable_from_call(
-    call: &VariableCall,
-    line_index: &LineBusPairIndex,
-) -> Result<(VariableRef, LinePairOrientation), String> {
+/// A value a constraint reads as data: a scenario value. A constraint scope stands each distinct
+/// atom for one scalar-parameter id, so a bound holds it as a parameter reference and the value
+/// is supplied when the bounds are evaluated.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum DataAtom {
+    /// Load of a bus, read as data.
+    BusLoadValue {
+        /// The bus.
+        bus_id: EntityId,
+        /// Block selector.
+        block_id: Option<usize>,
+    },
+}
+
+/// The capacity of a plant that a scalar parameter stands for: `hydro_availability(h)` or, with a
+/// block, `hydro_availability(h, k)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AvailabilityAtom {
+    /// The plant.
+    pub hydro_id: EntityId,
+    /// Block of the stage whose capacity is read; `None` for the block of the row.
+    pub block_id: Option<usize>,
+}
+
+/// The scalar-parameter id standing for each data atom and each plant capacity a file reads.
+#[derive(Debug, Default)]
+pub(crate) struct DataIds {
+    pub(crate) atoms: BTreeMap<DataAtom, EntityId>,
+    pub(crate) capacities: BTreeMap<AvailabilityAtom, EntityId>,
+}
+
+/// Whether `name` is a value read as data, not an LP variable.
+pub(crate) fn is_data_term(name: &str) -> bool {
+    matches!(name, "bus_load_value" | "hydro_availability")
+}
+
+fn bus_selector_error(name: &str) -> String {
+    format!(
+        "variable \"{name}\" does not accept a bus selector; only \"hydro_turbined\" and \"hydro_generation\" accept a \"bus=\" argument"
+    )
+}
+
+fn entity_id_arg(value: f64, name: &str) -> Result<i32, String> {
+    token_f64_to_i32(value).ok_or_else(|| {
+        format!("entity_id must be a non-negative integer, got {value} in variable \"{name}\"")
+    })
+}
+
+fn block_id_arg(value: f64, name: &str) -> Result<usize, String> {
+    token_f64_to_usize(value).ok_or_else(|| {
+        format!("block_id must be a non-negative integer, got {value} in variable \"{name}\"")
+    })
+}
+
+/// The arguments of a one-entity call: the entity, an optional block and an optional `bus=`.
+struct EntityCall {
+    entity: EntityId,
+    block: Option<usize>,
+    bus: Option<EntityId>,
+}
+
+fn read_entity_call(call: &VariableCall) -> Result<EntityCall, String> {
     let name = call.name.as_str();
     let Some((first, rest)) = call.args.split_first() else {
         return Err(format!("variable \"{name}\" has an empty argument list"));
     };
     let entity_id = match first {
-        Arg::Named { key, .. } if key == "source_bus" || key == "target_bus" => {
-            return line_pair_from_call(call, line_index);
-        }
         Arg::Named { .. } => {
             return Err(format!("expected integer entity_id in variable \"{name}\""));
         }
-        Arg::Positional { value, .. } => token_f64_to_i32(*value).ok_or_else(|| {
-            format!("entity_id must be a non-negative integer, got {value} in variable \"{name}\"")
-        })?,
+        Arg::Positional { value, .. } => EntityId::from(entity_id_arg(*value, name)?),
     };
 
     let mut block_id: Option<usize> = None;
@@ -444,11 +485,7 @@ pub(crate) fn variable_from_call(
                 if block_id.is_some() {
                     return Err(format!("repeated block argument in variable \"{name}\""));
                 }
-                block_id = Some(token_f64_to_usize(*value).ok_or_else(|| {
-                    format!(
-                        "block_id must be a non-negative integer, got {value} in variable \"{name}\""
-                    )
-                })?);
+                block_id = Some(block_id_arg(*value, name)?);
             }
             Arg::Named { key, value, .. } if key == "bus" => {
                 if bus_id.is_some() {
@@ -463,7 +500,7 @@ pub(crate) fn variable_from_call(
             }
             Arg::Named { key, .. } if key == "source_bus" || key == "target_bus" => {
                 return Err(format!(
-                    "the (source_bus=, target_bus=) pair form is only accepted on \"line_exchange\" as its sole argument, e.g. \"line_exchange(source_bus=3, target_bus=7)\"; it cannot follow a positional argument in \"{name}\""
+                    "the (source_bus=, target_bus=) pair form is only accepted on \"line_exchange\" or \"line_flow\" as its sole argument, e.g. \"line_exchange(source_bus=3, target_bus=7)\"; it cannot follow a positional argument in \"{name}\""
                 ));
             }
             Arg::Named { key, .. } => {
@@ -473,23 +510,147 @@ pub(crate) fn variable_from_call(
             }
         }
     }
-
-    build_variable_ref(name, EntityId::from(entity_id), block_id, bus_id)
-        .map(|variable| (variable, LinePairOrientation::Forward))
+    Ok(EntityCall {
+        entity: entity_id,
+        block: block_id,
+        bus: bus_id,
+    })
 }
 
-/// The pair form: exactly one `source_bus=` and one `target_bus=`, on `line_exchange` only.
+/// A one-entity call of a name that takes no bus selector.
+fn read_entity_call_without_bus(call: &VariableCall) -> Result<EntityCall, String> {
+    let entity_call = read_entity_call(call)?;
+    if entity_call.bus.is_some() {
+        return Err(bus_selector_error(&call.name));
+    }
+    Ok(entity_call)
+}
+
+/// Resolves a parsed variable call: a positional entity id, an optional positional block and
+/// an optional `bus=` after them, or the `(source_bus=, target_bus=)` pair form of
+/// `line_exchange` and `line_flow`, which reads its line and orientation from `line_index`. The
+/// direct forms are `Forward`.
+pub(crate) fn variable_from_call(
+    call: &VariableCall,
+    line_index: &LineBusPairIndex,
+) -> Result<(VariableRef, LinePairOrientation), String> {
+    let name = call.name.as_str();
+    if is_data_term(name) {
+        return Err(format!("\"{name}\" is a data term, not an LP variable"));
+    }
+    if name == "line_flow" {
+        return line_pair_from_call(call, line_index);
+    }
+    if let Some(Arg::Named { key, .. }) = call.args.first()
+        && (key == "source_bus" || key == "target_bus")
+    {
+        return line_pair_from_call(call, line_index);
+    }
+
+    let EntityCall { entity, block, bus } = read_entity_call(call)?;
+    Ok((
+        build_variable_ref(name, entity, block, bus)?,
+        LinePairOrientation::Forward,
+    ))
+}
+
+/// The refusal [`variable_from_call`] gives a call whose name is neither a data term nor in the
+/// LP variable catalog; `None` for a name the catalog knows. `build_variable_ref` accepts every
+/// catalog name given an entity and no block or bus, except `line_flow`, which only the pair
+/// form carries.
+pub(crate) fn unknown_name_refusal(call: &VariableCall) -> Option<String> {
+    let name = call.name.as_str();
+    if is_data_term(name)
+        || name == "line_flow"
+        || build_variable_ref(name, EntityId(0), None, None).is_ok()
+    {
+        return None;
+    }
+    variable_from_call(call, &LineBusPairIndex::default()).err()
+}
+
+/// The data atom a call reads: a name [`is_data_term`] accepts other than `hydro_availability`.
+pub(crate) fn data_atom(call: &VariableCall) -> Result<DataAtom, String> {
+    let name = call.name.as_str();
+    match name {
+        "bus_load_value" => bus_load_value(call),
+        _ => Err(format!("\"{name}\" is not a data term")),
+    }
+}
+
+fn bus_load_value(call: &VariableCall) -> Result<DataAtom, String> {
+    let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
+    Ok(DataAtom::BusLoadValue {
+        bus_id: entity,
+        block_id: block,
+    })
+}
+
+/// The plant capacity a `hydro_availability` call reads.
+pub(crate) fn availability_atom(call: &VariableCall) -> Result<AvailabilityAtom, String> {
+    let EntityCall { entity, block, .. } = read_entity_call_without_bus(call)?;
+    Ok(AvailabilityAtom {
+        hydro_id: entity,
+        block_id: block,
+    })
+}
+
+/// The scalar-parameter id standing for the data atom or plant capacity a call reads.
+pub(crate) fn data_param(
+    call: &VariableCall,
+    data_ids: Option<&DataIds>,
+) -> Result<EntityId, String> {
+    let name = call.name.as_str();
+    let capacity = name == "hydro_availability";
+    let data_ids = data_ids.ok_or_else(|| {
+        let read = if capacity {
+            "a plant capacity"
+        } else {
+            "scenario data"
+        };
+        format!("\"{name}\" reads {read}, which a scalar parameter cannot read")
+    })?;
+    let id = if capacity {
+        data_ids.capacities.get(&availability_atom(call)?)
+    } else {
+        data_ids.atoms.get(&data_atom(call)?)
+    };
+    id.copied()
+        .ok_or_else(|| format!("data term \"{name}\" has no parameter id"))
+}
+
+/// The pair form: `line_exchange` is the net flow of the line, signed by the pair's orientation;
+/// `line_flow` is the flow in the pair's direction, whose variable carries the sign, so it is
+/// `Forward`.
 fn line_pair_from_call(
     call: &VariableCall,
     line_index: &LineBusPairIndex,
 ) -> Result<(VariableRef, LinePairOrientation), String> {
     let name = call.name.as_str();
-    if name != "line_exchange" {
+    if !matches!(name, "line_exchange" | "line_flow") {
         return Err(format!(
-            "the (source_bus=, target_bus=) pair form addresses a line by its endpoint buses and is only accepted on \"line_exchange\", not \"{name}\""
+            "the (source_bus=, target_bus=) pair form addresses a line by its endpoint buses and is only accepted on \"line_exchange\" or \"line_flow\", not \"{name}\""
         ));
     }
+    let (source_bus, target_bus) = read_bus_pair(call)?;
+    let (line_id, orientation) = line_index.resolve(source_bus, target_bus)?;
+    if name == "line_flow" {
+        return Ok((
+            directional_line(line_id, orientation),
+            LinePairOrientation::Forward,
+        ));
+    }
+    Ok((
+        VariableRef::LineExchange {
+            line_id,
+            block_id: None,
+        },
+        orientation,
+    ))
+}
 
+fn read_bus_pair(call: &VariableCall) -> Result<(EntityId, EntityId), String> {
+    let name = call.name.as_str();
     let mut source_bus: Option<EntityId> = None;
     let mut target_bus: Option<EntityId> = None;
     for arg in &call.args {
@@ -498,7 +659,7 @@ fn line_pair_from_call(
             Arg::Named { key, value, .. } if key == "target_bus" => (&mut target_bus, key, value),
             _ => {
                 return Err(format!(
-                    "expected \"source_bus\" or \"target_bus\" in \"{name}\" pair form"
+                    "expected \"source_bus\" or \"target_bus\" in \"{name}\" pair form; write \"{name}(source_bus=X, target_bus=Y)\""
                 ));
             }
         };
@@ -513,19 +674,23 @@ fn line_pair_from_call(
 
     let (Some(source_bus), Some(target_bus)) = (source_bus, target_bus) else {
         return Err(format!(
-            "the \"{name}\" pair form requires both \"source_bus=\" and \"target_bus=\"; write \"line_exchange(source_bus=X, target_bus=Y)\""
+            "the \"{name}\" pair form requires both \"source_bus=\" and \"target_bus=\"; write \"{name}(source_bus=X, target_bus=Y)\""
         ));
     };
-    let (line_id, orientation) = line_index.resolve(source_bus, target_bus).ok_or_else(|| {
-        format!("no line connects buses source_bus={source_bus} and target_bus={target_bus}")
-    })?;
-    Ok((
-        VariableRef::LineExchange {
+    Ok((source_bus, target_bus))
+}
+
+fn directional_line(line_id: EntityId, orientation: LinePairOrientation) -> VariableRef {
+    match orientation {
+        LinePairOrientation::Forward => VariableRef::LineDirect {
             line_id,
             block_id: None,
         },
-        orientation,
-    ))
+        LinePairOrientation::Reversed => VariableRef::LineReverse {
+            line_id,
+            block_id: None,
+        },
+    }
 }
 
 #[cfg(test)]
@@ -533,23 +698,13 @@ fn line_pair_from_call(
 mod tests {
     use super::*;
     use crate::expression::parser::{ExprKind, parse};
+    use crate::test_support::make_line;
 
     /// Build a one-line index: a line `id` connecting `source_bus_id`→`target_bus_id`.
     fn line(id: i32, source: i32, target: i32) -> Line {
-        Line {
-            id: EntityId(id),
-            name: format!("L{id}"),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
-                .expect("valid date"),
-            source_bus_id: EntityId(source),
-            target_bus_id: EntityId(target),
-            entry_stage_id: None,
-            exit_stage_id: None,
-            direct_capacity_mw: 100.0,
-            reverse_capacity_mw: 100.0,
-            losses_percent: 0.0,
-            exchange_cost: 0.0,
-        }
+        let mut line = make_line(id, source, target);
+        line.name = format!("L{id}");
+        line
     }
 
     /// `hydro_inflow` is block-capable: a bare entity id parses with `block_id: None`.
@@ -750,6 +905,7 @@ mod tests {
             "anticipated_decision",
         ];
         for name in NAMES {
+            assert_eq!(unknown_name_refusal(&call(name, vec![])), None, "{name}");
             let mut accepted = false;
             for block in [None, Some(2)] {
                 for bus in [None, Some(EntityId(3))] {
@@ -772,29 +928,259 @@ mod tests {
         }
     }
 
-    /// Two distinct lines sharing one unordered bus pair make the index build fail loudly,
-    /// naming the buses and pointing at named expressions — regardless of the lines'
-    /// declared orientations or their order in the input.
+    fn positional(value: f64) -> Arg {
+        Arg::Positional { value, span: 0..0 }
+    }
+
+    fn call(name: &str, args: Vec<Arg>) -> VariableCall {
+        VariableCall {
+            name: name.to_owned(),
+            args,
+        }
+    }
+
+    /// A name outside the catalog is refused as `variable_from_call` refuses it, with any
+    /// arguments; a data term and `line_flow`, which `build_variable_ref` does not hold, are not
+    /// unknown.
     #[test]
-    fn line_bus_pair_duplicate_pair_is_loud_error() {
-        for lines in [
-            [line(1, 3, 7), line(2, 3, 7)],
-            [line(2, 7, 3), line(1, 3, 7)],
+    fn an_unknown_name_is_refused_as_variable_from_call_refuses_it() {
+        let index = LineBusPairIndex::default();
+        for args in [
+            vec![],
+            vec![positional(3.0)],
+            vec![positional(3.0), positional(1.0)],
+            vec![named("bus", 2.0)],
+            vec![named("source_bus", 1.0), named("target_bus", 2.0)],
         ] {
-            let err = build_line_bus_pair_index(&lines).unwrap_err();
-            match err {
-                LoadError::SchemaError { message, .. } => {
-                    assert!(
-                        message.contains("buses 3 and 7"),
-                        "message must name buses 3 and 7: {message}"
-                    );
-                    assert!(
-                        message.contains("named expression"),
-                        "message must point at named expressions: {message}"
+            let unknown = call("no_such_term", args);
+            let refusal = variable_from_call(&unknown, &index).unwrap_err();
+            assert_eq!(unknown_name_refusal(&unknown), Some(refusal));
+        }
+        assert_eq!(
+            unknown_name_refusal(&call("no_such_term", vec![positional(3.0)])),
+            Some(
+                "unknown variable name \"no_such_term\": not a recognised LP variable name"
+                    .to_owned()
+            )
+        );
+        for name in ["line_flow", "bus_load_value", "hydro_availability"] {
+            assert_eq!(unknown_name_refusal(&call(name, vec![])), None, "{name}");
+        }
+    }
+
+    fn named(key: &str, value: f64) -> Arg {
+        Arg::Named {
+            key: key.to_owned(),
+            value,
+            span: 0..0,
+        }
+    }
+
+    /// `line_flow(source_bus=X, target_bus=Y)` is the flow X to Y: the line's direct variable
+    /// when it is declared X to Y, its reverse variable when it is declared Y to X.
+    #[test]
+    fn line_flow_follows_the_declared_direction() {
+        let index = build_line_bus_pair_index(&[line(10, 3, 7)]);
+        let (line_id, block_id) = (EntityId(10), None);
+        let flow = |args| variable_from_call(&call("line_flow", args), &index);
+        assert_eq!(
+            flow(vec![named("source_bus", 3.0), named("target_bus", 7.0)]),
+            Ok((
+                VariableRef::LineDirect { line_id, block_id },
+                LinePairOrientation::Forward
+            ))
+        );
+        assert_eq!(
+            flow(vec![named("target_bus", 3.0), named("source_bus", 7.0)]),
+            Ok((
+                VariableRef::LineReverse { line_id, block_id },
+                LinePairOrientation::Forward
+            ))
+        );
+    }
+
+    /// `line_flow` takes only the bus pair: a pair no line connects, a positional argument, a
+    /// block, and a missing, repeated or unknown key are each rejected.
+    #[test]
+    fn line_flow_takes_only_the_bus_pair() {
+        let index = build_line_bus_pair_index(&[line(10, 3, 7)]);
+        let unexpected = "expected \"source_bus\" or \"target_bus\" in \"line_flow\" pair form; \
+                          write \"line_flow(source_bus=X, target_bus=Y)\"";
+        let incomplete = "the \"line_flow\" pair form requires both \"source_bus=\" and \
+                          \"target_bus=\"; write \"line_flow(source_bus=X, target_bus=Y)\"";
+        for (args, message) in [
+            (
+                vec![named("source_bus", 3.0), named("target_bus", 9.0)],
+                "no line connects buses source_bus=3 and target_bus=9",
+            ),
+            (vec![positional(3.0), positional(7.0)], unexpected),
+            (vec![named("source_bus", 3.0)], incomplete),
+            (vec![], incomplete),
+            (
+                vec![
+                    named("source_bus", 3.0),
+                    named("target_bus", 7.0),
+                    positional(0.0),
+                ],
+                unexpected,
+            ),
+            (
+                vec![named("source_bus", 3.0), named("bus", 7.0)],
+                unexpected,
+            ),
+            (
+                vec![named("source_bus", 3.0), named("source_bus", 7.0)],
+                "repeated \"source_bus=\" argument in \"line_flow\"",
+            ),
+        ] {
+            let flow = call("line_flow", args);
+            assert_eq!(
+                variable_from_call(&flow, &index),
+                Err(message.to_owned()),
+                "{flow:?}"
+            );
+        }
+    }
+
+    /// `unit_group=` is not a selector: every name refuses it as an unknown named argument.
+    #[test]
+    fn unit_group_is_refused_as_an_unknown_named_argument() {
+        let index = LineBusPairIndex::default();
+        let unknown = |name: &str| {
+            format!(
+                "unknown named argument \"unit_group\" in variable \"{name}\": only \"bus\" is \
+                 supported"
+            )
+        };
+        for name in ["hydro_generation", "hydro_turbined"] {
+            let call = call(name, vec![positional(14.0), named("unit_group", 0.0)]);
+            assert_eq!(
+                variable_from_call(&call, &index),
+                Err(unknown(name)),
+                "{call:?}"
+            );
+        }
+        let selected = call(
+            "bus_load_value",
+            vec![positional(4.0), named("unit_group", 0.0)],
+        );
+        assert_eq!(data_atom(&selected), Err(unknown("bus_load_value")));
+    }
+
+    /// The load and availability names are data terms that take ids, as data atoms and plant
+    /// capacities; neither is an LP variable, and a scalar parameter cannot read either.
+    #[test]
+    fn load_and_availability_terms_take_ids() {
+        let index = LineBusPairIndex::default();
+        for (args, block_id) in [
+            (vec![positional(14.0)], None),
+            (vec![positional(14.0), positional(2.0)], Some(2)),
+        ] {
+            assert_eq!(
+                availability_atom(&call("hydro_availability", args)),
+                Ok(AvailabilityAtom {
+                    hydro_id: EntityId(14),
+                    block_id,
+                })
+            );
+        }
+        assert_eq!(
+            data_atom(&call("bus_load_value", vec![positional(0.0)])),
+            Ok(DataAtom::BusLoadValue {
+                bus_id: EntityId(0),
+                block_id: None,
+            })
+        );
+
+        for well_formed in [
+            call("bus_load_value", vec![positional(0.0)]),
+            call("bus_load_value", vec![positional(0.0), positional(1.0)]),
+        ] {
+            assert_eq!(data_atom(&well_formed).map(drop), Ok(()), "{well_formed:?}");
+        }
+        for bad in [
+            call("bus_load_value", vec![]),
+            call("bus_load_value", vec![positional(0.0), named("bus", 1.0)]),
+        ] {
+            assert!(data_atom(&bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            availability_atom(&call(
+                "hydro_availability",
+                vec![positional(14.0), named("bus", 1.0)]
+            )),
+            Err(bus_selector_error("hydro_availability"))
+        );
+
+        for (name, read) in [
+            ("bus_load_value", "scenario data"),
+            ("hydro_availability", "a plant capacity"),
+        ] {
+            assert!(is_data_term(name), "{name}");
+            let data = call(name, vec![positional(0.0)]);
+            assert_eq!(
+                data_param(&data, None),
+                Err(format!(
+                    "\"{name}\" reads {read}, which a scalar parameter cannot read"
+                ))
+            );
+            assert_eq!(
+                variable_from_call(&data, &index),
+                Err(format!("\"{name}\" is a data term, not an LP variable"))
+            );
+        }
+    }
+
+    /// A bus pair two lines share does not identify a line: a pair-form call on it is refused in
+    /// either direction, whatever the lines' orientations or input order, while each line's id
+    /// form and an unshared pair still resolve.
+    #[test]
+    fn a_bus_pair_shared_by_two_lines_refuses_only_the_pair_form() {
+        let pair = |name: &str, source: f64, target: f64| {
+            call(
+                name,
+                vec![named("source_bus", source), named("target_bus", target)],
+            )
+        };
+        let exchange = |line_id: i32| VariableRef::LineExchange {
+            line_id: EntityId(line_id),
+            block_id: None,
+        };
+        for lines in [
+            [line(1, 3, 7), line(2, 3, 7), line(5, 3, 9)],
+            [line(2, 7, 3), line(5, 3, 9), line(1, 3, 7)],
+        ] {
+            let index = build_line_bus_pair_index(&lines);
+            for name in ["line_exchange", "line_flow"] {
+                for (source, target) in [(3, 7), (7, 3)] {
+                    assert_eq!(
+                        variable_from_call(
+                            &pair(name, f64::from(source), f64::from(target)),
+                            &index
+                        ),
+                        Err(format!(
+                            "buses {source} and {target} are connected by more than one line, so \
+                             (source_bus={source}, target_bus={target}) does not identify a \
+                             single line; reference the intended line by its id, or sum the \
+                             lines with a named expression"
+                        )),
+                        "{name}({source}, {target}) over {lines:?}"
                     );
                 }
-                other => panic!("expected SchemaError, got: {other:?}"),
             }
+            for line_id in [1, 2] {
+                assert_eq!(
+                    variable_from_call(
+                        &call("line_exchange", vec![positional(f64::from(line_id))]),
+                        &index
+                    ),
+                    Ok((exchange(line_id), LinePairOrientation::Forward))
+                );
+            }
+            assert_eq!(
+                variable_from_call(&pair("line_exchange", 9.0, 3.0), &index),
+                Ok((exchange(5), LinePairOrientation::Reversed))
+            );
         }
     }
 }

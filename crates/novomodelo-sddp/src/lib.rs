@@ -89,27 +89,29 @@ pub use cut::wire::{CutWireHeader, cut_wire_size, deserialize_cut, serialize_cut
 pub use cut::{CutPool, FutureCostFunction};
 pub use error::{ErrorClass, SddpError};
 pub use fixed_delivery_echo::build_fixed_delivery_rows;
-pub use generic_constraint_echo::build_generic_constraint_echo_rows;
+pub use generic_constraint_echo::build_generic_constraint_echo;
 pub use lp::builder::StageTemplates;
 pub use novomodelo_io::scenarios::estimation::{
     CorrelationOrigin, EstimationPath, EstimationReport, HistoryEstimate, estimate_from_history,
 };
 pub use policy::policy_export::{ReservedInflowLagLayout, reserve_boundary_inflow_lag_slots};
 pub use policy::policy_load::{
-    BoundaryInjection, BoundaryLoadRequest, BoundaryReconciliation, FullFcf,
-    LEGACY_COST_SCALE_FACTOR, PolicyLoadKind, PolicyLoadProof, PolicyStageManifest,
-    StoredBasisLoad, StoredBasisMisfit, UnusedStoredBases, ValidatedBoundaryCuts,
-    boundary_policy_required_lag_depth, build_basis_cache_from_checkpoint,
+    BoundaryInjection, BoundaryLoadRequest, BoundaryReconciliation, FullFcf, PolicyLoadKind,
+    PolicyLoadProof, PolicyStageManifest, StoredBasisLoad, StoredBasisMisfit, UnusedStoredBases,
+    ValidatedBoundaryCuts, boundary_policy_required_lag_depth, build_basis_cache_from_checkpoint,
     compare_manifest_slot_identity, inject_boundary_cuts, load_boundary_cuts,
-    pool_cost_scale_factor, reconcile_boundary_policy, rescale_checkpoint_cuts_for_load,
-    resolve_boundary_state_requirements, validate_policy_load,
+    pool_cost_scale_factor, reconcile_boundary_policy, resolve_boundary_state_requirements,
+    validate_policy_load,
 };
 pub use policy::provenance::{
-    HydroProductionProvenance, InflowProvenance, ModelProvenanceReport, ProvenanceSource,
-    build_provenance_report,
+    HydroProductionProvenance, InflowProvenance, ModelProvenanceReport, PaddedArcProvenance,
+    PostStudyCalendarOrigin, PostStudyCalendarProvenance, PostStudyProvenance,
+    PostStudyStageProvenance, ProvenanceSource, WaterCalendarPaddingProvenance,
+    build_post_study_provenance, build_provenance_report,
 };
 pub use policy::reconcile::{
-    AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, SlotDetail,
+    AnticipatedCoverage, BoundaryReconciliationReport, FamilyTally, ParOrderDifference, SlotDetail,
+    TransitBucketMappingEntry, TransitBucketResolution, TransitBucketSource,
 };
 pub use policy::resolved_parameters::{
     ResolvedParameters, ResolvedParametersError, build_resolved_parameters,
@@ -137,10 +139,9 @@ pub use simulation::{
 pub use solve::solver_phase::{BACKWARD_PROFILE, FORWARD_PROFILE, SIMULATION_PROFILE};
 pub use solve::solver_phase::{Phase, SolverProfiles};
 pub use solver_stats::{
-    PhaseCounts, RowViolationReport, SOLVER_STATS_DELTA_SCALAR_FIELDS, SolveTotals,
-    SolverStatsDelta, SolverStatsLogEntry, StatsFoldMode, aggregate_solver_stats_log,
-    delta_to_stats_row, pack_delta_scalars, pack_scenario_stats, solver_stats_log_to_rows,
-    unpack_delta_scalars, unpack_scenario_stats,
+    SOLVER_STATS_DELTA_SCALAR_FIELDS, SolveTotals, SolverStatsDelta, SolverStatsLogEntry,
+    StatsFoldMode, aggregate_solver_stats_log, delta_to_stats_row, pack_delta_scalars,
+    pack_scenario_stats, solver_stats_log_to_rows, unpack_delta_scalars, unpack_scenario_stats,
 };
 pub use stochastic::inflow_method::InflowNonNegativityMethod;
 pub use stochastic::stochastic_summary::{

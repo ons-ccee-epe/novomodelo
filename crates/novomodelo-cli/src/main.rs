@@ -29,7 +29,7 @@ use commands::{
     validate::{self, ValidateArgs},
     version,
 };
-use error::CliError;
+use error::{CliError, ExitCode};
 
 /// Color output mode for stdout and stderr (no environment variable override).
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -116,11 +116,11 @@ fn main() {
         .try_init();
 
     let result: Result<i32, CliError> = match cli.command {
-        Command::Init(args) => init::execute(args).map(|()| 0),
+        Command::Init(args) => init::execute(args).map(|()| ExitCode::Success.code()),
         Command::Run(ref args) => run::execute(args).map(RunOutcome::exit_code),
-        Command::Validate(ref args) => validate::execute(args).map(|()| 0),
-        Command::Schema(ref args) => schema::execute(args).map(|()| 0),
-        Command::Version => version::execute().map(|()| 0),
+        Command::Validate(ref args) => validate::execute(args).map(|()| ExitCode::Success.code()),
+        Command::Schema(ref args) => schema::execute(args).map(|()| ExitCode::Success.code()),
+        Command::Version => version::execute().map(|()| ExitCode::Success.code()),
     };
 
     match result {

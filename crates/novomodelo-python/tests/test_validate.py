@@ -15,10 +15,23 @@ import pathlib
 import shutil
 import tempfile
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 VALID_CASE_1DTOY = "examples/1dtoy"
 VALID_CASE_4REE = "examples/4ree"
+
+_NONPOSITIVE_MEAN = (
+    'modeling.inflow_residual.distribution = "lognormal_3p": the seasonal mean '
+    "inflow is <= 0 at hydro 0 (stages 0, 2); there the inflow takes the normal "
+    "residual whenever its conditional mean is not positive"
+)
+_NEGATIVE_INFLOW = (
+    'modeling.inflow_residual.distribution = "lognormal_3p" with '
+    'modeling.inflow_non_negativity.method = "none": an inflow that takes the '
+    "normal residual can be negative"
+)
 
 
 # ── helper ────────────────────────────────────────────────────────────────────
@@ -133,27 +146,76 @@ def test_validate_emits_penalty_ordering_warning() -> None:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
 
 
-def test_validate_warns_on_legacy_post_study_format() -> None:
-    """validate() surfaces the deprecated post-study format as one warning."""
+def _write_zero_means_at_stages_0_and_2(case_dir: pathlib.Path) -> None:
+    stage_ids = [0, 1, 2, 3]
+    table = pa.table(
+        {
+            "hydro_id": pa.array([0] * len(stage_ids), type=pa.int32()),
+            "stage_id": pa.array(stage_ids, type=pa.int32()),
+            "mean_m3s": pa.array(
+                [0.0 if stage % 2 == 0 else 40.0 for stage in stage_ids],
+                type=pa.float64(),
+            ),
+            "std_m3s": pa.array([10.0] * len(stage_ids), type=pa.float64()),
+        }
+    )
+    pq.write_table(
+        table,
+        case_dir / "scenarios" / "inflow_seasonal_stats.parquet",
+        compression="none",
+    )
+
+
+def _set_inflow_residual_distribution(
+    case_dir: pathlib.Path, distribution: str
+) -> None:
+    config_path = case_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["modeling"]["inflow_residual"] = {"distribution": distribution}
+    config["modeling"]["inflow_non_negativity"] = {"method": "none"}
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+def test_validate_lognormal_3p_warns_about_a_fallback_prone_study() -> None:
+    """validate() returns both inflow-residual warnings under lognormal_3p, none under normal."""
+    import novomodelo.io
+
+    case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
+    try:
+        _write_zero_means_at_stages_0_and_2(case_dir)
+
+        _set_inflow_residual_distribution(case_dir, "lognormal_3p")
+        result = novomodelo.io.validate(str(case_dir))
+        assert result["valid"] is True, result["errors"]
+        inflow_residual = [
+            (w["kind"], w["file"], w["message"])
+            for w in result["warnings"]
+            if "modeling.inflow_residual" in w["message"]
+        ]
+        assert inflow_residual == [
+            ("ModelQuality", "scenarios/", _NONPOSITIVE_MEAN),
+            ("ModelQuality", "config.json", _NEGATIVE_INFLOW),
+        ]
+
+        _set_inflow_residual_distribution(case_dir, "normal")
+        result = novomodelo.io.validate(str(case_dir))
+        assert result["valid"] is True, result["errors"]
+        assert not [
+            w for w in result["warnings"] if "modeling.inflow_residual" in w["message"]
+        ]
+    finally:
+        shutil.rmtree(case_dir.parent, ignore_errors=True)
+
+
+def test_validate_warns_on_arc_deck_without_post_study_file() -> None:
+    """validate() surfaces a travel-time deck without a post-study file as one warning."""
     import novomodelo.io
 
     case_dir = copy_case_to_tempdir(
-        "examples/deterministic/d55-post-study-anticipated-lanes"
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc"
     )
     try:
-        legacy = {
-            "stages": [{"start_date": "2024-07-01", "duration_hours": 744.0}],
-            "thermal_bounds": [
-                {
-                    "thermal_id": 1,
-                    "post_study_stage_index": 0,
-                    "cost_per_mwh": 5.0,
-                    "min_mw": 0.0,
-                    "max_mw": 150.0,
-                }
-            ],
-        }
-        (case_dir / "post_study_stages.json").write_text(json.dumps(legacy))
+        (case_dir / "post_study_stages.json").unlink()
 
         result = novomodelo.io.validate(str(case_dir))
 
@@ -161,10 +223,69 @@ def test_validate_warns_on_legacy_post_study_format() -> None:
         deprecations = [
             w
             for w in result["warnings"]
-            if "thermal_stages" in w["message"]
-            and "scripts/migrate/post_study_stages.py" in w["message"]
+            if "padded to cover the travel time" in w["message"]
+            and "post_study_water_stages" in w["message"]
         ]
         assert len(deprecations) == 1, result["warnings"]
+    finally:
+        shutil.rmtree(case_dir.parent, ignore_errors=True)
+
+
+def test_validate_warns_on_legacy_boundary_file_set() -> None:
+    """validate() reports the deprecated boundary file set once, and a current deck never."""
+    import novomodelo.io
+
+    replacement = "'boundary_conditions.json' replaces them"
+
+    legacy = novomodelo.io.validate(
+        "crates/novomodelo-sddp/tests/fixtures/travel_time_arc"
+    )
+    assert legacy["valid"] is True, legacy["errors"]
+    legacy_hits = [w for w in legacy["warnings"] if replacement in w["message"]]
+    assert len(legacy_hits) == 1, legacy["warnings"]
+
+    current = novomodelo.io.validate(VALID_CASE_1DTOY)
+    current_hits = [w for w in current["warnings"] if replacement in w["message"]]
+    assert current_hits == [], current["warnings"]
+
+
+def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None:
+    """validate() warns once about a minimum outflow set before the hydro enters operation."""
+    import novomodelo.io
+
+    case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
+    try:
+        hydros_path = case_dir / "system" / "hydros.json"
+        hydros = json.loads(hydros_path.read_text())
+        hydros["hydros"][0]["entry_stage_id"] = 2
+        hydros_path.write_text(json.dumps(hydros, indent=2))
+        (case_dir / "constraints").mkdir()
+        pq.write_table(
+            pa.table(
+                {
+                    "hydro_id": pa.array([0, 0], pa.int32()),
+                    "stage_id": pa.array([0, 2], pa.int32()),
+                    "min_outflow_m3s": pa.array([20.0, 30.0], pa.float64()),
+                }
+            ),
+            case_dir / "constraints" / "hydro_bounds.parquet",
+        )
+
+        result = novomodelo.io.validate(str(case_dir))
+
+        assert result["valid"] is True, result["errors"]
+        ignored = [
+            w
+            for w in result["warnings"]
+            if w["file"] == "constraints/hydro_bounds.parquet"
+        ]
+        assert len(ignored) == 1, result["warnings"]
+        assert ignored[0]["kind"] == "ModelQuality"
+        assert ignored[0]["message"] == (
+            "A minimum outflow has no effect before a hydro enters operation or "
+            "starts filling, or after it leaves operation, at 1 (hydro, stage) "
+            "pair(s): Hydro 0 at stage 0 (20)"
+        )
     finally:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
 
@@ -206,10 +327,10 @@ def test_validate_missing_directory_returns_invalid() -> None:
 
 
 def test_validate_basis_activity_window_is_rejected() -> None:
-    """basis_activity_window was removed in the cut_selection restructure.
+    """A basis_activity_window key under cut_selection is rejected.
 
     cut_selection (RowSelectionConfig) uses deny_unknown_fields, so a config
-    that still carries the removed basis_activity_window field fails to load.
+    that carries a basis_activity_window field fails to load.
     validate() must surface this as valid=False and name the offending field,
     rather than silently ignoring it.
     """
@@ -230,12 +351,12 @@ def test_validate_basis_activity_window_is_rejected() -> None:
 
         result = novomodelo.io.validate(str(case_dir))
         assert result["valid"] is False, (
-            "expected valid=False for the removed basis_activity_window field, "
+            "expected valid=False for the unknown basis_activity_window field, "
             f"got: {result!r}"
         )
         assert any(
             "basis_activity_window" in err["message"] for err in result["errors"]
-        ), f"an error must name the removed field, got: {result['errors']!r}"
+        ), f"an error must name the unknown field, got: {result['errors']!r}"
     finally:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
 
@@ -346,10 +467,8 @@ def test_validate_config_overrides_unsupported_value_raises_value_error() -> Non
 
 def test_validate_missing_boundary_checkpoint_returns_invalid() -> None:
     """A case pointing to a non-existent boundary checkpoint returns valid=False
-    with a BoundaryReconciliationError naming manifest.bin.
-
-    Pre-fix: this same call returned {"valid": True, "errors": []}, diverging from
-    the CLI validate which exited 1 for the identical case.
+    with a BoundaryReconciliationError naming manifest.bin, as the CLI validate
+    exits 1 for the same case.
     """
     import novomodelo.io
 
@@ -379,10 +498,8 @@ def test_validate_missing_boundary_checkpoint_returns_invalid() -> None:
         shutil.rmtree(case_dir.parent, ignore_errors=True)
 
 
-def test_validate_without_boundary_policy_is_unchanged() -> None:
-    """Validate with no boundary policy skips phase 11 and returns the same
-    result as before the phase 11 addition.
-    """
+def test_validate_without_boundary_policy_is_valid() -> None:
+    """Validate with no boundary policy skips phase 11 and reports the case valid."""
     import novomodelo.io
 
     result = novomodelo.io.validate(VALID_CASE_1DTOY)
@@ -393,7 +510,7 @@ def test_validate_without_boundary_policy_is_unchanged() -> None:
 
 # ── Phase 11: scalar-parameter table gap classes ──────────────────────────────
 #
-# `StudySetup::new_with_boundary_requirements` now receives the caller-loaded
+# `StudySetup::new_with_boundary_requirements` receives the caller-loaded
 # `constraints/generic_parameters.json` table (never an empty placeholder), so
 # a boundary-configured study whose table has a genuine gap is rejected here
 # exactly as the CLI's `novomodelo validate` rejects it.
@@ -530,8 +647,8 @@ def _write_scalar_parameters(
 def test_validate_rejects_non_boundary_scalar_parameter_gap() -> None:
     """A non-boundary deck whose scalar-parameter table has a resolution gap (a
     `seasonal` param with no entry for the resolved season; 1dtoy resolves every
-    stage to season 0) is rejected as GenericConstraintValidationError, closing
-    the gap that previously let it pass validate while `novomodelo run` failed.
+    stage to season 0) is rejected as GenericConstraintValidationError, as
+    `novomodelo run` rejects it.
     """
     import novomodelo.io
 
@@ -560,7 +677,7 @@ def test_validate_rejects_non_boundary_scalar_parameter_gap() -> None:
 
 def test_validate_accepts_non_boundary_resolved_scalar_parameter() -> None:
     """A non-boundary deck whose scalar-parameter table resolves cleanly still
-    validates with zero errors (the new guard raises no false rejection)."""
+    validates with zero errors (the resolution guard raises no false rejection)."""
     import novomodelo.io
 
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)

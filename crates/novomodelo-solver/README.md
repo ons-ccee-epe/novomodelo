@@ -1,9 +1,9 @@
 # novomodelo-solver
 
-LP/MIP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo)
+LP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo)
 power systems ecosystem.
 
-Defines a backend-agnostic `SolverInterface` trait for LP and MIP problem
+Defines a backend-agnostic `SolverInterface` trait for LP problem
 construction, solving, dual extraction, and basis warm-starting. The default
 backend is [HiGHS](https://highs.dev), a production-grade open-source solver
 well-suited to the iterative LP workloads of power system optimization. The
@@ -165,7 +165,7 @@ are not thread-safe. Each worker thread owns exactly one solver instance.
 
 ## `SolverError`
 
-Nine variants, returned after all retry attempts are exhausted:
+Variants returned after all retry attempts are exhausted:
 
 | Variant                 | Fields                                             | Hard stop?                                          |
 | ----------------------- | -------------------------------------------------- | --------------------------------------------------- |
@@ -175,7 +175,6 @@ Nine variants, returned after all retry attempts are exhausted:
 | `TimeLimitExceeded`     | `elapsed_seconds`                                  | No                                                  |
 | `IterationLimit`        | `iterations`                                       | No                                                  |
 | `InternalError`         | `message`, `error_code: Option<i32>`               | Yes                                                 |
-| `Unsupported`           | `&'static str`                                     | No — fall back to an alternate code path            |
 | `BasisInconsistent`     | (basis rejected: basic-variable count mismatch)    | Yes — offered basis violates the LP basis invariant |
 | `BasisRowCountMismatch` | (offered basis has fewer rows than the current LP) | Yes                                                 |
 

@@ -48,10 +48,12 @@ impl PyBus {
         &self.bus().name
     }
 
-    /// Pre-resolved piecewise-linear deficit cost segments.
+    /// The bus's base piecewise-linear deficit cost curve.
     ///
     /// Each segment is returned as a dict with keys `"depth_mw"` (float or
     /// `None` for the final unbounded segment) and `"cost_per_mwh"` (float).
+    /// Per-stage and per-block depths from
+    /// `constraints/penalty_overrides_bus_deficit.parquet` are not reflected.
     #[getter]
     fn deficit_segments<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
         self.bus()
@@ -134,7 +136,8 @@ impl PyLine {
         self.line().reverse_capacity_mw
     }
 
-    /// Transmission losses as percentage (e.g., 2.5 means 2.5%).
+    /// Transmission losses as a percentage of the flow (2.5 means 2.5 %). Not modeled in
+    /// the dispatch; only the simulation exchange output reports them.
     #[getter]
     fn losses_percent(&self) -> f64 {
         self.line().losses_percent

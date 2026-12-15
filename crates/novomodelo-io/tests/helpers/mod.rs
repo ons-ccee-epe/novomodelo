@@ -202,3 +202,53 @@ pub fn make_referential_violation_case(dir: &TempDir) {
 }"#,
     );
 }
+
+/// Writes `constraints/penalty_overrides_bus_deficit.parquet` from explicit rows.
+pub fn write_bus_deficit_override_parquet(
+    dir: &std::path::Path,
+    rows: &[novomodelo_io::constraints::BusDeficitOverrideRow],
+) {
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, Int32Array};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use parquet::arrow::ArrowWriter;
+
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("bus_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("segment_index", DataType::Int32, false),
+        Field::new("depth_mw", DataType::Float64, true),
+    ]));
+
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.bus_id.0).collect::<Vec<_>>(),
+            )),
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.stage_id).collect::<Vec<_>>(),
+            )),
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.block_id).collect::<Vec<_>>(),
+            )),
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.segment_index).collect::<Vec<_>>(),
+            )),
+            Arc::new(Float64Array::from(
+                rows.iter().map(|r| r.depth_mw).collect::<Vec<_>>(),
+            )),
+        ],
+    )
+    .unwrap();
+
+    std::fs::create_dir_all(dir.join("constraints")).unwrap();
+    let file = std::fs::File::create(dir.join("constraints/penalty_overrides_bus_deficit.parquet"))
+        .unwrap();
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}

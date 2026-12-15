@@ -24,7 +24,7 @@ pub mod insample;
 pub mod tables;
 pub mod window;
 
-pub use class_sampler::{ClassSampleRequest, ClassSampler, select_transition_child};
+pub use class_sampler::{ClassSampleRequest, ClassSampler, LibraryDraw, select_transition_child};
 pub use external::{
     ExternalScenarioLibrary, derive_external_sample_moments, pad_library_to_uniform,
     standardize_external_inflow, standardize_external_load, standardize_external_ncs,
@@ -116,6 +116,16 @@ impl<'a> ForwardSampler<'a> {
             load_correlation,
             ncs_correlation,
         }
+    }
+
+    /// Sets the member-selection mode of the library-backed classes
+    /// (`Historical`, `External`); the other classes are left unchanged.
+    #[must_use]
+    pub fn with_library_draw(mut self, draw: LibraryDraw) -> Self {
+        self.inflow.set_library_draw(draw);
+        self.load.set_library_draw(draw);
+        self.ncs.set_library_draw(draw);
+        self
     }
 }
 
@@ -433,7 +443,10 @@ fn build_class_sampler<'a>(
                 noise_methods: noise_methods.into(),
             })
         }
-        ClassSource::External(library) => Ok(ClassSampler::External { library }),
+        ClassSource::External(library) => Ok(ClassSampler::External {
+            library,
+            draw: LibraryDraw::Hashed,
+        }),
     }
 }
 
@@ -636,7 +649,10 @@ pub fn build_forward_sampler(
     };
     let inflow =
         match resolve_inflow_source(inflow_scheme, historical_library, external_inflow_library)? {
-            InflowSource::Historical(library) => ClassSampler::Historical { library },
+            InflowSource::Historical(library) => ClassSampler::Historical {
+                library,
+                draw: LibraryDraw::Hashed,
+            },
             InflowSource::InSample => build_inflow(ClassSource::InSample)?,
             InflowSource::OutOfSample => build_inflow(ClassSource::OutOfSample)?,
             InflowSource::External(library) => build_inflow(ClassSource::External(library))?,
@@ -745,84 +761,32 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        Bus, DeficitSegment, EntityId, Hydro, SystemBuilder,
+        EntityId, SystemBuilder,
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowModel,
             LoadModel, NcsModel, SamplingScheme,
         },
-        temporal::{NoiseMethod, ScenarioSourceConfig, Stage},
-        test_support::{BusSpec, HydroSpec, StageSpec, single_block},
+        temporal::{NoiseMethod, Stage},
+        test_support::{InflowModelSpec, make_inflow_model},
     };
 
     #[cfg(debug_assertions)]
     use super::ClassSampleRequest;
     use super::{
         ClassNoiseTables, ClassSampler, ForwardNoise, ForwardNoiseTables, ForwardSampler,
-        ForwardSamplerConfig, NoiseTable, SampleRequest, build_forward_sampler,
+        ForwardSamplerConfig, LibraryDraw, NoiseTable, SampleRequest, build_forward_sampler,
         rebuild_class_tables,
     };
     use crate::{
         NoisePointSpec, StochasticContext, StochasticError,
         context::{ClassSchemes, OpeningTreeInputs, build_stochastic_context},
         sample_forward,
-        test_support::{WarnRecorder, uniform_tree},
-        tree::MomentMatching,
+        test_support::{
+            WarnRecorder, deficit_bus, method_stage, saa_stage, sized_hydro, uniform_tree,
+        },
         tree::generate::ClassDimensions,
         tree::lhs::{sample_lhs_point, sample_lhs_point_reference},
     };
-
-    fn make_bus(id: i32) -> Bus {
-        novomodelo_core::test_support::make_bus(BusSpec {
-            id,
-            name: format!("Bus{id}"),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 1000.0,
-            }],
-            ..Default::default()
-        })
-    }
-
-    fn make_stage(index: usize, id: i32, bf: usize) -> Stage {
-        make_stage_with_method(index, id, bf, NoiseMethod::Saa)
-    }
-
-    fn make_stage_with_method(index: usize, id: i32, bf: usize, method: NoiseMethod) -> Stage {
-        novomodelo_core::test_support::make_stage(StageSpec {
-            id,
-            index: Some(index),
-            season_id: Some(0),
-            blocks: single_block("SINGLE", 744.0),
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: bf,
-                noise_method: method,
-            },
-            ..Default::default()
-        })
-    }
-
-    fn make_hydro(id: i32) -> Hydro {
-        novomodelo_core::test_support::make_hydro(HydroSpec {
-            id,
-            name: format!("H{id}"),
-            max_storage_hm3: 100.0,
-            max_turbined_m3s: 100.0,
-            max_generation_mw: 100.0,
-            ..Default::default()
-        })
-    }
-
-    fn make_inflow_model(hydro_id: i32, stage_id: i32) -> InflowModel {
-        InflowModel {
-            hydro_id: EntityId(hydro_id),
-            stage_id,
-            mean_m3s: 100.0,
-            std_m3s: 30.0,
-            ar_coefficients: vec![],
-            residual_std_ratio: 1.0,
-            annual: None,
-        }
-    }
 
     fn identity_correlation(entity_ids: &[i32]) -> CorrelationModel {
         let n = entity_ids.len();
@@ -854,11 +818,22 @@ mod tests {
     }
 
     fn build_test_ctx(forward_seed: Option<u64>) -> (StochasticContext, Vec<Stage>) {
-        let hydros = vec![make_hydro(1)];
-        let stages = vec![make_stage(0, 0, 5), make_stage(1, 1, 5)];
-        let inflow_models = vec![make_inflow_model(1, 0), make_inflow_model(1, 1)];
+        let hydros = vec![sized_hydro(1)];
+        let stages = vec![saa_stage(0, 0, 5), saa_stage(1, 1, 5)];
+        let inflow_models = vec![
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 0,
+                ..Default::default()
+            }),
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 1,
+                ..Default::default()
+            }),
+        ];
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
+            .buses(vec![deficit_bus(0)])
             .hydros(hydros)
             .stages(stages.clone())
             .inflow_models(inflow_models)
@@ -1063,6 +1038,93 @@ mod tests {
             "inflow slot must replay the historical library's value, not the \
              zero-filled external one"
         );
+    }
+
+    #[test]
+    fn with_library_draw_changes_only_the_library_classes() {
+        use super::HistoricalScenarioLibrary;
+        let (ctx, stages) = build_three_class_oos_ctx(None);
+        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_stochastic_ncs(), 1);
+        let dims = ctx.class_dimensions();
+        let mut lib = HistoricalScenarioLibrary::new(
+            3,
+            stages.len(),
+            dims.n_hydros,
+            1,
+            vec![1990, 1995, 2000],
+        );
+        for window in 0..3_u32 {
+            for stage in 0..2_u32 {
+                lib.eta_slice_mut(
+                    usize::try_from(window).unwrap(),
+                    usize::try_from(stage).unwrap(),
+                )
+                .fill(f64::from(window * 100 + stage * 10));
+            }
+        }
+        let build = || {
+            build_forward_sampler(ForwardSamplerConfig {
+                class_schemes: ClassSchemes {
+                    inflow: Some(SamplingScheme::Historical),
+                    load: Some(SamplingScheme::InSample),
+                    ncs: Some(SamplingScheme::InSample),
+                },
+                ctx: &ctx,
+                forward_seed: ctx.forward_seed(),
+                stages: &stages,
+                historical_library: Some(&lib),
+                external_inflow_library: None,
+                external_load_library: None,
+                external_ncs_library: None,
+            })
+            .unwrap()
+        };
+        let hashed = build();
+        let by_index = build().with_library_draw(LibraryDraw::ScenarioIndex);
+
+        let draw = |sampler: &ForwardSampler<'_>, scenario: u32| -> Vec<f64> {
+            let mut noise_buf = vec![0.0f64; ctx.dim()];
+            let mut corr_scratch = vec![0.0f64; 2 * ctx.dim()];
+            let tables = tables_for(sampler, 0, 6, &[]);
+            sampler
+                .sample(SampleRequest {
+                    iteration: 0,
+                    scenario,
+                    stage: 0,
+                    stage_idx: 0,
+                    noise_buf: &mut noise_buf,
+                    corr_scratch: &mut corr_scratch,
+                    total_scenarios: 6,
+                    noise_group_id: 0,
+                    node_opening_offset: 0,
+                    node_opening_len: ctx.tree_view().n_openings(0),
+                    pinned_scenario: None,
+                    tables: &tables,
+                })
+                .unwrap()
+                .as_slice()
+                .to_vec()
+        };
+        let bits = |noise: &[f64]| noise.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+
+        for scenario in 0..6_u32 {
+            let swapped = draw(&by_index, scenario);
+            let unswapped = draw(&hashed, scenario);
+            let window = usize::try_from(scenario % 3).unwrap();
+            assert_eq!(
+                &swapped[dims.hydro_range()],
+                lib.eta_slice(window, 0),
+                "inflow of scenario {scenario} must be window {window}"
+            );
+            for (class, range) in [("load", dims.load_bus_range()), ("ncs", dims.ncs_range())] {
+                assert_eq!(
+                    bits(&swapped[range.clone()]),
+                    bits(&unswapped[range]),
+                    "{class} noise of scenario {scenario} must keep the unswapped bits"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1509,7 +1571,7 @@ mod tests {
     }
 
     fn build_three_class_oos_ctx(forward_seed: Option<u64>) -> (StochasticContext, Vec<Stage>) {
-        let stages = vec![make_stage(0, 0, 5), make_stage(1, 1, 5)];
+        let stages = vec![saa_stage(0, 0, 5), saa_stage(1, 1, 5)];
         let load_model = |stage_id: i32| LoadModel {
             bus_id: EntityId(0),
             stage_id,
@@ -1523,14 +1585,30 @@ mod tests {
             std: 0.1,
         };
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
-            .hydros(vec![make_hydro(1), make_hydro(2)])
+            .buses(vec![deficit_bus(0)])
+            .hydros(vec![sized_hydro(1), sized_hydro(2)])
             .stages(stages.clone())
             .inflow_models(vec![
-                make_inflow_model(1, 0),
-                make_inflow_model(1, 1),
-                make_inflow_model(2, 0),
-                make_inflow_model(2, 1),
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 1,
+                    stage_id: 0,
+                    ..Default::default()
+                }),
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 1,
+                    stage_id: 1,
+                    ..Default::default()
+                }),
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 2,
+                    stage_id: 0,
+                    ..Default::default()
+                }),
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 2,
+                    stage_id: 1,
+                    ..Default::default()
+                }),
             ])
             .load_models(vec![load_model(0), load_model(1)])
             .ncs_models(vec![ncs_model(0), ncs_model(1)])
@@ -1677,19 +1755,31 @@ mod tests {
         methods: [NoiseMethod; 3],
         forward_seed: u64,
     ) -> (StochasticContext, Vec<Stage>) {
-        let hydros = vec![make_hydro(1)];
+        let hydros = vec![sized_hydro(1)];
         let stages = vec![
-            make_stage_with_method(0, 0, 5, methods[0]),
-            make_stage_with_method(1, 1, 5, methods[1]),
-            make_stage_with_method(2, 2, 5, methods[2]),
+            method_stage(0, 0, 5, methods[0]),
+            method_stage(1, 1, 5, methods[1]),
+            method_stage(2, 2, 5, methods[2]),
         ];
         let inflow_models = vec![
-            make_inflow_model(1, 0),
-            make_inflow_model(1, 1),
-            make_inflow_model(1, 2),
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 0,
+                ..Default::default()
+            }),
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 1,
+                ..Default::default()
+            }),
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 2,
+                ..Default::default()
+            }),
         ];
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
+            .buses(vec![deficit_bus(0)])
             .hydros(hydros)
             .stages(stages.clone())
             .inflow_models(inflow_models)
@@ -1967,18 +2057,24 @@ mod tests {
     fn build_inflow_oos_ctx_with_stage_ids(
         stage_specs: &[(i32, NoiseMethod)],
     ) -> (StochasticContext, Vec<Stage>) {
-        let hydros = vec![make_hydro(1)];
+        let hydros = vec![sized_hydro(1)];
         let stages: Vec<Stage> = stage_specs
             .iter()
             .enumerate()
-            .map(|(idx, &(id, method))| make_stage_with_method(idx, id, 5, method))
+            .map(|(idx, &(id, method))| method_stage(idx, id, 5, method))
             .collect();
         let inflow_models: Vec<InflowModel> = stage_specs
             .iter()
-            .map(|&(id, _)| make_inflow_model(1, id))
+            .map(|&(id, _)| {
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 1,
+                    stage_id: id,
+                    ..Default::default()
+                })
+            })
             .collect();
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
+            .buses(vec![deficit_bus(0)])
             .hydros(hydros)
             .stages(stages.clone())
             .inflow_models(inflow_models)
@@ -2000,7 +2096,6 @@ mod tests {
                 historical_library: None,
                 external_scenario_counts: None,
                 noise_group_ids: None,
-                moment_matching: MomentMatching::None,
             },
             ClassSchemes {
                 inflow: Some(SamplingScheme::OutOfSample),
@@ -2090,14 +2185,25 @@ mod tests {
 
     #[test]
     fn test_warn_skips_class_not_sampled_out_of_sample() {
-        let hydros = vec![make_hydro(1)];
+        let hydros = vec![sized_hydro(1)];
         let stages = vec![
-            make_stage_with_method(0, 0, 5, NoiseMethod::Selective),
-            make_stage_with_method(1, 1, 5, NoiseMethod::Selective),
+            method_stage(0, 0, 5, NoiseMethod::Selective),
+            method_stage(1, 1, 5, NoiseMethod::Selective),
         ];
-        let inflow_models = vec![make_inflow_model(1, 0), make_inflow_model(1, 1)];
+        let inflow_models = vec![
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 0,
+                ..Default::default()
+            }),
+            make_inflow_model(InflowModelSpec {
+                hydro_id: 1,
+                stage_id: 1,
+                ..Default::default()
+            }),
+        ];
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
+            .buses(vec![deficit_bus(0)])
             .hydros(hydros)
             .stages(stages.clone())
             .inflow_models(inflow_models)
@@ -2116,7 +2222,6 @@ mod tests {
                 historical_library: None,
                 external_scenario_counts: None,
                 noise_group_ids: None,
-                moment_matching: MomentMatching::None,
             },
             ClassSchemes {
                 inflow: Some(SamplingScheme::InSample),
@@ -2141,8 +2246,8 @@ mod tests {
     #[test]
     fn test_warn_once_per_class_for_three_out_of_sample_classes() {
         let stages = vec![
-            make_stage_with_method(0, 0, 5, NoiseMethod::Selective),
-            make_stage_with_method(1, 1, 5, NoiseMethod::Selective),
+            method_stage(0, 0, 5, NoiseMethod::Selective),
+            method_stage(1, 1, 5, NoiseMethod::Selective),
         ];
         let load_model = |stage_id: i32| LoadModel {
             bus_id: EntityId(0),
@@ -2157,10 +2262,21 @@ mod tests {
             std: 0.1,
         };
         let system = SystemBuilder::new()
-            .buses(vec![make_bus(0)])
-            .hydros(vec![make_hydro(1)])
+            .buses(vec![deficit_bus(0)])
+            .hydros(vec![sized_hydro(1)])
             .stages(stages.clone())
-            .inflow_models(vec![make_inflow_model(1, 0), make_inflow_model(1, 1)])
+            .inflow_models(vec![
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 1,
+                    stage_id: 0,
+                    ..Default::default()
+                }),
+                make_inflow_model(InflowModelSpec {
+                    hydro_id: 1,
+                    stage_id: 1,
+                    ..Default::default()
+                }),
+            ])
             .load_models(vec![load_model(0), load_model(1)])
             .ncs_models(vec![ncs_model(0), ncs_model(1)])
             .correlation(identity_correlation(&[1]))
@@ -2178,7 +2294,6 @@ mod tests {
                 historical_library: None,
                 external_scenario_counts: None,
                 noise_group_ids: None,
-                moment_matching: MomentMatching::None,
             },
             ClassSchemes {
                 inflow: Some(SamplingScheme::OutOfSample),

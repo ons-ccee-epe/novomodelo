@@ -141,6 +141,9 @@ fn build_hydros_schema() -> Schema {
         ),
         Field::new("stored_energy_initial_mw", DataType::Float64, false),
         Field::new("stored_energy_final_mw", DataType::Float64, false),
+        Field::new("tailrace_flow_m3s", DataType::Float64, true),
+        Field::new("tailrace_level_m", DataType::Float64, true),
+        Field::new("net_head_m", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -356,6 +359,8 @@ fn build_in_transit_schema() -> Schema {
         Field::new("lag", DataType::Int32, false),
         Field::new("in_transit_volume_hm3", DataType::Float64, false),
         Field::new("delayed_arrival_hm3", DataType::Float64, false),
+        Field::new("arrival_start_date", DataType::Date32, true),
+        Field::new("arrival_end_date", DataType::Date32, true),
     ]);
     Schema::new(fields)
 }
@@ -418,9 +423,10 @@ fn build_anticipated_lanes_schema() -> Schema {
     let mut fields = simulation_row_prefix();
     fields.extend([
         Field::new("thermal_id", DataType::Int32, false),
-        Field::new("delivery_date", DataType::Int32, false),
         Field::new("deposited_decision_mw", DataType::Float64, false),
         Field::new("carried_committed_mw", DataType::Float64, false),
+        Field::new("delivery_start_date", DataType::Date32, false),
+        Field::new("delivery_end_date", DataType::Date32, false),
     ]);
     Schema::new(fields)
 }
@@ -429,7 +435,7 @@ static ANTICIPATED_LANES_SCHEMA: LazyLock<Arc<Schema>> =
     LazyLock::new(|| Arc::new(build_anticipated_lanes_schema()));
 
 /// Schema of the post-horizon commitment lane results, keyed
-/// `(thermal_id, delivery_date)`.
+/// `(thermal_id, delivery_start_date)`.
 ///
 /// One row per resolved post-study commitment lane per terminal scenario,
 /// written only when the system declares `post_study_stages`.
@@ -458,6 +464,38 @@ pub(crate) fn generic_violations_schema() -> Arc<Schema> {
     Arc::clone(&GENERIC_VIOLATIONS_SCHEMA)
 }
 
+fn build_generic_activation_schema() -> Schema {
+    let mut fields = simulation_row_prefix();
+    fields.extend([
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("constraint_id", DataType::Int32, false),
+        Field::new("active", DataType::Boolean, false),
+        Field::new("bound_lower", DataType::Float64, true),
+        Field::new("bound_upper", DataType::Float64, true),
+    ]);
+    Schema::new(fields)
+}
+
+static GENERIC_ACTIVATION_SCHEMA: LazyLock<Arc<Schema>> =
+    LazyLock::new(|| Arc::new(build_generic_activation_schema()));
+
+/// Schema of the per-scenario generic constraint activation, keyed
+/// `(stage, block, constraint)`.
+///
+/// Row invariant:
+/// - one row per `(stage, block, constraint)` for every generic constraint row
+///   whose bounds the solve writes: the constraint has `active_when`, or one of
+///   its bounds reads scenario data;
+/// - a constraint with neither a condition nor a scenario-dependent bound has
+///   no row;
+/// - `block_id` is null on a row that holds for every block of the stage;
+/// - `active` is `false` where `active_when` does not hold, and both bounds are
+///   then null;
+/// - on an active row, a bound is null where the row has no such side.
+pub(crate) fn generic_activation_schema() -> Arc<Schema> {
+    Arc::clone(&GENERIC_ACTIVATION_SCHEMA)
+}
+
 /// Schema of the per-scenario node-path trace.
 ///
 /// Run-level and unpartitioned (never Hive-partitioned): exactly the
@@ -484,6 +522,8 @@ pub(crate) fn scenario_summary_schema() -> Schema {
 
 /// Schema of the iteration-level convergence log, one row per `iteration`.
 ///
+/// `gap_percent` is `100·(upper_bound − lower_bound) / max(1, |lower_bound|)`,
+/// unclamped: negative when the lower bound exceeds the upper.
 /// `upper_bound_std` is null under an exact bound and `gap_percent` where the
 /// gap is undefined (a lower bound at or below zero); every other column is
 /// non-null. See output-schemas.md SS6.1.
@@ -622,32 +662,66 @@ pub(crate) fn row_selection_schema() -> Schema {
     ])
 }
 
-/// Schema for the resolved generic-constraint echo — one row per
-/// `(constraint, stage, block, term)`.
-///
-/// `bound_lower`/`bound_upper` are the resolved interval endpoints (min before
-/// max), each `None` where unbounded on that side; `derived_shape` labels the
-/// shape those endpoints imply. The per-term columns (`term_index`,
-/// `variable_kind`, `variable`, `coefficient`) are `None` on a term-less
-/// constraint's placeholder row, and `slack_penalty`/`slack_penalty_basis` are
-/// `None` when slack is off.
-pub(crate) fn generic_constraint_echo_schema() -> Schema {
-    Schema::new(vec![
+fn generic_constraint_key_fields() -> Vec<Field> {
+    vec![
         Field::new("stage_id", DataType::Int32, false),
         Field::new("block_id", DataType::Int32, true),
         Field::new("constraint_id", DataType::Int32, false),
+    ]
+}
+
+/// Schema of the generic-constraint LP rows — one row per `(constraint, stage, block)`.
+///
+/// `bound_lower`/`bound_upper` are the resolved interval endpoints (min before max), each
+/// `None` where the row has no such side or the side is evaluated per solve
+/// (`lower_per_solve`/`upper_per_solve` tell which); `derived_shape` labels the shape of the
+/// sides the row carries. `slack_penalty`/`slack_penalty_basis` are `None` when slack is off.
+pub(crate) fn generic_constraint_rows_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
         Field::new("constraint_name", DataType::Utf8, false),
-        Field::new("term_index", DataType::Int32, true),
-        Field::new("variable_kind", DataType::Utf8, true),
-        Field::new("variable", DataType::Utf8, true),
-        Field::new("coefficient", DataType::Float64, true),
         Field::new("bound_lower", DataType::Float64, true),
         Field::new("bound_upper", DataType::Float64, true),
         Field::new("derived_shape", DataType::Utf8, false),
         Field::new("slack_enabled", DataType::Boolean, false),
         Field::new("slack_penalty", DataType::Float64, true),
         Field::new("slack_penalty_basis", DataType::Utf8, true),
-    ])
+        Field::new("lower_per_solve", DataType::Boolean, false),
+        Field::new("upper_per_solve", DataType::Boolean, false),
+        Field::new("has_active_when", DataType::Boolean, false),
+    ]);
+    Schema::new(fields)
+}
+
+/// Schema of the generic-constraint terms — one row per term of an LP row.
+///
+/// `variable_block_id`/`variable_bus_id` are `None` when the variable names no block or bus.
+pub(crate) fn generic_constraint_terms_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
+        Field::new("term_index", DataType::Int32, false),
+        Field::new("variable_kind", DataType::Utf8, false),
+        Field::new("variable", DataType::Utf8, false),
+        Field::new("variable_entity_id", DataType::Int32, false),
+        Field::new("variable_block_id", DataType::Int32, true),
+        Field::new("variable_bus_id", DataType::Int32, true),
+        Field::new("coefficient", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
+}
+
+/// Schema of the generic-constraint data reads — one row per value an LP row reads as data.
+///
+/// `data_block_id` is `None` when the read names no block.
+pub(crate) fn generic_constraint_data_reads_schema() -> Schema {
+    let mut fields = generic_constraint_key_fields();
+    fields.extend([
+        Field::new("data_kind", DataType::Utf8, false),
+        Field::new("data_entity_id", DataType::Int32, false),
+        Field::new("data_block_id", DataType::Int32, true),
+        Field::new("value", DataType::Float64, false),
+    ]);
+    Schema::new(fields)
 }
 
 /// Schema of the fitted FPHA hyperplane coefficients, mirroring the
@@ -848,6 +922,11 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
         schema_fn: build_generic_violations_schema,
     },
     SchemaRegistryEntry {
+        name: "generic_activation",
+        csv_label: Some("generic_activation"),
+        schema_fn: build_generic_activation_schema,
+    },
+    SchemaRegistryEntry {
         name: "paths",
         csv_label: Some("paths"),
         schema_fn: paths_schema,
@@ -884,18 +963,28 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
     },
     SchemaRegistryEntry {
         name: "fixed_delivery",
-        csv_label: None,
+        csv_label: Some("fixed_delivery"),
         schema_fn: fixed_delivery_schema,
     },
     SchemaRegistryEntry {
         name: "anticipated_lanes",
-        csv_label: None,
+        csv_label: Some("anticipated_lanes"),
         schema_fn: build_anticipated_lanes_schema,
     },
     SchemaRegistryEntry {
-        name: "generic_constraint_echo",
+        name: "generic_constraint_rows",
         csv_label: None,
-        schema_fn: generic_constraint_echo_schema,
+        schema_fn: generic_constraint_rows_schema,
+    },
+    SchemaRegistryEntry {
+        name: "generic_constraint_terms",
+        csv_label: None,
+        schema_fn: generic_constraint_terms_schema,
+    },
+    SchemaRegistryEntry {
+        name: "generic_constraint_data_reads",
+        csv_label: None,
+        schema_fn: generic_constraint_data_reads_schema,
     },
     SchemaRegistryEntry {
         name: "bounds",
@@ -967,6 +1056,18 @@ mod tests {
             .field_with_name(name)
             .unwrap_or_else(|_| panic!("field '{name}' not found in schema"))
             .is_nullable()
+    }
+
+    #[track_caller]
+    fn assert_fields_match(schema: &Schema, expected: &[(&str, DataType, bool)]) {
+        assert_eq!(
+            field_names(schema),
+            expected.iter().map(|(name, ..)| *name).collect::<Vec<_>>()
+        );
+        for (name, dtype, nullable) in expected {
+            assert_eq!(field_type(schema, name), *dtype, "{name} type");
+            assert_eq!(is_nullable(schema, name), *nullable, "{name} nullability");
+        }
     }
 
     #[test]
@@ -1072,8 +1173,8 @@ mod tests {
         let schema = hydros_schema();
         assert_eq!(
             schema.fields().len(),
-            42,
-            "hydros schema must have 42 fields"
+            45,
+            "hydros schema must have 45 fields"
         );
         let names = field_names(&schema);
         assert_eq!(
@@ -1121,6 +1222,9 @@ mod tests {
                 "integrated_accumulated_productivity_mw_per_m3s",
                 "stored_energy_initial_mw",
                 "stored_energy_final_mw",
+                "tailrace_flow_m3s",
+                "tailrace_level_m",
+                "net_head_m",
             ]
         );
     }
@@ -1133,6 +1237,9 @@ mod tests {
             "evaporation_m3s",
             "diverted_inflow_m3s",
             "diverted_outflow_m3s",
+            "tailrace_flow_m3s",
+            "tailrace_level_m",
+            "net_head_m",
         ] {
             assert!(is_nullable(&schema, col), "column {col} must be nullable");
         }
@@ -1427,6 +1534,22 @@ mod tests {
     }
 
     #[test]
+    fn generic_activation_schema_names_types_and_nullability() {
+        let schema = generic_activation_schema();
+        let expected: &[(&str, DataType, bool)] = &[
+            ("scenario_id", DataType::Int32, false),
+            ("stage_id", DataType::Int32, false),
+            ("node_id", DataType::Int32, false),
+            ("block_id", DataType::Int32, true),
+            ("constraint_id", DataType::Int32, false),
+            ("active", DataType::Boolean, false),
+            ("bound_lower", DataType::Float64, true),
+            ("bound_upper", DataType::Float64, true),
+        ];
+        assert_fields_match(&schema, expected);
+    }
+
+    #[test]
     fn paths_schema_is_three_non_null_int32_axis_columns() {
         let schema = paths_schema();
         let names = field_names(&schema);
@@ -1679,6 +1802,7 @@ mod tests {
             (inflow_lags_schema(), "inflow_lags"),
             (in_transit_schema(), "in_transit"),
             (generic_violations_schema(), "generic_violations"),
+            (generic_activation_schema(), "generic_activation"),
             (Arc::new(paths_schema()), "paths"),
             (Arc::new(convergence_schema()), "convergence"),
             (Arc::new(iteration_timing_schema()), "iteration_timing"),
@@ -1686,8 +1810,16 @@ mod tests {
             (Arc::new(solver_iterations_schema()), "solver_iterations"),
             (Arc::new(retry_histogram_schema()), "retry_histogram"),
             (
-                Arc::new(generic_constraint_echo_schema()),
-                "generic_constraint_echo",
+                Arc::new(generic_constraint_rows_schema()),
+                "generic_constraint_rows",
+            ),
+            (
+                Arc::new(generic_constraint_terms_schema()),
+                "generic_constraint_terms",
+            ),
+            (
+                Arc::new(generic_constraint_data_reads_schema()),
+                "generic_constraint_data_reads",
             ),
         ];
         for (schema, name) in &schemas {
@@ -1702,7 +1834,7 @@ mod tests {
             .collect();
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
-            ("hydros", 42),
+            ("hydros", 45),
             ("hydro_bus_generation", 9),
             ("thermals", 12),
             ("exchanges", 13),
@@ -1711,15 +1843,18 @@ mod tests {
             ("contracts", 10),
             ("non_controllables", 12),
             ("inflow_lags", 6),
-            ("in_transit", 7),
+            ("in_transit", 9),
             ("generic_violations", 7),
+            ("generic_activation", 8),
             ("paths", 3),
             ("convergence", 16),
             ("iteration_timing", 19),
             ("cut_selection", 13),
             ("solver_iterations", 20),
             ("retry_histogram", 5),
-            ("generic_constraint_echo", 14),
+            ("generic_constraint_rows", 13),
+            ("generic_constraint_terms", 10),
+            ("generic_constraint_data_reads", 7),
         ];
         for ((name, actual), (_, exp)) in counts.iter().zip(expected.iter()) {
             assert_eq!(
@@ -1731,9 +1866,8 @@ mod tests {
 
     #[test]
     fn one_spelling_per_axis_across_every_output_schema() {
-        // Every output parquet spells each axis with a single canonical name.
-        // A renamed axis's OLD spelling must never reappear in any schema, and a
-        // later file cannot reintroduce a variant without failing this one test.
+        // Every output parquet spells each axis with a single canonical name; a
+        // variant spelling in any schema fails this test.
         let names: Vec<String> = OUTPUT_SCHEMAS
             .iter()
             .flat_map(|entry| {
@@ -1745,7 +1879,7 @@ mod tests {
             })
             .collect();
 
-        // Forbidden variant spellings, each superseded by one canonical axis.
+        // Forbidden variant spellings, each paired with its canonical axis.
         let forbidden = [
             ("stage", "stage_id"),
             ("opening", "opening_index"),
@@ -1782,7 +1916,7 @@ mod tests {
     /// the same change.
     #[test]
     fn output_schema_registry_has_no_duplicate_or_missing_rows() {
-        const EXPECTED_SCHEMA_COUNT: usize = 32;
+        const EXPECTED_SCHEMA_COUNT: usize = 35;
         assert_eq!(
             OUTPUT_SCHEMAS.len(),
             EXPECTED_SCHEMA_COUNT,
@@ -1811,42 +1945,6 @@ mod tests {
                 entry.name
             );
             seen_names.push(entry.name);
-        }
-    }
-
-    #[test]
-    fn generic_constraint_echo_schema_field_count_and_names() {
-        let schema = generic_constraint_echo_schema();
-        assert_eq!(
-            schema.fields().len(),
-            14,
-            "generic_constraint_echo schema must have 14 fields"
-        );
-        let expected: &[(&str, DataType, bool)] = &[
-            ("stage_id", DataType::Int32, false),
-            ("block_id", DataType::Int32, true),
-            ("constraint_id", DataType::Int32, false),
-            ("constraint_name", DataType::Utf8, false),
-            ("term_index", DataType::Int32, true),
-            ("variable_kind", DataType::Utf8, true),
-            ("variable", DataType::Utf8, true),
-            ("coefficient", DataType::Float64, true),
-            ("bound_lower", DataType::Float64, true),
-            ("bound_upper", DataType::Float64, true),
-            ("derived_shape", DataType::Utf8, false),
-            ("slack_enabled", DataType::Boolean, false),
-            ("slack_penalty", DataType::Float64, true),
-            ("slack_penalty_basis", DataType::Utf8, true),
-        ];
-        for (i, (name, dtype, nullable)) in expected.iter().enumerate() {
-            let field = &schema.fields()[i];
-            assert_eq!(field.name(), name, "field {i} name mismatch");
-            assert_eq!(field.data_type(), dtype, "field {i} ({name}) type mismatch");
-            assert_eq!(
-                field.is_nullable(),
-                *nullable,
-                "field {i} ({name}) nullability mismatch"
-            );
         }
     }
 }

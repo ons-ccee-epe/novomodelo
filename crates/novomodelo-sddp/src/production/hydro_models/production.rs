@@ -7,7 +7,8 @@
 //! per-hydro `ProductionModelSource` provenance, the `ρ_eq` override carried for
 //! energy-conversion derivation, and the computed-FPHA export rows.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
@@ -34,8 +35,9 @@ use crate::energy_conversion::{
     HydroEnergyProductivityOverride, build_hydro_energy_productivity_override,
 };
 use crate::fpha_fitting::{
-    ForebayTable, FphaDeviationPoint, FphaFitDeviation, FphaFitResult, TailraceFamilies,
-    TailraceSource, build_tailrace_families_map, fit_fpha_planes,
+    ForebayTable, FphaDeviationPoint, FphaFitDeviation, FphaFitResult, FphaFittingError,
+    ProductionFunction, TailraceFamilies, TailraceSource, build_tailrace_families_map,
+    fit_fpha_planes,
 };
 // ── FPHA production model resolution ─────────────────────────────────────────
 
@@ -114,6 +116,8 @@ pub fn resolve_production_models_from_artifacts(
         HashMap::new()
     };
 
+    let downstream_forebays = build_downstream_forebays(system, &geometry_map);
+
     let families_map: HashMap<EntityId, TailraceFamilies> =
         if uses_computed_fpha && !artifacts.tailrace_curves.is_empty() {
             build_tailrace_families_map(&artifacts.tailrace_curves)?
@@ -156,6 +160,8 @@ pub fn resolve_production_models_from_artifacts(
         build_hydro_reference_volumes_resolved(&reference_volumes_hm3, 0.0);
 
     let mut all_models: Vec<Vec<ResolvedProductionModel>> = Vec::with_capacity(n_hydros);
+    let mut all_production_functions: Vec<Vec<Option<Arc<ProductionFunction>>>> =
+        Vec::with_capacity(n_hydros);
     let mut provenance: Vec<(EntityId, ProductionModelSource)> = Vec::with_capacity(n_hydros);
     let mut export_rows: Vec<FphaHyperplaneRow> = Vec::new();
     let mut fpha_fit_deviations: Vec<FphaFitDeviationEntry> = Vec::new();
@@ -177,13 +183,13 @@ pub fn resolve_production_models_from_artifacts(
                 hydro,
                 &config_map,
                 &geometry_map,
+                &downstream_forebays,
                 &families_map,
                 &reference_volume_fractions,
                 &hyperplane_map,
                 &override_table,
                 &study_stages,
                 plane_reduction,
-                system,
                 n_stages,
                 collect_deviation_points,
                 &long_term_mean_inflow_table,
@@ -206,6 +212,7 @@ pub fn resolve_production_models_from_artifacts(
         export_rows.extend(fit.export_rows);
         fpha_deviation_point_rows.extend(fit.deviation_point_rows);
         all_models.push(fit.stage_models);
+        all_production_functions.push(fit.fpha_production_functions);
         for diag in fit.fpha_deviations {
             fpha_fit_deviations.push(FphaFitDeviationEntry {
                 hydro_id: hydro.id,
@@ -231,7 +238,8 @@ pub fn resolve_production_models_from_artifacts(
         }
     }
 
-    let set = ProductionModelSet::new(all_models, system.hydros(), n_stages);
+    let set = ProductionModelSet::new(all_models, system.hydros(), n_stages)
+        .with_fpha_production_functions(all_production_functions);
     Ok((
         set,
         override_table,
@@ -261,6 +269,8 @@ struct PerHydroFit {
     fpha_deviations: Vec<FphaDeviationDiagnostic>,
     /// Per-sampled-point rows; empty unless `collect_deviation_points` is on.
     deviation_point_rows: Vec<FphaDeviationPointRow>,
+    /// `Some` at a computed-FPHA stage, `None` at every other.
+    fpha_production_functions: Vec<Option<Arc<ProductionFunction>>>,
 }
 
 fn no_turbine_capacity_fit(hydro_id: EntityId, n_stages: usize) -> PerHydroFit {
@@ -273,6 +283,7 @@ fn no_turbine_capacity_fit(hydro_id: EntityId, n_stages: usize) -> PerHydroFit {
         export_rows: Vec::new(),
         fpha_deviations: Vec::new(),
         deviation_point_rows: Vec::new(),
+        fpha_production_functions: vec![None; n_stages],
     }
 }
 
@@ -297,13 +308,13 @@ fn fit_one_hydro(
     hydro: &Hydro,
     config_map: &HashMap<EntityId, &ProductionModelConfig>,
     geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     families_map: &HashMap<EntityId, TailraceFamilies>,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
     hyperplane_map: &HashMap<(EntityId, Option<i32>), Vec<&FphaHyperplaneRow>>,
     override_table: &HydroEnergyProductivityOverride,
     study_stages: &[&Stage],
     plane_reduction: Option<&PlaneReductionConfig>,
-    system: &System,
     n_stages: usize,
     collect_deviation_points: bool,
     long_term_mean_inflow_table: &BTreeMap<EntityId, f64>,
@@ -334,7 +345,7 @@ fn fit_one_hydro(
     // Fit once per distinct `SelectionMode` entry (via the dedup in
     // `fit_computed_planes_per_stage`); each study stage carries the plane set of
     // the entry covering it.
-    let computed_planes_per_stage: Option<Vec<Vec<FphaPlane>>> =
+    let (computed_planes_per_stage, fpha_production_functions) =
         if source == ProductionModelSource::ComputedFromGeometry {
             // Without `spillage_fit_max_m3s`, drives the lateral-secant
             // `S_max = 2·long-term mean inflow`; a history-less hydro yields `0.0`,
@@ -343,13 +354,13 @@ fn fit_one_hydro(
                 .get(&hydro.id)
                 .copied()
                 .unwrap_or(0.0);
-            Some(fit_computed_planes_per_stage(
+            let (planes_per_stage, production_functions) = fit_computed_planes_per_stage(
                 hydro,
                 config_entry,
                 geometry_map,
+                downstream_forebays,
                 families_map,
                 reference_volume_fractions,
-                system,
                 study_stages,
                 long_term_mean_inflow_m3s,
                 plane_reduction,
@@ -357,9 +368,10 @@ fn fit_one_hydro(
                 &mut export_rows,
                 &mut fpha_deviations,
                 &mut deviation_point_rows,
-            )?)
+            )?;
+            (Some(planes_per_stage), production_functions)
         } else {
-            None
+            (None, vec![None; n_stages])
         };
 
     let mut stage_models: Vec<ResolvedProductionModel> = Vec::with_capacity(n_stages);
@@ -385,6 +397,7 @@ fn fit_one_hydro(
         export_rows,
         fpha_deviations,
         deviation_point_rows,
+        fpha_production_functions,
     })
 }
 
@@ -402,35 +415,73 @@ fn build_geometry_map(
     geometry_map
 }
 
+type DownstreamForebays = HashMap<EntityId, Result<ForebayTable, FphaFittingError>>;
+
+/// The forebay table of every plant some hydro discharges into, built once per
+/// run; a table that fails to build is kept as its `Err`.
+fn build_downstream_forebays(
+    system: &System,
+    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+) -> DownstreamForebays {
+    let downstream_ids: HashSet<EntityId> = system
+        .hydros()
+        .iter()
+        .filter_map(|hydro| hydro.downstream_id)
+        .collect();
+    system
+        .hydros()
+        .iter()
+        .filter(|downstream| downstream_ids.contains(&downstream.id))
+        .filter_map(|downstream| {
+            let geo_refs = geometry_map
+                .get(&downstream.id)
+                .filter(|rows| !rows.is_empty())?;
+            let geo_rows: Vec<HydroGeometryRow> = geo_refs.iter().map(|r| (*r).clone()).collect();
+            Some((
+                downstream.id,
+                ForebayTable::new(&geo_rows, &downstream.name),
+            ))
+        })
+        .collect()
+}
+
 /// Resolve a plant's downstream reservoir level (m): the forebay surface
 /// elevation of the plant `hydro` discharges into, at that plant's stage
-/// reference volume. `None` when there is no downstream plant, or the downstream
-/// plant is absent / has no geometry.
+/// reference volume. `None` when there is no downstream plant, or
+/// `downstream_forebays` holds no table for it (the plant is absent or has no
+/// geometry).
 ///
 /// `stage_pos` is keyed to match the reference-volume resolver and
 /// `build_energy_conversion_set`. The resolver already holds `v_ref` resolved to
 /// absolute hm³, so it is consumed verbatim — do NOT re-apply the
 /// `v_min + fraction·(..)` span formula here.
+///
+/// # Errors
+///
+/// [`SddpError::Validation`] naming both plants when the downstream plant's table
+/// failed to build.
 fn resolve_downstream_level(
     hydro: &Hydro,
     stage_pos: StudyPos,
-    system: &System,
-    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-) -> Option<f64> {
-    let downstream_id = hydro.downstream_id?;
-    let downstream = system.hydro(downstream_id)?;
-
-    let geo_refs = geometry_map.get(&downstream_id)?;
-    if geo_refs.is_empty() {
-        return None;
-    }
-    let geo_rows: Vec<HydroGeometryRow> = geo_refs.iter().map(|r| (*r).clone()).collect();
-    let forebay = ForebayTable::new(&geo_rows, &downstream.name).ok()?;
+) -> Result<Option<f64>, SddpError> {
+    let Some(downstream_id) = hydro.downstream_id else {
+        return Ok(None);
+    };
+    let Some(forebay) = downstream_forebays.get(&downstream_id) else {
+        return Ok(None);
+    };
+    let forebay = forebay.as_ref().map_err(|err| {
+        SddpError::Validation(format!(
+            "hydro {} (id={}) cannot read its downstream forebay: {err}",
+            hydro.name, hydro.id.0
+        ))
+    })?;
 
     let v_ref = reference_volume_fractions.get(downstream_id, stage_pos);
 
-    Some(forebay.height(v_ref))
+    Ok(Some(forebay.height(v_ref)))
 }
 
 /// Fit FPHA planes for one `SelectionMode` entry's `FphaColumnLayout`, after
@@ -474,49 +525,57 @@ fn fit_planes_for_hydro(
 /// Resolve the [`TailraceSource`] for one (hydro, stage) pair: exact backwater
 /// families coupled to the resolved downstream level when the plant is in
 /// `families_map`, else the entity [`novomodelo_core::TailraceModel`] fallback.
+///
+/// # Errors
+///
+/// Propagates [`resolve_downstream_level`]'s error.
 fn resolve_tailrace_source(
     hydro: &Hydro,
     stage_pos: StudyPos,
     families_map: &HashMap<EntityId, TailraceFamilies>,
-    geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-    system: &System,
-) -> TailraceSource {
+) -> Result<TailraceSource, SddpError> {
     if let Some(families) = families_map.get(&hydro.id) {
         let downstream_level_m = resolve_downstream_level(
             hydro,
             stage_pos,
-            system,
-            geometry_map,
+            downstream_forebays,
             reference_volume_fractions,
-        );
-        TailraceSource::Families {
+        )?;
+        Ok(TailraceSource::Families {
             families: families.clone(),
             downstream_level_m,
-        }
+        })
     } else {
-        TailraceSource::Entity(hydro.tailrace.clone())
+        Ok(TailraceSource::Entity(hydro.tailrace.clone()))
     }
 }
 
 /// One per-hydro dedup-cache entry: the `(config, downstream-level bits)` key, the
-/// fitted plane set, and that fit's per-sampled-point deviation points. The
-/// `Option<u64>` is the resolved `downstream_level_m` as `f64::to_bits` (`None` for
-/// the entity fallback / unresolved level).
+/// fitted plane set, that fit's per-sampled-point deviation points and its
+/// production function. The `Option<u64>` is the resolved `downstream_level_m` as
+/// `f64::to_bits` (`None` for the entity fallback / unresolved level).
 ///
-/// The deviation points are cached beside the planes so a dedup'd stage reuses the
-/// same per-point rows — they are a pure function of (config + level).
+/// The deviation points and the production function are cached beside the planes so
+/// a dedup'd stage reuses the same per-point rows and shares the same function —
+/// they are a pure function of (config + level).
 type FittedCacheEntry<'a> = (
     (&'a FphaColumnLayout, Option<u64>),
     Vec<FphaPlane>,
     Vec<FphaDeviationPoint>,
+    Option<Arc<ProductionFunction>>,
 );
 
+/// Per-stage planes and production functions of one hydro's computed-FPHA fit.
+type StageFits = (Vec<Vec<FphaPlane>>, Vec<Option<Arc<ProductionFunction>>>);
+
 /// Fit computed-FPHA planes per study stage for one hydro, deduplicating
-/// identical `SelectionMode` entries. Returns one plane set per study stage (in
-/// `study_stages` order; empty for a stage whose entry selects a non-FPHA model)
-/// and appends export rows, per-distinct-fit diagnostics, and (opt-in) per-point
-/// rows in canonical `(stage_id, …)` order.
+/// identical `SelectionMode` entries. Returns one plane set and one production
+/// function per study stage (in `study_stages` order; empty and `None` for a stage
+/// whose entry selects a non-FPHA model) and appends export rows,
+/// per-distinct-fit diagnostics, and (opt-in) per-point rows in canonical
+/// `(stage_id, …)` order.
 ///
 /// ## Contract — the dedup key MUST include the downstream level
 ///
@@ -539,9 +598,9 @@ fn fit_computed_planes_per_stage(
     hydro: &Hydro,
     config_entry: Option<&ProductionModelConfig>,
     geometry_map: &HashMap<EntityId, Vec<&HydroGeometryRow>>,
+    downstream_forebays: &DownstreamForebays,
     families_map: &HashMap<EntityId, TailraceFamilies>,
     reference_volume_fractions: &HydroReferenceVolumeFractions,
-    system: &System,
     study_stages: &[&Stage],
     long_term_mean_inflow_m3s: f64,
     plane_reduction: Option<&PlaneReductionConfig>,
@@ -549,11 +608,13 @@ fn fit_computed_planes_per_stage(
     export_rows: &mut Vec<FphaHyperplaneRow>,
     diagnostics: &mut Vec<FphaDeviationDiagnostic>,
     deviation_point_rows: &mut Vec<FphaDeviationPointRow>,
-) -> Result<Vec<Vec<FphaPlane>>, SddpError> {
+) -> Result<StageFits, SddpError> {
     // Linear scan over `PartialEq` rather than a hash map: `FphaColumnLayout` holds
     // f64 fields (no `Eq`/`Hash`) and the per-hydro entry count is small.
     let mut fitted: Vec<FittedCacheEntry> = Vec::new();
     let mut per_stage: Vec<Vec<FphaPlane>> = Vec::with_capacity(study_stages.len());
+    let mut production_functions: Vec<Option<Arc<ProductionFunction>>> =
+        Vec::with_capacity(study_stages.len());
 
     for (stage_pos, stage) in study_stages.iter().enumerate() {
         let resolution = config_entry.map(|c| c.resolve_stage(stage));
@@ -563,6 +624,7 @@ fn fit_computed_planes_per_stage(
             .is_some_and(|model| model != HydroGenerationModel::Fpha)
         {
             per_stage.push(Vec::new());
+            production_functions.push(None);
             continue;
         }
         let config = resolution.and_then(|r| r.fpha_config).ok_or_else(|| {
@@ -577,10 +639,9 @@ fn fit_computed_planes_per_stage(
             hydro,
             StudyPos(stage_pos),
             families_map,
-            geometry_map,
+            downstream_forebays,
             reference_volume_fractions,
-            system,
-        );
+        )?;
         let level_bits = match &tailrace_source {
             TailraceSource::Families {
                 downstream_level_m, ..
@@ -589,9 +650,11 @@ fn fit_computed_planes_per_stage(
         };
 
         let key = (config, level_bits);
-        let (planes, deviation_points) =
-            if let Some((_, planes, points)) = fitted.iter().find(|(k, _, _)| *k == key) {
-                (planes.clone(), points.clone())
+        let (planes, deviation_points, production_function) =
+            if let Some((_, planes, points, function)) =
+                fitted.iter().find(|(k, _, _, _)| *k == key)
+            {
+                (planes.clone(), points.clone(), function.clone())
             } else {
                 let fit_result = fit_planes_for_hydro(
                     hydro,
@@ -614,8 +677,13 @@ fn fit_computed_planes_per_stage(
                     key,
                     fit_result.planes.clone(),
                     fit_result.deviation_points.clone(),
+                    fit_result.production_function.clone(),
                 ));
-                (fit_result.planes, fit_result.deviation_points)
+                (
+                    fit_result.planes,
+                    fit_result.deviation_points,
+                    fit_result.production_function,
+                )
             };
 
         for point in &deviation_points {
@@ -638,8 +706,9 @@ fn fit_computed_planes_per_stage(
             // stay 1.0 — any other value re-scales already-corrected coefficients on
             // read-back (double-correction).
             //
-            // Rationale: plane counts are bounded by max_planes_per_hydro (default
-            // <= 30), far below i32::MAX, so truncation and wrap are unreachable.
+            // Rationale: a plane count is its fitted hull's facet count, which the
+            // fitting grid bounds far below i32::MAX, so truncation and wrap are
+            // unreachable.
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             export_rows.push(FphaHyperplaneRow {
                 hydro_id: hydro.id,
@@ -657,9 +726,10 @@ fn fit_computed_planes_per_stage(
         }
 
         per_stage.push(planes);
+        production_functions.push(production_function);
     }
 
-    Ok(per_stage)
+    Ok((per_stage, production_functions))
 }
 
 // ── Internal helpers ──────────────────────────────────────────────────────────

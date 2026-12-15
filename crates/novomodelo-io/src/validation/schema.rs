@@ -9,7 +9,7 @@
 //! bundle holding every parsed output when all files parse cleanly, or `None`
 //! when any parse or schema error is encountered.
 
-use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use novomodelo_core::{
@@ -22,17 +22,23 @@ use novomodelo_core::{
 
 use crate::{
     LoadError,
+    boundary::{assemble::assemble_boundary, file::parse_boundary_conditions_file},
     config::{Config, parse_config},
     constraints::{
-        BusPenaltyOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow, HydroBoundsRow,
-        HydroPenaltyOverrideRow, HydroUnitGroupBoundsRow, LineBoundsRow, LinePenaltyOverrideRow,
-        NcsBoundsRow, NcsPenaltyOverrideRow, PumpingBoundsRow, ThermalBoundsRow,
+        BusDeficitOverrideRow, BusPenaltyOverrideRow, ContractBoundsRow,
+        GenericConstraintBoundsRow, HydroBoundsRow, HydroPenaltyOverrideRow,
+        HydroUnitGroupBoundsRow, LineBoundsRow, LinePenaltyOverrideRow, NcsBoundsRow,
+        NcsPenaltyOverrideRow, PumpingBoundsRow, ScenarioLayer, ThermalBoundsRow,
         build_line_bus_pair_index,
-        generic::{NamedSourcesByConstraint, parse_generic_constraints_with_provenance},
+        generic::{
+            LoadedGenericConstraints, NamedSourcesByConstraint,
+            parse_generic_constraints_with_provenance,
+        },
         load_contract_bounds, load_generic_constraint_bounds, load_hydro_bounds,
         load_hydro_unit_group_bounds, load_line_bounds, load_ncs_bounds,
-        load_penalty_overrides_bus, load_penalty_overrides_hydro, load_penalty_overrides_line,
-        load_penalty_overrides_ncs, load_pumping_bounds, load_thermal_bounds,
+        load_penalty_overrides_bus, load_penalty_overrides_bus_deficit,
+        load_penalty_overrides_hydro, load_penalty_overrides_line, load_penalty_overrides_ncs,
+        load_pumping_bounds, load_thermal_bounds,
     },
     extensions::{
         FphaHyperplaneRow, HydroEnergyProductivityRow, HydroGeometryRow, PlaneReductionConfig,
@@ -40,9 +46,11 @@ use crate::{
         load_hydro_energy_productivity, load_production_models, parse_hydro_geometry,
         parse_scalar_parameters_json,
     },
-    initial_conditions::parse_initial_conditions,
+    legacy::{
+        initial_conditions::parse_initial_conditions,
+        post_study_stages::{PostStudyFormat, parse_post_study_file},
+    },
     penalties::parse_penalties,
-    post_study_stages::{PostStudyFormat, parse_post_study_file},
     scenarios::{
         ExternalLoadRow, ExternalNcsRow, ExternalScenarioRow, InflowAnnualComponentRow,
         InflowArCoefficientRow, InflowHistoryRow, InflowSeasonalStatsRow, LoadFactorEntry,
@@ -58,11 +66,69 @@ use crate::{
     },
     validation::{
         ValidationContext, rules,
-        structural::{FileManifest, InputFile},
+        structural::{BoundaryInputSource, FileManifest, InputFile},
     },
 };
 
 // ── ParsedData ────────────────────────────────────────────────────────────────
+
+/// Boundary file set the case was read from; owns the per-format diagnostic wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundaryFormat {
+    Legacy(PostStudyFormat),
+    Current,
+}
+
+impl BoundaryFormat {
+    pub(crate) fn thermal_calendar_key(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "thermal_stages",
+            Self::Current => "post_study_thermal_stages",
+        }
+    }
+
+    pub(crate) fn water_calendar_key(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "water_bucket_stages",
+            Self::Current => "post_study_water_stages",
+        }
+    }
+
+    pub(crate) fn plant_values_file(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "initial_conditions.json",
+            Self::Current => "boundary_conditions.json",
+        }
+    }
+
+    pub(crate) fn post_study_bounds_file(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "post_study_stages.json",
+            Self::Current => "boundary_conditions.json",
+        }
+    }
+
+    pub(crate) fn post_study_calendar_file(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "post_study_stages.json",
+            Self::Current => "stages.json",
+        }
+    }
+
+    pub(crate) fn post_study_calendar_declaration(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "post_study_stages.json is declared",
+            Self::Current => "stages.json declares a post-study calendar",
+        }
+    }
+
+    pub(crate) fn recent_inflows_key(self) -> &'static str {
+        match self {
+            Self::Legacy(_) => "recent_observations",
+            Self::Current => "recent_inflows",
+        }
+    }
+}
 
 /// All parsed file outputs produced by Layer 2 schema validation.
 ///
@@ -74,12 +140,14 @@ pub(crate) struct ParsedData {
     pub(crate) config: Config,
     /// `stages.json`.
     pub(crate) stages: StagesData,
-    /// `initial_conditions.json`.
+    /// `initial_conditions.json`, or the initial conditions assembled from
+    /// `boundary_conditions.json`.
     pub(crate) initial_conditions: InitialConditions,
-    /// `post_study_stages.json`. `None` when absent.
+    /// `post_study_stages.json`, or the post-study stages assembled from
+    /// `boundary_conditions.json` and `stages.json`. `None` when neither declares any.
     pub(crate) post_study_stages: Option<PostStudyStages>,
-    /// Format of `post_study_stages.json`; `None` when the file failed to parse.
-    pub(crate) post_study_format: Option<PostStudyFormat>,
+    /// Boundary file set the case was read from.
+    pub(crate) boundary_format: BoundaryFormat,
 
     /// `system/buses.json`.
     pub(crate) buses: Vec<Bus>,
@@ -149,6 +217,8 @@ pub(crate) struct ParsedData {
     pub(crate) generic_constraints: Vec<GenericConstraint>,
     /// Recorded while parsing `constraints/generic_constraints.json`.
     pub(crate) generic_constraint_named_sources: NamedSourcesByConstraint,
+    /// The scenario layer of `constraints/generic_constraints.json`; empty when the file is absent.
+    pub(crate) generic_scenario: ScenarioLayer,
     /// `constraints/generic_constraint_bounds.parquet`.
     pub(crate) generic_constraint_bounds: Vec<GenericConstraintBoundsRow>,
     /// `constraints/penalty_overrides_bus.parquet`.
@@ -163,6 +233,8 @@ pub(crate) struct ParsedData {
     pub(crate) ncs_bounds: Vec<NcsBoundsRow>,
     /// `constraints/hydro_unit_group_bounds.parquet`.
     pub(crate) hydro_unit_group_bounds: Vec<HydroUnitGroupBoundsRow>,
+    /// `constraints/penalty_overrides_bus_deficit.parquet`.
+    pub(crate) penalty_overrides_bus_deficit: Vec<BusDeficitOverrideRow>,
 }
 
 // ── Error mapping helper ──────────────────────────────────────────────────────
@@ -252,25 +324,41 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
-    let initial_conditions = parse_or_error(
-        parse_initial_conditions(&case_root.join("initial_conditions.json")),
-        "initial_conditions.json",
-        ctx,
-    );
+    let (boundary_file, initial_conditions, post_study_stages, boundary_format) =
+        match manifest.boundary_source() {
+            Some(BoundaryInputSource::Legacy { post_study_file }) => {
+                let initial_conditions = parse_or_error(
+                    parse_initial_conditions(&case_root.join("initial_conditions.json")),
+                    "initial_conditions.json",
+                    ctx,
+                );
 
-    // `Option` (not the aggregate): callers distinguish "no file" from an empty deck.
-    let post_study_file_present = manifest.present(InputFile::PostStudyStagesJson);
-    let (post_study_format, post_study_stages) = match optional_or_error(
-        post_study_file_present,
-        || parse_post_study_file(&case_root.join("post_study_stages.json")).map(Some),
-        || None,
-        "post_study_stages.json",
-        ctx,
-    ) {
-        Some((format, stages)) => (Some(format), stages),
-        None if post_study_file_present => (None, None),
-        None => (Some(PostStudyFormat::Absent), None),
-    };
+                // `Option` (not the aggregate): callers distinguish "no file" from an empty deck.
+                let (boundary_format, post_study_stages) = match optional_or_error(
+                    post_study_file,
+                    || parse_post_study_file(&case_root.join("post_study_stages.json")).map(Some),
+                    || None,
+                    "post_study_stages.json",
+                    ctx,
+                ) {
+                    Some((format, stages)) => (Some(BoundaryFormat::Legacy(format)), stages),
+                    None if post_study_file => (None, None),
+                    None => (Some(BoundaryFormat::Legacy(PostStudyFormat::Absent)), None),
+                };
+                (None, initial_conditions, post_study_stages, boundary_format)
+            }
+            Some(BoundaryInputSource::Current) => (
+                parse_or_error(
+                    parse_boundary_conditions_file(&case_root.join("boundary_conditions.json")),
+                    "boundary_conditions.json",
+                    ctx,
+                ),
+                None,
+                None,
+                Some(BoundaryFormat::Current),
+            ),
+            None => (None, None, None, None),
+        };
 
     // Fall back to a sentinel when penalties failed to parse, so penalty-dependent
     // parsers still run and their own errors are collected in this pass.
@@ -295,6 +383,32 @@ pub(crate) fn validate_schema(
         "system/hydros.json",
         ctx,
     );
+
+    let (initial_conditions, post_study_stages) = match (boundary_file, &stages, &hydros) {
+        (Some(file), Some(stages), Some(hydros)) => {
+            let filling_ids: HashSet<i32> = hydros
+                .iter()
+                .filter(|hydro| hydro.filling.is_some())
+                .map(|hydro| hydro.id.0)
+                .collect();
+            match parse_or_error(
+                assemble_boundary(
+                    file,
+                    &stages.post_study,
+                    &filling_ids,
+                    &case_root.join("boundary_conditions.json"),
+                ),
+                "boundary_conditions.json",
+                ctx,
+            ) {
+                Some((initial_conditions, post_study_stages)) => {
+                    (Some(initial_conditions), post_study_stages)
+                }
+                None => (None, None),
+            }
+        }
+        _ => (initial_conditions, post_study_stages),
+    };
 
     let thermals = optional_or_error(
         manifest.present(InputFile::SystemThermalsJson),
@@ -557,22 +671,25 @@ pub(crate) fn validate_schema(
 
     // An empty map (file absent or failed to parse) is fine: any `@name` reference
     // then produces a descriptive schema error downstream.
-    let scalar_name_to_id: std::collections::HashMap<String, EntityId> = scalar_parameters
+    let scalar_name_to_id: HashMap<String, EntityId> = scalar_parameters
         .iter()
         .map(|p| (p.name.clone(), p.id))
         .collect();
 
-    let (generic_constraints, generic_constraint_named_sources) = optional_or_error(
+    let LoadedGenericConstraints {
+        constraints: generic_constraints,
+        named_sources: generic_constraint_named_sources,
+        scenario: generic_scenario,
+    } = optional_or_error(
         manifest.present(InputFile::ConstraintsGenericConstraintsJson),
         || {
-            let line_pair_index = build_line_bus_pair_index(&lines)?;
             parse_generic_constraints_with_provenance(
                 &case_root.join("constraints/generic_constraints.json"),
                 &scalar_name_to_id,
-                &line_pair_index,
+                &build_line_bus_pair_index(&lines),
             )
         },
-        || (Vec::new(), BTreeMap::new()),
+        LoadedGenericConstraints::default,
         "constraints/generic_constraints.json",
         ctx,
     );
@@ -657,6 +774,18 @@ pub(crate) fn validate_schema(
         ctx,
     );
 
+    let penalty_overrides_bus_deficit = optional_or_error(
+        manifest.present(InputFile::ConstraintsPenaltyOverridesBusDeficitParquet),
+        || {
+            load_penalty_overrides_bus_deficit(Some(
+                &case_root.join("constraints/penalty_overrides_bus_deficit.parquet"),
+            ))
+        },
+        Vec::new,
+        "constraints/penalty_overrides_bus_deficit.parquet",
+        ctx,
+    );
+
     if ctx.error_count() > error_count_before {
         return None;
     }
@@ -666,6 +795,7 @@ pub(crate) fn validate_schema(
     let config = config?;
     let stages = stages?;
     let initial_conditions = initial_conditions?;
+    let boundary_format = boundary_format?;
     let buses = buses?;
     let hydros = hydros?;
 
@@ -674,7 +804,7 @@ pub(crate) fn validate_schema(
         stages,
         initial_conditions,
         post_study_stages,
-        post_study_format,
+        boundary_format,
         buses,
         thermals,
         hydros,
@@ -707,6 +837,7 @@ pub(crate) fn validate_schema(
         contract_bounds,
         generic_constraints,
         generic_constraint_named_sources,
+        generic_scenario,
         generic_constraint_bounds,
         penalty_overrides_bus,
         penalty_overrides_line,
@@ -714,6 +845,7 @@ pub(crate) fn validate_schema(
         penalty_overrides_ncs,
         ncs_bounds,
         hydro_unit_group_bounds,
+        penalty_overrides_bus_deficit,
     })
 }
 
@@ -810,9 +942,6 @@ mod tests {
     use std::fs;
     use tempfile::TempDir;
 
-    /// Given a case directory with all required files containing valid JSON,
-    /// `validate_schema` returns `Some(ParsedData)` with all required fields
-    /// populated and `ctx.has_errors()` is `false`.
     #[test]
     fn test_valid_case_returns_some_and_no_errors() {
         let dir = TempDir::new().unwrap();
@@ -999,6 +1128,49 @@ mod tests {
             data.thermals.is_empty(),
             "thermals should be empty when absent"
         );
+    }
+
+    /// Two lines between the same buses load alongside generic constraints that name them by id.
+    #[test]
+    fn parallel_lines_load_with_generic_constraints() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/buses.json",
+            r#"{ "buses": [
+                { "id": 1, "name": "BUS_1", "operational_start_date": "2024-01-01" },
+                { "id": 2, "name": "BUS_2", "operational_start_date": "2024-01-01" }
+            ] }"#,
+        );
+        let line = |id: i32| {
+            format!(
+                r#"{{ "id": {id}, "name": "L{id}", "operational_start_date": "2024-01-01",
+                     "source_bus_id": 1, "target_bus_id": 2,
+                     "capacity": {{ "direct_mw": 100.0, "reverse_mw": 100.0 }} }}"#
+            )
+        };
+        write_file(
+            dir.path(),
+            "system/lines.json",
+            &format!(r#"{{ "lines": [{}, {}] }}"#, line(0), line(1)),
+        );
+        write_file(
+            dir.path(),
+            "constraints/generic_constraints.json",
+            r#"{ "constraints": [{ "id": 0, "name": "corridor",
+                 "expression": "line_exchange(0) + line_exchange(1) <= 150",
+                 "slack": { "enabled": false } }] }"#,
+        );
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let data = validate_schema(dir.path(), &manifest, &mut ctx);
+
+        assert!(!ctx.has_errors(), "{:?}", ctx.errors());
+        let data = data.expect("validate_schema should return Some(ParsedData)");
+        assert_eq!(data.lines.len(), 2);
+        assert_eq!(data.generic_constraints.len(), 1);
     }
 
     /// `map_load_error` maps `IoError` to `ErrorKind::FileNotFound`.

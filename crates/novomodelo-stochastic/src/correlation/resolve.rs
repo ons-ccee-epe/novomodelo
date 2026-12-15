@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use novomodelo_core::{CorrelationModel, EntityId};
 
-use crate::{ClassDimensions, StochasticError, correlation::spectral::SpectralFactor};
+use crate::{
+    ClassDimensions, StochasticError,
+    correlation::spectral::{ClipDiagnostics, SpectralFactor},
+};
 
 /// Group dimension at or below which `apply_groups_for_class` buffers are
 /// stack-allocated; larger groups use the caller's scratch buffer instead.
@@ -101,7 +104,8 @@ impl DecomposedCorrelation {
     ///
     /// `entity_order` is the canonical full entity order; `dims` splits it into
     /// `[hydros | load buses | NCS]` segments used to resolve each group's
-    /// per-class positions.
+    /// per-class positions. A group only part of whose entities `entity_order`
+    /// holds correlates those entities by the principal submatrix of its matrix.
     ///
     /// # Errors
     ///
@@ -177,6 +181,14 @@ impl DecomposedCorrelation {
         let mut clip_matrices_affected = 0_usize;
         let mut clip_eigenvalues_total = 0_usize;
         let mut clip_largest_magnitude = 0.0_f64;
+        let mut record_clip = |clip: ClipDiagnostics| {
+            clip_matrices_total += 1;
+            if clip.clipped_count > 0 {
+                clip_matrices_affected += 1;
+                clip_eigenvalues_total += clip.clipped_count;
+                clip_largest_magnitude = clip_largest_magnitude.max(clip.largest_magnitude);
+            }
+        };
 
         for (profile_name, profile) in &model.profiles {
             for group in &profile.groups {
@@ -227,12 +239,7 @@ impl DecomposedCorrelation {
                         }
                         other => other,
                     })?;
-                clip_matrices_total += 1;
-                if clip.clipped_count > 0 {
-                    clip_matrices_affected += 1;
-                    clip_eigenvalues_total += clip.clipped_count;
-                    clip_largest_magnitude = clip_largest_magnitude.max(clip.largest_magnitude);
-                }
+                record_clip(clip);
 
                 let entity_ids: Vec<EntityId> = group.entities.iter().map(|e| e.id).collect();
                 let entity_type_str = &group
@@ -264,20 +271,6 @@ impl DecomposedCorrelation {
             factors.insert(profile_name.clone(), group_factors);
         }
 
-        // Indefinite input is routine here, not exceptional — log at debug, not
-        // warn; `largest_negative_magnitude` separates round-off from a
-        // meaningfully indefinite matrix.
-        if clip_matrices_affected > 0 {
-            tracing::debug!(
-                matrices_affected = clip_matrices_affected,
-                matrices_total = clip_matrices_total,
-                clipped_eigenvalues = clip_eigenvalues_total,
-                largest_negative_magnitude = clip_largest_magnitude,
-                "spectral decomposition clipped negative eigenvalues to 0.0 \
-                 (nearest PSD projection)"
-            );
-        }
-
         let schedule: HashMap<i32, String> = model
             .schedule
             .iter()
@@ -293,6 +286,27 @@ impl DecomposedCorrelation {
             Self::resolve_into(group_factors, inflow_order, EntityClass::Inflow);
             Self::resolve_into(group_factors, load_order, EntityClass::Load);
             Self::resolve_into(group_factors, ncs_order, EntityClass::Ncs);
+        }
+        let class_order = |class| match class {
+            EntityClass::Inflow => inflow_order,
+            EntityClass::Load => load_order,
+            EntityClass::Ncs => ncs_order,
+        };
+        warn_partially_resolved_groups(model, &factors, class_order);
+        restrict_to_resolved_members(model, &mut factors, class_order, &mut record_clip)?;
+
+        // Indefinite input is routine here, not exceptional — log at debug, not
+        // warn; `largest_negative_magnitude` separates round-off from a
+        // meaningfully indefinite matrix.
+        if clip_matrices_affected > 0 {
+            tracing::debug!(
+                matrices_affected = clip_matrices_affected,
+                matrices_total = clip_matrices_total,
+                clipped_eigenvalues = clip_eigenvalues_total,
+                largest_negative_magnitude = clip_largest_magnitude,
+                "spectral decomposition clipped negative eigenvalues to 0.0 \
+                 (nearest PSD projection)"
+            );
         }
 
         Ok(Self {
@@ -411,14 +425,106 @@ impl DecomposedCorrelation {
     }
 }
 
-/// Groups of `class` that `apply_groups_for_class` applies: non-empty in the
-/// class and fully resolved against the factor's dimension.
+/// Groups of `class` that `apply_groups_for_class` applies: those with at least
+/// one resolved entity, to which [`restrict_to_resolved_members`] has narrowed a
+/// partially resolved group's factor.
 fn active_groups(groups: &[GroupFactor], class: EntityClass) -> impl Iterator<Item = &GroupFactor> {
-    groups.iter().filter(move |gf| {
-        gf.entity_type == class
-            && !gf.class_positions.is_empty()
-            && gf.class_positions.len() == gf.factor.dim()
-    })
+    groups
+        .iter()
+        .filter(move |gf| gf.entity_type == class && !gf.class_positions.is_empty())
+}
+
+/// Emits at most one `tracing::warn!` naming every group that resolves some but
+/// not all of its entities; runs before [`restrict_to_resolved_members`] narrows
+/// such a group to its resolved entities.
+fn warn_partially_resolved_groups<'a>(
+    model: &CorrelationModel,
+    factors: &BTreeMap<String, Vec<GroupFactor>>,
+    class_order: impl Fn(EntityClass) -> &'a [EntityId],
+) {
+    let mut partial: Vec<String> = Vec::new();
+    for (profile_name, profile) in &model.profiles {
+        let Some(group_factors) = factors.get(profile_name) else {
+            continue;
+        };
+        for (group, gf) in profile.groups.iter().zip(group_factors) {
+            let resolved = gf.class_positions.len();
+            if resolved == 0 || resolved == gf.factor.dim() {
+                continue;
+            }
+            let order = class_order(gf.entity_type);
+            let missing: Vec<i32> = gf
+                .entity_ids
+                .iter()
+                .filter(|id| !order.contains(id))
+                .map(|id| id.0)
+                .collect();
+            partial.push(format!(
+                "'{}' of profile '{}' ({} id(s) {missing:?} carry no noise)",
+                group.name,
+                profile_name,
+                gf.entity_type.as_str(),
+            ));
+        }
+    }
+    if partial.is_empty() {
+        return;
+    }
+    let groups = partial.join(", ");
+    tracing::warn!(
+        "correlation group(s) {groups} resolve only part of their entities; \
+         only their resolved entities are correlated"
+    );
+}
+
+/// Replaces the factor of every group that resolves some but not all of its
+/// entities with the factor of the principal submatrix over the resolved
+/// entities, kept in group order so its rows match `class_positions`.
+/// Restricting before the PSD repair keeps that submatrix exact whenever it is
+/// PSD, which repairing the whole matrix first does not.
+fn restrict_to_resolved_members<'a>(
+    model: &CorrelationModel,
+    factors: &mut BTreeMap<String, Vec<GroupFactor>>,
+    class_order: impl Fn(EntityClass) -> &'a [EntityId],
+    mut record_clip: impl FnMut(ClipDiagnostics),
+) -> Result<(), StochasticError> {
+    for (profile_name, profile) in &model.profiles {
+        let Some(group_factors) = factors.get_mut(profile_name) else {
+            continue;
+        };
+        for (group, gf) in profile.groups.iter().zip(group_factors) {
+            let resolved = gf.class_positions.len();
+            if resolved == 0 || resolved == gf.factor.dim() {
+                continue;
+            }
+            let order = class_order(gf.entity_type);
+            let members: Vec<usize> = gf
+                .entity_ids
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| order.contains(id))
+                .map(|(m, _)| m)
+                .collect();
+            let submatrix: Vec<Vec<f64>> = members
+                .iter()
+                .map(|&i| members.iter().map(|&j| group.matrix[i][j]).collect())
+                .collect();
+            let (factor, clip) =
+                SpectralFactor::decompose_with_diagnostics(&submatrix).map_err(|e| match e {
+                    StochasticError::InvalidCorrelation { reason, .. } => {
+                        StochasticError::InvalidCorrelation {
+                            profile_name: profile_name.clone(),
+                            reason,
+                        }
+                    }
+                    other => other,
+                })?;
+            record_clip(clip);
+            gf.factor = factor;
+            gf.entity_ids.retain(|id| order.contains(id));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -434,7 +540,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::correlation::spectral::jacobi_eigen;
+    use crate::{correlation::spectral::jacobi_eigen, test_support::WarnRecorder};
 
     // -----------------------------------------------------------------------
     // Helpers
@@ -573,7 +679,7 @@ mod tests {
 
     #[test]
     fn build_with_schedule_mapping() {
-        // Acceptance criterion: profiles "default" and "wet", schedule maps stage 0 -> "wet".
+        // Profiles "default" and "wet", schedule maps stage 0 -> "wet".
         let mut profiles = BTreeMap::new();
         profiles.insert(
             "default".to_string(),
@@ -597,9 +703,7 @@ mod tests {
         };
         let dc = build_two_entity_inflow(&model).unwrap();
 
-        // Stage 0 should use "wet".
         assert_eq!(dc.profile_for_stage(0), "wet");
-        // Stage 1 (not in schedule) should use "default".
         assert_eq!(dc.profile_for_stage(1), "default");
     }
 
@@ -920,7 +1024,6 @@ mod tests {
             &mut scratch,
         );
 
-        // Identity group on a single entity leaves noise unchanged.
         assert!(
             (load_noise[0] - 5.0).abs() < 1e-12,
             "load_noise[0]={} (expected 5.0)",
@@ -1088,23 +1191,32 @@ mod tests {
         out
     }
 
-    fn pushed_through_variances(groups: &[GroupFactor], class_len: usize) -> Vec<f64> {
-        let mut sums = vec![0.0_f64; class_len];
+    fn pushed_through_covariance(
+        groups: &[GroupFactor],
+        class: EntityClass,
+        class_len: usize,
+    ) -> Vec<Vec<f64>> {
+        let mut covariance = vec![vec![0.0_f64; class_len]; class_len];
         let mut scratch = vec![0.0_f64; 2 * class_len];
         for j in 0..class_len {
-            let mut unit = vec![0.0_f64; class_len];
-            unit[j] = 1.0;
-            DecomposedCorrelation::apply_groups_for_class(
-                groups,
-                EntityClass::Inflow,
-                &mut unit,
-                &mut scratch,
-            );
-            for (sum, v) in sums.iter_mut().zip(&unit) {
-                *sum += v * v;
+            let mut column = vec![0.0_f64; class_len];
+            column[j] = 1.0;
+            DecomposedCorrelation::apply_groups_for_class(groups, class, &mut column, &mut scratch);
+            for (row, &a) in covariance.iter_mut().zip(&column) {
+                for (entry, &b) in row.iter_mut().zip(&column) {
+                    *entry += a * b;
+                }
             }
         }
-        sums
+        covariance
+    }
+
+    fn pushed_through_variances(groups: &[GroupFactor], class_len: usize) -> Vec<f64> {
+        pushed_through_covariance(groups, EntityClass::Inflow, class_len)
+            .iter()
+            .enumerate()
+            .map(|(i, row)| row[i])
+            .collect()
     }
 
     fn bits(values: &[f64]) -> Vec<u64> {
@@ -1154,7 +1266,7 @@ mod tests {
         );
         let groups = dc.groups_for_stage(0);
         assert_eq!(groups[0].class_positions.len(), 1);
-        assert_ne!(groups[0].class_positions.len(), groups[0].factor.dim());
+        assert_eq!(groups[0].factor.dim(), 1);
         assert_eq!(
             bits(&implied_inflow_variances(groups, 2)),
             bits(&[1.0, 1.0])
@@ -1206,5 +1318,151 @@ mod tests {
                 n_ncs: 0,
             },
         );
+    }
+
+    fn build_with_one_load_bus_of_two(
+        model: &CorrelationModel,
+    ) -> Result<DecomposedCorrelation, StochasticError> {
+        DecomposedCorrelation::build(
+            model,
+            &[EntityId(1), EntityId(2), EntityId(7)],
+            ClassDimensions {
+                n_hydros: 2,
+                n_load_buses: 1,
+                n_ncs: 0,
+            },
+        )
+    }
+
+    #[test]
+    fn partially_resolved_group_warns_once_naming_group_profile_and_unresolved_ids() {
+        let model = single_profile_model(
+            "default",
+            vec![
+                identity_group("hydros", &[1, 2]),
+                make_group_with_type("south_loads", &[7, 8], 0.5, "load"),
+            ],
+        );
+        let (subscriber, messages) = WarnRecorder::new();
+        let dc = tracing::subscriber::with_default(subscriber, || {
+            build_with_one_load_bus_of_two(&model).unwrap()
+        });
+        let recorded = messages.lock().unwrap();
+        assert_eq!(
+            recorded.len(),
+            1,
+            "expected exactly one WARN, got: {recorded:?}"
+        );
+        let message = &recorded[0];
+        assert!(message.contains("south_loads"), "message: {message}");
+        assert!(message.contains("default"), "message: {message}");
+        assert!(message.contains("[8]"), "message: {message}");
+        assert!(
+            message.contains(
+                "resolve only part of their entities; only their resolved entities are correlated"
+            ),
+            "message: {message}"
+        );
+        assert!(!message.contains("hydros"), "message: {message}");
+        assert_eq!(dc.factors["default"][1].class_positions.as_ref(), &[0]);
+    }
+
+    #[test]
+    fn fully_resolved_and_absent_groups_build_without_warning() {
+        let model = single_profile_model(
+            "default",
+            vec![
+                identity_group("hydros", &[1, 2]),
+                make_group_with_type("north_loads", &[8, 9], 0.5, "load"),
+            ],
+        );
+        let (subscriber, messages) = WarnRecorder::new();
+        tracing::subscriber::with_default(subscriber, || {
+            build_with_one_load_bus_of_two(&model).unwrap();
+        });
+        assert!(messages.lock().unwrap().is_empty());
+    }
+
+    fn load_group(name: &str, entity_ids: &[i32], matrix: &[&[f64]]) -> CorrelationGroup {
+        CorrelationGroup {
+            name: name.to_string(),
+            entities: entity_ids
+                .iter()
+                .map(|&id| make_entity_of_type(id, "load"))
+                .collect(),
+            matrix: matrix.iter().map(|row| row.to_vec()).collect(),
+        }
+    }
+
+    fn build_with_loads_7_and_9(model: &CorrelationModel) -> DecomposedCorrelation {
+        DecomposedCorrelation::build(
+            model,
+            &[EntityId(1), EntityId(2), EntityId(7), EntityId(9)],
+            ClassDimensions {
+                n_hydros: 2,
+                n_load_buses: 2,
+                n_ncs: 0,
+            },
+        )
+        .unwrap()
+    }
+
+    fn assert_covariance_within_1e_12(got: &[Vec<f64>], expected: [[f64; 2]; 2]) {
+        for (got_row, expected_row) in got.iter().zip(expected) {
+            for (&g, e) in got_row.iter().zip(expected_row) {
+                assert!((g - e).abs() < 1e-12, "covariance {got:?} vs {expected:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn partially_resolved_group_correlates_its_resolved_members() {
+        let group = load_group(
+            "south_loads",
+            &[7, 8, 9],
+            &[&[1.0, 0.5, 0.3], &[0.5, 1.0, 0.4], &[0.3, 0.4, 1.0]],
+        );
+        let dc = build_with_loads_7_and_9(&single_profile_model("default", vec![group]));
+        let groups = dc.groups_for_stage(0);
+
+        assert_covariance_within_1e_12(
+            &pushed_through_covariance(groups, EntityClass::Load, 2),
+            [[1.0, 0.3], [0.3, 1.0]],
+        );
+        let mut variances = [f64::NAN; 2];
+        DecomposedCorrelation::implied_class_variances(groups, EntityClass::Load, &mut variances);
+        for variance in variances {
+            assert!((variance - 1.0).abs() < 1e-12, "variance {variance}");
+        }
+    }
+
+    #[test]
+    fn indefinite_partial_group_restricts_before_repairing() {
+        let group = load_group(
+            "south_loads",
+            &[7, 9, 8],
+            &[&[1.0, 0.9, 0.9], &[0.9, 1.0, -0.9], &[0.9, -0.9, 1.0]],
+        );
+        let dc = build_with_loads_7_and_9(&single_profile_model("default", vec![group]));
+
+        assert_covariance_within_1e_12(
+            &pushed_through_covariance(dc.groups_for_stage(0), EntityClass::Load, 2),
+            [[1.0, 0.9], [0.9, 1.0]],
+        );
+    }
+
+    #[test]
+    fn partially_resolved_group_still_validates_its_full_matrix() {
+        let group = load_group("south_loads", &[7, 8], &[&[1.0, 0.5], &[0.4, 1.0]]);
+        match build_with_one_load_bus_of_two(&single_profile_model("dry", vec![group])) {
+            Err(StochasticError::InvalidCorrelation {
+                profile_name,
+                reason,
+            }) => {
+                assert_eq!(profile_name, "dry");
+                assert!(reason.contains("not symmetric"), "reason: {reason}");
+            }
+            other => panic!("expected InvalidCorrelation, got: {other:?}"),
+        }
     }
 }

@@ -47,7 +47,7 @@ mod tests;
 
 pub use delta_cut_batch::build_delta_cut_row_batch_into;
 pub use sampler::build_sampler_from_ctx;
-pub use stats_aggregation::{ForwardBound, NestedUbScratch, sync_forward};
+pub use stats_aggregation::{ForwardBound, ForwardGatherScratch, NestedUbScratch, sync_forward};
 
 pub(crate) use basis_capture::{capture_forward_basis, write_capture_metadata};
 pub use enumerated::EnumeratedForwardScratch;

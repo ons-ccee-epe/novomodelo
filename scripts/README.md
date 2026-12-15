@@ -11,16 +11,6 @@ Helper scripts for Novomodelo, grouped by role.
 - **`rebrand/`** — the fork's rename tool. `rebrand.py paths|tokens|check`
   moves paths, rewrites contents and guards against leftovers, all driven by
   the one name map `map.toml`; `test_rebrand.py` covers it.
-- **`migrate/`** — one-time deck migrations. `post_study_stages.py DECK_DIR [DECK_DIR ...]`
-  rewrites each deck's `post_study_stages.json` from the deprecated `stages` format:
-  `stages` becomes `thermal_stages` (kept with `thermal_bounds` only when a thermal is
-  anticipated, dropped otherwise). On a deck with a travel-time arc, `water_bucket_stages`
-  is the calendar the deprecated format resolves to: the legacy `stages`, extended with
-  copies of the last stage until they cover the deepest travel time, so migrating does
-  not change results. All decks are planned before any file is
-  written, so one refused deck writes nothing (exit 1; usage errors exit 2), and a second
-  run changes nothing. `test_post_study_stages.py` covers it; its `validate` cases need
-  `NOVOMODELO_BIN` to point at a built `novomodelo` binary and skip without it.
 - **`pre-commit`** — the git pre-commit hook. Install with
   `ln -sf ../../scripts/pre-commit .git/hooks/pre-commit`.
 - **`build-profiling.sh`** — builds with the `profiling` profile into
@@ -59,7 +49,9 @@ still carry the canonical boundary regex).
 | `check-comment-banners.sh`           | Flags in-function banner-divider comments (advisory).                                                      |
 | `check-comment-bloat.sh`             | Ranks comment-bloat candidates (advisory; also surfaced by `quality-report.sh`).                           |
 | `check-allow-rationale.sh`           | Every `#[allow]` carries a `// Rationale:` (E4; diff-scoped via `BASE_REF`).                               |
-| `check-infra-genericity.sh`          | No algorithm-specific vocabulary in the infrastructure crates.                                             |
+| `check-fixture-tables.sh`            | No hand-built bounds/penalties table in `novomodelo-sddp` test code outside its allowlist (`--verify`).    |
+| `check-infra-genericity.sh`          | No algorithm-specific vocabulary in the infrastructure crates' production code outside its allowlist (`--verify`). |
+| `check-mpi-slurm-paths.sh`           | The MPI SLURM workflow's paths filter holds every crate `novomodelo-cli` is built from and the root build inputs (`--verify`). |
 | `check-cut-selection-determinism.sh` | No fast-math, runtime CPU detection or target feature/cpu flag in own or build-read code; see `deny.toml`. |
 | `check-deny.sh`                      | cargo-deny on the workspace and on `crates/novomodelo-python` (all checks on both), at the version it pins (`--print-version`). |
 | `check-release-kernel.sh`            | A built x86_64 Linux binary, archive or wheel has no packed FMA instruction (run on the release builds).   |
@@ -70,6 +62,8 @@ still carry the canonical boundary regex).
 | `quality-report.sh`                  | Advisory code-quality hotspot report; also runs the comment-bloat advisory.                                |
 | `lib/comment_scan.sh`                | Shared `cfg(test)`-boundary helpers, sourced by the comment gates.                                         |
 | `allow-rationale-allowlist.txt`      | Allowlist consumed by `check-allow-rationale.sh`.                                                          |
+| `fixture-tables-allowlist.txt`       | Allowlist consumed by `check-fixture-tables.sh`.                                                           |
+| `infra-genericity-allowlist.txt`     | Allowlist consumed by `check-infra-genericity.sh`.                                                         |
 
 ## `gen/` — generators
 

@@ -1,11 +1,10 @@
 //! The `novomodelo.errors` exception hierarchy and the single error-mapping site.
 //!
 //! Every leaf class subclasses BOTH `NovomodeloError` and the matching builtin
-//! (`OSError`, `ValueError`, `RuntimeError`), so existing `except OSError` /
-//! `except ValueError` / `except RuntimeError` code keeps catching while new code
-//! can catch the typed class or the common `NovomodeloError` base. The qualified name
-//! of every class is `novomodelo.errors.<Name>` so tracebacks read
-//! `novomodelo.errors.SolverError`.
+//! (`OSError`, `ValueError`, `RuntimeError`), so a leaf is caught by `except` on
+//! that builtin as well as on its typed class or the common `NovomodeloError` base.
+//! The qualified name of every class is `novomodelo.errors.<Name>` so tracebacks
+//! read `novomodelo.errors.SolverError`.
 //!
 //! [`convert_error`] is the ONLY place Rust errors become Python exceptions for
 //! the raising paths. It accepts a concrete [`ErrorSource`] enum (never a
@@ -456,6 +455,7 @@ mod tests {
     use novomodelo_comm::CommError;
     use novomodelo_io::{LoadError, OutputError};
     use novomodelo_sddp::SddpError;
+    use novomodelo_sddp::SimulationError;
     use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
     use novomodelo_solver::SolverError;
     use novomodelo_stochastic::StochasticError;
@@ -528,7 +528,7 @@ mod tests {
             let sim_err = convert_error_with(
                 py,
                 ErrorSource::Sddp {
-                    error: &SddpError::Simulation("x".to_string()),
+                    error: &SddpError::Simulation(SimulationError::ChannelClosed),
                     message: sim_msg.clone(),
                 },
             );

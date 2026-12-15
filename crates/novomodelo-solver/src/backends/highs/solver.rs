@@ -11,6 +11,7 @@ use std::os::raw::c_void;
 use std::time::Instant;
 
 use super::config::{HighsProfile, default_options};
+use super::retry::first_solve_is_retryable;
 use crate::{
     DEFAULT_PROFILE_HEURISTIC_SENTINEL, DEFAULT_PROFILE_IPM_UNBOUNDED_SENTINEL, ffi,
     profile::counts_as_row_violation,
@@ -385,8 +386,7 @@ impl HighsSolver {
     /// instance creation, not per-`run()` call — neither `clear_solver()` nor
     /// option changes reset the internal timer. This makes `time_limit`
     /// unusable across a long sequence of solves on one instance (thousands of
-    /// solves is typical). Wall-clock measurement via `Instant` is used instead
-    /// for time-based budget management.
+    /// solves is typical). Iteration limits bound each solve instead.
     pub(super) fn set_iteration_limits(&mut self) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let simplex_iter_limit: i32 =
@@ -548,8 +548,7 @@ impl HighsSolver {
     /// `Highs_clearSolver` call is issued — clearing the solver discards the
     /// retained basis and forfeits the warm start.
     pub(super) fn solve_inner(&mut self) -> Result<SolutionView<'_>, SolverError> {
-        // Iteration limits only, no time_limit (see `set_iteration_limits`):
-        // wall-clock time is measured after `run_once` to detect stuck solves.
+        // Iteration limits only, no time_limit (see `set_iteration_limits`).
         self.set_iteration_limits();
 
         let t0 = Instant::now();
@@ -572,22 +571,11 @@ impl HighsSolver {
             return Ok(self.extract_solution_view(solve_time));
         }
 
-        // UNBOUNDED / ITERATION_LIMIT / TIME_LIMIT and a >15s wall-clock are all
-        // retried, not treated as terminal: a warm-started dual simplex can
-        // report any of them spuriously on numerically hard LPs, and HiGHS tracks
-        // time cumulatively so TIME_LIMIT can fire even with time_limit=Infinity.
+        // A warm-started dual simplex can report these statuses spuriously on
+        // numerically hard LPs, and HiGHS tracks time cumulatively so TIME_LIMIT
+        // can fire even with time_limit=Infinity.
         let is_unbounded = model_status == ffi::HIGHS_MODEL_STATUS_UNBOUNDED;
-        // INFEASIBLE is retried for the same reason: escalation level 0 clears the
-        // warm basis and re-solves cold, rescuing a warm-start-only false
-        // infeasible while a genuine one is confirmed and stays terminal inside
-        // `retry_escalation`. Mirrors the cold-solve escalation on the CLP path.
-        let is_infeasible = model_status == ffi::HIGHS_MODEL_STATUS_INFEASIBLE;
-        let initial_retryable = is_unbounded
-            || is_infeasible
-            || model_status == ffi::HIGHS_MODEL_STATUS_ITERATION_LIMIT
-            || model_status == ffi::HIGHS_MODEL_STATUS_TIME_LIMIT
-            || solve_time > 15.0;
-        if !initial_retryable
+        if !first_solve_is_retryable(model_status)
             && let Some(terminal_err) = self.interpret_terminal_status(model_status, solve_time)
         {
             self.restore_iteration_limits();

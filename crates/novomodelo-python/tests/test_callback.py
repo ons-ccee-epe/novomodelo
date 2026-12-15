@@ -203,7 +203,7 @@ def test_callback_truthy_return_keeps_configured_simulation(
     assert simulation["scenarios"]["completed"] == 100, simulation["scenarios"]
     assert (tmp_path / "simulation" / "_SUCCESS").exists()
     assert (tmp_path / "simulation" / "costs").exists()
-    assert result["simulation"] == {"n_scenarios": 100, "completed": 100}
+    assert result["simulation"] == {"n_scenarios": 100, "completed": 100, "failed": 0}
 
 
 def test_callback_raises_propagates_with_partial_metadata(

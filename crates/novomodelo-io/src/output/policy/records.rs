@@ -8,6 +8,7 @@
 //! correspond to the tables in `schemas/policy.fbs`.
 
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use chrono::{Datelike, NaiveDate};
 
@@ -46,9 +47,11 @@ pub struct EntitySlot {
     pub subindex: u32,
     /// Whether the owning entity was operationally active at this slot's stage.
     pub was_active: bool,
-    /// `HydroInflowLag`'s reference past stage's `start_date`, `YYYYMMDD`
-    /// encoded (`year * 10000 + month * 100 + day`);
-    /// [`ENTITY_SLOT_DATE_SENTINEL`] for every other family.
+    /// `HydroInflowLag`'s seasonal period window start, `YYYYMMDD` encoded
+    /// (`year * 10000 + month * 100 + day`); [`ENTITY_SLOT_DATE_SENTINEL`] for
+    /// every other family and for an undated lag: no season map, no `season_id`
+    /// on the stage, a period walk that stops short, or a stage sequence that
+    /// crosses a season-resolution step.
     pub reference_date: i32,
     /// Half-open delivery/arrival interval's inclusive start, `YYYYMMDD`
     /// encoded: `HydroTransitBucket`'s `arrival_start` or
@@ -754,6 +757,29 @@ pub struct PolicyCheckpoint {
     pub stage_states: Vec<StageStatesReadResult>,
 }
 
+/// The identity of one `cuts/` file, read from its header without decoding its records.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PolicyPoolHeader {
+    /// Pool id, as [`StageCutsReadResult::stage_id`].
+    pub stage_id: u32,
+    /// As [`StageCutsReadResult::priced_state_date`].
+    pub priced_state_date: i32,
+    /// The `cuts/` file holding the pool.
+    pub file: PathBuf,
+}
+
+/// The manifest and the `cuts/` file headers of a value-function artifact, returned by
+/// [`crate::read_policy_pool_index`]; `states/` and `basis/` are not read.
+#[derive(Debug, Clone)]
+pub struct PolicyPoolIndex {
+    /// The directory [`crate::resolve_policy_checkpoint`] chose.
+    pub dir: PathBuf,
+    /// Checkpoint manifest read from `manifest.bin`.
+    pub metadata: CheckpointManifest,
+    /// One header per `cuts/` file, ascending by [`PolicyPoolHeader`] order.
+    pub pools: Vec<PolicyPoolHeader>,
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -846,7 +872,7 @@ mod tests {
     }
 
     #[test]
-    fn entity_slot_constructors_leave_new_dates_at_sentinel() {
+    fn entity_slot_constructors_leave_dates_at_sentinel() {
         for slot in [
             EntitySlot::storage(1, true),
             EntitySlot::inflow_lag(1, 1, true),

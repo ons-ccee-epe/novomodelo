@@ -19,6 +19,7 @@ use crate::dcs::DcsSolveScratch;
 use crate::indexer::CutStateProjection;
 use crate::lp::builder::{PatchBuffer, StageGeometry};
 use crate::noise::AccumSnapshot;
+use crate::policy::resolved_generic_coefficients::RowBoundScratch;
 use crate::risk_measure::RiskMeasureScratch;
 use crate::setup::{NodeId, NodePos};
 use crate::solve::partition;
@@ -825,7 +826,8 @@ pub struct ScratchBuffers {
     pub(crate) realized_inflow_buf: Vec<f64>,
     /// p, the PAR conditional mean at the pinned lags, per hydro.
     pub(crate) par_mean_buf: Vec<f64>,
-    /// σ·η per hydro for the current opening.
+    /// The noise term per hydro for the current opening: `σ·η`, or the lognormal term under
+    /// `"lognormal_3p"`.
     pub(crate) par_noise_term_buf: Vec<f64>,
     pub(crate) closing_mean_buf: Vec<f64>,
     pub(crate) closing_noise_buf: Vec<f64>,
@@ -922,6 +924,10 @@ pub struct ScratchBuffers {
     /// trajectory being solved. Grown, never shrunk, at each `run_forward_worker`
     /// call.
     pub(crate) trial_lag_chains: Vec<AccumSnapshot>,
+
+    /// Per-solve bound scratch of the generic rows of `StageGeometry::per_solve_rows`, sized
+    /// once from the longest stage list so `evaluate_bounds` never allocates on the hot path.
+    pub(crate) generic: RowBoundScratch,
 }
 
 /// All per-thread mutable resources required for one LP solve sequence.
@@ -953,6 +959,10 @@ pub struct SolverWorkspace<S: SolverInterface> {
     ///
     /// [`reconstruct_basis`]: crate::basis_reconstruct::reconstruct_basis
     pub(crate) scratch_basis: Basis,
+    /// Stored bases rebuilt by [`reconstruct_basis`] for this workspace's solves.
+    ///
+    /// [`reconstruct_basis`]: crate::basis_reconstruct::reconstruct_basis
+    pub(crate) basis_reconstructions: u64,
     /// Pre-allocated accumulators for the backward pass trial-point loop.
     /// Empty on simulation-only workspaces (`max_openings = 0`), which the
     /// backward pass never touches.
@@ -1003,6 +1013,7 @@ impl<S: SolverInterface> SolverWorkspace<S> {
             current_state: Vec::with_capacity(training_ctx.state.n_state),
             scratch: ScratchBuffers::new(training_ctx, stage_ctx, sizing),
             scratch_basis: Basis::new(0, 0),
+            basis_reconstructions: 0,
             backward_accum,
             worker_timing_buf: WorkerPhaseTimings::default(),
         }
@@ -1079,6 +1090,15 @@ impl ScratchBuffers {
             corr_scratch: Vec::with_capacity(2 * noise_dim),
             current_node_buf: Vec::with_capacity(max_local_fwd),
             trial_lag_chains: Vec::with_capacity(max_local_fwd),
+            generic: RowBoundScratch::new(
+                stage_ctx.resolved_generic_coefficients.per_solve_tables(),
+                stage_ctx
+                    .geometry_per_stage
+                    .iter()
+                    .map(|geometry| geometry.per_solve_rows.len())
+                    .max()
+                    .unwrap_or(0),
+            ),
         }
     }
 
@@ -1543,6 +1563,7 @@ impl ScratchBuffers {
             corr_scratch: Vec::new(),
             current_node_buf: Vec::new(),
             trial_lag_chains: Vec::new(),
+            generic: RowBoundScratch::default(),
         }
     }
 }
@@ -1559,6 +1580,7 @@ mod tests {
     use crate::context::StageContext;
     use crate::lead_time::AnticipatedResolution;
     use crate::lp::indexer::StateSpace;
+    use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
     use crate::solve::partition;
     use crate::test_support::{TrainingContextFixture, inflow_coupling_with_entries, state_layout};
     use novomodelo_io::config::BackwardScheduler;
@@ -1631,6 +1653,9 @@ mod tests {
             cumulative_discount_factors: &[],
             stage_lag_transitions: &[],
             noise_group_ids: &[],
+            resolved_generic_coefficients: &NO_GENERIC_ROWS,
+            deterministic_loads: &[],
+            generic_constraint_row_entries: &[],
         }
     }
 

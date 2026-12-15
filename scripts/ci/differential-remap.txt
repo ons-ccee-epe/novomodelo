@@ -1,0 +1,22 @@
+# Remap declaration of the differential job. scripts/ci/differential_compare.py
+# reads it from the head commit's tree (or from --remap FILE) and is its only
+# reader; the change that needs an entry adds it and is reviewed with it.
+#
+# Blank lines and lines starting with `#` are ignored. Every other line is one
+# of:
+#
+#     rename-group <group in base> <group in head>
+#     overlay <path relative to the repository root>
+#
+# rename-group renames a template fact group in the base facts of every deck
+# before the facts are compared, for a change that renames the group on
+# purpose. Renames apply in file order. A group is the source of one rename at
+# most, and is renamed neither onto itself nor onto a group its base deck
+# already has. A rename that matches no base group is reported as unused and
+# fails nothing.
+#
+# overlay names a head file that is copied over the base checkout before the
+# base is built, for a change to the test-support API the facts emitter uses.
+# The path is relative, has no `..` component and is declared once; the rest of
+# the line after `overlay ` is the path. `differential_compare.py
+# --list-overlays` prints these paths, one per line.

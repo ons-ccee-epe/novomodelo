@@ -143,6 +143,24 @@ const ROWS: &[ParityRow] = &[
         fragment: "takes one row per stage with a null block_id",
     },
     ParityRow {
+        name: "stage_volume_constraint_reading_hydro_availability",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_hydro_availability,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`hydro_availability(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
+        name: "stage_volume_constraint_reading_a_bus_load_without_a_block",
+        base_case: "deterministic/d60-stage-outflow-volume-cap",
+        mutate: stage_volume_constraint_reading_a_bus_load_without_a_block,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "`bus_load_value(0)` cannot appear beside a stage-volume term",
+    },
+    ParityRow {
         name: "input_parquet_with_a_misspelled_column",
         base_case: "1dtoy",
         mutate: misspelled_hydro_bounds_column,
@@ -150,6 +168,15 @@ const ROWS: &[ParityRow] = &[
             kind: "SchemaViolation",
         },
         fragment: "unknown column \"max_turbined_m3\"; did you mean \"max_turbined_m3s\"?",
+    },
+    ParityRow {
+        name: "bus_deficit_override_incomplete_key",
+        base_case: "deterministic/d63-stage-varying-deficit",
+        mutate: incomplete_bus_deficit_override_key,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "lists segment_index [0] but bus 0 has 2 deficit segment(s)",
     },
     ParityRow {
         name: "policy_path_empty",
@@ -233,13 +260,6 @@ const ROWS: &[ParityRow] = &[
         mutate: historical_forward_scheme,
         outcome: Outcome::PlainRefusal,
         fragment: "no valid historical windows found",
-    },
-    ParityRow {
-        name: "historical_forward_scheme_with_a_zero_deviation_season",
-        base_case: "deterministic/d26-estimated-par2",
-        mutate: historical_forward_scheme_with_a_zero_deviation_season,
-        outcome: Outcome::PlainRefusal,
-        fragment: "V2.3: historical library contains non-finite eta",
     },
     ParityRow {
         name: "stopping_rules_without_iteration_limit_rule",
@@ -394,6 +414,41 @@ const ROWS: &[ParityRow] = &[
                    cap, or use sampled forward selection",
     },
     ParityRow {
+        name: "lognormal_3p_with_an_external_training_scheme",
+        base_case: "deterministic/d28-decomp-weekly-monthly",
+        mutate: lognormal_3p,
+        outcome: Outcome::PlainRefusal,
+        fragment: "training.scenario_source.inflow.scheme = \"external\"",
+    },
+    ParityRow {
+        name: "lognormal_3p_with_a_historical_training_scheme",
+        base_case: "deterministic/d26-estimated-par2",
+        mutate: lognormal_3p_with_a_historical_training_scheme,
+        outcome: Outcome::PlainRefusal,
+        fragment: "training.scenario_source.inflow.scheme = \"historical\"",
+    },
+    ParityRow {
+        name: "lognormal_3p_with_a_historical_residuals_stage",
+        base_case: "deterministic/d26-estimated-par2",
+        mutate: lognormal_3p_with_a_historical_residuals_stage,
+        outcome: Outcome::PlainRefusal,
+        fragment: "stages[].sampling_method = \"historical_residuals\" (stage 0)",
+    },
+    ParityRow {
+        name: "lognormal_3p_with_enumerated_training",
+        base_case: "1dtoy",
+        mutate: lognormal_3p_with_enumerated_training,
+        outcome: Outcome::PlainRefusal,
+        fragment: "training.selection.method = \"enumerated\"",
+    },
+    ParityRow {
+        name: "lognormal_3p_with_enumerated_simulation",
+        base_case: "1dtoy",
+        mutate: lognormal_3p_with_enumerated_simulation,
+        outcome: Outcome::PlainRefusal,
+        fragment: "simulation.selection.method = \"enumerated\"",
+    },
+    ParityRow {
         name: "dynamic_simulation_over_deactivated_cuts",
         base_case: "1dtoy",
         mutate: dynamic_simulation_over_deactivated_cuts,
@@ -444,6 +499,41 @@ const ROWS: &[ParityRow] = &[
             kind: "BusinessRuleViolation",
         },
         fragment: "does not cover its storage range",
+    },
+    ParityRow {
+        name: "boundary_file_missing",
+        base_case: "1dtoy",
+        mutate: missing_boundary_file,
+        outcome: Outcome::BracketedRefusal {
+            kind: "FileNotFound",
+        },
+        fragment: "not found in case directory",
+    },
+    ParityRow {
+        name: "boundary_file_sets_mixed",
+        base_case: "1dtoy",
+        mutate: boundary_file_beside_legacy_file,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "is present together with the deprecated",
+    },
+    ParityRow {
+        name: "post_study_calendars_with_legacy_files",
+        base_case: "1dtoy",
+        mutate: post_study_calendars_with_legacy_files,
+        outcome: Outcome::BracketedRefusal {
+            kind: "BusinessRuleViolation",
+        },
+        fragment: "declares a post_study_* list, but the case reads its boundary data from \
+                   the deprecated",
+    },
+    ParityRow {
+        name: "boundary_conditions_unknown_field",
+        base_case: "1dtoy",
+        mutate: boundary_conditions_unknown_field,
+        outcome: Outcome::BracketedRefusal { kind: "ParseError" },
+        fragment: "unknown field",
     },
 ];
 
@@ -534,6 +624,14 @@ fn stage_volume_constraint_with_a_block_bounds_row(case: &Path) {
     );
 }
 
+fn stage_volume_constraint_reading_hydro_availability(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= hydro_availability(0)");
+}
+
+fn stage_volume_constraint_reading_a_bus_load_without_a_block(case: &Path) {
+    set_constraint_expression(case, "hydro_outflow_volume(0) <= bus_load_value(0)");
+}
+
 fn misspelled_hydro_bounds_column(case: &Path) {
     let schema = Arc::new(Schema::new(vec![
         Field::new("hydro_id", DataType::Int32, false),
@@ -551,6 +649,31 @@ fn misspelled_hydro_bounds_column(case: &Path) {
     .unwrap();
     fs::create_dir_all(case.join("constraints")).unwrap();
     let path = case.join("constraints/hydro_bounds.parquet");
+    let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
+    writer.write(&batch).unwrap();
+    writer.close().unwrap();
+}
+
+fn incomplete_bus_deficit_override_key(case: &Path) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("bus_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("block_id", DataType::Int32, true),
+        Field::new("segment_index", DataType::Int32, false),
+        Field::new("depth_mw", DataType::Float64, true),
+    ]));
+    let batch = RecordBatch::try_new(
+        schema.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![0])),
+            Arc::new(Int32Array::from(vec![1])),
+            Arc::new(Int32Array::from(vec![None::<i32>])),
+            Arc::new(Int32Array::from(vec![0])),
+            Arc::new(Float64Array::from(vec![5.0])),
+        ],
+    )
+    .unwrap();
+    let path = case.join("constraints/penalty_overrides_bus_deficit.parquet");
     let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
     writer.write(&batch).unwrap();
     writer.close().unwrap();
@@ -608,45 +731,6 @@ fn historical_forward_scheme(case: &Path) {
     edit_json(&case.join("config.json"), |config| {
         config["training"]["scenario_source"]["inflow"] = json!({"scheme": "historical"});
     });
-}
-
-fn historical_forward_scheme_with_a_zero_deviation_season(case: &Path) {
-    edit_json(&case.join("config.json"), |config| {
-        config["training"]["scenario_source"] =
-            json!({"seed": 1, "inflow": {"scheme": "historical"}});
-        config["estimation"] = json!({"max_order": 0});
-    });
-    write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(
-        &case.join("scenarios/inflow_seasonal_stats.parquet"),
-    );
-}
-
-fn write_inflow_seasonal_stats_with_zero_deviation_at_stage_3(path: &Path) {
-    let stage_ids: Vec<i32> = (-2..=11).collect();
-    let rows = stage_ids.len();
-    let std_m3s: Vec<f64> = stage_ids
-        .iter()
-        .map(|&stage| if stage == 3 { 0.0 } else { 50.0 })
-        .collect();
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("hydro_id", DataType::Int32, false),
-        Field::new("stage_id", DataType::Int32, false),
-        Field::new("mean_m3s", DataType::Float64, false),
-        Field::new("std_m3s", DataType::Float64, false),
-    ]));
-    let batch = RecordBatch::try_new(
-        schema.clone(),
-        vec![
-            Arc::new(Int32Array::from(vec![0; rows])),
-            Arc::new(Int32Array::from(stage_ids)),
-            Arc::new(Float64Array::from(vec![200.0; rows])),
-            Arc::new(Float64Array::from(std_m3s)),
-        ],
-    )
-    .unwrap();
-    let mut writer = ArrowWriter::try_new(fs::File::create(path).unwrap(), schema, None).unwrap();
-    writer.write(&batch).unwrap();
-    writer.close().unwrap();
 }
 
 fn write_volume_bounds_with_a_block_row(path: &Path) {
@@ -907,15 +991,55 @@ fn active_row_cap_with_dynamic_selection(case: &Path) {
 }
 
 fn active_row_cap_with_enumerated_training(case: &Path) {
+    one_opening_per_stage(case);
+    edit_json(&case.join("config.json"), |config| {
+        config["training"]["selection"] = json!({"method": "enumerated"});
+    });
+    set_cut_selection(case, json!({"max_active_per_stage": 8}));
+}
+
+fn lognormal_3p(case: &Path) {
+    edit_json(&case.join("config.json"), |config| {
+        config["modeling"]["inflow_residual"] = json!({"distribution": "lognormal_3p"});
+    });
+}
+
+fn one_opening_per_stage(case: &Path) {
     edit_json(&case.join("stages.json"), |stages| {
         for stage in stages["stages"].as_array_mut().unwrap() {
             stage["num_openings"] = json!(1);
         }
     });
+}
+
+fn lognormal_3p_with_a_historical_training_scheme(case: &Path) {
+    lognormal_3p(case);
+    edit_json(&case.join("config.json"), |config| {
+        config["training"]["scenario_source"]["inflow"] = json!({"scheme": "historical"});
+    });
+}
+
+fn lognormal_3p_with_a_historical_residuals_stage(case: &Path) {
+    lognormal_3p(case);
+    edit_json(&case.join("stages.json"), |stages| {
+        stages["stages"][0]["sampling_method"] = json!("historical_residuals");
+    });
+}
+
+fn lognormal_3p_with_enumerated_training(case: &Path) {
+    lognormal_3p(case);
+    one_opening_per_stage(case);
     edit_json(&case.join("config.json"), |config| {
         config["training"]["selection"] = json!({"method": "enumerated"});
     });
-    set_cut_selection(case, json!({"max_active_per_stage": 8}));
+}
+
+fn lognormal_3p_with_enumerated_simulation(case: &Path) {
+    lognormal_3p(case);
+    one_opening_per_stage(case);
+    edit_json(&case.join("config.json"), |config| {
+        config["simulation"]["selection"] = json!({"method": "enumerated"});
+    });
 }
 
 /// A `level1` run deactivates cuts; a `dynamic` simulation of the default
@@ -960,6 +1084,41 @@ fn unknown_simulation_cut_set(case: &Path) {
 fn fpha_geometry_short_of_storage_range(case: &Path) {
     edit_json(&case.join("system/hydros.json"), |hydros| {
         hydros["hydros"][0]["reservoir"]["max_storage_hm3"] = json!(250.0);
+    });
+}
+
+fn write_legacy_initial_conditions(case: &Path) {
+    let legacy = json!({
+        "storage": [{"hydro_id": 0, "value_hm3": 83.222}],
+        "filling_storage": []
+    });
+    fs::write(
+        case.join("initial_conditions.json"),
+        serde_json::to_string_pretty(&legacy).unwrap(),
+    )
+    .unwrap();
+}
+
+fn missing_boundary_file(case: &Path) {
+    fs::remove_file(case.join("boundary_conditions.json")).unwrap();
+}
+
+fn boundary_file_beside_legacy_file(case: &Path) {
+    write_legacy_initial_conditions(case);
+}
+
+fn post_study_calendars_with_legacy_files(case: &Path) {
+    missing_boundary_file(case);
+    write_legacy_initial_conditions(case);
+    edit_json(&case.join("stages.json"), |stages| {
+        stages["post_study_thermal_stages"] =
+            json!([{"id": 4, "start_date": "2024-05-01", "end_date": "2024-06-01"}]);
+    });
+}
+
+fn boundary_conditions_unknown_field(case: &Path) {
+    edit_json(&case.join("boundary_conditions.json"), |boundary| {
+        boundary["storage"] = json!([]);
     });
 }
 

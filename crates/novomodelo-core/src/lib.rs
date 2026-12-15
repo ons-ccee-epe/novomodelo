@@ -61,7 +61,7 @@ pub use constraints::generic_constraint::{
 pub use constraints::initial_conditions::{
     AnticipatedCommitmentHistory, HydroPastDefluence, HydroStorage, HydroUnitInitialState,
     HydroUnitStatus, InitialConditions, RecentObservation, ThermalUnitInitialState,
-    ThermalUnitStatus, ThermalUnitTransition,
+    ThermalUnitPastGeneration, ThermalUnitPhase, ThermalUnitSwitch, thermal_unit_phase_at,
 };
 pub use constraints::training_event::{
     PoolRowCounts, TrainingEvent, WORKER_TIMING_SLOT_BWD_SETUP, WORKER_TIMING_SLOT_BWD_WALL,
@@ -72,13 +72,14 @@ pub use entities::{
     AnticipatedConfig, Bus, ContractType, DeficitSegment, DiversionChannel, EfficiencyModel,
     EnergyContract, FillingConfig, HydraulicLossesModel, Hydro, HydroGenerationModel,
     HydroPenalties, HydroTurbineType, HydroUnit, HydroUnitGroup, Line, NonControllableSource,
-    PumpingStation, THERMAL_RAMP_INTERVAL_HOURS, TailraceModel, TailracePoint, Thermal,
-    ThermalUnit, has_turbine_capacity,
+    PowerTrajectory, PumpingStation, TailraceFlow, TailraceFlowInfluence, TailraceModel,
+    TailracePoint, Thermal, ThermalUnit, ThermalUnitTrajectoryKind, has_turbine_capacity,
 };
 pub use entity_id::EntityId;
 pub use error::{
     HydroUnitGroupViolation, HydroUnitStateViolation, HydroUnitViolation,
-    ThermalUnitStateViolation, ThermalUnitViolation, ValidationError,
+    ThermalUnitPastGenerationViolation, ThermalUnitStateViolation, ThermalUnitViolation,
+    ValidationError,
 };
 pub use model::horizon::HorizonGraph;
 pub use model::parameters::{
@@ -91,17 +92,17 @@ pub use model::penalty::{
 };
 pub use model::post_study::{
     PostStudyStage, PostStudyStages, PostStudyThermalBound, UncoveredArc, WaterBucketStages,
-    deepest_uncovered_travel_time_arc,
+    deepest_uncovered_travel_time_arc, post_study_thermal_stage_id,
 };
 pub use model::resolved::{
     BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
-    ContractBlockBounds, ContractBlockOverride, HydroBlockBounds, HydroBlockOverride,
-    HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride, LineBlockBounds,
-    LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
+    ContractBlockBounds, ContractBlockOverride, DeficitDepthOverride, HydroBlockBounds,
+    HydroBlockOverride, HydroStageBounds, HydroUnitGroupBoundsCountsSpec, HydroUnitGroupOverride,
+    LineBlockBounds, LineBlockOverride, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
     PenaltiesDefaults, PumpingBlockBounds, PumpingBlockOverride, ResolvedBlockBounds,
-    ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedHydroUnitGroupBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties,
-    ThermalBlockBounds, ThermalBlockOverride,
+    ResolvedBounds, ResolvedDeficitDepths, ResolvedGenericConstraintBounds,
+    ResolvedHydroUnitGroupBounds, ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors,
+    ResolvedPenalties, ThermalBlockBounds, ThermalBlockOverride,
 };
 pub use model::scalar_expr::{ScalarExpr, is_exact_zero};
 pub use model::scenario::{
@@ -116,7 +117,6 @@ pub use model::temporal::{
     StageStateConfig, StudyPos, Transition, month_of, window_period_overlaps,
     window_period_reach_depth, window_reaches_any_period,
 };
-pub use stats::neumaier::NeumaierAccumulator;
 pub use stats::welford::WelfordAccumulator;
 pub use system::{System, SystemBuilder};
 pub use topology::CascadeTopology;

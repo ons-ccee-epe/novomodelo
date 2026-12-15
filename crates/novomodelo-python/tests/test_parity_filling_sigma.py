@@ -1,11 +1,10 @@
 """CLI / Python parity tests for the per-stage filling slack ``sigma_fill``.
 
-The dead-volume-filling reformulation turned the filling-shortfall slack
-``sigma_fill`` from a single terminal value into a **per-stage** floor: one
-``sigma_fill[t]`` per Filling stage, anchored backward to the per-stage target
-storage ``V_target[t]``. In the simulation output that slack is the
-``filling_target_violation_hm3`` column of the per-``(stage, block, hydro)``
-``simulation/hydros.parquet`` table.
+The filling-shortfall slack ``sigma_fill`` is a **per-stage** floor: one
+``sigma_fill[t]`` per Filling stage, against the per-stage target storage
+``V_target[t]`` accumulated forward from the seed. In the simulation output
+that slack is the ``filling_target_violation_hm3`` column of the
+per-``(stage, block, hydro)`` ``simulation/hydros.parquet`` table.
 
 A single shared ``SimulationParquetWriter`` and a single
 ``From<SimulationHydroResult> for HydroWriteRecord`` conversion are invoked
@@ -45,7 +44,6 @@ from test_parity_hydros import (
 
 from _novomodelo_cli import run_cli
 
-# Filling case re-derived to a sufficiency-passing, binding per-stage sigma_fill.
 D38_CASE = "examples/deterministic/d38-dead-volume-filling"
 
 # The per-stage filling-shortfall slack column under test.

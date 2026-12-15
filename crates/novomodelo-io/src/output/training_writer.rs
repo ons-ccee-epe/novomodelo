@@ -21,7 +21,9 @@ use super::{IterationRecord, RowSelectionRecord, TrainingOutput, WorkerTimingRec
 use crate::output::atomic::{write_batch_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
 use crate::output::fixed_delivery::FIXED_DELIVERIES_FILE;
-use crate::output::generic_constraints_echo::GENERIC_CONSTRAINT_ECHO_FILE;
+use crate::output::generic_constraints_echo::{
+    GENERIC_CONSTRAINT_DATA_READS_FILE, GENERIC_CONSTRAINT_ROWS_FILE, GENERIC_CONSTRAINT_TERMS_FILE,
+};
 use crate::output::hydro_models::{
     EVAPORATION_MODELS_FILE, FPHA_DEVIATION_POINTS_FILE, FPHA_HYPERPLANES_FILE,
 };
@@ -32,6 +34,9 @@ use crate::output::solver_stats_writer::{
 };
 
 pub(crate) const CUT_SELECTION_FILE: &str = "training/cut_selection/iterations.parquet";
+
+/// Written only when a boundary policy is applied.
+pub const BOUNDARY_RECONCILIATION_FILE: &str = "training/boundary_reconciliation.json";
 
 /// Writes training output to `training/convergence.parquet` and
 /// `training/timing/iterations.parquet`, each written atomically.
@@ -369,7 +374,11 @@ pub fn write_row_selection_records(
     write_batch_atomic(&output_dir.join(CUT_SELECTION_FILE), &batch)
 }
 
-fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 8] {
+/// The echo file earlier releases wrote; removed so a rerun into their output directory leaves
+/// no stale copy.
+const SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE: &str = "generic_constraints/resolved_echo.parquet";
+
+fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 10] {
     let solver_dir = output_dir.join(TRAINING_SOLVER_DIR);
     [
         output_dir.join(CUT_SELECTION_FILE),
@@ -379,14 +388,16 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 8] {
         output_dir.join(FPHA_HYPERPLANES_FILE),
         output_dir.join(EVAPORATION_MODELS_FILE),
         output_dir.join(FPHA_DEVIATION_POINTS_FILE),
-        output_dir.join(GENERIC_CONSTRAINT_ECHO_FILE),
+        output_dir.join(GENERIC_CONSTRAINT_ROWS_FILE),
+        output_dir.join(GENERIC_CONSTRAINT_TERMS_FILE),
+        output_dir.join(GENERIC_CONSTRAINT_DATA_READS_FILE),
     ]
 }
 
-/// Remove the training outputs that a run writes only when it has rows for
-/// them from under `output_dir`, together with each of their directories this
-/// leaves empty. Callers invoke it before the training phase's first write,
-/// after removing the stale training `_SUCCESS` marker.
+/// Remove from under `output_dir` the training outputs a run writes only when it
+/// has rows for them or a boundary policy to reconcile, together with each of
+/// their directories this leaves empty. Callers invoke it before the training
+/// phase's first write, after removing the stale training `_SUCCESS` marker.
 ///
 /// # Errors
 ///
@@ -394,7 +405,9 @@ fn conditional_training_output_files(output_dir: &Path) -> [PathBuf; 8] {
 /// removed, such as a directory at a file path or a regular file where a parent
 /// directory belongs: the entry is not one this writer wrote.
 pub fn remove_conditional_training_outputs(output_dir: &Path) -> Result<(), OutputError> {
-    let files = conditional_training_output_files(output_dir);
+    let mut files = Vec::from(conditional_training_output_files(output_dir));
+    files.push(output_dir.join(BOUNDARY_RECONCILIATION_FILE));
+    remove_file_if_present(&output_dir.join(SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE))?;
     for file in &files {
         remove_file_if_present(file)?;
     }
@@ -1088,7 +1101,7 @@ mod tests {
     // remove_conditional_training_outputs tests
     // -------------------------------------------------------------------------
 
-    const CONDITIONAL_TRAINING_OUTPUTS: [&str; 8] = [
+    const CONDITIONAL_TRAINING_OUTPUTS: [&str; 10] = [
         "training/cut_selection/iterations.parquet",
         "training/solver/iterations.parquet",
         "training/solver/retry_histogram.parquet",
@@ -1096,7 +1109,9 @@ mod tests {
         "hydro_models/fpha_hyperplanes.parquet",
         "hydro_models/evaporation_models.parquet",
         "hydro_models/fpha_deviation_points.parquet",
-        "generic_constraints/resolved_echo.parquet",
+        "generic_constraints/rows.parquet",
+        "generic_constraints/terms.parquet",
+        "generic_constraints/data_reads.parquet",
     ];
 
     fn seed_stale_file(root: &Path, relative: &str) {
@@ -1145,9 +1160,9 @@ mod tests {
         use chrono::NaiveDate;
 
         use crate::output::{
-            FixedDeliveryRow, write_evaporation_models, write_fixed_delivery,
-            write_fpha_deviation_points, write_fpha_hyperplanes, write_generic_constraint_echo,
-            write_solver_stats,
+            FixedDeliveryRow, GenericConstraintEcho, write_evaporation_models,
+            write_fixed_delivery, write_fpha_deviation_points, write_fpha_hyperplanes,
+            write_generic_constraint_echo, write_solver_stats,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -1164,7 +1179,7 @@ mod tests {
         write_fpha_hyperplanes(&root.join(FPHA_HYPERPLANES_FILE), &[]).unwrap();
         write_evaporation_models(&root.join(EVAPORATION_MODELS_FILE), &[]).unwrap();
         write_fpha_deviation_points(&root.join(FPHA_DEVIATION_POINTS_FILE), &[]).unwrap();
-        write_generic_constraint_echo(&root.join(GENERIC_CONSTRAINT_ECHO_FILE), &[]).unwrap();
+        write_generic_constraint_echo(root, &GenericConstraintEcho::default()).unwrap();
         for relative in CONDITIONAL_TRAINING_OUTPUTS {
             assert!(root.join(relative).is_file(), "{relative} must be written");
         }
@@ -1175,8 +1190,21 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
-        assert_eq!(entries, ["training"]);
-        assert_eq!(std::fs::read_dir(root.join("training")).unwrap().count(), 0);
+        assert!(
+            entries.is_empty(),
+            "the output root must be left empty, found {entries:?}"
+        );
+    }
+
+    #[test]
+    fn conditional_training_output_remover_clears_the_echo_an_earlier_release_wrote() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed_stale_file(root, SUPERSEDED_GENERIC_CONSTRAINT_ECHO_FILE);
+
+        remove_conditional_training_outputs(root).unwrap();
+
+        assert!(!root.join("generic_constraints").exists());
     }
 
     #[test]
@@ -1184,6 +1212,39 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         remove_conditional_training_outputs(tmp.path()).unwrap();
         remove_conditional_training_outputs(&tmp.path().join("absent")).unwrap();
+    }
+
+    #[test]
+    fn conditional_training_output_remover_clears_a_stale_boundary_reconciliation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed_stale_file(root, BOUNDARY_RECONCILIATION_FILE);
+        seed_stale_file(root, "training/_SUCCESS");
+
+        remove_conditional_training_outputs(root).unwrap();
+
+        assert!(
+            !root.join(BOUNDARY_RECONCILIATION_FILE).exists(),
+            "{BOUNDARY_RECONCILIATION_FILE} must be removed"
+        );
+        assert!(
+            root.join("training/_SUCCESS").is_file(),
+            "training/_SUCCESS must be kept"
+        );
+    }
+
+    #[test]
+    fn conditional_training_output_remover_drops_a_training_dir_the_json_leaves_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        seed_stale_file(root, BOUNDARY_RECONCILIATION_FILE);
+
+        remove_conditional_training_outputs(root).unwrap();
+
+        assert!(
+            !root.join("training").exists(),
+            "an emptied training/ must be removed"
+        );
     }
 
     #[test]

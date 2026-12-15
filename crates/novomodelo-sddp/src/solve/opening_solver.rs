@@ -159,6 +159,9 @@ impl StageOpeningSolver {
                         iteration: inputs.iteration,
                         continue_carry: lazy.continue_carry,
                         node_id: inputs.node_id,
+                        generic_constraint_entries: &inputs
+                            .stage_context
+                            .generic_constraint_row_entries[inputs.stage_index.0],
                     },
                 )?;
                 Ok(ws.backward_accum.dcs_solve.result_view())

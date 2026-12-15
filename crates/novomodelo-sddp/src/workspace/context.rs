@@ -1,19 +1,22 @@
 //! Context structs for reducing parameter count in hot-path functions.
 
 use novomodelo_core::{Stage, scenario::SamplingScheme, temporal::StageLagTransition};
+use novomodelo_io::config::InflowResidualDistribution;
 use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::par::resolve_stage_lag_transition;
 use novomodelo_stochastic::{
-    ExternalScenarioLibrary, HistoricalScenarioLibrary, StochasticContext,
+    ExternalScenarioLibrary, ForwardNoiseTables, HistoricalScenarioLibrary, SampleRequest,
+    StochasticContext,
 };
 
 use crate::{
     dcs::DcsConfig,
     horizon_mode::HorizonMode,
     inflow_method::InflowNonNegativityMethod,
-    lp::builder::{InflowCoupling, StageGeometry, StateBox},
+    lp::builder::{GenericConstraintRowEntry, InflowCoupling, StageGeometry, StateBox},
     lp::indexer::{CutStateProjection, StateSpace, StudyDimensions},
-    setup::node_graph::{NodeGraph, StageIdx},
+    policy::resolved_generic_coefficients::ResolvedGenericCoefficients,
+    setup::node_graph::{NodeGraph, NodePos, StageIdx},
 };
 
 /// Immutable per-stage LP layout parameters.
@@ -84,6 +87,17 @@ pub struct StageContext<'a> {
     /// forward pass; uniform monthly studies give each stage a unique ID (no
     /// sharing).
     pub noise_group_ids: &'a [u32],
+    /// The generic-constraint row owner; the per-solve patch reads the bounds of the rows of
+    /// [`StageGeometry::per_solve_rows`] from it.
+    pub(crate) resolved_generic_coefficients: &'a ResolvedGenericCoefficients,
+    /// Per-stage deterministic bus load, mirroring
+    /// [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage);
+    /// the per-solve patch reads a bus without load noise from it.
+    pub(crate) deterministic_loads: &'a [Vec<f64>],
+    /// Per-stage generic-constraint rows, mirroring
+    /// [`StageTemplates::generic_constraint_row_entries`](crate::lp::builder::StageTemplates::generic_constraint_row_entries);
+    /// a stage's [`StageGeometry::per_solve_rows`] index its list.
+    pub(crate) generic_constraint_row_entries: &'a [Vec<GenericConstraintRowEntry>],
 }
 
 impl StageContext<'_> {
@@ -143,12 +157,15 @@ impl StageContext<'_> {
             .unwrap_or(1.0)
     }
 
-    /// Declared study `stage_id` at position `t`, or `None` if `study_stage_ids`
-    /// is shorter than the study (never in production).
+    /// Declared study `stage_id` at position `t`.
+    ///
+    /// # Panics
+    /// Panics if `t` is past `study_stage_ids`, which setup fills with one id
+    /// per study stage.
     #[inline]
     #[must_use]
-    pub fn study_stage_id(&self, t: StageIdx) -> Option<i32> {
-        self.study_stage_ids.get(t.0).copied()
+    pub fn study_stage_id(&self, t: StageIdx) -> i32 {
+        self.study_stage_ids[t.0]
     }
 
     /// Precomputed lag accumulation weights and period-finalization flags for
@@ -158,6 +175,54 @@ impl StageContext<'_> {
     pub fn stage_lag(&self, t: StageIdx) -> StageLagTransition {
         resolve_stage_lag_transition(self.stage_lag_transitions, t.0)
     }
+
+    /// The sampler request of `node` at stage `t`; the stage and node fields
+    /// derive here, the sampling loop's own values arrive in `draw`.
+    #[inline]
+    pub(crate) fn sample_request<'b>(
+        &self,
+        node_graph: &NodeGraph,
+        t: StageIdx,
+        node: NodePos,
+        draw: SampleDraw<'b>,
+    ) -> SampleRequest<'b> {
+        let SampleDraw {
+            iteration,
+            scenario,
+            total_scenarios,
+            tables,
+            noise_buf,
+            corr_scratch,
+        } = draw;
+        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
+        // The seed keys off the positional stage index, never the declared stage id.
+        #[allow(clippy::cast_possible_truncation)]
+        let stage = t.0 as u32;
+        SampleRequest {
+            iteration,
+            scenario,
+            stage,
+            stage_idx: t.0,
+            noise_buf,
+            corr_scratch,
+            tables,
+            total_scenarios,
+            noise_group_id: self.noise_group_id_at(t),
+            node_opening_offset,
+            node_opening_len,
+            pinned_scenario: node_graph.node_pinned_scenario(node),
+        }
+    }
+}
+
+/// The sampling loop's own inputs to [`StageContext::sample_request`].
+pub(crate) struct SampleDraw<'b> {
+    pub(crate) iteration: u32,
+    pub(crate) scenario: u32,
+    pub(crate) total_scenarios: u32,
+    pub(crate) tables: &'b ForwardNoiseTables,
+    pub(crate) noise_buf: &'b mut [f64],
+    pub(crate) corr_scratch: &'b mut [f64],
 }
 
 /// Immutable algorithm-level configuration for the training loop.
@@ -184,6 +249,8 @@ pub struct TrainingContext<'a> {
     pub study_dims: &'a StudyDimensions,
     /// Inflow non-negativity enforcement strategy.
     pub inflow_method: &'a InflowNonNegativityMethod,
+    /// Distribution of the PAR inflow residual (`modeling.inflow_residual.distribution`).
+    pub inflow_residual: InflowResidualDistribution,
     /// Stochastic context providing noise generation and PAR model.
     pub stochastic: &'a StochasticContext,
     /// Initial state vector for stage 0.

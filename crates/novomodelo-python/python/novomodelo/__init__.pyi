@@ -55,7 +55,11 @@ def write_policy_checkpoint(
 
     A slot dict has "entity_type", "entity_id", "subindex" and "was_active";
     optional "reference_date", "interval_start" and "interval_end" (YYYYMMDD,
-    default -2147483648, no date).
+    default -2147483648, no date). For an inflow-lag slot ("entity_type" of
+    ``HydroInflowLag``), "reference_date" is the first day of the seasonal period
+    lag k denotes, k being the slot's "subindex". A loading study refuses a stamp
+    that names a different period. Omit it, or pass -2147483648, to leave the lag
+    undated.
 
     ``stage_bases``: one dict per node, with "stage_id" (the node position),
     "iteration" and "entries", a list of dicts with "scenario",
@@ -93,8 +97,8 @@ def write_policy_checkpoint(
 
     Raises ``ValueError`` when:
     - a pool dict holds "active_cut_indices", a cut dict "cut_id", or a basis
-      dict "num_cut_rows", "num_columns" or "num_rows" (retired keys, named with
-      their position; remove them);
+      dict "num_cut_rows", "num_columns" or "num_rows" (keys the format does not
+      have; the error names each with its position);
     - a pool's "cost_scale_factor" is missing, not finite or not positive;
     - a cut's "coefficients" length differs from its pool's "state_dimension",
       or "inflow_lag_coefficients" is given without ``inflow_lag_depth``;

@@ -21,18 +21,20 @@ use crate::indexer::{
     anticipated_resolution_for, for_each_live_commitment_slot,
     is_anticipated_decision_active_for_delivery,
 };
+use crate::inflow_method::InflowNonNegativityMethod;
 use crate::time_value::TimeValue;
 
 use super::hydro_state::{
     GroupBoundLookup, MaxCap, MinFloor, PlantFloor, cell_has_capacity, effective_withdrawals,
-    has_soft_storage_floor, hydro_phase, is_suspended, plant_cap_rhs, plant_has_capacity,
+    has_filling_target, has_soft_storage_floor, hydro_phase, is_suspended, plant_cap_rhs,
+    plant_has_capacity,
 };
 use super::{
     EVAP_COLS_PER_HYDRO, EVAP_F_MINUS_OFFSET, EVAP_F_PLUS_OFFSET, EVAP_FLOW_OFFSET,
-    GenericConstraintRowEntry,
+    GenericConstraintRowEntry, ResolvedTailraceLateral,
 };
 use crate::block_clock::BlockClock;
-use crate::policy::resolved_generic_coefficients::{BoundSide, ResolvedGenericCoefficients};
+use crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficients;
 use crate::resolved_parameters::ResolvedParameters;
 
 /// Pre-resolved bound, penalty, and factor tables shared across all stages.
@@ -93,6 +95,10 @@ pub(crate) struct TemplateBuildCtx<'a> {
     /// single `resolve_lp_build_inputs` resolution
     /// (`LpBuildInputs::diversion_upstream`).
     pub(crate) diversion_upstream: &'a HashMap<EntityId, Vec<usize>>,
+    /// Per-hydro tailrace-flow terms, one record per hydro in system order.
+    /// Borrowed from setup's single `resolve_lp_build_inputs` resolution
+    /// (`LpBuildInputs::tailrace_lateral`).
+    pub(crate) tailrace_lateral: &'a [ResolvedTailraceLateral],
     /// The role-(a) state layout, from setup's single owner
     /// (`resolve_state_layout`), which owns `anticipated_lead_stages` and
     /// `anticipated_resolution`.
@@ -108,23 +114,14 @@ pub(crate) struct TemplateBuildCtx<'a> {
     /// `stage_idx + K_i < n_stages` keeps every delivery lookup in range.
     /// Borrowed from setup's single `StageData` owner.
     pub(crate) time_value: &'a TimeValue,
-    /// Per-stage minimum target-storage trajectory, keyed `(hydro_idx, stage_id)
-    /// → V_target` \[hm³\]. Computed once by a backward fold from the dead volume
-    /// because the fold needs the full per-stage ζ·rate schedule across a hydro's
-    /// Filling stages; the forbidden alternative — recomputing inside the per-stage
-    /// `fill_filling_target_rows` (which sees one stage) — is wrong or re-walks the
-    /// schedule on the hot path. `BTreeMap` for determinism (canonical iteration
-    /// order, not `HashMap`'s). Empty for a non-filling build (parity-neutral).
-    /// Borrowed from setup's single `resolve_lp_build_inputs` resolution
-    /// (`LpBuildInputs::filling_v_target`, computed by setup's
-    /// `build_filling_v_target`).
+    /// Per-stage filling targets `(hydro_idx, stage_id) → V_target` \[hm³\] from setup's
+    /// `build_filling_v_target`; a per-stage row fill sees one stage and cannot
+    /// accumulate the schedule. `BTreeMap` for canonical order.
     pub(crate) filling_v_target: &'a BTreeMap<(usize, i32), f64>,
     /// The resolved bucket topology (canonical column order, per-stage
     /// reachability mask, and the three resolved arc tables — stage-clock
     /// weights, chronological spread, arrival density), threaded from
     /// setup's single owner (`crate::bucket_topology::build_transit_bucket_topology`).
-    /// This ctx used to carry four of its tables as its own clones; see
-    /// [`crate::bucket_topology::TransitBucketTopology`].
     pub(crate) topology: &'a TransitBucketTopology,
 }
 
@@ -397,8 +394,8 @@ pub(crate) struct ConstraintRows {
     /// matching deposit in [`super::entries`]'s arc-release fill is dropped
     /// there, not misdirected to another row). Length `state.n_buckets`.
     pub(crate) transit_bucket_row_pos: Vec<Option<usize>>,
-    /// Start of generic constraint rows (one per active `(constraint, block)` pair),
-    /// after operational-violation rows.
+    /// Start of the generic-constraint row family
+    /// ([`StageLayout::generic_constraint_rows`]), after operational-violation rows.
     pub(crate) row_generic_start: usize,
     /// Total row count.
     pub(crate) num_rows: usize,
@@ -477,8 +474,12 @@ pub(crate) struct StageLayout<'a> {
     /// Per-hydro effective withdrawal (m³/s, length `n_h`), the owner of what the
     /// water-balance RHS reads; see [`effective_withdrawals`].
     pub(crate) effective_withdrawal_m3s: Vec<f64>,
-    /// Per-row metadata for active generic constraint rows, one per active
-    /// `(constraint, block)` pair in constraint-index-major order.
+    /// Per-bus deterministic load (MW, bus-major and block-minor), the owner of what the
+    /// load-balance RHS and a solve's read of a bus without load noise read; see
+    /// [`deterministic_loads`].
+    pub(crate) deterministic_loads: Vec<f64>,
+    /// Per-row metadata for the generic-constraint row family: the active
+    /// rows in constraint-index-major order.
     pub(crate) generic_constraint_rows: Vec<GenericConstraintRowEntry>,
 }
 
@@ -489,6 +490,7 @@ struct GenericConstraintLayout {
     n_generic_rows: usize,
     n_generic_slack_cols: usize,
     generic_constraint_rows: Vec<GenericConstraintRowEntry>,
+    per_solve_rows: Vec<PerSolveRow>,
 }
 
 /// For each entry of `column_order` (global bucket index `slot`, `(plant, lag)`),
@@ -804,22 +806,13 @@ fn identify_evap_hydros(ctx: &TemplateBuildCtx<'_>, stage_id: i32) -> Vec<HydroS
 }
 
 /// Collect the indices of hydros emitting a per-stage `σ_fill` target at this
-/// stage: the filling hydros (`filling.is_some()`) in [`Phase::Filling`].
+/// stage: those [`has_filling_target`] selects.
 ///
-/// EVERY Filling stage carries a floor, NOT only the terminal stage at `entry −
-/// 1`: the per-stage trajectory `V_target[t]` requires one soft floor `v_out[t] +
-/// σ_fill[t] ≥ V_target[t]` at each. The wrong-but-compiling alternative —
-/// restricting membership to `entry − 1 == stage_id` (the v1 terminal-only rule) —
-/// drops every intermediate floor. `PreFilling`/`Operating` are excluded by
-/// [`filling_phase`](novomodelo_core::commissioning::filling_phase) (`filled_min_storage_floor`
-/// takes over at/after `entry`). A
-/// non-filling hydro is `Operating` at every stage (parity-neutral).
+/// EVERY Filling stage carries a floor, NOT only the stage at `entry − 1`:
+/// restricting membership to `entry − 1 == stage_id` drops every intermediate floor.
 fn identify_filling_target_hydros(ctx: &TemplateBuildCtx<'_>, stage_id: i32) -> Vec<HydroSys> {
     (0..ctx.hydros.len())
-        .filter(|&h_idx| {
-            let hydro = &ctx.hydros[h_idx];
-            hydro.filling.is_some() && matches!(hydro_phase(hydro, stage_id), Phase::Filling)
-        })
+        .filter(|&h_idx| has_filling_target(&ctx.hydros[h_idx], stage_id))
         .map(HydroSys::new)
         .collect()
 }
@@ -958,10 +951,11 @@ fn allocate_generic_slack_cols(
 /// per-block columns. Classifying it block-independent would collapse a multi-block
 /// expression to one mis-priced stage-level row reading upstream columns at a single
 /// arbitrary block, silently dropping the other blocks. [`VariableRef::PumpingFlow`] /
-/// [`VariableRef::PumpingPower`] are block-level for the same reason. The stub kinds
-/// (withdrawal, contracts, non-controllable) resolve to no columns and are
-/// conservatively block-level, so only *provably* block-independent variables enable
-/// the single-row collapse.
+/// [`VariableRef::PumpingPower`], the contract kinds and
+/// [`VariableRef::NonControllableGeneration`] are block-level for the same reason.
+/// A kind that resolves to no column (withdrawal, curtailment) is conservatively
+/// block-level, so only *provably* block-independent variables enable the single-row
+/// collapse.
 ///
 /// The match is exhaustive (no wildcard): a future variant forces a compile error
 /// here, defaulting nothing to block-independent by omission.
@@ -1024,20 +1018,6 @@ fn constraint_collapses_to_stage_level(
         && !coefficients.is_block_varying(constraint_idx)
 }
 
-/// Fold a generic-constraint endpoint's parquet base with its resolved bound
-/// remainder: a present remainder SHIFTS the base rather than replacing it, so
-/// `(Some(base), Some(remainder))` folds to `base + remainder`, never `remainder`
-/// alone. A `(None, None)` endpoint is untargeted and stays `None` (the open LP
-/// direction), never shifted.
-fn fold_endpoint(base: Option<f64>, remainder: Option<f64>) -> Option<f64> {
-    match (base, remainder) {
-        (None, None) => None,
-        (Some(base), None) => Some(base),
-        (None, Some(remainder)) => Some(remainder),
-        (Some(base), Some(remainder)) => Some(base + remainder),
-    }
-}
-
 /// Sum of `resolved_coeff * V_lo` over `constraint`'s `HydroUsefulVolume{Initial,
 /// Final}` terms, or `None` when none are present (the no-term path must leave the
 /// folded endpoints untouched, never add `0.0`). A useful-volume term resolves to
@@ -1087,17 +1067,20 @@ fn useful_volume_bound_shift(
 ///
 /// One [`GenericConstraintRowEntry`] per active `(constraint, block)` pair, except
 /// a `block_id = None` bound that [`constraint_collapses_to_stage_level`] collapses
-/// to a single stage-level row.
+/// to a single stage-level row. A row whose bounds each solve writes is also
+/// listed, at its row from `row_generic_start`.
 fn enumerate_generic_constraint_rows(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
     stage_idx: usize,
     n_blks: usize,
+    row_generic_start: usize,
     col_generic_slack_start: usize,
 ) -> GenericConstraintLayout {
     let mut n_generic_rows: usize = 0;
     let mut n_generic_slack_cols: usize = 0;
     let mut generic_constraint_rows: Vec<GenericConstraintRowEntry> = Vec::new();
+    let mut per_solve_rows: Vec<PerSolveRow> = Vec::new();
     let coefficients = ctx.resolved.resolved_generic_coefficients;
 
     for (constraint_idx, constraint) in ctx.generic_constraints.iter().enumerate() {
@@ -1130,29 +1113,33 @@ fn enumerate_generic_constraint_rows(
             for block_idx in block_start..block_start + block_count {
                 // The folded pair drives both the row bound and, below, the
                 // two-sided slack shape.
-                let mut effective_lower = fold_endpoint(
+                let endpoints = coefficients.endpoints(
+                    constraint_idx,
+                    stage_idx,
+                    block_idx,
                     entry.bound_lower,
-                    coefficients.bound_value(
-                        constraint_idx,
-                        BoundSide::Lower,
-                        stage_idx,
-                        block_idx,
-                    ),
-                );
-                let mut effective_upper = fold_endpoint(
                     entry.bound_upper,
-                    coefficients.bound_value(
-                        constraint_idx,
-                        BoundSide::Upper,
-                        stage_idx,
-                        block_idx,
-                    ),
                 );
-                if let Some(shift) =
-                    useful_volume_bound_shift(constraint, constraint_idx, ctx, stage_idx, block_idx)
-                {
+                let (mut effective_lower, mut effective_upper) = (endpoints.lower, endpoints.upper);
+                let volume_shift = useful_volume_bound_shift(
+                    constraint,
+                    constraint_idx,
+                    ctx,
+                    stage_idx,
+                    block_idx,
+                );
+                if let Some(shift) = volume_shift {
                     effective_lower = effective_lower.map(|v| v + shift);
                     effective_upper = effective_upper.map(|v| v + shift);
+                }
+                if endpoints.per_solve {
+                    per_solve_rows.push(PerSolveRow {
+                        row: row_generic_start + generic_constraint_rows.len(),
+                        entry: generic_constraint_rows.len(),
+                        base_lower: entry.bound_lower,
+                        base_upper: entry.bound_upper,
+                        volume_shift,
+                    });
                 }
                 let (slack_plus_col, slack_minus_col) = allocate_generic_slack_cols(
                     constraint.slack,
@@ -1181,14 +1168,15 @@ fn enumerate_generic_constraint_rows(
         n_generic_rows,
         n_generic_slack_cols,
         generic_constraint_rows,
+        per_solve_rows,
     }
 }
 
 /// One hydro's resolved LP production role at one stage — the single
 /// classifier [`StageLayout::stage_production_role`] resolves, so
-/// `fill_load_balance_entries` and `fill_operational_violation_entries` can
-/// no longer disagree about a plant's role the way two independent
-/// `ProductionModelSet::model()` re-queries once did.
+/// `fill_load_balance_entries` and `fill_operational_violation_entries`
+/// cannot disagree about a plant's role, as two independent
+/// `ProductionModelSet::model()` re-queries could.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum StageProductionRole {
     /// Prices through the plant's FPHA generation column(s), at this
@@ -1323,7 +1311,7 @@ fn allocate_evaporation(
     (evap_hydro_indices, evap_indices)
 }
 
-/// Read the slack-column start, enumerate the active generic-constraint rows
+/// Read the row and slack-column starts, enumerate the active generic-constraint rows
 /// and their slack columns, then allocate the generic slack columns and the
 /// generic rows — still last in each of their respective cursor chains.
 fn allocate_generic_constraints(
@@ -1334,9 +1322,8 @@ fn allocate_generic_constraints(
     stage_idx: usize,
     n_blks: usize,
 ) -> (GenericConstraintLayout, Range<usize>) {
-    let col_generic_slack_start = col.pos();
     let generic =
-        enumerate_generic_constraint_rows(ctx, stage, stage_idx, n_blks, col_generic_slack_start);
+        enumerate_generic_constraint_rows(ctx, stage, stage_idx, n_blks, row.pos(), col.pos());
     col.alloc(generic.n_generic_slack_cols);
     let generic_rows = row.alloc(generic.n_generic_rows);
     (generic, generic_rows)
@@ -1381,6 +1368,7 @@ impl StageGeometry {
             fpha_slack: 0..0,
             plant_max_turbine: 0..0,
             plant_max_generation: 0..0,
+            per_solve_rows: Vec::new(),
             n_blks,
             storage_internal_start: 0,
             block_mode,
@@ -1392,6 +1380,33 @@ impl StageGeometry {
             plant_cap_hydro_indices: Vec::new(),
         }
     }
+}
+
+/// The load of each bus at each block of the stage (MW, bus-major and block-minor): `mean_mw ·
+/// block_factor` (the per-block load scaling from `load_factors.json`) for a bus whose load is
+/// deterministic; `0` for a load-noise member, whose load each solve patches.
+fn deterministic_loads(
+    ctx: &TemplateBuildCtx<'_>,
+    stage: &Stage,
+    stage_idx: usize,
+    n_blks: usize,
+) -> Vec<f64> {
+    let mut loads = Vec::with_capacity(ctx.buses.len() * n_blks);
+    for (b_idx, bus) in ctx.buses.iter().enumerate() {
+        let mean_mw = ctx
+            .load_models
+            .iter()
+            .find(|lm| lm.bus_id == bus.id && lm.stage_id == stage.id)
+            .map_or(0.0, |lm| lm.mean_mw);
+        loads.extend((0..n_blks).map(|blk| {
+            mean_mw
+                * ctx
+                    .resolved
+                    .resolved_load_factors
+                    .factor(b_idx, stage_idx, blk)
+        }));
+    }
+    loads
 }
 
 impl<'a> StageLayout<'a> {
@@ -1529,6 +1544,7 @@ impl<'a> StageLayout<'a> {
 
         let (generic, generic_rows) =
             allocate_generic_constraints(&mut col, &mut row, ctx, stage, stage_idx, n_blks);
+        geometry.per_solve_rows = generic.per_solve_rows;
 
         // σ_fill, σ^{v-}, then `fpha_slack` close the column chain; `fpha_slack` last
         // (sized by FPHA cell × block, empty without FPHA) so it shifts no other
@@ -1563,6 +1579,7 @@ impl<'a> StageLayout<'a> {
             fpha_cell_local_start,
             n_evap_slots,
             effective_withdrawal_m3s,
+            deterministic_loads: deterministic_loads(ctx, stage, stage_idx, n_blks),
             generic_constraint_rows: generic.generic_constraint_rows,
         }
     }
@@ -2011,6 +2028,22 @@ impl StageLayout<'_> {
     }
 }
 
+/// A generic-constraint row whose bounds each solve writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PerSolveRow {
+    /// Row index in this stage's LP.
+    pub row: usize,
+    /// Position of the row in this stage's `generic_constraint_row_entries`.
+    pub entry: usize,
+    /// Lower endpoint the bounds table gives.
+    pub base_lower: Option<f64>,
+    /// Upper endpoint the bounds table gives.
+    pub base_upper: Option<f64>,
+    /// Useful-volume shift of the row; `None`, never `0.0`, when absent, since
+    /// adding `0.0` turns `-0.0` into `+0.0`.
+    pub volume_shift: Option<f64>,
+}
+
 /// Per-stage equipment geometry for simulation extraction: the stage-correct
 /// column/row `Range`s, identity lists, and block count for every block-major
 /// family, each computed from **this** stage's `StageLayout`.
@@ -2019,8 +2052,7 @@ impl StageLayout<'_> {
 /// after `turbine` has a base `turbine.start + Σ(prior)·n_blks` and length
 /// `count·n_blks`, both striped by stage 0's block count, so at any stage with a
 /// differing block count the stage-0 base/length addresses the WRONG primal
-/// columns. The per-stage `n_blks` stride was already correct; this closes the
-/// matching base/length gap. Uniform-block studies coincide with stage 0.
+/// columns. Uniform-block studies coincide with stage 0.
 #[derive(Debug, Clone)]
 pub struct StageGeometry {
     /// Turbined-flow column range (one per hydro per block). `turbine.start` is
@@ -2126,6 +2158,9 @@ pub struct StageGeometry {
     pub plant_max_turbine: Range<usize>,
     /// Hard plant max-generation row range (one row per plant-cap hydro per block).
     pub plant_max_generation: Range<usize>,
+    /// Generic-constraint rows whose bounds each solve writes, in ascending
+    /// `row` order.
+    pub per_solve_rows: Vec<PerSolveRow>,
     /// Number of operating blocks (K) at this stage — the block-major stride for
     /// every equipment family.
     pub n_blks: usize,
@@ -2213,6 +2248,23 @@ impl StageGeometry {
     #[must_use]
     pub fn spillage_col(&self, h: HydroSys, blk: BlockIdx) -> usize {
         self.block_flat(&self.spillage, h.get(), blk)
+    }
+
+    /// Columns of plant `h`'s release in block `blk`: each cell's turbine column
+    /// in `cells_of(h)` order, then the plant's spillage column. The release is
+    /// `Σ_c q_c + s`, so a per-plant coefficient is replicated across the cells,
+    /// never divided.
+    #[inline]
+    pub(crate) fn plant_release_cols<'s>(
+        &'s self,
+        cells: &'s HydroCellIndex,
+        h: HydroSys,
+        blk: BlockIdx,
+    ) -> impl Iterator<Item = usize> + 's {
+        cells
+            .cells_of(h)
+            .map(move |c| self.turbine_col(HydroCell::new(c), blk))
+            .chain(std::iter::once(self.spillage_col(h, blk)))
     }
 
     /// Diversion-flow column for hydro `h`, block `blk`.
@@ -2395,6 +2447,19 @@ impl StageGeometry {
         entity_flat(&self.inflow_slack, h.get())
     }
 
+    /// The slack column that belongs to plant `h`'s effective (truncated) local
+    /// inflow. Under `Penalty` and `None` the effective inflow is the realized
+    /// inflow alone, so there is none.
+    #[inline]
+    #[must_use]
+    pub(crate) fn effective_inflow_slack_col(
+        &self,
+        method: InflowNonNegativityMethod,
+        h: HydroSys,
+    ) -> Option<usize> {
+        method.truncates().then(|| self.inflow_slack_col(h))
+    }
+
     /// Hydro `h`'s below-withdrawal-target slack column.
     #[inline]
     #[must_use]
@@ -2488,7 +2553,7 @@ mod collapse_stage_level_tests {
     }
 
     #[test]
-    fn block_invariant_coefficient_still_collapses() {
+    fn block_invariant_coefficient_collapses() {
         let param = unbounded(expr(LinearTerm {
             coefficient: ScalarExpr::param(EntityId(43)),
             variable: hydro_storage(),
@@ -2540,5 +2605,208 @@ mod collapse_stage_level_tests {
                 + ScalarExpr::literal(0.5) * ScalarExpr::param(EntityId(42)),
         );
         assert!(!collapses(&constraint));
+    }
+}
+
+#[cfg(test)]
+mod per_solve_row_tests {
+    use std::collections::HashMap;
+
+    use novomodelo_core::{
+        Block, ConstraintExpression, EntityId, GenericConstraint, PenaltyBasis,
+        ResolvedGenericConstraintBounds, ResolvedHydroUnitGroupBounds, ScalarExpr, SlackConfig,
+        StageId,
+    };
+    use novomodelo_io::constraints::ScenarioLayer;
+    use novomodelo_io::constraints::scenario::DataAtom;
+
+    use super::{PerSolveRow, StageLayout};
+    use crate::policy::resolved_generic_coefficients::{
+        LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
+    };
+    use crate::resolved_parameters::ResolvedParameters;
+    use crate::test_support::builders::{self, StageSpec};
+    use crate::test_support::ctx_fixture::CtxFixture;
+
+    /// derived: the upper bound of constraint 5 reads the load of bus 1 at the row's block, so it
+    /// holds a row per block, each keeping the table's lower 5 and an open upper, two-sided for
+    /// its slack; constraint 6, bounded by the table alone, collapses to one row and is not
+    /// listed.
+    #[test]
+    fn a_per_solve_side_stays_present_and_open_in_the_template() {
+        let constraint = |id: i32, bound_upper| GenericConstraint {
+            id: EntityId(id),
+            name: format!("c{id}"),
+            description: None,
+            expression: ConstraintExpression { terms: vec![] },
+            slack: Some(SlackConfig {
+                penalty: 10.0,
+                penalty_basis: PenaltyBasis::PerHour,
+            }),
+            bound_lower: None,
+            bound_upper,
+        };
+        let constraints = [
+            constraint(5, Some(ScalarExpr::param(EntityId(900)))),
+            constraint(6, None),
+        ];
+        let bus_1 = [EntityId(1)];
+        let owner = ResolvedGenericCoefficients::build_with_scenario(
+            &constraints,
+            &ScenarioSources {
+                layer: &ScenarioLayer {
+                    data_atoms: vec![(
+                        EntityId(900),
+                        DataAtom::BusLoadValue {
+                            bus_id: EntityId(1),
+                            block_id: None,
+                        },
+                    )],
+                    ..ScenarioLayer::default()
+                },
+                hydros: &[],
+                group_bounds: &ResolvedHydroUnitGroupBounds::default(),
+                loads: LoadBuses {
+                    buses_with_load: &bus_1,
+                    noise_members: &bus_1,
+                    bus_ids: &bus_1,
+                },
+            },
+            &ResolvedParameters::default(),
+            &[StageId(0)],
+            &[2],
+        )
+        .expect("the load of bus 1 resolves per solve");
+        let mut fixture = CtxFixture::default();
+        let id_map: HashMap<i32, usize> = [(5, 0), (6, 1)].into_iter().collect();
+        fixture.resolved_generic_bounds = ResolvedGenericConstraintBounds::new(
+            &id_map,
+            [
+                (5, 0, None, Some(5.0), None),
+                (6, 0, None, Some(1.0), Some(2.0)),
+            ]
+            .into_iter(),
+        );
+        let mut ctx = fixture.ctx();
+        ctx.generic_constraints = &constraints;
+        ctx.resolved.resolved_generic_coefficients = &owner;
+        let block = |index: usize| Block {
+            index,
+            name: format!("B{index}"),
+            duration_hours: 372.0,
+        };
+        let stage = builders::make_stage(
+            0,
+            StageSpec {
+                blocks: vec![block(0), block(1)],
+                ..StageSpec::default()
+            },
+        );
+
+        let layout = StageLayout::new(&ctx, &stage, 0);
+
+        let rows = &layout.generic_constraint_rows;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.entity_id, row.block_idx, row.is_stage_level))
+                .collect::<Vec<_>>(),
+            [(5, 0, false), (5, 1, false), (6, 0, true)]
+        );
+        for row in &rows[..2] {
+            assert_eq!(row.bound_lower, Some(5.0));
+            assert_eq!(row.bound_upper, Some(f64::INFINITY));
+            assert!(row.slack_plus_col.is_some() && row.slack_minus_col.is_some());
+        }
+        assert_eq!(
+            (rows[2].bound_lower, rows[2].bound_upper),
+            (Some(1.0), Some(2.0))
+        );
+        let start = layout.rows.row_generic_start;
+        let listed = |block_idx: usize| PerSolveRow {
+            row: start + block_idx,
+            entry: block_idx,
+            base_lower: Some(5.0),
+            base_upper: None,
+            volume_shift: None,
+        };
+        assert_eq!(layout.geometry.per_solve_rows, [listed(0), listed(1)]);
+    }
+
+    fn constraint(id: i32, slack: Option<SlackConfig>) -> GenericConstraint {
+        GenericConstraint {
+            id: EntityId(id),
+            name: format!("c{id}"),
+            description: None,
+            expression: ConstraintExpression { terms: vec![] },
+            slack,
+            bound_lower: None,
+            bound_upper: None,
+        }
+    }
+
+    /// `(id, stage, block, lower, upper)`.
+    type BoundsRow = (i32, i32, Option<i32>, Option<f64>, Option<f64>);
+
+    /// The `(id, has no slack)` of each generic row of the two-block stage-0 layout of
+    /// `constraints`, in order, under the bounds rows `bounds`.
+    fn rows_without_slack(
+        constraints: &[GenericConstraint],
+        bounds: &[BoundsRow],
+    ) -> Vec<(i32, bool)> {
+        let owner = ResolvedGenericCoefficients::build(
+            constraints,
+            &ResolvedParameters::default(),
+            &[StageId(0)],
+            &[2],
+        )
+        .expect("the constraints read no parameter");
+        let mut fixture = CtxFixture::default();
+        let id_map: HashMap<i32, usize> = constraints
+            .iter()
+            .enumerate()
+            .map(|(idx, constraint)| (constraint.id.0, idx))
+            .collect();
+        fixture.resolved_generic_bounds =
+            ResolvedGenericConstraintBounds::new(&id_map, bounds.iter().copied());
+        let mut ctx = fixture.ctx();
+        ctx.generic_constraints = constraints;
+        ctx.resolved.resolved_generic_coefficients = &owner;
+        let block = |index: usize| Block {
+            index,
+            name: format!("B{index}"),
+            duration_hours: 372.0,
+        };
+        let stage = builders::make_stage(
+            0,
+            StageSpec {
+                blocks: vec![block(0), block(1)],
+                ..StageSpec::default()
+            },
+        );
+        StageLayout::new(&ctx, &stage, 0)
+            .generic_constraint_rows
+            .iter()
+            .map(|row| (row.entity_id, row.slack.is_none()))
+            .collect()
+    }
+
+    /// derived: constraint 5 has no slack and a row at each of the two blocks, constraint 3 has
+    /// slack and one stage-level row, so both rows of 5 have no slack and the row of 3 has.
+    #[test]
+    fn a_generic_row_has_the_slack_of_its_constraint() {
+        let soft = SlackConfig {
+            penalty: 10.0,
+            penalty_basis: PenaltyBasis::PerHour,
+        };
+        let rows = rows_without_slack(
+            &[constraint(5, None), constraint(3, Some(soft))],
+            &[
+                (5, 0, Some(0), Some(1.0), None),
+                (5, 0, Some(1), Some(1.0), None),
+                (3, 0, None, Some(1.0), Some(2.0)),
+            ],
+        );
+
+        assert_eq!(rows, [(5, true), (5, true), (3, false)]);
     }
 }

@@ -3,15 +3,13 @@
 //! carrying ring slot through the setup-only terminal manifest, dated and
 //! kept live for a boundary FCF to price. Two tiers:
 //!
-//! - `deck_independent_fanout` — CI-run, no deck: pure [`AnticipatedResolution`]
+//! - `deck_independent_fanout` — no deck: pure [`AnticipatedResolution`]
 //!   structural checks over calendars shaped like the deck's own and like the
 //!   fan-out geometry the setup-time reject targets.
-//! - `deck_smoke` — a single test guarded on a real converted deck's presence
-//!   on this machine; skips loudly and passes when the deck is absent OR when
-//!   the deck's post-study-targeted ring slot is not yet live (the bridge's
-//!   converted lead is currently too short for any in-study decider to reach
-//!   it), and asserts the full carried-state read-back once the slot is
-//!   live. Never runs in CI.
+//! - `deck_smoke` and `anticipated_fanout_readback` — ignored tests that read a
+//!   converted deck under `$HOME/git/novomodelo-bridge`; run them with
+//!   `-- --ignored` on a machine that holds it. They fail when the deck is
+//!   absent or its post-study-targeted ring slot is not live.
 
 #![allow(
     clippy::unwrap_used,
@@ -102,12 +100,7 @@ mod deck_smoke {
 
     /// A converted case declaring a post-horizon-reaching lead must expose a
     /// post-study-targeted ring slot in the terminal manifest, dated and kept
-    /// live. A canary, not a fixed assertion: when the deck's post-study
-    /// target isn't live yet (today's reality — the bridge's converted GNL
-    /// lead is still the stale 168h, so no in-study decider reaches a
-    /// post-study delivery), this skips loudly and passes instead of
-    /// hard-failing; it starts asserting the real read-back the moment a
-    /// corrected deck lands, no code change needed.
+    /// live.
     ///
     /// The manifest position of a found slot IS its global state-dimension
     /// index: the terminal pool's manifest walks an all-enabled projection
@@ -115,12 +108,10 @@ mod deck_smoke {
     /// case `right_boundary_pricing.rs`'s `freeze_terminal_template` also
     /// relies on — never a hand-rolled `commit_out`-relative offset.
     #[test]
+    #[ignore = "needs the converted deck under $HOME/git/novomodelo-bridge"]
     fn real_deck_terminal_manifest_lists_live_dated_post_horizon_lane() {
         let deck = deck_dir();
-        if !deck.exists() {
-            eprintln!("skipping deck smoke: {deck:?} absent");
-            return;
-        }
+        assert!(deck.exists(), "the converted deck {deck:?} is absent");
 
         let setup = fresh_setup_with(&deck, |_| {});
         let system =
@@ -174,14 +165,10 @@ mod deck_smoke {
         });
 
         let Some((state_dim, _slot)) = ring_slot else {
-            eprintln!(
-                "skipping deck smoke boundary read-back: thermal {DECK_THERMAL_ID} carries no \
-                 ring slot dated at or after the study's post-horizon start. The deck's \
-                 converted GNL lead is still the stale 168h, so no in-study decider yet reaches \
-                 a post-study delivery — pending the bridge re-conversion with the faithful \
-                 ~2-month lead."
+            panic!(
+                "thermal {DECK_THERMAL_ID} carries no ring slot dated at or after the study's \
+                 post-horizon start"
             );
-            return;
         };
 
         let out_col = state.state_to_lp_column(StateDim::new(state_dim)).get();
@@ -204,11 +191,11 @@ mod deck_smoke {
 }
 
 mod anticipated_fanout_readback {
-    //! rv3 mixed-granularity terminal-manifest read-back: the same
-    //! deck-guarded, setup-only pattern as `deck_smoke` (see the module doc
-    //! above), retargeted at the `decomp-jul-26-rv3` deck and thermal 86
-    //! (SANTA CRUZ), extended with a synthetic-source fan-out cross-check
-    //! against the read-back manifest via [`load_boundary_cuts`].
+    //! rv3 mixed-granularity terminal-manifest read-back: the same ignored,
+    //! setup-only pattern as `deck_smoke` (see the module doc above),
+    //! retargeted at the `decomp-jul-26-rv3` deck and thermal 86 (SANTA CRUZ),
+    //! extended with a synthetic-source fan-out cross-check against the
+    //! read-back manifest via [`load_boundary_cuts`].
 
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
@@ -304,20 +291,12 @@ mod anticipated_fanout_readback {
     /// cross-checks the date-driven anticipated fan-out by reconciling a
     /// synthetic 2-month source against the read-back slots via
     /// [`load_boundary_cuts`] (`build_rebind` itself is `pub(crate)`,
-    /// unreachable from this integration test). A canary, exactly like
-    /// `deck_smoke`: skips loudly and passes when the deck is absent or no
-    /// slot is yet live, asserting the full read-back only once a corrected
-    /// deck lands.
+    /// unreachable from this integration test).
     #[test]
+    #[ignore = "needs the converted deck under $HOME/git/novomodelo-bridge"]
     fn rv3_thermal_86_anticipated_lane_matches_mixed_granularity_fanout() {
         let deck = deck_dir();
-        if !deck.exists() {
-            eprintln!(
-                "skipping rv3 anticipated fan-out read-back: {deck:?} absent, pending the \
-                 decomp-jul-26-rv3 bridge conversion"
-            );
-            return;
-        }
+        assert!(deck.exists(), "the converted deck {deck:?} is absent");
 
         let setup = fresh_setup_with(&deck, |_| {});
         let system =
@@ -329,9 +308,7 @@ mod anticipated_fanout_readback {
         // its modular delivery target's stage, regardless of whether that
         // target lands in-study or post-study; a slot carries the thermal's
         // POST-HORIZON commitment only when its interval's calendar month
-        // matches a declared post-study stage — the subindex >= k_max lane
-        // convention this test used to key on no longer exists (every
-        // commitment-hold slot is now a ring slot). Grouping by calendar
+        // matches a declared post-study stage. Grouping by calendar
         // month (day-01 truncated via `month_anchor_of`) is this test's own
         // derived key, not a wire field: a weekly delivery stage's own
         // `interval_start` is day-accurate, not day-01, so several weekly
@@ -364,14 +341,10 @@ mod anticipated_fanout_readback {
             .map(|(i, _)| i)
             .collect();
 
-        if dated_positions.is_empty() {
-            eprintln!(
-                "skipping rv3 anticipated fan-out read-back: thermal {DECK_THERMAL_ID} carries \
-                 no ring slot dated to a declared post-study month. Pending the \
-                 decomp-jul-26-rv3 bridge regen with the faithful multi-month GNL lead."
-            );
-            return;
-        }
+        assert!(
+            !dated_positions.is_empty(),
+            "thermal {DECK_THERMAL_ID} carries no ring slot dated to a declared post-study month"
+        );
 
         let mut by_month: BTreeMap<i32, Vec<usize>> = BTreeMap::new();
         for &pos in &dated_positions {

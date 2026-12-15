@@ -2,7 +2,7 @@
 //!
 //! An in-study GNL commitment delivered after the dispatch horizon has no
 //! dispatched stage to anchor its delivery-stage hours, fuel cost, or generation
-//! bounds against. `post_study_stages.json` is the sole post-horizon surface:
+//! bounds against. The post-study input is the sole post-horizon surface:
 //! [`PostStudyStages`] is the standalone boundary input carrying an ordered
 //! post-horizon calendar segment plus a per-`(thermal, post-study stage)`
 //! cost/bounds table those commitments resolve into by date.
@@ -33,14 +33,14 @@
 //!         min_mw: 0.0,
 //!         max_mw: 350.0,
 //!     }],
-//!     water_bucket_stages: WaterBucketStages::FromThermalStages,
+//!     water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
 //! };
 //!
 //! assert_eq!(ps.thermal_stages.len(), 1);
 //! assert_eq!(ps.thermal_bounds[0].thermal_id, EntityId(86));
 //! ```
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeDelta};
 
 use crate::EntityId;
 use crate::Hydro;
@@ -48,7 +48,6 @@ use crate::Hydro;
 /// One post-horizon calendar stage: a `[start_date, start_date + duration_hours)`
 /// segment on which post-study deliveries are costed and bounded.
 ///
-/// `end_date` is not declared; it is `start_date` advanced by `duration_hours`.
 /// The containing [`PostStudyStages::thermal_stages`] is date-contiguous (each stage's
 /// end equals the next stage's `start_date`) and its first `start_date` equals
 /// the study horizon end (enforced by the `novomodelo-io` semantic validator, which
@@ -60,6 +59,19 @@ pub struct PostStudyStage {
     pub start_date: NaiveDate,
     /// Stage duration in hours; must be finite and positive.
     pub duration_hours: f64,
+}
+
+impl PostStudyStage {
+    /// Exclusive end date: `start_date` advanced by `duration_hours` rounded to
+    /// the nearest whole day, while `duration_hours` itself stays unrounded.
+    /// `None` when the end date overflows the calendar.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)] // saturating; `TimeDelta::try_days` refuses an out-of-range count
+    pub fn end_date(&self) -> Option<NaiveDate> {
+        let days = (self.duration_hours / 24.0).round() as i64;
+        self.start_date
+            .checked_add_signed(TimeDelta::try_days(days)?)
+    }
 }
 
 /// Cost and generation bounds for one `(thermal, post-study stage)` cell.
@@ -91,11 +103,11 @@ pub struct PostStudyThermalBound {
 /// Two calendars are carried: `thermal_stages` dates thermal deliveries and the
 /// bounds table; `water_bucket_stages` dates water-bucket slots.
 ///
-/// `None` on [`System`](crate::System) when `post_study_stages.json` is absent —
-/// inert and additive. Both vectors are stored in canonical order:
+/// `None` on [`System`](crate::System) when the case declares no post-study
+/// input — inert and additive. Both vectors are stored in canonical order:
 /// `thermal_stages` ascending by `start_date`; `thermal_bounds` by
 /// `(thermal_id, post_study_stage_index)` (declaration-order invariance).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PostStudyStages {
     /// Ordered post-horizon thermal calendar stages, ascending by `start_date`.
@@ -108,15 +120,11 @@ pub struct PostStudyStages {
 }
 
 /// Source of the post-horizon water-bucket calendar.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WaterBucketStages {
     /// The water calendar, used exactly: no padding, no fallback.
     Declared(Vec<PostStudyStage>),
-    /// The water calendar is [`PostStudyStages::thermal_stages`] — the format a
-    /// deck used before the water calendar could be declared separately.
-    #[default]
-    FromThermalStages,
 }
 
 /// A travel-time arc the declared water calendar is too short to carry.
@@ -168,6 +176,18 @@ pub fn deepest_uncovered_travel_time_arc(
     }
 }
 
+/// Id of the post-study thermal stage at `position` in `start_date` order:
+/// `max_study_id + 1 + position`, continuing the study's stage ids without a gap.
+///
+/// `max_study_id` is the largest study stage id, or `-1` for a study with no
+/// stage. `None` when the id would overflow `i32`.
+#[must_use]
+pub fn post_study_thermal_stage_id(max_study_id: i32, position: usize) -> Option<i32> {
+    i32::try_from(position)
+        .ok()
+        .and_then(|position| max_study_id.checked_add(1)?.checked_add(position))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -194,7 +214,7 @@ mod tests {
                 min_mw: 0.0,
                 max_mw: 350.0,
             }],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -208,11 +228,29 @@ mod tests {
     }
 
     #[test]
-    fn test_default_is_empty() {
-        let ps = PostStudyStages::default();
-        assert!(ps.thermal_stages.is_empty());
-        assert!(ps.thermal_bounds.is_empty());
-        assert_eq!(ps.water_bucket_stages, WaterBucketStages::FromThermalStages);
+    fn end_date_rounds_the_duration_to_the_nearest_whole_day() {
+        let stage = |duration_hours| PostStudyStage {
+            start_date: date(2026, 11, 1),
+            duration_hours,
+        };
+        assert_eq!(stage(720.0).end_date(), Some(date(2026, 12, 1)));
+        assert_eq!(stage(730.0).end_date(), Some(date(2026, 12, 1)));
+        assert_eq!(stage(732.0).end_date(), Some(date(2026, 12, 2)));
+        assert_eq!(stage(11.0).end_date(), Some(date(2026, 11, 1)));
+    }
+
+    #[test]
+    fn end_date_is_none_when_it_overflows_the_calendar() {
+        let last_day = PostStudyStage {
+            start_date: NaiveDate::MAX,
+            duration_hours: 24.0,
+        };
+        let unbounded = PostStudyStage {
+            start_date: date(2026, 11, 1),
+            duration_hours: 1e300,
+        };
+        assert_eq!(last_day.end_date(), None);
+        assert_eq!(unbounded.end_date(), None);
     }
 
     #[cfg(feature = "serde")]
@@ -333,5 +371,20 @@ mod tests {
             deepest_uncovered_travel_time_arc(&hydros, &water_calendar(&[168.0, 168.0])),
             None
         );
+    }
+
+    #[test]
+    fn post_study_thermal_stage_id_continues_the_study_ids() {
+        assert_eq!(post_study_thermal_stage_id(11, 0), Some(12));
+        assert_eq!(post_study_thermal_stage_id(11, 2), Some(14));
+        assert_eq!(post_study_thermal_stage_id(-1, 0), Some(0));
+    }
+
+    #[test]
+    fn post_study_thermal_stage_id_is_none_on_overflow() {
+        assert_eq!(post_study_thermal_stage_id(i32::MAX - 1, 0), Some(i32::MAX));
+        assert_eq!(post_study_thermal_stage_id(i32::MAX - 1, 1), None);
+        assert_eq!(post_study_thermal_stage_id(i32::MAX, 0), None);
+        assert_eq!(post_study_thermal_stage_id(0, usize::MAX), None);
     }
 }

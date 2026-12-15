@@ -19,6 +19,12 @@ pub struct DerivedInflowSeeds {
     /// Lag-slot seeds, entity-major: `lag_values[pos * l_state + lag]`, lag
     /// index `0` is lag 1 (most recent).
     pub lag_values: Vec<f64>,
+    /// Coverage fraction of each lag slot's season occurrence, laid out as
+    /// `lag_values`.
+    pub lag_coverage: Vec<f64>,
+    /// Number of leading lag slots whose season occurrence resolved; the slots
+    /// past it hold `0.0` in `lag_values` and `lag_coverage`.
+    pub resolved_lags: usize,
     /// Per-hydro accumulator seed for the first stage's in-progress occurrence.
     pub accum: Vec<f64>,
     /// Per-hydro coverage fraction seed.
@@ -31,6 +37,8 @@ impl DerivedInflowSeeds {
     pub fn zero(n_hydros: usize, l_state: usize) -> Self {
         Self {
             lag_values: vec![0.0_f64; n_hydros * l_state],
+            lag_coverage: vec![0.0_f64; n_hydros * l_state],
+            resolved_lags: 0,
             accum: vec![0.0_f64; n_hydros],
             weight: vec![0.0_f64; n_hydros],
         }
@@ -127,7 +135,10 @@ pub fn derive_inflow_seeds(
     }
 
     let mut seeds = DerivedInflowSeeds::zero(n_hydros, l_state);
-    let occurrences = calendar.season_occurrences(season_map, season_def, l_state);
+    let occurrences = calendar
+        .season_occurrences(season_map, season_def, l_state)
+        .unwrap_or_default();
+    seeds.resolved_lags = occurrences.len().saturating_sub(1);
 
     for (pos, hydro) in hydros.iter().enumerate() {
         let record_windows = record_by_hydro
@@ -142,20 +153,20 @@ pub fn derive_inflow_seeds(
         seeds.accum[pos] = in_progress_projection.value * in_progress_projection.coverage;
         seeds.weight[pos] = in_progress_projection.coverage;
 
-        if let Some(occurrences) = &occurrences {
-            for (k, occurrence) in occurrences.iter().enumerate().skip(1) {
-                seeds.lag_values[pos * l_state + (k - 1)] = cast(&merged, occurrence).value;
-            }
+        for (k, occurrence) in occurrences.iter().enumerate().skip(1) {
+            let slot = pos * l_state + (k - 1);
+            let projection = cast(&merged, occurrence);
+            seeds.lag_values[slot] = projection.value;
+            seeds.lag_coverage[slot] = projection.coverage;
         }
     }
 
     seeds
 }
 
-/// Reference oracle for [`derive_inflow_seeds`]: the retired per-hydro
-/// full-slice filter and per-`k` [`StageCalendar::season_occurrence`]
-/// restart, kept to prove the bucketed, incrementally-walked derivation is
-/// bit-identical to a direct filter-then-restart derivation.
+/// Reference oracle for [`derive_inflow_seeds`]: a direct per-hydro full-slice
+/// filter with a per-`k` [`StageCalendar::season_occurrence`] restart, to which
+/// the bucketed, incrementally-walked derivation must be bit-identical.
 #[cfg(test)]
 fn derive_inflow_seeds_reference(
     record: &[InflowHistoryRow],
@@ -213,7 +224,10 @@ fn derive_inflow_seeds_reference(
             else {
                 continue;
             };
-            seeds.lag_values[pos * l_state + (k - 1)] = projection.value;
+            let slot = pos * l_state + (k - 1);
+            seeds.lag_values[slot] = projection.value;
+            seeds.lag_coverage[slot] = projection.coverage;
+            seeds.resolved_lags = k;
         }
     }
 
@@ -223,17 +237,14 @@ fn derive_inflow_seeds_reference(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::unmirrored_hydro;
     use chrono::NaiveDate;
     use novomodelo_core::{
         EntityId,
-        test_support::{HydroSpec, MirrorUnitGroup, StageSpec, date, single_block},
+        test_support::{
+            MonthlyLabels, StageSpec, date, monthly_season_map, single_block, weekly_season_map,
+        },
     };
-
-    use crate::test_support::{MonthlyLabels, monthly_season_map, weekly_season_map};
-
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
-    }
 
     fn make_stage(
         index: usize,
@@ -253,42 +264,29 @@ mod tests {
         })
     }
 
-    fn make_hydro(id: i32) -> Hydro {
-        novomodelo_core::test_support::make_hydro(HydroSpec {
-            id,
-            name: format!("H{id}"),
-            max_storage_hm3: 100.0,
-            max_turbined_m3s: 100.0,
-            max_generation_mw: 100.0,
-            operational_start_date: date(2020, 1, 1),
-            mirror_unit_group: MirrorUnitGroup::None,
-            ..Default::default()
-        })
-    }
-
     #[test]
     #[allow(clippy::float_cmp)] // full-coverage windows make cast's weighted-value/overlap ratio bit-exact
     fn test_derive_inflow_seeds_full_coverage() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(3));
-        let hydros = vec![make_hydro(1)];
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(1)];
         let record = vec![
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 3, 1),
-                end_date: d(2026, 4, 1),
+                start_date: date(2026, 3, 1),
+                end_date: date(2026, 4, 1),
                 value_m3s: 100.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 2, 1),
-                end_date: d(2026, 3, 1),
+                start_date: date(2026, 2, 1),
+                end_date: date(2026, 3, 1),
                 value_m3s: 200.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 1, 1),
-                end_date: d(2026, 2, 1),
+                start_date: date(2026, 1, 1),
+                end_date: date(2026, 2, 1),
                 value_m3s: 300.0,
             },
         ];
@@ -304,13 +302,13 @@ mod tests {
     #[allow(clippy::float_cmp)] // whole-day-hours coverage ratio and its product with rate are bit-exact
     fn test_derive_inflow_seeds_partial_inprogress_accumulator() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 11), d(2026, 5, 2), Some(3));
-        let hydros = vec![make_hydro(1)];
+        let first_stage = make_stage(0, date(2026, 4, 11), date(2026, 5, 2), Some(3));
+        let hydros = vec![unmirrored_hydro(1)];
         let rate = 500.0;
         let record = vec![InflowHistoryRow {
             hydro_id: EntityId(1),
-            start_date: d(2026, 4, 1),
-            end_date: d(2026, 4, 11),
+            start_date: date(2026, 4, 1),
+            end_date: date(2026, 4, 11),
             value_m3s: rate,
         }];
 
@@ -328,29 +326,29 @@ mod tests {
     #[allow(clippy::float_cmp)] // derivation and the hand-computed merge_layered_windows call share the same operand order, so the ratios are bit-identical
     fn test_derive_inflow_seeds_conditioning_shadows_record() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(3));
-        let hydros = vec![make_hydro(7)];
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(7)];
         let record = vec![InflowHistoryRow {
             hydro_id: EntityId(7),
-            start_date: d(2026, 3, 1),
-            end_date: d(2026, 4, 1),
+            start_date: date(2026, 3, 1),
+            end_date: date(2026, 4, 1),
             value_m3s: 100.0,
         }];
         let conditioning = vec![RecentObservation {
             hydro_id: EntityId(7),
-            start_date: d(2026, 3, 10),
-            end_date: d(2026, 3, 20),
+            start_date: date(2026, 3, 10),
+            end_date: date(2026, 3, 20),
             value_m3s: 999.0,
         }];
 
         let record_windows = vec![RealizedWindow {
-            start_date: d(2026, 3, 1),
-            end_date: d(2026, 4, 1),
+            start_date: date(2026, 3, 1),
+            end_date: date(2026, 4, 1),
             value_m3s: 100.0,
         }];
         let conditioning_windows = vec![RealizedWindow {
-            start_date: d(2026, 3, 10),
-            end_date: d(2026, 3, 20),
+            start_date: date(2026, 3, 10),
+            end_date: date(2026, 3, 20),
             value_m3s: 999.0,
         }];
         let hand_merged = merge_layered_windows(&record_windows, &conditioning_windows);
@@ -376,8 +374,8 @@ mod tests {
     #[test]
     fn test_derive_inflow_seeds_guard_conditions_return_zero() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(3));
-        let hydros = vec![make_hydro(1)];
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(1)];
         let l_state = 2;
 
         let empty_hydros: Vec<Hydro> = Vec::new();
@@ -385,21 +383,27 @@ mod tests {
             derive_inflow_seeds(&[], &[], &empty_hydros, &first_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(0, l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
 
-        let no_season_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), None);
+        let no_season_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), None);
         let seeds = derive_inflow_seeds(&[], &[], &hydros, &no_season_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(hydros.len(), l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
 
-        let unresolvable_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(99));
+        let unresolvable_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(99));
         let seeds =
             derive_inflow_seeds(&[], &[], &hydros, &unresolvable_stage, &season_map, l_state);
         let zero = DerivedInflowSeeds::zero(hydros.len(), l_state);
         assert_eq!(seeds.lag_values, zero.lag_values);
+        assert_eq!(seeds.lag_coverage, zero.lag_coverage);
+        assert_eq!(seeds.resolved_lags, zero.resolved_lags);
         assert_eq!(seeds.accum, zero.accum);
         assert_eq!(seeds.weight, zero.weight);
     }
@@ -408,12 +412,12 @@ mod tests {
     #[allow(clippy::float_cmp)] // full-coverage window whole-day-hours arithmetic keeps the ratio bit-exact
     fn test_derive_inflow_seeds_weekly_cycle_populates_lags() {
         let season_map = weekly_season_map();
-        let first_stage = make_stage(2, d(2024, 1, 15), d(2024, 1, 22), Some(2));
-        let hydros = vec![make_hydro(9)];
+        let first_stage = make_stage(2, date(2024, 1, 15), date(2024, 1, 22), Some(2));
+        let hydros = vec![unmirrored_hydro(9)];
         let record = vec![InflowHistoryRow {
             hydro_id: EntityId(9),
-            start_date: d(2024, 1, 8),
-            end_date: d(2024, 1, 15),
+            start_date: date(2024, 1, 8),
+            end_date: date(2024, 1, 15),
             value_m3s: 250.0,
         }];
 
@@ -433,25 +437,25 @@ mod tests {
     #[allow(clippy::float_cmp)] // full-coverage window whole-day-hours arithmetic keeps the value bit-exact
     fn test_seed_correct_under_staggered_commissioning_dates() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(3));
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
 
-        let mut hydro_1_earlier = make_hydro(1);
-        hydro_1_earlier.operational_start_date = d(2024, 1, 1);
-        let mut hydro_0_later = make_hydro(0);
-        hydro_0_later.operational_start_date = d(2025, 6, 1);
+        let mut hydro_1_earlier = unmirrored_hydro(1);
+        hydro_1_earlier.operational_start_date = date(2024, 1, 1);
+        let mut hydro_0_later = unmirrored_hydro(0);
+        hydro_0_later.operational_start_date = date(2025, 6, 1);
         let hydros = vec![hydro_1_earlier, hydro_0_later];
 
         let record = vec![
             InflowHistoryRow {
                 hydro_id: EntityId(0),
-                start_date: d(2026, 3, 1),
-                end_date: d(2026, 4, 1),
+                start_date: date(2026, 3, 1),
+                end_date: date(2026, 4, 1),
                 value_m3s: 500.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 3, 1),
-                end_date: d(2026, 4, 1),
+                start_date: date(2026, 3, 1),
+                end_date: date(2026, 4, 1),
                 value_m3s: 300.0,
             },
         ];
@@ -471,57 +475,57 @@ mod tests {
     #[test]
     fn test_bucketed_seeds_match_per_hydro_filter_reference() {
         let season_map = monthly_season_map(MonthlyLabels::OneBased);
-        let first_stage = make_stage(0, d(2026, 4, 1), d(2026, 5, 1), Some(3));
-        let hydros = vec![make_hydro(1), make_hydro(2)];
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(1), unmirrored_hydro(2)];
         let record = vec![
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 1, 1),
-                end_date: d(2026, 2, 1),
+                start_date: date(2026, 1, 1),
+                end_date: date(2026, 2, 1),
                 value_m3s: 100.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(2),
-                start_date: d(2026, 1, 1),
-                end_date: d(2026, 2, 1),
+                start_date: date(2026, 1, 1),
+                end_date: date(2026, 2, 1),
                 value_m3s: 400.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 2, 1),
-                end_date: d(2026, 3, 1),
+                start_date: date(2026, 2, 1),
+                end_date: date(2026, 3, 1),
                 value_m3s: 200.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(2),
-                start_date: d(2026, 2, 1),
-                end_date: d(2026, 3, 1),
+                start_date: date(2026, 2, 1),
+                end_date: date(2026, 3, 1),
                 value_m3s: 500.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 3, 1),
-                end_date: d(2026, 4, 1),
+                start_date: date(2026, 3, 1),
+                end_date: date(2026, 4, 1),
                 value_m3s: 300.0,
             },
             InflowHistoryRow {
                 hydro_id: EntityId(2),
-                start_date: d(2026, 3, 1),
-                end_date: d(2026, 4, 1),
+                start_date: date(2026, 3, 1),
+                end_date: date(2026, 4, 1),
                 value_m3s: 600.0,
             },
         ];
         let conditioning = vec![
             RecentObservation {
                 hydro_id: EntityId(2),
-                start_date: d(2026, 3, 10),
-                end_date: d(2026, 3, 20),
+                start_date: date(2026, 3, 10),
+                end_date: date(2026, 3, 20),
                 value_m3s: 999.0,
             },
             RecentObservation {
                 hydro_id: EntityId(1),
-                start_date: d(2026, 3, 10),
-                end_date: d(2026, 3, 20),
+                start_date: date(2026, 3, 10),
+                end_date: date(2026, 3, 20),
                 value_m3s: 888.0,
             },
         ];
@@ -544,8 +548,68 @@ mod tests {
         );
 
         assert_eq!(actual.lag_values, expected.lag_values);
+        assert_eq!(actual.lag_coverage, expected.lag_coverage);
+        assert_eq!(actual.resolved_lags, expected.resolved_lags);
         assert_eq!(actual.accum, expected.accum);
         assert_eq!(actual.weight, expected.weight);
+    }
+
+    fn annual_depth_record() -> Vec<InflowHistoryRow> {
+        let occurrences = [
+            (date(2026, 3, 1), date(2026, 4, 1)),
+            (date(2026, 2, 1), date(2026, 3, 1)),
+            (date(2026, 1, 1), date(2026, 2, 1)),
+            (date(2025, 12, 1), date(2026, 1, 1)),
+            (date(2025, 11, 1), date(2025, 12, 1)),
+            (date(2025, 10, 1), date(2025, 11, 1)),
+            (date(2025, 9, 1), date(2025, 10, 1)),
+            (date(2025, 8, 1), date(2025, 9, 1)),
+            (date(2025, 7, 1), date(2025, 8, 1)),
+            (date(2025, 6, 16), date(2025, 7, 1)),
+        ];
+        occurrences
+            .into_iter()
+            .zip(1_u32..)
+            .map(|((start_date, end_date), lag)| InflowHistoryRow {
+                hydro_id: EntityId(1),
+                start_date,
+                end_date,
+                value_m3s: 100.0 * f64::from(lag),
+            })
+            .collect()
+    }
+
+    /// The record covers lags 1 to 9 whole, half of lag 10 and nothing older.
+    #[test]
+    #[allow(clippy::float_cmp)] // one window per occurrence keeps cast's value and coverage ratios bit-exact
+    fn derive_inflow_seeds_reports_slot_coverage_through_the_annual_depth() {
+        let season_map = monthly_season_map(MonthlyLabels::OneBased);
+        let first_stage = make_stage(0, date(2026, 4, 1), date(2026, 5, 1), Some(3));
+        let hydros = vec![unmirrored_hydro(1)];
+
+        let seeds = derive_inflow_seeds(
+            &annual_depth_record(),
+            &[],
+            &hydros,
+            &first_stage,
+            &season_map,
+            12,
+        );
+
+        assert_eq!(seeds.resolved_lags, 12);
+        assert_eq!(seeds.lag_coverage[..9], [1.0; 9]);
+        assert!(
+            seeds.lag_coverage[9] > 0.0 && seeds.lag_coverage[9] < 1.0,
+            "lag 10 is covered in part, got {}",
+            seeds.lag_coverage[9]
+        );
+        assert_eq!(seeds.lag_coverage[10..], [0.0, 0.0]);
+        assert_eq!(
+            seeds.lag_values,
+            [
+                100.0, 200.0, 300.0, 400.0, 500.0, 600.0, 700.0, 800.0, 900.0, 1000.0, 0.0, 0.0
+            ]
+        );
     }
 
     #[test]
@@ -554,6 +618,7 @@ mod tests {
             lag_values: vec![1.0, 2.0, 3.0, 4.0],
             accum: vec![5.0, 6.0],
             weight: vec![7.0, 8.0],
+            ..DerivedInflowSeeds::zero(2, 2)
         };
 
         let seed = owned.as_seed(2);

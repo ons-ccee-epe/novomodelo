@@ -131,10 +131,6 @@ impl<S: SolverInterface> SolverInterface for ProfiledSolver<S> {
         self.inner.solver_name_version()
     }
 
-    fn record_reconstruction_stats(&mut self) {
-        self.inner.record_reconstruction_stats();
-    }
-
     fn reset_solver_state(&mut self) {
         self.inner.reset_solver_state();
     }

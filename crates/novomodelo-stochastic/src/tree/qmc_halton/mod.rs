@@ -4,12 +4,15 @@
 //! (2, 3, 5, …); point `n`'s coordinate in dimension `d` is
 //! `radical_inverse(n, p_d)`, with dimension 1 the van der Corput base-2 sequence.
 //!
-//! [`scrambled_halton_point`] generates one scenario independently of all others.
+//! [`scrambled_halton_point`] generates one scenario independently of all others;
+//! [`generate_qmc_halton`] fills a whole tree through the same kernel.
 //!
 //! Plain Halton suffers correlation artifacts in high dimensions (the "Halton
 //! curse"). Owen-style random digit scrambling breaks these by permuting each
 //! digit position per dimension via tables derived deterministically from the
 //! stage seed, so output stays reproducible.
+
+use rand::Rng;
 
 use crate::noise::{
     quantile::norm_quantile,
@@ -100,87 +103,58 @@ fn radical_inverse(n: u32, base: u32) -> f64 {
     result
 }
 
-/// Build Owen-style random digit scramble tables for all dimensions.
-///
-/// Returns `tables[d][j][digit]`: the scrambled value of `digit` in
-/// `0..primes[d]` at digit position `j` (0-indexed, least-significant first) for
-/// dimension `d`; each dimension has `max(1, ceil(log_{p_d}(max_n)))` positions.
-/// A single `seed`-seeded RNG advances sequentially across all dimensions and
-/// positions, so the tables are deterministic and independent between dimensions.
-fn build_scramble_tables(seed: u64, primes: &[u32], max_n: usize) -> Vec<Vec<Vec<u32>>> {
-    let mut rng = rng_from_seed(seed);
-    let mut tables = Vec::with_capacity(primes.len());
-
-    for &base in primes {
-        let max_digits = if max_n <= 1 {
-            1
-        } else {
-            // Divide (max_n - 1), not max_n: counts floor(log_base(max_n-1)) + 1
-            // digits, the largest index actually generated.
-            let mut digits = 0usize;
-            let mut val = max_n - 1;
-            while val > 0 {
-                val /= base as usize;
-                digits += 1;
-            }
-            digits.max(1)
-        };
-
-        let base_usize = base as usize;
-        let mut dim_table: Vec<Vec<u32>> = Vec::with_capacity(max_digits);
-        let mut work: Vec<usize> = (0..base_usize).collect();
-
-        for _ in 0..max_digits {
-            for (i, slot) in work.iter_mut().enumerate() {
-                *slot = i;
-            }
-            fisher_yates(&mut work, &mut rng);
-            // Values are in 0..base, so the u32 cast cannot truncate.
-            #[allow(clippy::cast_possible_truncation)]
-            let perm: Vec<u32> = work.iter().map(|&v| v as u32).collect();
-            dim_table.push(perm);
-        }
-
-        tables.push(dim_table);
+/// Digit positions scrambled in base `base`: the smallest `k` with
+/// `base^k >= 2^53`, so the permuted leading zeros reach `f64` resolution.
+fn scrambled_digit_positions(base: u32) -> usize {
+    let mut positions = 0;
+    let mut span: u64 = 1;
+    while span < 1 << f64::MANTISSA_DIGITS {
+        span = span.saturating_mul(u64::from(base));
+        positions += 1;
     }
-
-    tables
+    positions
 }
 
-/// Compute the scrambled base-`base` radical inverse of integer `n`.
-///
-/// Applies the Owen-style random digit permutation `perm_table[j][digit]`
-/// at each digit position `j` before accumulating the radical inverse.
-/// Returns a value in `[0.0, 1.0)`.
-fn scrambled_radical_inverse(n: u32, base: u32, perm_table: &[Vec<u32>]) -> f64 {
-    debug_assert!(base >= 2, "base must be >= 2, got {base}");
+/// [`scrambled_digit_positions`] Fisher-Yates permutations of `0..base` drawn
+/// in position order from `rng`, flattened position-major.
+fn scramble_table(base: u32, rng: &mut impl Rng) -> Vec<u32> {
+    let positions = scrambled_digit_positions(base);
+    let base = base as usize;
+    let mut table = Vec::with_capacity(positions * base);
+    let mut work: Vec<usize> = Vec::with_capacity(base);
+    for _ in 0..positions {
+        work.clear();
+        work.extend(0..base);
+        fisher_yates(&mut work, rng);
+        // Values are in 0..base, so the u32 cast cannot truncate.
+        #[allow(clippy::cast_possible_truncation)]
+        let perm = work.iter().map(|&v| v as u32);
+        table.extend(perm);
+    }
+    table
+}
 
+/// Scrambled base-`base` radical inverse of `n` over every position of `table`,
+/// leading zeros included: stopping at the most significant digit of `n` maps
+/// every index whose digits all scramble to 0 onto `u = 0`.
+fn scrambled_radical_inverse(n: u32, base: u32, table: &[u32]) -> f64 {
     let mut result = 0.0_f64;
     let mut inv_base = 1.0 / f64::from(base);
     let mut n = n;
-    let mut j = 0usize;
-
-    while n > 0 {
+    for perm in table.chunks_exact(base as usize) {
         let digit = n % base;
-        // Identity fallback when n has more digits than the table has positions.
-        let scrambled = if j < perm_table.len() {
-            perm_table[j][digit as usize]
-        } else {
-            digit
-        };
-        result += f64::from(scrambled) * inv_base;
+        result += f64::from(perm[digit as usize]) * inv_base;
         n /= base;
         inv_base /= f64::from(base);
-        j += 1;
     }
-
     result
 }
 
-fn scrambled_normal_sample(n: u32, base: u32, perm_table: &[Vec<u32>]) -> f64 {
-    let u = scrambled_radical_inverse(n, base, perm_table);
-    let u = u.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON);
-    norm_quantile(u)
+fn fill_point(n: u32, ctx: &HaltonPrecomputed, output: &mut [f64]) {
+    for (d, out) in output.iter_mut().enumerate() {
+        let u = scrambled_radical_inverse(n, ctx.bases[d], &ctx.tables[d]);
+        *out = norm_quantile(u.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON));
+    }
 }
 
 /// Fill `output` with `n_openings × dim` standard-normal N(0,1) values using
@@ -209,43 +183,46 @@ pub fn generate_qmc_halton(
         return;
     }
 
-    let seed = derive_stage_seed(base_seed, stage_id);
-    let primes = sieve_primes(dim);
-    let tables = build_scramble_tables(seed, &primes, n_openings);
-
-    for n in 0..n_openings {
+    let ctx = HaltonPrecomputed::from_seed(derive_stage_seed(base_seed, stage_id), dim);
+    for (n, row) in output.chunks_exact_mut(dim).take(n_openings).enumerate() {
         // Opening counts never exceed u32::MAX, so the cast cannot truncate.
         #[allow(clippy::cast_possible_truncation)]
-        let n_u32 = n as u32;
-        for d in 0..dim {
-            output[n * dim + d] = scrambled_normal_sample(n_u32, primes[d], &tables[d]);
-        }
+        let n = n as u32;
+        fill_point(n, &ctx, row);
     }
 }
 
-/// Prime table and scramble tables built once per
-/// (`sampling_seed`, `iteration`, `stream_id`, `dim`, `total_scenarios`) tuple and
-/// reused across all scenarios at that stage.
+/// Prime bases and digit scramble tables for one seed, reused across every
+/// point drawn with it. The tables do not depend on the number of points, so a
+/// larger tree extends a smaller one.
 #[derive(Debug, Clone)]
 pub struct HaltonPrecomputed {
-    primes: Vec<u32>,
-    tables: Vec<Vec<Vec<u32>>>,
+    bases: Vec<u32>,
+    /// `tables[d][j * bases[d] + digit]` is the scrambled `digit` at position `j`.
+    tables: Vec<Vec<u32>>,
 }
 
 impl HaltonPrecomputed {
-    /// Builds the primes and scramble tables described on [`HaltonPrecomputed`].
+    /// Builds the tables for the (`sampling_seed`, `iteration`, `stream_id`)
+    /// stream.
     #[must_use]
-    pub fn new(
-        sampling_seed: u64,
-        iteration: u32,
-        stream_id: u32,
-        dim: usize,
-        total_scenarios: u32,
-    ) -> Self {
-        let seed = derive_opening_seed(sampling_seed, iteration, stream_id);
-        let primes = sieve_primes(dim);
-        let tables = build_scramble_tables(seed, &primes, total_scenarios as usize);
-        Self { primes, tables }
+    pub fn new(sampling_seed: u64, iteration: u32, stream_id: u32, dim: usize) -> Self {
+        Self::from_seed(
+            derive_opening_seed(sampling_seed, iteration, stream_id),
+            dim,
+        )
+    }
+
+    /// One RNG advances across all dimensions in order, so dimension `d`'s table
+    /// does not depend on how many dimensions follow it.
+    fn from_seed(seed: u64, dim: usize) -> Self {
+        let bases = sieve_primes(dim);
+        let mut rng = rng_from_seed(seed);
+        let tables = bases
+            .iter()
+            .map(|&base| scramble_table(base, &mut rng))
+            .collect();
+        Self { bases, tables }
     }
 }
 
@@ -270,50 +247,7 @@ pub fn scrambled_halton_point(spec: &NoisePointSpec, ctx: &HaltonPrecomputed, ou
         spec.total_scenarios,
     );
 
-    if spec.dim == 0 {
-        return;
-    }
-
-    for (d, out) in output.iter_mut().enumerate().take(spec.dim) {
-        *out = scrambled_normal_sample(spec.scenario, ctx.primes[d], &ctx.tables[d]);
-    }
-}
-
-/// Derives the primes and scramble tables per call; this is the reference
-/// `scrambled_halton_point` is tested against.
-///
-/// # Panics
-///
-/// Panics if `output.len() < spec.dim`.
-#[cfg(test)]
-pub(crate) fn scrambled_halton_point_reference(spec: &NoisePointSpec, output: &mut [f64]) {
-    assert!(
-        output.len() >= spec.dim,
-        "output too short: need {}, got {}",
-        spec.dim,
-        output.len(),
-    );
-
-    debug_assert!(
-        spec.scenario < spec.total_scenarios,
-        "scenario {} out of range 0..{}",
-        spec.scenario,
-        spec.total_scenarios,
-    );
-
-    if spec.dim == 0 {
-        return;
-    }
-
-    let seed = derive_opening_seed(spec.sampling_seed, spec.iteration, spec.stream_id);
-    let primes = sieve_primes(spec.dim);
-    let tables = build_scramble_tables(seed, &primes, spec.total_scenarios as usize);
-
-    for d in 0..spec.dim {
-        let u = scrambled_radical_inverse(spec.scenario, primes[d], &tables[d]);
-        let u = u.clamp(f64::MIN_POSITIVE, 1.0 - f64::EPSILON);
-        output[d] = norm_quantile(u);
-    }
+    fill_point(spec.scenario, ctx, &mut output[..spec.dim]);
 }
 
 #[cfg(test)]
@@ -325,8 +259,8 @@ pub(crate) fn scrambled_halton_point_reference(spec: &NoisePointSpec, output: &m
 )]
 mod tests {
     use super::{
-        HaltonPrecomputed, NoisePointSpec, generate_qmc_halton, radical_inverse,
-        scrambled_halton_point, scrambled_halton_point_reference, sieve_primes,
+        HaltonPrecomputed, NoisePointSpec, derive_stage_seed, fill_point, generate_qmc_halton,
+        norm_quantile, radical_inverse, scrambled_halton_point, sieve_primes,
     };
 
     #[test]
@@ -449,9 +383,9 @@ mod tests {
         }
     }
 
-    /// The BSM approximation clamps at ±8.22.
     #[test]
     fn test_halton_batch_values_in_range() {
+        let clamp = -norm_quantile(f64::MIN_POSITIVE);
         let n_openings = 64;
         let dim = 2;
         let mut output = vec![0.0_f64; n_openings * dim];
@@ -459,8 +393,8 @@ mod tests {
         for (i, &v) in output.iter().enumerate() {
             assert!(v.is_finite(), "non-finite at index {i}");
             assert!(
-                v > -8.22 && v < 8.22,
-                "value {v} out of range (-8.22, 8.22) at index {i}"
+                v > -clamp && v < clamp,
+                "value {v} at index {i} reaches the quantile clamp ±{clamp}"
             );
         }
     }
@@ -503,8 +437,8 @@ mod tests {
         };
         let mut out1 = vec![0.0_f64; dim];
         let mut out2 = vec![0.0_f64; dim];
-        scrambled_halton_point_reference(&spec, &mut out1);
-        scrambled_halton_point_reference(&spec, &mut out2);
+        scrambled_halton_point(&spec, &HaltonPrecomputed::new(42, 0, 0, dim), &mut out1);
+        scrambled_halton_point(&spec, &HaltonPrecomputed::new(42, 0, 0, dim), &mut out2);
         assert_eq!(out1, out2, "scrambled_halton_point is not deterministic");
     }
 
@@ -521,12 +455,17 @@ mod tests {
         };
         let mut out1 = vec![0.0_f64; dim];
         let mut out2 = vec![0.0_f64; dim];
-        scrambled_halton_point_reference(&base_spec, &mut out1);
-        scrambled_halton_point_reference(
+        scrambled_halton_point(
+            &base_spec,
+            &HaltonPrecomputed::new(42, 0, 0, dim),
+            &mut out1,
+        );
+        scrambled_halton_point(
             &NoisePointSpec {
                 sampling_seed: 43,
                 ..base_spec
             },
+            &HaltonPrecomputed::new(43, 0, 0, dim),
             &mut out2,
         );
         assert_ne!(
@@ -539,6 +478,7 @@ mod tests {
     fn test_halton_point_all_finite() {
         let n = 64_usize;
         let dim = 4;
+        let ctx = HaltonPrecomputed::new(42, 0, 1, dim);
         for scenario in 0..n {
             let spec = NoisePointSpec {
                 sampling_seed: 42,
@@ -551,7 +491,7 @@ mod tests {
                 dim,
             };
             let mut output = vec![0.0_f64; dim];
-            scrambled_halton_point_reference(&spec, &mut output);
+            scrambled_halton_point(&spec, &ctx, &mut output);
             for (d, &v) in output.iter().enumerate() {
                 assert!(
                     v.is_finite(),
@@ -562,29 +502,15 @@ mod tests {
     }
 
     #[test]
-    fn halton_point_matches_reference() {
-        for (dim, total_scenarios) in [(1_usize, 4_u32), (2, 16), (5, 8)] {
-            let ctx = HaltonPrecomputed::new(42, 1, 3, dim, total_scenarios);
-            let mut precomputed_out = vec![0.0_f64; dim];
-            let mut direct_out = vec![0.0_f64; dim];
-
-            for scenario in 0..total_scenarios {
-                let spec = NoisePointSpec {
-                    sampling_seed: 42,
-                    iteration: 1,
-                    scenario,
-                    stream_id: 3,
-                    total_scenarios,
-                    dim,
-                };
-
-                scrambled_halton_point(&spec, &ctx, &mut precomputed_out);
-                scrambled_halton_point_reference(&spec, &mut direct_out);
-
-                assert_eq!(
-                    precomputed_out, direct_out,
-                    "mismatch at dim={dim}, total_scenarios={total_scenarios}, scenario={scenario}"
-                );
+    fn halton_batch_rows_match_the_point_kernel_for_the_same_seed() {
+        for (dim, n_openings) in [(1_usize, 4_usize), (2, 16), (5, 8)] {
+            let mut batch = vec![0.0_f64; n_openings * dim];
+            generate_qmc_halton(42, 3, n_openings, dim, &mut batch);
+            let ctx = HaltonPrecomputed::from_seed(derive_stage_seed(42, 3), dim);
+            let mut row = vec![0.0_f64; dim];
+            for (n, expected) in batch.chunks_exact(dim).enumerate() {
+                fill_point(u32::try_from(n).unwrap(), &ctx, &mut row);
+                assert_eq!(row, expected, "dim={dim} opening={n}");
             }
         }
     }

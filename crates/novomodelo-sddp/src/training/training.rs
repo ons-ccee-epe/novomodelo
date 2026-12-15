@@ -64,7 +64,7 @@ pub struct TrainingResult {
     /// Final upper bound standard deviation at termination.
     pub final_ub_std: f64,
 
-    /// Final convergence gap: `(UB - LB) / max(1.0, |UB|)`.
+    /// Relative gap at termination, [`crate::ConvergenceMonitor::gap`].
     pub final_gap: f64,
 
     /// Total number of iterations completed.

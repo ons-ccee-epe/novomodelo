@@ -42,7 +42,7 @@
         },
         "losses_percent": {
           "default": 0.0,
-          "description": "Transmission losses as percentage. Defaults to 0.0 when absent.",
+          "description": "Transmission losses as a percentage of the flow (2.5 means 2.5 %); 0.0 when absent.\nThe dispatch does not model them: they only set the `losses_mw` and `losses_mwh`\ncolumns of the `simulation/exchanges` output.",
           "format": "double",
           "type": "number"
         },

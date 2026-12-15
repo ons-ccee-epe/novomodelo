@@ -5,6 +5,9 @@
 //! environment lifecycle through an `Mpi` RAII guard. Only available with the
 //! `mpi` Cargo feature.
 
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
 use crate::BackendError;
 use crate::BackendKind::Mpi;
 use crate::CommData;
@@ -35,14 +38,9 @@ use crate::SlurmJobInfo;
 ///
 /// `Send + Sync` (see the SAFETY note on the `unsafe impl` blocks below).
 /// Construct with [`FerrompiBackend::new`].
-///
-/// Field declaration order is load-bearing: Rust drops fields in reverse order,
-/// so `mpi` is declared first to be dropped last — `MPI_Finalize` must run only
-/// after all communicator handles are freed. Reordering finalizes prematurely.
 pub struct FerrompiBackend {
     /// MPI environment RAII guard; held solely for its `Drop` side-effect.
-    // Rationale: removing this field finalises MPI before the communicator
-    // handles derived from it are released (see the field-order note above).
+    // Rationale: removing this field finalizes MPI at the end of `new`.
     #[allow(dead_code)]
     mpi: ferrompi::Mpi,
 
@@ -61,6 +59,9 @@ pub struct FerrompiBackend {
 
     /// Execution topology, gathered once during `new` and cached.
     topology: ExecutionTopology,
+
+    /// `allgatherv`'s `i32` counts and displacements, reused so the call does not allocate.
+    count_scratch: Mutex<(Vec<i32>, Vec<i32>)>,
 }
 
 // SAFETY: ferrompi::Mpi is !Send + !Sync to force MPI_Init/MPI_Finalize onto the
@@ -143,6 +144,7 @@ impl FerrompiBackend {
             rank,
             size,
             topology,
+            count_scratch: Mutex::new((Vec::new(), Vec::new())),
         })
     }
 
@@ -173,9 +175,6 @@ fn sanitize_library_version(raw: &str) -> String {
     first_line.to_string()
 }
 
-/// With the `numa` feature enabled, reads SLURM job metadata from the topology.
-/// Without the feature, always returns `None` (env-var reads are not available).
-#[cfg(feature = "numa")]
 fn convert_slurm_info(topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
     topo.slurm().map(|s| SlurmJobInfo {
         job_id: s.job_id.clone(),
@@ -183,12 +182,6 @@ fn convert_slurm_info(topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
         #[allow(clippy::cast_sign_loss)]
         cpus_per_task: s.cpus_per_task.map(|v| v as u32),
     })
-}
-
-/// Without the `numa` feature, SLURM information is not available.
-#[cfg(not(feature = "numa"))]
-fn convert_slurm_info(_topo: &ferrompi::TopologyInfo) -> Option<SlurmJobInfo> {
-    None
 }
 
 impl crate::TopologyProvider for FerrompiBackend {
@@ -274,44 +267,18 @@ impl crate::SharedMemoryProvider for FerrompiBackend {
     }
 }
 
-/// Convert a `ferrompi::Error` to the most specific `CommError` variant,
-/// following the classification in spec backend-ferrompi.md SS5.2.
+/// Convert a `ferrompi::Error` to a `CommError`. `Error::Mpi` carries no root
+/// or buffer sizes, so every MPI error class becomes `CollectiveFailed` with its
+/// MPI code and message, never `InvalidRoot` or `InvalidBufferSize`.
 fn map_ferrompi_error(e: &ferrompi::Error, operation: &'static str) -> CommError {
     match e {
-        ferrompi::Error::Mpi {
-            class,
-            code,
-            message,
-            ..
-        } => match class {
-            ferrompi::MpiErrorClass::Comm => InvalidCommunicator,
-            ferrompi::MpiErrorClass::Root => InvalidRoot {
-                // Sentinels: ferrompi carries no root/size; detail is in the message.
-                root: 0,
-                size: 0,
-            },
-            ferrompi::MpiErrorClass::Buffer | ferrompi::MpiErrorClass::Count => {
-                InvalidBufferSize {
-                    operation,
-                    // Sentinels: ferrompi carries no counts; detail is in the message.
-                    expected: 0,
-                    actual: 0,
-                }
-            }
-            _ => CollectiveFailed {
-                operation,
-                mpi_error_code: *code,
-                message: message.clone(),
-            },
-        },
-        ferrompi::Error::InvalidBuffer => InvalidBufferSize {
+        ferrompi::Error::Mpi { code, message, .. } => CollectiveFailed {
             operation,
-            expected: 0,
-            actual: 0,
+            mpi_error_code: *code,
+            message: message.clone(),
         },
         ferrompi::Error::AlreadyInitialized | ferrompi::Error::Finalized => InvalidCommunicator,
-        // ThreadLevelViolation / NotSupported / Internal and any future variant
-        // (`Error` is #[non_exhaustive]) carry no MPI error code; use -1.
+        // No other variant carries an MPI error code (`Error` is #[non_exhaustive]); use -1.
         _ => CollectiveFailed {
             operation,
             mpi_error_code: -1,
@@ -332,24 +299,58 @@ fn map_reduce_op(op: ReduceOp) -> ferrompi::ReduceOp {
     }
 }
 
-/// Convert a slice of `usize` to `Vec<i32>` (ferrompi collectives use `i32`
-/// counts/displacements).
+/// Replace the contents of `dst` with `values` converted to `i32` (ferrompi
+/// collectives use `i32` counts/displacements), reusing its capacity.
 ///
 /// # Errors
 ///
 /// Returns [`crate::CommError::InvalidBufferSize`] if any element in `values`
 /// exceeds `i32::MAX`.
-fn to_i32_vec(values: &[usize], operation: &'static str) -> Result<Vec<i32>, CommError> {
-    values
+fn fill_checked_i32(
+    dst: &mut Vec<i32>,
+    values: &[usize],
+    operation: &'static str,
+) -> Result<(), CommError> {
+    dst.clear();
+    dst.reserve(values.len());
+    for &value in values {
+        let converted = i32::try_from(value).map_err(|_| InvalidBufferSize {
+            operation,
+            expected: i32::MAX as usize,
+            actual: value,
+        })?;
+        dst.push(converted);
+    }
+    Ok(())
+}
+
+/// Check that `recv_len` reaches the end of every block with a positive count.
+/// Empty blocks are skipped: MPI reads nothing at their displacement.
+///
+/// # Errors
+///
+/// Returns [`crate::CommError::InvalidBufferSize`] with the largest block end as
+/// `expected` when it exceeds `recv_len`.
+fn check_allgatherv_recv_len(
+    counts: &[usize],
+    displs: &[usize],
+    recv_len: usize,
+) -> Result<(), CommError> {
+    let required = counts
         .iter()
-        .map(|&v| {
-            i32::try_from(v).map_err(|_| InvalidBufferSize {
-                operation,
-                expected: i32::MAX as usize,
-                actual: v,
-            })
-        })
-        .collect()
+        .zip(displs)
+        .filter(|&(&count, _)| count > 0)
+        .fold(0, |end, (&count, &displ)| {
+            end.max(displ.saturating_add(count))
+        });
+    if required > recv_len {
+        return Err(InvalidBufferSize {
+            operation: "allgatherv",
+            expected: required,
+            actual: recv_len,
+        });
+    }
+    Ok(())
 }
 
 impl crate::Communicator for FerrompiBackend {
@@ -358,8 +359,8 @@ impl crate::Communicator for FerrompiBackend {
     /// # Errors
     ///
     /// - [`crate::CommError::InvalidBufferSize`] if `counts.len() != size`,
-    ///   `displs.len() != size`, `send.len() != counts[rank]`, or any element
-    ///   overflows `i32`.
+    ///   `displs.len() != size`, `send.len() != counts[rank]`, a block with a
+    ///   positive count ends past `recv.len()`, or any element overflows `i32`.
     /// - [`crate::CommError::CollectiveFailed`] if the underlying MPI call fails.
     fn allgatherv<T: CommData>(
         &self,
@@ -389,10 +390,18 @@ impl crate::Communicator for FerrompiBackend {
                 actual: send.len(),
             });
         }
-        let i32_counts = to_i32_vec(counts, "allgatherv")?;
-        let i32_displs = to_i32_vec(displs, "allgatherv")?;
+        check_allgatherv_recv_len(counts, displs, recv.len())?;
+        // Recover from poison: the scratch is rewritten below, and erroring on one rank
+        // would strand the others in the collective.
+        let mut scratch = self
+            .count_scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let (i32_counts, i32_displs) = &mut *scratch;
+        fill_checked_i32(i32_counts, counts, "allgatherv")?;
+        fill_checked_i32(i32_displs, displs, "allgatherv")?;
         self.world
-            .allgatherv(send, recv, &i32_counts, &i32_displs)
+            .allgatherv(send, recv, i32_counts, i32_displs)
             .map_err(|e| map_ferrompi_error(&e, "allgatherv"))
     }
 
@@ -521,7 +530,9 @@ mod tests {
     }
 
     mod mpi_helpers {
-        use super::super::{map_ferrompi_error, map_reduce_op, to_i32_vec};
+        use super::super::{
+            check_allgatherv_recv_len, fill_checked_i32, map_ferrompi_error, map_reduce_op,
+        };
         use crate::{CommError, ReduceOp};
 
         #[test]
@@ -545,44 +556,51 @@ mod tests {
         }
 
         #[test]
-        fn test_to_i32_vec_valid() {
-            let result = to_i32_vec(&[0, 1, 100], "test").expect("valid values should convert");
-            assert_eq!(result, vec![0i32, 1, 100]);
+        fn test_fill_checked_i32_valid_replaces_the_previous_contents() {
+            let mut dst = vec![7, 8, 9, 10];
+            fill_checked_i32(&mut dst, &[0, 1, 100], "test").expect("valid values should convert");
+            assert_eq!(dst, vec![0i32, 1, 100]);
         }
 
         #[test]
-        fn test_to_i32_vec_overflow() {
-            let overflow = usize::try_from(i32::MAX).expect("i32::MAX fits in usize") + 1;
-            let err =
-                to_i32_vec(&[overflow], "allgatherv").expect_err("overflow should return error");
+        fn test_fill_checked_i32_overflow() {
+            let limit = usize::try_from(i32::MAX).expect("i32::MAX fits in usize");
+            let overflow = limit + 1;
+            let mut dst = Vec::new();
+            let err = fill_checked_i32(&mut dst, &[overflow], "allgatherv")
+                .expect_err("overflow should return error");
             assert!(
                 matches!(
                     err,
                     CommError::InvalidBufferSize {
                         operation: "allgatherv",
-                        ..
-                    }
+                        expected,
+                        actual,
+                    } if expected == limit && actual == overflow
                 ),
                 "unexpected error: {err:?}"
             );
         }
 
         #[test]
-        fn test_to_i32_vec_empty() {
-            let result = to_i32_vec(&[], "test").expect("empty slice should convert");
-            assert!(result.is_empty());
+        fn test_fill_checked_i32_empty_clears_the_previous_contents() {
+            let mut dst = vec![7, 8];
+            fill_checked_i32(&mut dst, &[], "test").expect("empty slice should convert");
+            assert!(dst.is_empty());
         }
 
         #[test]
         fn test_map_ferrompi_error_invalid_buffer() {
             let err = map_ferrompi_error(&ferrompi::Error::InvalidBuffer, "allreduce");
+            let expected_message = ferrompi::Error::InvalidBuffer.to_string();
             assert!(
                 matches!(
-                    err,
-                    CommError::InvalidBufferSize {
+                    &err,
+                    CommError::CollectiveFailed {
                         operation: "allreduce",
-                        ..
-                    }
+                        mpi_error_code: -1,
+                        message,
+                    } if *message == expected_message
                 ),
                 "unexpected error: {err:?}"
             );
@@ -667,7 +685,14 @@ mod tests {
             };
             let err = map_ferrompi_error(&mpi_err, "barrier");
             assert!(
-                matches!(err, CommError::InvalidCommunicator),
+                matches!(
+                    &err,
+                    CommError::CollectiveFailed {
+                        operation: "barrier",
+                        mpi_error_code: 5,
+                        message,
+                    } if message == "invalid comm"
+                ),
                 "unexpected error: {err:?}"
             );
         }
@@ -682,7 +707,14 @@ mod tests {
             };
             let err = map_ferrompi_error(&mpi_err, "broadcast");
             assert!(
-                matches!(err, CommError::InvalidRoot { root: 0, size: 0 }),
+                matches!(
+                    &err,
+                    CommError::CollectiveFailed {
+                        operation: "broadcast",
+                        mpi_error_code: 8,
+                        message,
+                    } if message == "invalid root"
+                ),
                 "unexpected error: {err:?}"
             );
         }
@@ -698,11 +730,12 @@ mod tests {
             let err = map_ferrompi_error(&mpi_err, "allgatherv");
             assert!(
                 matches!(
-                    err,
-                    CommError::InvalidBufferSize {
+                    &err,
+                    CommError::CollectiveFailed {
                         operation: "allgatherv",
-                        ..
-                    }
+                        mpi_error_code: 1,
+                        message,
+                    } if message == "bad buffer"
                 ),
                 "unexpected error: {err:?}"
             );
@@ -719,11 +752,12 @@ mod tests {
             let err = map_ferrompi_error(&mpi_err, "allgatherv");
             assert!(
                 matches!(
-                    err,
-                    CommError::InvalidBufferSize {
+                    &err,
+                    CommError::CollectiveFailed {
                         operation: "allgatherv",
-                        ..
-                    }
+                        mpi_error_code: 2,
+                        message,
+                    } if message == "bad count"
                 ),
                 "unexpected error: {err:?}"
             );
@@ -749,6 +783,48 @@ mod tests {
                 ),
                 "unexpected error: {err:?}"
             );
+        }
+
+        #[test]
+        fn test_check_allgatherv_recv_len_short_recv_reports_the_largest_block_end() {
+            let err = check_allgatherv_recv_len(&[2, 0, 3], &[0, 9, 2], 4)
+                .expect_err("recv shorter than the last block end should be refused");
+            assert!(
+                matches!(
+                    err,
+                    CommError::InvalidBufferSize {
+                        operation: "allgatherv",
+                        expected: 5,
+                        actual: 4,
+                    }
+                ),
+                "unexpected error: {err:?}"
+            );
+            let err = check_allgatherv_recv_len(&[1], &[usize::MAX], 8)
+                .expect_err("a block end past usize::MAX should be refused");
+            assert!(
+                matches!(
+                    err,
+                    CommError::InvalidBufferSize {
+                        operation: "allgatherv",
+                        expected: usize::MAX,
+                        actual: 8,
+                    }
+                ),
+                "unexpected error: {err:?}"
+            );
+        }
+
+        #[test]
+        fn test_check_allgatherv_recv_len_skips_an_empty_block_past_the_end() {
+            check_allgatherv_recv_len(&[3, 0], &[0, 7], 3)
+                .expect("an empty block may start past the end of recv");
+        }
+
+        #[test]
+        fn test_check_allgatherv_recv_len_exact_fit_passes() {
+            check_allgatherv_recv_len(&[2, 0, 3], &[0, 9, 2], 5)
+                .expect("recv ending at the last block end should fit");
         }
     }
 }

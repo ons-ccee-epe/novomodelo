@@ -24,13 +24,13 @@ couple ONLY through normal cascade releases (H_up's release is downstream inflow
 on H_down's water-balance row; the floor rows carry no inflow term).
 
 V_target trajectory (both, rate 12.0, min_storage 60.0, zeta = 720 h * 0.0036 =
-2.592 hm3 per m3/s), anchored backward from the dead volume:
-  V_target[3] = min_storage           = 60.0
-  V_target[2] = 60.0 - zeta * 12      = 28.896
-  V_target[1] = 28.896 - zeta * 12    = -2.208  (clipped negative => trivially
-                                                  satisfied, sigma_fill[1] = 0)
-so each floor BINDS at the Filling stages 2 and 3 wherever inflow-only storage
-falls short.
+2.592 hm3 per m3/s), accumulated forward from the seed 0.0 and clipped at the
+dead volume:
+  V_target[1] = zeta * 12                   = 31.104
+  V_target[2] = min(2 * zeta * 12, 60.0)    = 60.0
+  V_target[3] = min(3 * zeta * 12, 60.0)    = 60.0
+so each floor BINDS at every Filling stage 1-3 wherever inflow-only storage falls
+short.
 
 Inflow schedule (the crux). During Filling each hydro impounds (turbine/diversion
 are pinned [0,0]; spilling water would only raise its own costly sigma_fill), so
@@ -44,14 +44,16 @@ sigma_fill shortfalls differ, making the per-floor INDEPENDENCE observable:
   H_sink (2):      20    20    20    20    20    20
   H_ctrl (3):      25    25    25    25    25    25
 
-  - H_up storage (seed 0, impound 5 m3/s): 12.96 at stage 1, 25.92 at stage 2
-    (< V_target[2] = 28.896 => sigma_fill[2] = 2.976), 38.88 at stage 3
-    (< V_target[3] = 60.0 => sigma_fill[3] = 21.12). Both > 1e-6.
-  - H_down storage (seed 0, impound 3 m3/s, ~0 upstream release): 7.776 at stage 1,
-    15.552 at stage 2 (< 28.896 => sigma_fill[2] = 13.344), 23.328 at stage 3
-    (< 60.0 => sigma_fill[3] = 36.672). Both > 1e-6, and DISTINCT from H_up's
-    shortfalls => the floors are computed from each hydro's OWN V_target trajectory
-    against its OWN realized storage, not a shared floor.
+  - H_up storage (seed 0, impound 5 m3/s): 12.96 at stage 1
+    (< V_target[1] = 31.104 => sigma_fill[1] = 18.144), 25.92 at stage 2
+    (< 60.0 => sigma_fill[2] = 34.08), 38.88 at stage 3 (< 60.0 =>
+    sigma_fill[3] = 21.12). All > 1e-6.
+  - H_down storage (seed 0, impound 3 m3/s, ~0 upstream release): 7.776 at stage 1
+    (< 31.104 => sigma_fill[1] = 23.328), 15.552 at stage 2 (< 60.0 =>
+    sigma_fill[2] = 44.448), 23.328 at stage 3 (< 60.0 => sigma_fill[3] = 36.672).
+    All > 1e-6, and DISTINCT from H_up's shortfalls => the floors are computed
+    from each hydro's OWN V_target trajectory against its OWN realized storage,
+    not a shared floor.
   - Operating (stages 4-5): both inflows recover to 60 m3/s so storage climbs above
     the dead volume and sigma^{v-} -> 0 by stage 5.
   - H_sink (20 m3/s, real fed reservoir) holds the cascade's released water; its

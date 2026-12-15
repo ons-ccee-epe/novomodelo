@@ -13,7 +13,7 @@ use crate::config::{ForwardPassesResolution, Openings};
 use super::super::{ValidationContext, rules, schema::ParsedData};
 use super::PROB_TOLERANCE;
 
-/// Rules 1-3: validates policy graph transitions, outgoing transition
+/// Validates policy graph transitions, outgoing transition
 /// probabilities, and the cyclic-graph discount rate.
 pub(super) fn check_stage_structure(data: &ParsedData, ctx: &mut ValidationContext) {
     let graph = &data.stages.policy_graph;
@@ -87,7 +87,7 @@ pub(super) fn check_stage_structure(data: &ParsedData, ctx: &mut ValidationConte
     }
 }
 
-/// Rule 34. Warns once when an autoregressive inflow model (PAR order `p > 0`) coexists
+/// Warns once when an autoregressive inflow model (PAR order `p > 0`) coexists
 /// with every study stage having `state_config.inflow_lags == false`.
 ///
 /// AR order is read as the maximum 1-based `lag` over `inflow_ar_coefficients`;
@@ -127,13 +127,16 @@ pub(super) fn check_inflow_lags_vs_par_order(data: &ParsedData, ctx: &mut Valida
 }
 
 /// Validates a declared policy-graph `nodes[]` (node-native dialect): the
-/// `scenario_id` conditional requirement (rule 36) and pointer bound
-/// (rule 37) per slot-occupying external class, structural well-formedness
-/// (rule 38: unknown/duplicate node id, unresolved stage, empty stage,
-/// unreachable node, cycle, mid-horizon leaf), the every-edge `t → t+1` rule
-/// (rule 39), and the recombinable-signature warning (rule 40). A no-op when
-/// `nodes` is empty — the chain dialect is unchanged (its endpoints are stage
-/// ids, validated by [`check_stage_structure`]).
+/// `scenario_id` conditional requirement ([`rules::SEMANTIC_NODE_SCENARIO_ID_DECLARATION`])
+/// and pointer bound ([`rules::SEMANTIC_NODE_SCENARIO_ID_RANGE`]) per slot-occupying
+/// external class, structural well-formedness (unknown/duplicate node id, unresolved
+/// stage, empty stage, unreachable node, cycle, mid-horizon leaf:
+/// [`rules::SEMANTIC_NODE_GRAPH_MALFORMED`], [`rules::SEMANTIC_NODE_ID_DUPLICATE`] and
+/// [`rules::SEMANTIC_NODE_GRAPH_CYCLE`]), the every-edge `t → t+1` rule
+/// ([`rules::SEMANTIC_NODE_EDGE_SKIPS_STAGE`]), and the recombinable-signature warning
+/// ([`rules::SEMANTIC_NODE_RECOMBINABLE_SUBTREES`]). A no-op when
+/// `nodes` is empty: the chain dialect's endpoints are stage ids, validated by
+/// [`check_stage_structure`].
 pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
     let graph = &data.stages.policy_graph;
     if graph.nodes.is_empty() {
@@ -239,8 +242,7 @@ fn study_stage_ids_and_resolver(data: &ParsedData) -> (Vec<i32>, StageIdResolver
     (study_ids, resolver)
 }
 
-/// Rules 36 and 37, applied
-/// only under enumerated forward selection: a node's `scenario_id` is required
+/// Applied only under enumerated forward selection: a node's `scenario_id` is required
 /// exactly when its stage carries a slot-occupying external class and, when
 /// present, must index a valid column of every such class. Inert under any other
 /// selection — a `scenario_id` under sampled forwards carries no meaning here and
@@ -380,7 +382,7 @@ fn accumulate_slot_occupancy(
     }
 }
 
-/// Rule 38 (empty stage): every study stage must carry at least one node.
+/// Every study stage must carry at least one node.
 fn check_empty_stages(
     stage_index: &[Option<usize>],
     study_ids: &[i32],
@@ -406,7 +408,7 @@ fn check_empty_stages(
     }
 }
 
-/// Rule 39: every graph edge advances exactly one stage (`t → t+1`).
+/// Every graph edge advances exactly one stage (`t → t+1`).
 fn check_edges_t_plus_1(
     nodes: &[Node],
     transitions: &[Transition],
@@ -440,7 +442,7 @@ fn check_edges_t_plus_1(
     ok
 }
 
-/// Rule 38 (cycle): the node graph must be acyclic. Returns `true` when acyclic.
+/// The node graph must be acyclic. Returns `true` when acyclic.
 fn check_no_cycle(nodes: &[Node], children: &[Vec<usize>], ctx: &mut ValidationContext) -> bool {
     #[derive(Clone, Copy, PartialEq)]
     enum Color {
@@ -483,7 +485,7 @@ fn check_no_cycle(nodes: &[Node], children: &[Vec<usize>], ctx: &mut ValidationC
     !found
 }
 
-/// Rule 38 (unreachable node): every node must be reachable from a stage-0 node.
+/// Every node must be reachable from a stage-0 node.
 fn check_reachable_nodes(
     nodes: &[Node],
     children: &[Vec<usize>],
@@ -524,7 +526,7 @@ fn check_reachable_nodes(
     }
 }
 
-/// Rule 38 (mid-horizon leaf): a node with no successors must sit at the final
+/// A node with no successors must sit at the final
 /// stage; a leaf before the horizon end is rejected.
 fn check_no_mid_horizon_leaf(
     nodes: &[Node],
@@ -552,7 +554,7 @@ fn check_no_mid_horizon_leaf(
     }
 }
 
-/// Rule 40 (recombinable-signature warning): warns once per stage carrying two
+/// Recombinable-signature warning: warns once per stage carrying two
 /// or more nodes with structurally identical subtrees (same shape and
 /// realization pointers) — the signature of a graph the author probably meant to
 /// recombine. Runs only on an acyclic `t → t+1` graph.
@@ -604,12 +606,12 @@ fn check_recombinable_signature(
     }
 }
 
-/// Rule 41: `num_openings` is required at a stage carrying generated openings
+/// `num_openings` is required at a stage carrying generated openings
 /// (no slot-occupying external class) and rejected as meaningless where a stage
 /// carries only external openings. Declared `nodes[]` only — the chain dialect's
 /// requiredness is a parse-layer check ([`crate::stages::parse_stages`]). Generated
 /// openings are determined by [`stage_slot_occupancy`], the same authoritative
-/// external-class machinery rule 36 uses.
+/// external-class machinery [`rules::SEMANTIC_NODE_SCENARIO_ID_DECLARATION`] uses.
 pub(super) fn check_num_openings_declaration(data: &ParsedData, ctx: &mut ValidationContext) {
     let graph = &data.stages.policy_graph;
     if graph.nodes.is_empty() {
@@ -664,7 +666,7 @@ pub(super) fn check_num_openings_declaration(data: &ParsedData, ctx: &mut Valida
     }
 }
 
-/// Rule 42: a per-edge `annual_discount_rate_override` is rejected under
+/// A per-edge `annual_discount_rate_override` is rejected under
 /// `nodes[]` — the override is a per-stage quantity declared on
 /// `stages[].annual_discount_rate_override`. The edge spelling stays legal in the
 /// chain dialect. It is rejected rather than folded into the stage because the
@@ -695,7 +697,7 @@ pub(super) fn check_edge_discount_override_under_nodes(
     }
 }
 
-/// Rule 43: `openings = {source: file}` supplies a user-declared backward
+/// `openings = {source: file}` supplies a user-declared backward
 /// opening tree — a sampled, chain-dialect feature. It is rejected together with
 /// a declared `nodes[]` policy graph (nodes[] declares the opening set) and under
 /// enumerated forward selection (which consumes external columns, not a
@@ -734,9 +736,9 @@ pub(super) fn check_nodes_and_noise_openings(data: &ParsedData, ctx: &mut Valida
     }
 }
 
-/// Rule 44: `sampling_method` is inert under external openings and ill-defined
+/// `sampling_method` is inert under external openings and ill-defined
 /// at a multi-node stage; a warning names such a stage and the load succeeds.
-/// Declared `nodes[]` only — the chain dialect's `sampling_method` is unchanged.
+/// Declared `nodes[]` only; a chain-dialect deck is not checked.
 pub(super) fn check_sampling_method_meaningfulness(data: &ParsedData, ctx: &mut ValidationContext) {
     let graph = &data.stages.policy_graph;
     if graph.nodes.is_empty() {
@@ -781,7 +783,7 @@ pub(super) fn check_sampling_method_meaningfulness(data: &ParsedData, ctx: &mut 
     }
 }
 
-/// Rule 52: every study stage declares at least one block, and every block's
+/// Every study stage declares at least one block, and every block's
 /// `duration_hours` is finite and positive — the stage-average stored-energy
 /// columns divide by a stage's summed block hours with no guard.
 pub(super) fn check_study_stage_blocks(data: &ParsedData, ctx: &mut ValidationContext) {
@@ -850,7 +852,7 @@ mod tests {
         }
     }
 
-    // ── Rule 1: Transition stage validity ─────────────────────────────────────
+    // ── Transition stage validity ─────────────────────────────────────────────
 
     /// Transition referencing a non-existent source_id produces InvalidValue error.
     #[test]
@@ -909,7 +911,7 @@ mod tests {
         );
     }
 
-    // ── Rule 2: Transition probability sums ───────────────────────────────────
+    // ── Transition probability sums ───────────────────────────────────────────
 
     /// Transitions from stage 0 with probability sum 0.5 produce one InvalidValue
     /// error with "probability" and "stage 0" in the message.
@@ -989,7 +991,7 @@ mod tests {
         );
     }
 
-    // ── Rule 3: Cyclic discount rate ──────────────────────────────────────────
+    // ── Cyclic discount rate ──────────────────────────────────────────────────
 
     /// Cyclic graph with annual_discount_rate = 0.0 produces InvalidValue error.
     #[test]
@@ -1043,7 +1045,7 @@ mod tests {
         );
     }
 
-    // ── Rule 34: inflow_lags disabled on all stages under PAR(p>0) ────────────
+    // ── inflow_lags disabled on all stages under PAR(p>0) ─────────────────────
 
     /// PAR order 6 with every study stage `inflow_lags == false` produces exactly
     /// one `ModelQuality` warning and no error.
@@ -1143,7 +1145,7 @@ mod tests {
         );
     }
 
-    // ── Node graph (rules 36-40) ──────────────────────────────────────────────
+    // ── Node graph ────────────────────────────────────────────────────────────
 
     fn node(id: i32, stage_id: i32, scenario_id: Option<i32>) -> Node {
         Node {
@@ -1394,14 +1396,10 @@ mod tests {
     }
 
     /// A genuine fan whose two sibling successors carry the same realization
-    /// pointer — the duplicate-pointer / degenerate-branching shape a retired
-    /// admissibility predicate would have rejected — now loads with no error. A
-    /// node's realization is defined by its own `scenario_id` (the per-class
-    /// pointer bound is the only surviving pointer rule), so duplicate sibling
-    /// pointers are admissible; the structurally identical siblings draw only the
-    /// recombinable-signature warning, never a rejection. Asserts an OLD rule does
-    /// NOT fire — the counterpart to the sibling tests that assert a surviving rule
-    /// does.
+    /// pointer loads with no error. A node's realization is defined by its own
+    /// `scenario_id` (the per-class pointer bound is the only pointer rule), so
+    /// duplicate sibling pointers are admissible; the structurally identical
+    /// siblings draw only the recombinable-signature warning, never a rejection.
     #[test]
     fn test_node_graph_duplicate_sibling_pointer_branch_admitted() {
         // Root (stage 0, generated) fans to two stage-1 leaves both pointing at
@@ -1429,7 +1427,7 @@ mod tests {
         );
     }
 
-    /// Rule 37: a `scenario_id` equal to (and beyond) `raw_c(t)` is rejected
+    /// A `scenario_id` equal to (and beyond) `raw_c(t)` is rejected
     /// naming the node, value, stage and bound; a value below `raw_c` is accepted.
     #[test]
     fn test_node_graph_realization_bound_at_and_beyond_raw_c() {
@@ -1484,10 +1482,10 @@ mod tests {
         );
     }
 
-    /// Rule 36 is inert under sampled forward selection: a `sampled + external`
-    /// stage whose node carries `scenario_id: None` raises no "required" error —
-    /// nodes are Generated there, and a present pointer is a setup rejection (D2),
-    /// not a check in this layer.
+    /// `SEMANTIC_NODE_SCENARIO_ID_DECLARATION` is inert under sampled forward selection: a
+    /// `sampled + external` stage whose node carries `scenario_id: None` raises no
+    /// "required" error — nodes are Generated there, and a present pointer is a setup
+    /// rejection (D2), not a check in this layer.
     #[test]
     fn test_node_graph_realization_inert_under_sampled_selection() {
         let mut data = node_graph_data(1, vec![node(0, 0, None)], vec![]);
@@ -1497,7 +1495,7 @@ mod tests {
         let ctx = run(&data);
         assert!(
             !errs_contain(&ctx, "scenario_id"),
-            "rule 36 must not fire under sampled selection: {:?}",
+            "SEMANTIC_NODE_SCENARIO_ID_DECLARATION must not fire under sampled selection: {:?}",
             ctx.errors()
         );
     }
@@ -1506,7 +1504,8 @@ mod tests {
     /// external class is rejected as meaningless.
     #[test]
     fn test_node_graph_b3_realization_present_but_meaningless() {
-        // Enumerated, in-sample ⇒ rule 36 runs, no slot-occupying external class anywhere.
+        // Enumerated, in-sample ⇒ the `scenario_id` requirement runs, no slot-occupying
+        // external class anywhere.
         let mut data = node_graph_data(1, vec![node(0, 0, Some(0))], vec![]);
         data.config = config_enumerated();
         let ctx = run(&data);
@@ -1517,7 +1516,7 @@ mod tests {
         );
     }
 
-    /// Rule 38: an empty study stage is rejected naming the stage.
+    /// An empty study stage is rejected naming the stage.
     #[test]
     fn test_node_graph_empty_stage_rejected() {
         let data = node_graph_data(2, vec![node(0, 0, None)], vec![]);
@@ -1529,7 +1528,7 @@ mod tests {
         );
     }
 
-    /// Rule 38: an unreachable node is rejected naming the node.
+    /// An unreachable node is rejected naming the node.
     #[test]
     fn test_node_graph_unreachable_node_rejected() {
         let data = node_graph_data(
@@ -1550,7 +1549,7 @@ mod tests {
         );
     }
 
-    /// Rule 38: a cycle in the node graph is rejected.
+    /// A cycle in the node graph is rejected.
     #[test]
     fn test_node_graph_cycle_rejected() {
         let data = node_graph_data(
@@ -1568,7 +1567,7 @@ mod tests {
         );
     }
 
-    /// Rule 38: a leaf before the final stage (mid-horizon leaf) is rejected.
+    /// A leaf before the final stage (mid-horizon leaf) is rejected.
     #[test]
     fn test_node_graph_mid_horizon_leaf_rejected() {
         let data = node_graph_data(
@@ -1589,7 +1588,7 @@ mod tests {
         );
     }
 
-    /// Rule 39: an edge that skips a stage is rejected naming both endpoints.
+    /// An edge that skips a stage is rejected naming both endpoints.
     #[test]
     fn test_node_graph_stage_skipping_edge_rejected() {
         let data = node_graph_data(
@@ -1605,7 +1604,7 @@ mod tests {
         );
     }
 
-    /// Rule 40: a stage with structurally identical sibling subtrees emits a
+    /// A stage with structurally identical sibling subtrees emits a
     /// recombinable-signature warning and the load succeeds.
     #[test]
     fn test_node_graph_recombinable_signature_warns() {
@@ -1713,7 +1712,7 @@ mod tests {
         );
     }
 
-    /// Rule 41 arm 1: `num_openings` absent at a stage carrying generated openings
+    /// Arm 1: `num_openings` absent at a stage carrying generated openings
     /// is rejected naming the stage.
     #[test]
     fn test_num_openings_required_at_generated_stage() {
@@ -1727,7 +1726,7 @@ mod tests {
         );
     }
 
-    /// Rule 41 arm 2: `num_openings` present at a stage carrying only external
+    /// Arm 2: `num_openings` present at a stage carrying only external
     /// openings is rejected as meaningless naming the stage.
     #[test]
     fn test_num_openings_meaningless_at_external_stage() {
@@ -1744,7 +1743,7 @@ mod tests {
         );
     }
 
-    /// Rule 42: a per-edge `annual_discount_rate_override` under `nodes[]` is
+    /// A per-edge `annual_discount_rate_override` under `nodes[]` is
     /// rejected naming the edge.
     #[test]
     fn test_edge_discount_override_rejected_under_nodes() {
@@ -1769,7 +1768,7 @@ mod tests {
         );
     }
 
-    /// Rule 42 on a fan: a source node with two out-edges, one carrying
+    /// On a fan: a source node with two out-edges, one carrying
     /// `annual_discount_rate_override`, is rejected naming that edge — the branching
     /// shape that motivated the rule.
     #[test]
@@ -1799,7 +1798,7 @@ mod tests {
         );
     }
 
-    /// Rule 43: `openings = {source: file}` under enumerated forward selection is
+    /// `openings = {source: file}` under enumerated forward selection is
     /// rejected, stating the generated tree is not consumed there.
     #[test]
     fn test_file_openings_rejected_under_enumerated() {
@@ -1813,7 +1812,7 @@ mod tests {
         );
     }
 
-    /// Rule 43: `openings = {source: file}` declared alongside a `nodes[]` policy
+    /// `openings = {source: file}` declared alongside a `nodes[]` policy
     /// graph is rejected — nodes[] declares the opening set.
     #[test]
     fn test_file_openings_rejected_with_nodes() {
@@ -1827,7 +1826,7 @@ mod tests {
         );
     }
 
-    /// Rule 43: `openings = {source: file}` under sampled selection with no
+    /// `openings = {source: file}` under sampled selection with no
     /// `nodes[]` is admitted — the chain-dialect user opening-tree file arm.
     #[test]
     fn test_file_openings_admitted_sampled_chain() {
@@ -1841,7 +1840,7 @@ mod tests {
         );
     }
 
-    /// Rule 44: a multi-node stage carrying `sampling_method` warns naming the stage
+    /// A multi-node stage carrying `sampling_method` warns naming the stage
     /// and the load succeeds.
     #[test]
     fn test_sampling_method_warns_at_multi_node_stage() {
@@ -1867,7 +1866,7 @@ mod tests {
         );
     }
 
-    // ── Study stage blocks (rule 52) ──────────────────────────────────────────
+    // ── Study stage blocks ────────────────────────────────────────────────────
 
     fn stage_with_block_hours(id: i32, hours: &[f64]) -> Stage {
         let mut stage = make_stage(id);

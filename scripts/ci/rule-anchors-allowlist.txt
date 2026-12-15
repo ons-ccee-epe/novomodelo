@@ -1,0 +1,53 @@
+# Allowlist for scripts/ci/check-rule-anchors.sh.
+#
+# A Pinned-by passage of .claude/rules/sddp.md may name, besides the tests and
+# functions that pin a contract, a datum the contract is about: a field, a
+# parameter, a serialized label. Such a name is not a fn, mod or def, so the
+# check cannot resolve it. A name listed here is exempt.
+#
+# Row format, one per line:
+#     name  # class
+# Text from the first `#` is an annotation. A row is stale, and fails the
+# check, when its name resolves as a fn, mod or def or when no Pinned-by
+# passage cites it.
+#
+# Classes:
+#   field   a struct or enum-variant field, config and manifest fields included.
+#   param   a function parameter or local binding.
+#   label   a serialized value or a generic-constraint term name.
+#   prefix  a test-name prefix that stands for a family of tests.
+#   method  a standard-library method.
+#
+# A renamed or removed test never gets a row: point the citation at its
+# successor.
+
+arc_arrival_density  # field
+arrival_density  # field
+block_deposits  # field
+block_mode  # field
+check_frequency  # field
+col_scale  # field
+column_order  # field
+commit_in  # field
+commit_out  # field
+decision_sets  # field
+dropped_source_slots  # field
+f_plus  # field
+final_lb  # field
+last_active_iter  # field
+max_local_fwd  # field
+node_id  # field
+plant_floor_hydro_indices  # field
+populated_count  # field
+post_study_water_stages  # field
+stage_weights  # field
+state_dimension  # field
+water_bucket_stages  # field
+within_stage_routing  # field
+block_idx  # param
+boundary_present  # param
+per_stage_mask  # param
+hydro_inflow  # label
+per_unit  # label
+level1_  # prefix
+to_bits  # method

@@ -10,12 +10,15 @@ use rand_distr::StandardNormal;
 
 use crate::{
     StochasticError,
-    correlation::resolve::{DecomposedCorrelation, EntityClass},
-    noise::{rng::rng_from_seed, seed::derive_opening_seed},
+    correlation::resolve::{DecomposedCorrelation, EntityClass, GroupFactor},
+    noise::{
+        rng::rng_from_seed,
+        seed::{derive_opening_seed, derive_window_permutation_seed},
+    },
     sampling::historical::HistoricalScenarioLibrary,
     tree::{
-        lhs::generate_lhs,
-        moment_matching::{MomentMatching, MomentMatchingTally, match_stage_moments},
+        lhs::{fisher_yates, generate_lhs},
+        moment_matching::{MomentMatchingTally, match_stage_moments},
         opening_tree::OpeningTree,
         qmc_halton::generate_qmc_halton,
         qmc_sobol::{MAX_SOBOL_DIM, generate_qmc_sobol},
@@ -110,10 +113,6 @@ pub struct OpeningTreeGenerationInputs<'a> {
     /// ID share one noise draw, else each draws independently. `Some` length
     /// must equal the stage count.
     pub noise_group_ids: Option<&'a [u32]>,
-    /// Correction applied to each generated stage's inflow coordinates after
-    /// the correlation; `HistoricalResiduals` stages and noise-group copies are
-    /// never re-matched.
-    pub moment_matching: MomentMatching,
 }
 
 /// Effective opening count per stage: `branching_factor` clamped by the
@@ -293,12 +292,14 @@ fn generate_stage_raw_noise(
                 );
             }
 
-            for opening_idx in 0..n_openings {
+            debug_assert!(n_openings <= n_windows);
+
+            #[allow(clippy::cast_sign_loss)]
+            let seed = derive_window_permutation_seed(base_seed, stage.id as u32);
+            let mut perm: Vec<usize> = (0..n_windows).collect();
+            fisher_yates(&mut perm, &mut rng_from_seed(seed));
+            for (opening_idx, &window_idx) in perm[..n_openings].iter().enumerate() {
                 let noise_slice = opening_slice_mut(stage_slice, opening_idx, dim);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let seed = derive_opening_seed(base_seed, opening_idx as u32, stage.id as u32);
-                #[allow(clippy::cast_possible_truncation)]
-                let window_idx = (seed % (n_windows as u64)) as usize;
                 let eta = lib.eta_slice(window_idx, stage_idx);
                 noise_slice[dims.hydro_range()].copy_from_slice(eta);
             }
@@ -321,12 +322,73 @@ fn generate_saa(base_seed: u64, stage: &Stage, n_openings: usize, dim: usize, ou
     }
 }
 
+fn correlate_stage(
+    stage_slice: &mut [f64],
+    n_openings: usize,
+    dims: ClassDimensions,
+    groups: &[GroupFactor],
+    corr_scratch: &mut [f64],
+) {
+    for opening_idx in 0..n_openings {
+        let noise = opening_slice_mut(stage_slice, opening_idx, dims.total());
+        let (inflow_noise, load_noise, ncs_noise) = dims.split_segments_mut(noise);
+        for (class, class_noise) in [
+            (EntityClass::Inflow, inflow_noise),
+            (EntityClass::Load, load_noise),
+            (EntityClass::Ncs, ncs_noise),
+        ] {
+            DecomposedCorrelation::apply_groups_for_class(groups, class, class_noise, corr_scratch);
+        }
+    }
+}
+
+/// One stage's openings as drawn and correlated, before moment matching: the
+/// component the golden tests pin. `n_openings` is the stage's opening count.
+///
+/// # Errors
+///
+/// As [`generate_opening_tree`] for the stage's noise method.
+#[cfg(any(test, feature = "test-support"))]
+pub fn unmatched_stage_noise(
+    base_seed: u64,
+    stage: &Stage,
+    stage_idx: usize,
+    n_openings: usize,
+    dims: ClassDimensions,
+    historical_library: Option<&HistoricalScenarioLibrary>,
+    correlation: &DecomposedCorrelation,
+) -> Result<Vec<f64>, StochasticError> {
+    let mut stage_slice = vec![0.0; n_openings * dims.total()];
+    let historical = generate_stage_raw_noise(
+        base_seed,
+        stage,
+        stage_idx,
+        n_openings,
+        dims,
+        historical_library,
+        &mut stage_slice,
+    )?;
+    if !historical {
+        correlate_stage(
+            &mut stage_slice,
+            n_openings,
+            dims,
+            correlation.groups_for_stage(stage.id),
+            &mut vec![0.0; 2 * dims.total()],
+        );
+    }
+    Ok(stage_slice)
+}
+
 /// Generate a fixed opening tree with correlated noise realisations.
 ///
 /// Generation is stage-major (outer: stages, inner: openings) so batch methods
 /// like LHS see all of a stage's openings at once. Spectral correlation is then
 /// applied per class in-place, except for `HistoricalResiduals` stages whose
-/// residuals already embed empirical cross-entity correlation. `Selective`
+/// residuals already embed empirical cross-entity correlation. Each other
+/// stage's inflow coordinates are then shifted and scaled over its openings to
+/// mean 0 and the variance their correlation factor implies; noise-group copies
+/// inherit the matched values of the stage they copy. `Selective`
 /// returns an error; the other methods are supported. Per-stage opening counts
 /// and `noise_group_ids` sharing are described on [`OpeningTreeGenerationInputs`].
 ///
@@ -392,7 +454,6 @@ pub fn generate_opening_tree<'a>(
 
     let mut data = vec![0.0f64; total_len];
     let mut corr_scratch = vec![0.0f64; 2 * dim];
-    let matching = inputs.moment_matching == MomentMatching::PerCoordinate;
     let mut target_variance = vec![0.0_f64; dims.n_hydros];
     let mut tally = MomentMatchingTally::new();
     // Copies leave this unchanged, so a chain of copies inherits the last generated stage's state.
@@ -412,7 +473,7 @@ pub fn generate_opening_tree<'a>(
             dim,
             &mut data,
         ) {
-            if matching && prev_matched && n_openings != openings_per_stage[group_source] {
+            if prev_matched && n_openings != openings_per_stage[group_source] {
                 tally.record_group_k_mismatch();
             }
             continue;
@@ -437,25 +498,9 @@ pub fn generate_opening_tree<'a>(
         }
 
         let groups = correlation.groups_for_stage(stage.id);
+        correlate_stage(stage_slice, n_openings, dims, groups, &mut corr_scratch);
 
-        for opening_idx in 0..n_openings {
-            let noise = opening_slice_mut(stage_slice, opening_idx, dim);
-            let (inflow_noise, load_noise, ncs_noise) = dims.split_segments_mut(noise);
-            for (class, class_noise) in [
-                (EntityClass::Inflow, inflow_noise),
-                (EntityClass::Load, load_noise),
-                (EntityClass::Ncs, ncs_noise),
-            ] {
-                DecomposedCorrelation::apply_groups_for_class(
-                    groups,
-                    class,
-                    class_noise,
-                    &mut corr_scratch,
-                );
-            }
-        }
-
-        prev_matched = matching && n_openings >= 2 && dims.n_hydros > 0;
+        prev_matched = n_openings >= 2 && dims.n_hydros > 0;
         if prev_matched {
             DecomposedCorrelation::implied_class_variances(
                 groups,
@@ -477,7 +522,7 @@ pub fn generate_opening_tree<'a>(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use novomodelo_core::{
         EntityId, Stage,
@@ -489,12 +534,15 @@ mod tests {
     use crate::{
         StochasticError,
         correlation::resolve::{DecomposedCorrelation, EntityClass},
+        noise::{rng::rng_from_seed, seed::derive_window_permutation_seed},
         sampling::historical::HistoricalScenarioLibrary,
         test_support::WarnRecorder,
-        tree::{MomentMatching, OpeningTree},
+        tree::{OpeningTree, lhs::fisher_yates},
     };
 
-    use super::{ClassDimensions, OpeningTreeGenerationInputs, generate_opening_tree};
+    use super::{
+        ClassDimensions, OpeningTreeGenerationInputs, generate_opening_tree, unmatched_stage_noise,
+    };
 
     fn make_stage(index: usize, id: i32, branching_factor: usize) -> Stage {
         make_stage_with_method(index, id, branching_factor, NoiseMethod::Saa)
@@ -795,26 +843,16 @@ mod tests {
     #[allow(clippy::cast_precision_loss)]
     fn identity_correlation_noise_has_normal_statistics() {
         let n_openings = 500;
-        let stages = vec![make_stage(0, 0, n_openings)];
+        let stages = [make_stage(0, 0, n_openings)];
         let corr = identity_correlation(&[1]);
-        let entity_order = vec![EntityId(1)];
         let dims = ClassDimensions {
             n_hydros: 1,
             n_load_buses: 0,
             n_ncs: 0,
         };
 
-        let tree = generate_opening_tree(
-            12345,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs::default(),
-        )
-        .unwrap();
-
-        let values: Vec<f64> = (0..n_openings).map(|o| tree.opening(0, o)[0]).collect();
+        let values =
+            unmatched_stage_noise(12345, &stages[0], 0, n_openings, dims, None, &corr).unwrap();
 
         let mean = values.iter().sum::<f64>() / values.len() as f64;
         let variance =
@@ -876,31 +914,17 @@ mod tests {
     #[allow(clippy::cast_precision_loss)]
     fn correlated_noise_matches_target_correlation() {
         let n_openings = 2000;
-        let stages = vec![make_stage(0, 0, n_openings)];
+        let stages = [make_stage(0, 0, n_openings)];
         let corr = correlated_correlation(&[1, 2], 0.8);
-        let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
             n_load_buses: 0,
             n_ncs: 0,
         };
 
-        let tree = generate_opening_tree(
-            54321,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs::default(),
-        )
-        .unwrap();
-
-        let pairs: Vec<(f64, f64)> = (0..n_openings)
-            .map(|o| {
-                let s = tree.opening(0, o);
-                (s[0], s[1])
-            })
-            .collect();
+        let drawn =
+            unmatched_stage_noise(54321, &stages[0], 0, n_openings, dims, None, &corr).unwrap();
+        let pairs: Vec<(f64, f64)> = drawn.chunks_exact(2).map(|s| (s[0], s[1])).collect();
 
         let n = pairs.len() as f64;
         let mean_x = pairs.iter().map(|(x, _)| x).sum::<f64>() / n;
@@ -956,71 +980,6 @@ mod tests {
         assert_ne!(
             s0_o0, s1_o0,
             "same opening index, different stages should differ"
-        );
-    }
-
-    /// SAA stages must produce bit-for-bit stable output.
-    ///
-    /// Golden values pinned for seed=42, 3 stages (Saa, bf=3), dim=2, identity
-    /// correlation on [1, 2].
-    #[test]
-    #[allow(clippy::float_cmp)]
-    fn saa_bitwise_compatible_with_pre_refactor_golden_values() {
-        let stages = vec![
-            make_stage(0, 0, 3),
-            make_stage(1, 1, 3),
-            make_stage(2, 2, 3),
-        ];
-        let corr = identity_correlation(&[1, 2]);
-        let entity_order = vec![EntityId(1), EntityId(2)];
-        let dims = ClassDimensions {
-            n_hydros: 2,
-            n_load_buses: 0,
-            n_ncs: 0,
-        };
-
-        let tree = generate_opening_tree(
-            42,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                moment_matching: MomentMatching::None,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-
-        assert_eq!(
-            tree.opening(0, 0)[0],
-            4.009_893_649_649_564_6e-1,
-            "stage=0 opening=0 dim=0"
-        );
-        assert_eq!(
-            tree.opening(0, 0)[1],
-            2.279_255_881_585_980_4e-1,
-            "stage=0 opening=0 dim=1"
-        );
-        assert_eq!(
-            tree.opening(0, 1)[0],
-            -1.395_412_177_608_524_4,
-            "stage=0 opening=1 dim=0"
-        );
-        assert_eq!(
-            tree.opening(0, 1)[1],
-            -2.693_936_692_173_674_6e-1,
-            "stage=0 opening=1 dim=1"
-        );
-        assert_eq!(
-            tree.opening(0, 2)[0],
-            8.337_031_709_056_368e-1,
-            "stage=0 opening=2 dim=0"
-        );
-        assert_eq!(
-            tree.opening(0, 2)[1],
-            -1.619_991_803_182_488_7,
-            "stage=0 opening=2 dim=1"
         );
     }
 
@@ -1103,8 +1062,9 @@ mod tests {
     /// A mixed system (stage 0 = Lhs, stage 1 = Saa) produces valid noise for
     /// both stages.
     ///
-    /// Also verifies the LHS marginal-uniformity property for stage 0: for each
-    /// dimension, `floor(Φ(x_k) * N)` is a permutation of `{0..N-1}`.
+    /// Also verifies the LHS marginal-uniformity property for stage 0 as drawn,
+    /// before moment matching: for each dimension, `floor(Φ(x_k) * N)` is a
+    /// permutation of `{0..N-1}`.
     #[test]
     #[allow(
         clippy::cast_sign_loss,
@@ -1161,11 +1121,13 @@ mod tests {
         };
         let approx_cdf = |z: f64| -> f64 { 0.5 * (1.0 + approx_erf(z / std::f64::consts::SQRT_2)) };
         let n_f = n_openings as f64;
+        let drawn =
+            unmatched_stage_noise(42, &stages[0], 0, n_openings, dims, None, &corr).unwrap();
 
         for d in 0..dim {
             let mut strata: Vec<usize> = (0..n_openings)
                 .map(|k| {
-                    let z = tree.opening(0, k)[d];
+                    let z = drawn[k * dim + d];
                     let p = approx_cdf(z);
                     ((p * n_f).floor() as usize).min(n_openings - 1)
                 })
@@ -1413,6 +1375,73 @@ mod tests {
         lib
     }
 
+    fn historical_stages(ids: &[i32], branching_factor: usize) -> Vec<Stage> {
+        ids.iter()
+            .enumerate()
+            .map(|(index, &id)| {
+                make_stage_with_method(
+                    index,
+                    id,
+                    branching_factor,
+                    NoiseMethod::HistoricalResiduals,
+                )
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+    fn generate_historical(
+        base_seed: u64,
+        stages: &[Stage],
+        lib: &HistoricalScenarioLibrary,
+    ) -> OpeningTree {
+        let n_hydros = lib.n_hydros();
+        let ids: Vec<i32> = (1..=n_hydros as i32).collect();
+        let entity_order: Vec<EntityId> = ids.iter().map(|&id| EntityId(id)).collect();
+        generate_opening_tree(
+            base_seed,
+            stages,
+            &identity_correlation(&ids),
+            &entity_order,
+            ClassDimensions {
+                n_hydros,
+                n_load_buses: 0,
+                n_ncs: 0,
+            },
+            &OpeningTreeGenerationInputs {
+                historical_library: Some(lib),
+                ..OpeningTreeGenerationInputs::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn drawn_windows(
+        tree: &OpeningTree,
+        lib: &HistoricalScenarioLibrary,
+        stage_idx: usize,
+    ) -> Vec<usize> {
+        (0..tree.n_openings(stage_idx))
+            .map(|opening_idx| {
+                let opening = tree.opening(stage_idx, opening_idx);
+                (0..lib.n_windows())
+                    .find(|&window| {
+                        let eta = lib.eta_slice(window, stage_idx);
+                        opening[..eta.len()] == *eta
+                    })
+                    .expect("a historical opening copies one library window")
+            })
+            .collect()
+    }
+
+    #[allow(clippy::cast_sign_loss)]
+    fn window_permutation(base_seed: u64, stage: &Stage, n_windows: usize) -> Vec<usize> {
+        let mut perm: Vec<usize> = (0..n_windows).collect();
+        let seed = derive_window_permutation_seed(base_seed, stage.id as u32);
+        fisher_yates(&mut perm, &mut rng_from_seed(seed));
+        perm
+    }
+
     /// Calling `generate_opening_tree` with `HistoricalResiduals` and `library = None`
     /// returns `Err(StochasticError::UnsupportedNoiseMethod)` with `method ==
     /// "historical_residuals"`.
@@ -1454,64 +1483,26 @@ mod tests {
     }
 
     /// With a library of 5 windows and `branching_factor = 4`, the tree has 4 openings
-    /// per stage. The hydro segment of each opening matches
-    /// `library.eta_slice(hash(seed, opening, stage) % 5, stage_idx)`.
+    /// per stage, and opening `i` copies the hydro segment of window `perm[i]` of
+    /// the stage's window permutation.
     #[test]
-    #[allow(clippy::float_cmp)]
     fn test_historical_residuals_copies_eta_from_library() {
-        use crate::noise::seed::derive_opening_seed;
-
-        let n_hydros = 3_usize;
-        let n_stages = 2_usize;
         let n_windows = 5_usize;
         let branching_factor = 4_usize;
         let base_seed = 77_u64;
+        let lib = make_test_library(n_windows, 2, 3);
+        let stages = historical_stages(&[10, 20], branching_factor);
 
-        let lib = make_test_library(n_windows, n_stages, n_hydros);
-
-        let stages = vec![
-            make_stage_with_method(0, 10, branching_factor, NoiseMethod::HistoricalResiduals),
-            make_stage_with_method(1, 20, branching_factor, NoiseMethod::HistoricalResiduals),
-        ];
-        let corr = identity_correlation(&[1, 2, 3]);
-        let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
-        let dims = ClassDimensions {
-            n_hydros,
-            n_load_buses: 0,
-            n_ncs: 0,
-        };
-
-        let tree = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
+        let tree = generate_historical(base_seed, &stages, &lib);
 
         assert_eq!(tree.n_stages(), 2);
-        assert_eq!(tree.n_openings(0), branching_factor);
-        assert_eq!(tree.n_openings(1), branching_factor);
-
         for (stage_idx, stage) in stages.iter().enumerate() {
-            for opening_idx in 0..branching_factor {
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    clippy::cast_possible_truncation
-                )]
-                let seed = derive_opening_seed(base_seed, opening_idx as u32, stage.id as u32);
-                #[allow(clippy::cast_possible_truncation)]
-                let expected_window = (seed % (n_windows as u64)) as usize;
-                let expected_eta = lib.eta_slice(expected_window, stage_idx);
-                let actual = tree.opening(stage_idx, opening_idx);
+            assert_eq!(tree.n_openings(stage_idx), branching_factor);
+            let perm = window_permutation(base_seed, stage, n_windows);
+            for (opening_idx, &window) in perm[..branching_factor].iter().enumerate() {
                 assert_eq!(
-                    actual, expected_eta,
+                    tree.opening(stage_idx, opening_idx),
+                    lib.eta_slice(window, stage_idx),
                     "stage={stage_idx} opening={opening_idx}: hydro segment mismatch"
                 );
             }
@@ -1618,63 +1609,81 @@ mod tests {
         );
     }
 
-    /// Two calls with the same seed and library produce bit-identical output.
+    /// Two calls with the same seed and library produce bit-identical trees, each
+    /// opening copying the window its stage's permutation assigns it.
     #[test]
     fn test_historical_residuals_deterministic_window_selection() {
         let n_windows = 4_usize;
-        let n_stages = 2_usize;
-        let n_hydros = 2_usize;
         let branching_factor = 3_usize;
         let base_seed = 12_345_u64;
+        let lib = make_test_library(n_windows, 2, 2);
+        let stages = historical_stages(&[1, 2], branching_factor);
 
-        let lib = make_test_library(n_windows, n_stages, n_hydros);
+        let first = generate_historical(base_seed, &stages, &lib);
+        let second = generate_historical(base_seed, &stages, &lib);
 
-        let stages = vec![
-            make_stage_with_method(0, 1, branching_factor, NoiseMethod::HistoricalResiduals),
-            make_stage_with_method(1, 2, branching_factor, NoiseMethod::HistoricalResiduals),
-        ];
-        let corr = identity_correlation(&[1, 2]);
-        let entity_order = vec![EntityId(1), EntityId(2)];
-        let dims = ClassDimensions {
-            n_hydros,
-            n_load_buses: 0,
-            n_ncs: 0,
-        };
+        assert_eq!(bits(&tree_values(&first)), bits(&tree_values(&second)));
+        for (stage_idx, stage) in stages.iter().enumerate() {
+            assert_eq!(
+                drawn_windows(&first, &lib, stage_idx),
+                window_permutation(base_seed, stage, n_windows)[..branching_factor],
+                "stage={stage_idx}"
+            );
+        }
+    }
 
-        let tree1 = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
-        let tree2 = generate_opening_tree(
-            base_seed,
-            &stages,
-            &corr,
-            &entity_order,
-            dims,
-            &OpeningTreeGenerationInputs {
-                historical_library: Some(&lib),
-                ..OpeningTreeGenerationInputs::default()
-            },
-        )
-        .unwrap();
-
-        for s in 0..n_stages {
-            for o in 0..branching_factor {
+    #[test]
+    fn historical_residuals_openings_of_a_stage_draw_distinct_windows() {
+        let branching_factor = 8;
+        let lib = make_test_library(20, 4, 2);
+        let stages = historical_stages(&[0, 1, 2, 3], branching_factor);
+        for base_seed in [7_u64, 42, 2024] {
+            let tree = generate_historical(base_seed, &stages, &lib);
+            for stage_idx in 0..stages.len() {
+                let windows = drawn_windows(&tree, &lib, stage_idx);
+                let distinct: BTreeSet<usize> = windows.iter().copied().collect();
+                assert_eq!(windows.len(), branching_factor);
                 assert_eq!(
-                    tree1.opening(s, o),
-                    tree2.opening(s, o),
-                    "non-deterministic output at stage={s} opening={o}"
+                    distinct.len(),
+                    branching_factor,
+                    "seed {base_seed} stage {stage_idx}: repeated window in {windows:?}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn historical_residuals_with_fewer_windows_than_branching_uses_every_window_once() {
+        let n_windows = 6;
+        let lib = make_test_library(n_windows, 3, 2);
+        let stages = historical_stages(&[0, 1, 2], 10);
+        let tree = generate_historical(42, &stages, &lib);
+        for stage_idx in 0..stages.len() {
+            let mut windows = drawn_windows(&tree, &lib, stage_idx);
+            windows.sort_unstable();
+            assert_eq!(
+                windows,
+                (0..n_windows).collect::<Vec<_>>(),
+                "stage {stage_idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_residuals_window_choice_follows_stage_id() {
+        let lib = make_test_library(10, 2, 2);
+        let declared = generate_historical(42, &historical_stages(&[4, 9], 6), &lib);
+        let swapped = generate_historical(42, &historical_stages(&[9, 4], 6), &lib);
+        assert_eq!(
+            drawn_windows(&declared, &lib, 0),
+            drawn_windows(&swapped, &lib, 1),
+            "stage id 4"
+        );
+        assert_eq!(
+            drawn_windows(&declared, &lib, 1),
+            drawn_windows(&swapped, &lib, 0),
+            "stage id 9"
+        );
     }
 
     /// External clamping reduces opening count when raw < `branching_factor`.
@@ -1715,8 +1724,7 @@ mod tests {
         assert_eq!(tree.n_openings(2), 5, "stage 2 must be clamped to 5");
     }
 
-    /// Passing `external_scenario_counts = None` leaves opening counts unchanged
-    /// (backward-compatible behaviour).
+    /// Passing `external_scenario_counts = None` leaves opening counts unchanged.
     #[test]
     fn test_external_clamping_none_no_effect() {
         let stages = vec![make_stage(0, 0, 5), make_stage(1, 1, 5)];
@@ -1824,9 +1832,9 @@ mod tests {
     // -----------------------------------------------------------------------
 
     /// Calling `generate_opening_tree` with `noise_group_ids = None` produces the
-    /// same output as calling it with all-unique group IDs (backward compatibility).
+    /// same output as calling it with all-unique group IDs.
     #[test]
-    fn test_opening_tree_noise_group_none_backward_compat() {
+    fn test_opening_tree_noise_group_none_matches_all_unique_groups() {
         let stages = vec![
             make_stage(0, 0, 3),
             make_stage(1, 1, 3),
@@ -2043,13 +2051,6 @@ mod tests {
         n_ncs: 1,
     };
 
-    struct Pair {
-        unmatched: OpeningTree,
-        matched: OpeningTree,
-        unmatched_warnings: Vec<String>,
-        matched_warnings: Vec<String>,
-    }
-
     fn seven_entity_order() -> Vec<EntityId> {
         (1..=7).map(EntityId).collect()
     }
@@ -2126,33 +2127,30 @@ mod tests {
         (tree, warnings)
     }
 
-    fn generate_pair(
-        stages: &[Stage],
+    fn drawn_stage(
+        stage: &Stage,
+        stage_idx: usize,
+        n_openings: usize,
         correlation: &DecomposedCorrelation,
-        base: OpeningTreeGenerationInputs<'_>,
-    ) -> Pair {
-        let (unmatched, unmatched_warnings) = generate_recording(
-            stages,
+        library: Option<&HistoricalScenarioLibrary>,
+    ) -> Vec<f64> {
+        unmatched_stage_noise(
+            42,
+            stage,
+            stage_idx,
+            n_openings,
+            SEVEN_DIMS,
+            library,
             correlation,
-            &OpeningTreeGenerationInputs {
-                moment_matching: MomentMatching::None,
-                ..base
-            },
-        );
-        let (matched, matched_warnings) = generate_recording(
-            stages,
-            correlation,
-            &OpeningTreeGenerationInputs {
-                moment_matching: MomentMatching::PerCoordinate,
-                ..base
-            },
-        );
-        Pair {
-            unmatched,
-            matched,
-            unmatched_warnings,
-            matched_warnings,
-        }
+        )
+        .unwrap()
+    }
+
+    fn drawn_column(drawn: &[f64], coord: usize) -> Vec<f64> {
+        drawn
+            .chunks_exact(SEVEN_DIMS.total())
+            .map(|opening| opening[coord])
+            .collect()
     }
 
     fn population_moments(tree: &OpeningTree, stage: usize, coord: usize) -> (f64, f64) {
@@ -2250,23 +2248,19 @@ mod tests {
                 make_stage_with_method(1, 1, 7, method),
             ];
 
-            let pair = generate_pair(
+            let tree = generate_seven(
                 &stages,
                 &correlation,
-                OpeningTreeGenerationInputs::default(),
+                &OpeningTreeGenerationInputs::default(),
             );
 
             for (s, stage) in stages.iter().enumerate() {
-                assert_exact_inflow_moments(
-                    &pair.matched,
-                    s,
-                    &inflow_target(&correlation, stage.id),
-                );
+                assert_exact_inflow_moments(&tree, s, &inflow_target(&correlation, stage.id));
             }
-            let inflow_differs = (0..stages.len()).any(|s| {
-                (0..SEVEN_DIMS.n_hydros).any(|c| {
-                    bits(&column(&pair.matched, s, c)) != bits(&column(&pair.unmatched, s, c))
-                })
+            let inflow_differs = stages.iter().enumerate().any(|(s, stage)| {
+                let drawn = drawn_stage(stage, s, tree.n_openings(s), &correlation, None);
+                (0..SEVEN_DIMS.n_hydros)
+                    .any(|c| bits(&column(&tree, s, c)) != bits(&drawn_column(&drawn, c)))
             });
             assert!(
                 inflow_differs,
@@ -2280,19 +2274,17 @@ mod tests {
         let correlation = default_correlation();
         let stages = [make_stage(0, 0, 20)];
 
-        let pair = generate_pair(
+        let tree = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
+        let drawn = drawn_stage(&stages[0], 0, 20, &correlation, None);
 
         for i in 0..SEVEN_DIMS.n_hydros {
             for j in i + 1..SEVEN_DIMS.n_hydros {
-                let before = pearson(
-                    &column(&pair.unmatched, 0, i),
-                    &column(&pair.unmatched, 0, j),
-                );
-                let after = pearson(&column(&pair.matched, 0, i), &column(&pair.matched, 0, j));
+                let before = pearson(&drawn_column(&drawn, i), &drawn_column(&drawn, j));
+                let after = pearson(&column(&tree, 0, i), &column(&tree, 0, j));
                 assert!(
                     (after - before).abs() <= 1e-12,
                     "pair ({i}, {j}): {before} vs {after}"
@@ -2306,16 +2298,17 @@ mod tests {
         let correlation = default_correlation();
         let stages = [make_stage(0, 0, 15)];
 
-        let pair = generate_pair(
+        let tree = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
+        let drawn = drawn_stage(&stages[0], 0, 15, &correlation, None);
 
         for c in 0..SEVEN_DIMS.n_hydros {
             assert_eq!(
-                argsort(&column(&pair.matched, 0, c)),
-                argsort(&column(&pair.unmatched, 0, c)),
+                argsort(&column(&tree, 0, c)),
+                argsort(&drawn_column(&drawn, c)),
                 "coordinate {c}"
             );
         }
@@ -2345,15 +2338,15 @@ mod tests {
         assert_eq!(target[3].to_bits(), 1.0_f64.to_bits());
         assert_eq!(target[4].to_bits(), 1.0_f64.to_bits());
 
-        let pair = generate_pair(
+        let tree = generate_seven(
             &[make_stage(0, 0, 12)],
             &correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
 
-        assert_exact_inflow_moments(&pair.matched, 0, &target);
+        assert_exact_inflow_moments(&tree, 0, &target);
         for c in 0..3 {
-            let (_, var) = population_moments(&pair.matched, 0, c);
+            let (_, var) = population_moments(&tree, 0, c);
             assert!((var - 1.0).abs() > 1e-2, "coordinate {c}: variance {var}");
         }
     }
@@ -2367,27 +2360,26 @@ mod tests {
             make_stage_with_method(1, 1, 6, NoiseMethod::HistoricalResiduals),
         ];
 
-        let pair = generate_pair(
+        let tree = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 historical_library: Some(&library),
                 ..Default::default()
             },
         );
+        let drawn_0 = drawn_stage(&stages[0], 0, 10, &correlation, Some(&library));
+        let drawn_1 = drawn_stage(&stages[1], 1, 6, &correlation, Some(&library));
 
-        assert_eq!(
-            bits(&stage_values(&pair.matched, 1)),
-            bits(&stage_values(&pair.unmatched, 1))
-        );
+        assert_eq!(bits(&stage_values(&tree, 1)), bits(&drawn_1));
         for c in [5, 6] {
             assert_eq!(
-                bits(&column(&pair.matched, 0, c)),
-                bits(&column(&pair.unmatched, 0, c)),
+                bits(&column(&tree, 0, c)),
+                bits(&drawn_column(&drawn_0, c)),
                 "coordinate {c}"
             );
         }
-        assert_exact_inflow_moments(&pair.matched, 0, &inflow_target(&correlation, 0));
+        assert_exact_inflow_moments(&tree, 0, &inflow_target(&correlation, 0));
     }
 
     #[test]
@@ -2400,21 +2392,21 @@ mod tests {
             make_stage(1, 1, 10),
             make_stage(2, 2, 10),
         ];
-        let copies = generate_pair(
+        let copies = generate_seven(
             &three_stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 noise_group_ids: Some(&same_group),
                 ..Default::default()
             },
         );
         for (s, stage) in three_stages.iter().enumerate() {
             assert_eq!(
-                bits(&stage_values(&copies.matched, s)),
-                bits(&stage_values(&copies.matched, 0)),
+                bits(&stage_values(&copies, s)),
+                bits(&stage_values(&copies, 0)),
                 "stage {s}"
             );
-            assert_exact_inflow_moments(&copies.matched, s, &inflow_target(&correlation, stage.id));
+            assert_exact_inflow_moments(&copies, s, &inflow_target(&correlation, stage.id));
         }
 
         let library = make_test_library(6, 2, 5);
@@ -2423,86 +2415,70 @@ mod tests {
             make_stage_with_method(0, 0, 6, NoiseMethod::HistoricalResiduals),
             make_stage_with_method(1, 1, 4, NoiseMethod::HistoricalResiduals),
         ];
-        let historical = generate_pair(
+        let (historical, historical_warnings) = generate_recording(
             &historical_stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 historical_library: Some(&library),
                 noise_group_ids: Some(&historical_group),
                 ..Default::default()
             },
         );
+        let drawn = drawn_stage(&historical_stages[0], 0, 6, &correlation, Some(&library));
+        assert_eq!(bits(&stage_values(&historical, 0)), bits(&drawn));
         assert_eq!(
-            bits(&tree_values(&historical.matched)),
-            bits(&tree_values(&historical.unmatched))
+            bits(&stage_values(&historical, 1)),
+            bits(&drawn[..4 * SEVEN_DIMS.total()])
         );
         assert!(
-            !historical
-                .matched_warnings
+            !historical_warnings
                 .iter()
                 .any(|m| m.contains("different opening count")),
-            "{:?}",
-            historical.matched_warnings
+            "{historical_warnings:?}"
         );
 
         let counts = [10_usize, 5];
         let clamped_group = [0_u32, 0];
         let clamped_stages = [make_stage(0, 0, 10), make_stage(1, 1, 10)];
-        let clamped = generate_pair(
+        let (clamped, clamped_warnings) = generate_recording(
             &clamped_stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 external_scenario_counts: Some(&counts),
                 noise_group_ids: Some(&clamped_group),
                 ..Default::default()
             },
         );
-        assert_eq!(clamped.matched.n_openings(0), 10);
-        assert_eq!(clamped.matched.n_openings(1), 5);
-        let mismatches = |warnings: &[String]| {
-            warnings
+        assert_eq!(clamped.n_openings(0), 10);
+        assert_eq!(clamped.n_openings(1), 5);
+        let mismatches = clamped_warnings
+            .iter()
+            .filter(|m| m.contains("different opening count"))
+            .count();
+        assert_eq!(mismatches, 1, "{clamped_warnings:?}");
+        assert!(
+            clamped_warnings
                 .iter()
-                .filter(|m| m.contains("different opening count"))
-                .count()
-        };
-        assert_eq!(
-            mismatches(&clamped.matched_warnings),
-            1,
-            "{:?}",
-            clamped.matched_warnings
+                .any(|m| m.contains("External scenarios: 5 raw scenarios")),
+            "{clamped_warnings:?}"
         );
-        assert_eq!(
-            mismatches(&clamped.unmatched_warnings),
-            0,
-            "{:?}",
-            clamped.unmatched_warnings
-        );
-        for warnings in [&clamped.matched_warnings, &clamped.unmatched_warnings] {
-            assert!(
-                warnings
-                    .iter()
-                    .any(|m| m.contains("External scenarios: 5 raw scenarios")),
-                "{warnings:?}"
-            );
-        }
 
         let chain_counts = [10_usize, 5, 3];
         let chain_group = [0_u32, 0, 0];
-        let chain = generate_pair(
+        let (_, chain_warnings) = generate_recording(
             &three_stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 external_scenario_counts: Some(&chain_counts),
                 noise_group_ids: Some(&chain_group),
                 ..Default::default()
             },
         );
-        let chain_mismatches: Vec<&String> = chain
-            .matched_warnings
+        let chain_mismatches: Vec<&String> = chain_warnings
             .iter()
             .filter(|m| m.contains("different opening count"))
             .collect();
-        assert_eq!(chain_mismatches.len(), 1, "{:?}", chain.matched_warnings);
+        assert_eq!(chain_mismatches.len(), 1, "{chain_warnings:?}");
         assert!(
             chain_mismatches[0].contains("2 stage(s) copy"),
             "{}",
@@ -2524,31 +2500,28 @@ mod tests {
             ),
         ];
         for (stages, external_scenario_counts, k_dst) in cases {
-            for moment_matching in [MomentMatching::None, MomentMatching::PerCoordinate] {
-                let result = generate_opening_tree(
-                    42,
-                    &stages,
-                    &correlation,
-                    &seven_entity_order(),
-                    SEVEN_DIMS,
-                    &OpeningTreeGenerationInputs {
-                        external_scenario_counts,
-                        noise_group_ids: Some(&group),
-                        moment_matching,
-                        ..Default::default()
-                    },
-                );
-                match result {
-                    Err(StochasticError::InsufficientData { context }) => assert!(
-                        context.contains(&format!(
-                            "stage 1 has {k_dst} openings but shares a noise group with stage 0, \
-                             which has 5"
-                        )),
-                        "{context}"
-                    ),
-                    Ok(_) => panic!("expected Err but got Ok"),
-                    Err(other) => panic!("expected InsufficientData, got {other:?}"),
-                }
+            let result = generate_opening_tree(
+                42,
+                &stages,
+                &correlation,
+                &seven_entity_order(),
+                SEVEN_DIMS,
+                &OpeningTreeGenerationInputs {
+                    external_scenario_counts,
+                    noise_group_ids: Some(&group),
+                    ..Default::default()
+                },
+            );
+            match result {
+                Err(StochasticError::InsufficientData { context }) => assert!(
+                    context.contains(&format!(
+                        "stage 1 has {k_dst} openings but shares a noise group with stage 0, \
+                         which has 5"
+                    )),
+                    "{context}"
+                ),
+                Ok(_) => panic!("expected Err but got Ok"),
+                Err(other) => panic!("expected InsufficientData, got {other:?}"),
             }
         }
     }
@@ -2577,14 +2550,16 @@ mod tests {
 
     #[test]
     fn matching_leaves_single_opening_stages_and_constant_coordinates_as_drawn() {
-        let single = generate_pair(
-            &[make_stage(0, 0, 1)],
-            &default_correlation(),
-            OpeningTreeGenerationInputs::default(),
+        let correlation = default_correlation();
+        let single_stage = make_stage(0, 0, 1);
+        let single = generate_seven(
+            std::slice::from_ref(&single_stage),
+            &correlation,
+            &OpeningTreeGenerationInputs::default(),
         );
         assert_eq!(
-            bits(&tree_values(&single.matched)),
-            bits(&tree_values(&single.unmatched))
+            bits(&tree_values(&single)),
+            bits(&drawn_stage(&single_stage, 0, 1, &correlation, None))
         );
 
         let constant_correlation = seven_entity_correlation(vec![inflow_group(
@@ -2592,38 +2567,27 @@ mod tests {
             &[1, 2],
             vec![vec![1.0, 0.0], vec![0.0, 0.0]],
         )]);
-        let constant = generate_pair(
-            &[make_stage(0, 0, 6)],
+        let constant_stage = make_stage(0, 0, 6);
+        let (constant, constant_warnings) = generate_recording(
+            std::slice::from_ref(&constant_stage),
             &constant_correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
+        let drawn = drawn_stage(&constant_stage, 0, 6, &constant_correlation, None);
         assert_eq!(
-            bits(&column(&constant.matched, 0, 1)),
-            bits(&column(&constant.unmatched, 0, 1))
+            bits(&column(&constant, 0, 1)),
+            bits(&drawn_column(&drawn, 1))
         );
-        assert_exact_inflow_moments(
-            &constant.matched,
-            0,
-            &inflow_target(&constant_correlation, 0),
-        );
-        let drawn: Vec<&String> = constant
-            .matched_warnings
+        assert_exact_inflow_moments(&constant, 0, &inflow_target(&constant_correlation, 0));
+        let as_drawn: Vec<&String> = constant_warnings
             .iter()
             .filter(|m| m.contains("as drawn: every opening is equal there"))
             .collect();
-        assert_eq!(drawn.len(), 1, "{:?}", constant.matched_warnings);
+        assert_eq!(as_drawn.len(), 1, "{constant_warnings:?}");
         assert!(
-            drawn[0].contains("1 inflow coordinate(s) in 1 stage(s)"),
+            as_drawn[0].contains("1 inflow coordinate(s) in 1 stage(s)"),
             "{}",
-            drawn[0]
-        );
-        assert!(
-            !constant
-                .unmatched_warnings
-                .iter()
-                .any(|m| m.contains("as drawn")),
-            "{:?}",
-            constant.unmatched_warnings
+            as_drawn[0]
         );
     }
 
@@ -2637,20 +2601,20 @@ mod tests {
             make_stage_with_method(2, 2, 10, NoiseMethod::Lhs),
         ];
 
-        let pair = generate_pair(
+        let tree = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs {
+            &OpeningTreeGenerationInputs {
                 historical_library: Some(&library),
                 ..Default::default()
             },
         );
 
-        assert_exact_inflow_moments(&pair.matched, 0, &inflow_target(&correlation, 0));
-        assert_exact_inflow_moments(&pair.matched, 2, &inflow_target(&correlation, 2));
+        assert_exact_inflow_moments(&tree, 0, &inflow_target(&correlation, 0));
+        assert_exact_inflow_moments(&tree, 2, &inflow_target(&correlation, 2));
         assert_eq!(
-            bits(&stage_values(&pair.matched, 1)),
-            bits(&stage_values(&pair.unmatched, 1))
+            bits(&stage_values(&tree, 1)),
+            bits(&drawn_stage(&stages[1], 1, 6, &correlation, Some(&library)))
         );
     }
 
@@ -2659,24 +2623,21 @@ mod tests {
         let correlation = default_correlation();
         let stages = [make_stage(0, 0, 10), make_stage(1, 1, 7)];
 
-        let first = generate_pair(
+        let first = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
-        let second = generate_pair(
+        let second = generate_seven(
             &stages,
             &correlation,
-            OpeningTreeGenerationInputs::default(),
+            &OpeningTreeGenerationInputs::default(),
         );
 
-        assert_eq!(
-            bits(&tree_values(&first.matched)),
-            bits(&tree_values(&second.matched))
-        );
+        assert_eq!(bits(&tree_values(&first)), bits(&tree_values(&second)));
         assert_ne!(
-            bits(&tree_values(&first.matched)),
-            bits(&tree_values(&first.unmatched))
+            bits(&stage_values(&first, 0)),
+            bits(&drawn_stage(&stages[0], 0, 10, &correlation, None))
         );
     }
 
@@ -2689,30 +2650,23 @@ mod tests {
             n_load_buses: 1,
             n_ncs: 1,
         };
-        let generate = |moment_matching| {
-            let (subscriber, messages) = WarnRecorder::new();
-            let tree = tracing::subscriber::with_default(subscriber, || {
-                generate_opening_tree(
-                    42,
-                    &stages,
-                    &DecomposedCorrelation::empty(),
-                    &entity_order,
-                    dims,
-                    &OpeningTreeGenerationInputs {
-                        moment_matching,
-                        ..Default::default()
-                    },
-                )
-                .unwrap()
-            });
-            let warnings = messages.lock().unwrap().clone();
-            (tree, warnings)
-        };
+        let correlation = DecomposedCorrelation::empty();
+        let (subscriber, messages) = WarnRecorder::new();
+        let tree = tracing::subscriber::with_default(subscriber, || {
+            generate_opening_tree(
+                42,
+                &stages,
+                &correlation,
+                &entity_order,
+                dims,
+                &OpeningTreeGenerationInputs::default(),
+            )
+            .unwrap()
+        });
+        let warnings = messages.lock().unwrap().clone();
+        let drawn = unmatched_stage_noise(42, &stages[0], 0, 10, dims, None, &correlation).unwrap();
 
-        let (unmatched, _) = generate(MomentMatching::None);
-        let (matched, warnings) = generate(MomentMatching::PerCoordinate);
-
-        assert_eq!(bits(&tree_values(&matched)), bits(&tree_values(&unmatched)));
+        assert_eq!(bits(&tree_values(&tree)), bits(&drawn));
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

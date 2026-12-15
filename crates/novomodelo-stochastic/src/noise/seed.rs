@@ -5,10 +5,11 @@
 //!
 //! Domain separation: SipHash-1-3 folds message length into its state, so the
 //! variants' differing wire-format lengths (20 / 16 / 12 bytes), the grouped
-//! variant's `0x01` prefix, and the class variant's `0x02` prefix over
-//! `9 + len(class)` bytes keep their outputs distinct even when the numeric
-//! arguments overlap. Changing a function's byte layout breaks this and the
-//! golden-value tests.
+//! variant's `0x01` prefix, the class variant's `0x02` prefix over
+//! `9 + len(class)` bytes, and the window-permutation variant's `0x03` prefix
+//! over 13 bytes keep their outputs distinct even when the numeric arguments
+//! overlap. Changing a function's byte layout breaks this and the golden-value
+//! tests.
 
 use siphasher::sip::SipHasher13;
 use std::hash::Hasher;
@@ -87,11 +88,22 @@ pub fn derive_class_forward_seed(forward_seed: u64, class: EntityClass) -> u64 {
     hasher.finish()
 }
 
+/// Derive the seed of one stage's historical-window permutation from
+/// `(base_seed, stage_id)`.
+#[must_use]
+pub(crate) fn derive_window_permutation_seed(base_seed: u64, stage_id: u32) -> u64 {
+    let mut hasher = SipHasher13::new();
+    hasher.write(&[0x03]);
+    hasher.write(&base_seed.to_le_bytes());
+    hasher.write(&stage_id.to_le_bytes());
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         derive_class_forward_seed, derive_forward_seed, derive_forward_seed_grouped,
-        derive_opening_seed, derive_stage_seed,
+        derive_opening_seed, derive_stage_seed, derive_window_permutation_seed,
     };
     use crate::EntityClass;
 
@@ -295,5 +307,30 @@ mod tests {
         assert_ne!(load, ncs);
         assert_ne!(load, 42);
         assert_ne!(ncs, 42);
+    }
+
+    // -------------------------------------------------------------------------
+    // derive_window_permutation_seed: golden value and domain separation
+    // -------------------------------------------------------------------------
+
+    /// Golden value recorded from siphasher 1.0.4 with zero key; it fixes the
+    /// window each `historical_residuals` opening copies.
+    #[test]
+    fn window_permutation_seed_golden_value() {
+        assert_eq!(
+            derive_window_permutation_seed(42, 0),
+            15_166_667_276_423_305_421_u64
+        );
+    }
+
+    /// The `0x03` prefix keeps the permutation stream apart from the stage
+    /// stream the batch methods draw.
+    #[test]
+    fn window_permutation_seed_differs_from_stage_and_opening_seeds() {
+        for stage_id in [0, 1, 7] {
+            let seed = derive_window_permutation_seed(42, stage_id);
+            assert_ne!(seed, derive_stage_seed(42, stage_id));
+            assert_ne!(seed, derive_opening_seed(42, 0, stage_id));
+        }
     }
 }

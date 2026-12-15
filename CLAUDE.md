@@ -129,8 +129,10 @@ CI's `schemas` job diffs `schemas/` against the live export and fails on drift:
 
 When editing any rule here or under `.claude/rules/`, regenerate the Kiro
 steering mirror — `.claude/` is the single source of truth and `.kiro/steering/`
-is generated from it:
-→ `python scripts/gen/sync-kiro-steering.py` (never hand-edit `.kiro/steering/`)
+is generated from it. The `paths:` frontmatter of `.claude/rules/sddp.md` is
+generated from its `Read:` clauses, so regenerate it first:
+→ `bash scripts/ci/check-rule-anchors.sh --write-paths`
+→ `python3 scripts/gen/sync-kiro-steering.py` (never hand-edit `.kiro/steering/`)
 
 ---
 

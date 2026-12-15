@@ -2,9 +2,11 @@
 //!
 //! The three-tier cascade (global defaults → entity overrides → stage overrides)
 //! is evaluated once during input loading; these containers hold the result.
-//! Penalties resolve in exactly these three tiers; bounds add a per-block
-//! overlay ([`ResolvedBlockBounds`]) that wins over the stage cell. Populated
-//! by `novomodelo-io`; never modified after construction.
+//! Penalties resolve in exactly these three tiers, except a bus's deficit
+//! segment depths, which cascade block > stage > the bus's own curve
+//! ([`ResolvedDeficitDepths`]); bounds add a per-block overlay
+//! ([`ResolvedBlockBounds`]) that wins over the stage cell. Populated by
+//! `novomodelo-io` while a case loads.
 //!
 //! Every public symbol is re-exported here so both the curated flat surface in
 //! `lib.rs` and the `novomodelo_core::resolved::Symbol` module path resolve to the
@@ -12,6 +14,7 @@
 
 mod block_bounds;
 mod bounds;
+mod bus_deficit;
 mod factors;
 mod generic;
 mod group_bounds;
@@ -25,6 +28,7 @@ pub use bounds::{
     BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, HydroBlockBounds, HydroStageBounds,
     LineBlockBounds, PumpingBlockBounds, ResolvedBounds, ThermalBlockBounds,
 };
+pub use bus_deficit::{DeficitDepthOverride, ResolvedDeficitDepths};
 pub use factors::{ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors};
 pub use generic::{GenericConstraintBoundEntry, ResolvedGenericConstraintBounds};
 pub use group_bounds::{

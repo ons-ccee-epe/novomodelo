@@ -1,6 +1,6 @@
 [package]
 name = "novomodelo-solver"
-description = "LP/MIP solver abstraction layer with HiGHS backend for power system optimization"
+description = "LP solver abstraction layer with HiGHS backend for power system optimization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

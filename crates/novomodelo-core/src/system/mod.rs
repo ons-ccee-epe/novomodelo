@@ -135,7 +135,7 @@ pub struct System {
     external_ncs_scenarios: Vec<ExternalNcsRow>,
 
     /// Post-study boundary calendar and per-`(thermal, post-study stage)`
-    /// cost/bounds; `None` when `post_study_stages.json` is absent (inert).
+    /// cost/bounds; `None` when the case declares no post-study input (inert).
     /// Boundary-only input: never a dispatched stage in `system.stages()`.
     post_study_stages: Option<PostStudyStages>,
 }
@@ -537,7 +537,7 @@ impl System {
     }
 
     /// Returns the post-study boundary calendar and cost/bounds, or `None` when
-    /// `post_study_stages.json` was absent at case-load time.
+    /// the case declares no post-study input.
     #[must_use]
     pub fn post_study_stages(&self) -> Option<&PostStudyStages> {
         self.post_study_stages.as_ref()
@@ -627,10 +627,12 @@ mod tests {
     };
     #[cfg(feature = "serde")]
     use crate::test_support::{
-        HydroUnitSpec, HydroUnitStateSpec, ThermalUnitSpec, ThermalUnitStateSpec, UnitGroupSpec,
-        make_hydro_unit, make_hydro_unit_state, make_thermal_unit, make_thermal_unit_state,
-        make_unit_group,
+        HydroUnitSpec, HydroUnitStateSpec, UnitGroupSpec, date_time, make_hydro_unit,
+        make_hydro_unit_state, make_thermal_unit, make_thermal_unit_past_generation,
+        make_thermal_unit_state, make_unit_group,
     };
+    #[cfg(feature = "serde")]
+    use crate::{PowerTrajectory, ThermalUnit, ThermalUnitInitialState};
     use chrono::NaiveDate;
 
     #[test]
@@ -1796,7 +1798,7 @@ mod tests {
     // ---- Extended System tests ----------------------------------------------
 
     #[test]
-    fn test_system_backward_compat() {
+    fn test_empty_system_builder_builds_an_empty_system() {
         let system = SystemBuilder::new().build().expect("empty system is valid");
         assert_eq!(system.n_buses(), 0);
         assert_eq!(system.n_hydros(), 0);
@@ -2055,25 +2057,39 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
-    fn postcard_wire_bytes_are_identical_regardless_of_thermal_unit_state_declaration_order() {
+    fn postcard_wire_bytes_are_identical_regardless_of_thermal_unit_state_and_window_declaration_order()
+     {
         let plant = |id| {
             make_thermal(ThermalSpec {
                 id,
                 bus_id: 1,
                 units: [1, 2]
                     .into_iter()
-                    .map(|unit_id| {
-                        make_thermal_unit(ThermalUnitSpec {
-                            id: unit_id,
-                            max_generation_mw: 60.0,
-                            ..Default::default()
-                        })
+                    .map(|unit_id| ThermalUnit {
+                        max_generation_mw: 60.0,
+                        ..make_thermal_unit(unit_id)
                     })
                     .collect(),
                 ..Default::default()
             })
         };
-        let make_system = |order: [(i32, i32); 3]| {
+        let windows = vec![
+            make_thermal_unit_past_generation(
+                1,
+                1,
+                "2023-12-31T23:00:00",
+                "2024-01-01T00:00:00",
+                30.0,
+            ),
+            make_thermal_unit_past_generation(
+                2,
+                2,
+                "2023-12-31T22:00:00",
+                "2023-12-31T23:00:00",
+                20.0,
+            ),
+        ];
+        let make_system = |order: [(i32, i32); 4], windows| {
             SystemBuilder::new()
                 .buses(vec![make_bus(BusSpec {
                     id: 1,
@@ -2084,26 +2100,29 @@ mod tests {
                 .initial_conditions(InitialConditions {
                     thermal_unit_states: order
                         .into_iter()
-                        .map(|(thermal_id, unit_id)| {
-                            make_thermal_unit_state(ThermalUnitStateSpec {
-                                thermal_id,
-                                unit_id,
-                                ..Default::default()
-                            })
-                        })
+                        .map(|(thermal_id, unit_id)| make_thermal_unit_state(thermal_id, unit_id))
                         .collect(),
+                    thermal_unit_past_generation: windows,
                     ..InitialConditions::default()
                 })
                 .build()
                 .expect("valid system")
         };
 
-        let bytes_a = postcard::to_allocvec(&make_system([(2, 1), (1, 2), (1, 1)])).unwrap();
-        let bytes_b = postcard::to_allocvec(&make_system([(1, 1), (2, 1), (1, 2)])).unwrap();
+        let bytes_a = postcard::to_allocvec(&make_system(
+            [(2, 2), (2, 1), (1, 2), (1, 1)],
+            windows.clone(),
+        ))
+        .unwrap();
+        let bytes_b = postcard::to_allocvec(&make_system(
+            [(1, 1), (2, 1), (1, 2), (2, 2)],
+            windows.into_iter().rev().collect(),
+        ))
+        .unwrap();
 
         assert_eq!(
             bytes_a, bytes_b,
-            "wire bytes must not depend on thermal unit state declaration order"
+            "wire bytes must not depend on thermal unit state or window declaration order"
         );
     }
 
@@ -2405,26 +2424,32 @@ mod tests {
             id: 2,
             bus_id: 1,
             units: vec![
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 2,
+                ThermalUnit {
                     max_generation_mw: 40.0,
-                    ..Default::default()
-                }),
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 4,
+                    ..make_thermal_unit(2)
+                },
+                ThermalUnit {
                     min_generation_mw: 20.0,
                     max_generation_mw: 40.0,
-                    startup_ramp_mw: vec![10.0, 20.0],
-                    shutdown_ramp_mw: vec![20.0],
-                    ..Default::default()
-                }),
-                make_thermal_unit(ThermalUnitSpec {
-                    id: 6,
+                    startup_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![10.0, 20.0],
+                    },
+                    shutdown_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![20.0],
+                    },
+                    ..make_thermal_unit(4)
+                },
+                ThermalUnit {
                     min_generation_mw: 30.0,
                     max_generation_mw: 40.0,
-                    startup_ramp_mw: vec![5.0, 10.0, 15.0, 30.0],
-                    ..Default::default()
-                }),
+                    startup_trajectory: PowerTrajectory {
+                        step_hours: 0.5,
+                        levels_mw: vec![5.0, 10.0, 15.0, 30.0],
+                    },
+                    ..make_thermal_unit(6)
+                },
             ],
             ..Default::default()
         });
@@ -2436,6 +2461,13 @@ mod tests {
                 ..Default::default()
             })])
             .thermals(vec![no_units_thermal, three_units_thermal])
+            .initial_conditions(InitialConditions {
+                thermal_unit_states: [2, 4, 6]
+                    .into_iter()
+                    .map(|unit_id| make_thermal_unit_state(2, unit_id))
+                    .collect(),
+                ..InitialConditions::default()
+            })
             .build()
             .expect("valid system");
 
@@ -2463,12 +2495,9 @@ mod tests {
                 bus_id: 1,
                 units: unit_ids
                     .into_iter()
-                    .map(|id| {
-                        make_thermal_unit(ThermalUnitSpec {
-                            id,
-                            max_generation_mw: 40.0,
-                            ..Default::default()
-                        })
+                    .map(|id| ThermalUnit {
+                        max_generation_mw: 40.0,
+                        ..make_thermal_unit(id)
                     })
                     .collect(),
                 ..Default::default()
@@ -2480,6 +2509,13 @@ mod tests {
                     ..Default::default()
                 })])
                 .thermals(vec![thermal])
+                .initial_conditions(InitialConditions {
+                    thermal_unit_states: unit_ids
+                        .into_iter()
+                        .map(|unit_id| make_thermal_unit_state(1, unit_id))
+                        .collect(),
+                    ..InitialConditions::default()
+                })
                 .build()
                 .expect("valid system")
         };
@@ -2599,7 +2635,7 @@ mod tests {
             LineBlockBounds, LineStagePenalties, LinearTerm, NcsStagePenalties,
             PenaltiesCountsSpec, PenaltiesDefaults, PenaltyBasis, PolicyGraphType, PostStudyStage,
             PumpingBlockBounds, RecentObservation, SlackConfig, ThermalBlockBounds,
-            ThermalUnitStatus, Transition, VariableRef, WaterBucketStages,
+            ThermalUnitSwitch, Transition, VariableRef, WaterBucketStages,
         };
 
         let bus1 = {
@@ -2709,26 +2745,38 @@ mod tests {
             ..Default::default()
         });
         thermal1.units = vec![
-            make_thermal_unit(ThermalUnitSpec {
-                id: 1,
+            ThermalUnit {
                 name: "T1-U1".to_string(),
                 min_generation_mw: 20.0,
                 max_generation_mw: 60.0,
                 min_up_time_hours: 4.0,
                 min_down_time_hours: 2.0,
-                startup_ramp_mw: vec![10.0, 20.0],
-                shutdown_ramp_mw: vec![20.0, 5.0],
-            }),
-            make_thermal_unit(ThermalUnitSpec {
-                id: 2,
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![10.0, 20.0],
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: vec![20.0, 5.0],
+                },
+                ..make_thermal_unit(1)
+            },
+            ThermalUnit {
                 name: "T1-U2".to_string(),
                 min_generation_mw: 30.0,
                 max_generation_mw: 60.0,
                 min_up_time_hours: 0.0,
                 min_down_time_hours: 0.0,
-                startup_ramp_mw: Vec::new(),
-                shutdown_ramp_mw: Vec::new(),
-            }),
+                startup_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: Vec::new(),
+                },
+                shutdown_trajectory: PowerTrajectory {
+                    step_hours: 0.5,
+                    levels_mw: Vec::new(),
+                },
+                ..make_thermal_unit(2)
+            },
         ];
         let line1 = make_line(LineSpec {
             id: 1,
@@ -2855,7 +2903,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 2,
-                k_max: 1,
             },
             &BoundsDefaults {
                 hydro: HydroStageBounds {
@@ -2876,7 +2923,7 @@ mod tests {
                 },
                 thermal_block: ThermalBlockBounds {
                     min_generation_mw: 10.0,
-                    max_generation_mw: 150.0,
+                    max_generation_mw: 120.0,
                     cost_per_mwh: 85.0,
                 },
                 line_block: LineBlockBounds {
@@ -3017,21 +3064,24 @@ mod tests {
                 value_m3s: 320.0,
             }],
             thermal_unit_states: vec![
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 1,
-                    status: ThermalUnitStatus::StartingUp,
-                    time_in_state_hours: 0.5,
-                    previous_generation_mw: 10.0,
-                }),
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 2,
-                    status: ThermalUnitStatus::Off,
-                    time_in_state_hours: 12.0,
-                    previous_generation_mw: 0.0,
-                }),
+                ThermalUnitInitialState {
+                    last_switch: ThermalUnitSwitch::On,
+                    switched_at: date_time("2023-12-31T23:30:00"),
+                    ..make_thermal_unit_state(1, 1)
+                },
+                ThermalUnitInitialState {
+                    last_switch: ThermalUnitSwitch::On,
+                    switched_at: date_time("2023-12-31T12:00:00"),
+                    ..make_thermal_unit_state(1, 2)
+                },
             ],
+            thermal_unit_past_generation: vec![make_thermal_unit_past_generation(
+                1,
+                2,
+                "2023-12-31T23:00:00",
+                "2024-01-01T00:00:00",
+                45.0,
+            )],
             hydro_unit_states: vec![
                 make_hydro_unit_state(HydroUnitStateSpec {
                     hydro_id: 1,

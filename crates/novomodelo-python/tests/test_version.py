@@ -12,14 +12,13 @@ from __future__ import annotations
 
 
 def test_version_info_returns_dict() -> None:
-    """version_info returns a dict with the expected keys."""
+    """version_info returns a dict with exactly the fields novomodelo version prints."""
     import novomodelo
 
     info = novomodelo.version_info()
 
     assert isinstance(info, dict)
-    for key in ("version", "solver", "comm", "zstd", "arch", "build"):
-        assert key in info
+    assert set(info) == {"version", "solver", "comm", "codecs", "arch", "build"}
 
 
 def test_version_matches_module_version() -> None:
@@ -52,11 +51,10 @@ def test_solver_string_format() -> None:
     assert parts[1]  # a non-empty version token follows the backend name
 
 
-def test_zstd_enabled_and_build_known() -> None:
-    """zstd is enabled and build is one of debug/release."""
+def test_build_is_debug_or_release() -> None:
+    """build is one of debug/release."""
     import novomodelo
 
     info = novomodelo.version_info()
 
-    assert info["zstd"] == "enabled"
     assert info["build"] in ("debug", "release")

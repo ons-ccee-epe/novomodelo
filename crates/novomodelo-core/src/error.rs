@@ -2,7 +2,9 @@
 
 use core::fmt;
 
-use crate::{EntityId, ThermalUnitTransition};
+use chrono::NaiveDateTime;
+
+use crate::{EntityId, ThermalUnitTrajectoryKind};
 
 /// Errors produced during System construction and validation.
 ///
@@ -80,9 +82,10 @@ pub enum ValidationError {
     InsufficientThermalUnitCapacity {
         /// Plant whose units fall short.
         thermal_id: EntityId,
-        /// Compensated sum of the units' maximum generation \[MW\].
+        /// Sum of the units' maximum generation \[MW\].
         units_max_mw: f64,
-        /// Declared plant maximum generation \[MW\].
+        /// Largest effective plant maximum over the base and the study's resolved block bounds
+        /// \[MW\].
         plant_max_mw: f64,
     },
     /// A thermal unit initial state breaks a [`ThermalUnitStateViolation`] rule.
@@ -93,6 +96,18 @@ pub enum ValidationError {
         unit_id: EntityId,
         /// Rule the record breaks.
         violation: ThermalUnitStateViolation,
+    },
+    /// A thermal unit past-generation window breaks a [`ThermalUnitPastGenerationViolation`]
+    /// rule.
+    InvalidThermalUnitPastGeneration {
+        /// Plant of the window.
+        thermal_id: EntityId,
+        /// Unit of the window.
+        unit_id: EntityId,
+        /// Start of the window.
+        start: NaiveDateTime,
+        /// Rule the window breaks.
+        violation: ThermalUnitPastGenerationViolation,
     },
     /// A hydro unit group breaks a [`HydroUnitGroupViolation`] rule.
     InvalidHydroUnitGroup {
@@ -149,28 +164,36 @@ pub enum ThermalUnitViolation {
         /// Declared minimum down time \[h\].
         min_down_time_hours: f64,
     },
-    /// A ramp level lies outside `0..=min_generation_mw`.
-    RampLevelOutOfRange {
+    /// The trajectory step is not a positive whole number of seconds, or the trajectory duration
+    /// overflows 64-bit seconds.
+    InvalidTrajectoryStep {
+        /// Trajectory with the invalid step.
+        kind: ThermalUnitTrajectoryKind,
+        /// Declared step \[h\].
+        step_hours: f64,
+    },
+    /// A trajectory level lies outside `0..=min_generation_mw`.
+    TrajectoryLevelOutOfRange {
         /// Trajectory holding the level.
-        transition: ThermalUnitTransition,
+        kind: ThermalUnitTrajectoryKind,
         /// Position of the level within the trajectory.
         index: usize,
         /// Declared level \[MW\].
         level_mw: f64,
     },
-    /// A ramp is decreasing at startup or increasing at shutdown.
-    RampNotMonotone {
+    /// A trajectory is decreasing at startup or increasing at shutdown.
+    TrajectoryNotMonotone {
         /// Trajectory that is not monotone.
-        transition: ThermalUnitTransition,
+        kind: ThermalUnitTrajectoryKind,
         /// Position of the first level that breaks the order.
         index: usize,
     },
-    /// The last startup level or the first shutdown level is not `min_generation_mw`.
-    RampEndpointNotAtMinimum {
-        /// Trajectory whose endpoint is wrong.
-        transition: ThermalUnitTransition,
-        /// Declared endpoint level \[MW\].
-        level_mw: f64,
+    /// The unit minimum exceeds the plant's largest effective maximum.
+    MinGenerationAbovePlantMax {
+        /// Declared minimum generation \[MW\].
+        min_generation_mw: f64,
+        /// Largest effective plant maximum \[MW\].
+        plant_max_mw: f64,
     },
 }
 
@@ -184,37 +207,53 @@ pub enum ThermalUnitStateViolation {
     UnknownThermal,
     /// The plant declares no unit with the record's `unit_id`.
     UnknownUnit,
-    /// Time in state is negative or not finite.
-    InvalidTimeInState {
-        /// Declared time in the current state \[h\].
-        time_in_state_hours: f64,
+    /// The plant declares this unit but no record has its key.
+    MissingRecord,
+    /// The last switch lies after the study start.
+    SwitchedAfterStudyStart {
+        /// Time of the last switch.
+        switched_at: NaiveDateTime,
+        /// Study start.
+        t0: NaiveDateTime,
     },
-    /// Previous generation is negative or not finite.
-    InvalidPreviousGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
+    /// The unit is dispatchable at the study start and has no past-generation window.
+    MissingPastGeneration,
+}
+
+/// Rule a thermal unit past-generation window breaks, carried by
+/// [`ValidationError::InvalidThermalUnitPastGeneration`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ThermalUnitPastGenerationViolation {
+    /// No thermal plant has the window's `thermal_id`.
+    UnknownThermal,
+    /// The plant declares no unit with the window's `unit_id`.
+    UnknownUnit,
+    /// The window ends at or before its start.
+    EmptyOrInverted {
+        /// End of the window.
+        end: NaiveDateTime,
     },
-    /// Status `Off` with a non-zero previous generation.
-    OffWithGeneration {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
+    /// The window starts before the previous window of the same unit ends.
+    Overlap {
+        /// End of the previous window.
+        previous_end: NaiveDateTime,
     },
-    /// Status `On` with a previous generation outside the unit's generation bounds.
-    OnOutsideBounds {
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-        /// Unit minimum generation \[MW\].
-        min_generation_mw: f64,
-        /// Unit maximum generation \[MW\].
+    /// The unit's newest window does not end at the study start.
+    NewestNotEndingAtStudyStart {
+        /// End of the newest window.
+        end: NaiveDateTime,
+        /// Study start.
+        t0: NaiveDateTime,
+    },
+    /// The window value lies outside `[0, max_generation_mw]` of its unit.
+    ValueOutOfRange {
+        /// Window value, in MW.
+        value_mw: f64,
+        /// Maximum generation of the unit, in MW.
         max_generation_mw: f64,
     },
-    /// Transient status whose previous generation equals no sub-minimum level of its ramp.
-    GenerationNotOnTrajectory {
-        /// Trajectory the status follows.
-        transition: ThermalUnitTransition,
-        /// Declared previous generation \[MW\].
-        previous_generation_mw: f64,
-    },
+    /// The unit is not dispatchable at the study start.
+    UnitNotDispatchable,
 }
 
 /// Rule a hydro unit group breaks, carried by [`ValidationError::InvalidHydroUnitGroup`].
@@ -224,14 +263,14 @@ pub enum HydroUnitGroupViolation {
     DuplicateId,
     /// The units' maximum generation sums to less than the group maximum.
     InsufficientGenerationCapacity {
-        /// Compensated sum of the units' maximum generation \[MW\].
+        /// Sum of the units' maximum generation \[MW\].
         units_max_mw: f64,
         /// Declared group maximum generation \[MW\].
         group_max_mw: f64,
     },
     /// The units' maximum turbined flow sums to less than the group maximum.
     InsufficientTurbinedCapacity {
-        /// Compensated sum of the units' maximum turbined flow \[m³/s\].
+        /// Sum of the units' maximum turbined flow \[m³/s\].
         units_max_m3s: f64,
         /// Declared group maximum turbined flow \[m³/s\].
         group_max_m3s: f64,
@@ -326,10 +365,10 @@ pub enum HydroUnitStateViolation {
     },
 }
 
-fn ramp_name(transition: ThermalUnitTransition) -> &'static str {
-    match transition {
-        ThermalUnitTransition::StartingUp => "startup",
-        ThermalUnitTransition::ShuttingDown => "shutdown",
+fn trajectory_name(kind: ThermalUnitTrajectoryKind) -> &'static str {
+    match kind {
+        ThermalUnitTrajectoryKind::Startup => "startup",
+        ThermalUnitTrajectoryKind::Shutdown => "shutdown",
     }
 }
 
@@ -393,6 +432,16 @@ impl fmt::Display for ValidationError {
                 f,
                 "initial state of thermal {thermal_id} unit {unit_id} is invalid: {violation}"
             ),
+            Self::InvalidThermalUnitPastGeneration {
+                thermal_id,
+                unit_id,
+                start,
+                violation,
+            } => write!(
+                f,
+                "past-generation window of thermal {thermal_id} unit {unit_id} \
+                 starting {start} is invalid: {violation}"
+            ),
             Self::InvalidHydroUnitGroup {
                 hydro_id,
                 group_id,
@@ -446,27 +495,32 @@ impl fmt::Display for ThermalUnitViolation {
                 f,
                 "min_down_time_hours must be finite and >= 0, got {min_down_time_hours}"
             ),
-            Self::RampLevelOutOfRange {
-                transition,
+            Self::InvalidTrajectoryStep { kind, step_hours } => write!(
+                f,
+                "{} trajectory step_hours must be a positive whole number of seconds and the \
+                 trajectory duration must fit in 64-bit seconds, got {step_hours}",
+                trajectory_name(*kind)
+            ),
+            Self::TrajectoryLevelOutOfRange {
+                kind,
                 index,
                 level_mw,
             } => write!(
                 f,
-                "{} ramp level {index} ({level_mw} MW) must lie in [0, min_generation_mw]",
-                ramp_name(*transition)
+                "{} trajectory level {index} ({level_mw} MW) must lie in [0, min_generation_mw]",
+                trajectory_name(*kind)
             ),
-            Self::RampNotMonotone { transition, index } => write!(
+            Self::TrajectoryNotMonotone { kind, index } => write!(
                 f,
-                "{} ramp is not monotone at level {index}",
-                ramp_name(*transition)
+                "{} trajectory is not monotone at level {index}",
+                trajectory_name(*kind)
             ),
-            Self::RampEndpointNotAtMinimum {
-                transition,
-                level_mw,
+            Self::MinGenerationAbovePlantMax {
+                min_generation_mw,
+                plant_max_mw,
             } => write!(
                 f,
-                "{} ramp endpoint ({level_mw} MW) must equal min_generation_mw",
-                ramp_name(*transition)
+                "min_generation_mw {min_generation_mw} exceeds the plant maximum of {plant_max_mw} MW"
             ),
         }
     }
@@ -478,41 +532,46 @@ impl fmt::Display for ThermalUnitStateViolation {
             Self::DuplicateRecord => write!(f, "duplicate record for this unit"),
             Self::UnknownThermal => write!(f, "no thermal plant has this id"),
             Self::UnknownUnit => write!(f, "the plant declares no unit with this id"),
-            Self::InvalidTimeInState {
-                time_in_state_hours,
-            } => write!(
+            Self::MissingRecord => write!(f, "no initial-state record for this unit"),
+            Self::SwitchedAfterStudyStart { switched_at, t0 } => {
+                write!(f, "switched_at {switched_at} is after the study start {t0}")
+            }
+            Self::MissingPastGeneration => write!(
                 f,
-                "time_in_state_hours must be finite and >= 0, got {time_in_state_hours}"
+                "the unit is dispatchable at the study start but has no past-generation window"
             ),
-            Self::InvalidPreviousGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "previous_generation_mw must be finite and >= 0, got {previous_generation_mw}"
-            ),
-            Self::OffWithGeneration {
-                previous_generation_mw,
-            } => write!(
-                f,
-                "status Off requires previous_generation_mw == 0, got {previous_generation_mw} MW"
-            ),
-            Self::OnOutsideBounds {
-                previous_generation_mw,
-                min_generation_mw,
+        }
+    }
+}
+
+impl fmt::Display for ThermalUnitPastGenerationViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownThermal => write!(f, "no thermal plant has this id"),
+            Self::UnknownUnit => write!(f, "the plant declares no unit with this id"),
+            Self::EmptyOrInverted { end } => write!(f, "window end {end} must be after its start"),
+            Self::Overlap { previous_end } => {
+                write!(
+                    f,
+                    "window starts before the previous window ends at {previous_end}"
+                )
+            }
+            Self::NewestNotEndingAtStudyStart { end, t0 } => {
+                write!(
+                    f,
+                    "newest window ends at {end}, not at the study start {t0}"
+                )
+            }
+            Self::ValueOutOfRange {
+                value_mw,
                 max_generation_mw,
             } => write!(
                 f,
-                "status On requires previous_generation_mw in \
-                 [{min_generation_mw}, {max_generation_mw}] MW, got {previous_generation_mw} MW"
+                "value_mw {value_mw} must lie in [0, {max_generation_mw}]"
             ),
-            Self::GenerationNotOnTrajectory {
-                transition,
-                previous_generation_mw,
-            } => write!(
+            Self::UnitNotDispatchable => write!(
                 f,
-                "previous_generation_mw {previous_generation_mw} MW matches no {} ramp level \
-                 below min_generation_mw",
-                ramp_name(*transition)
+                "the unit is not dispatchable at the study start, so it takes no past-generation window"
             ),
         }
     }
@@ -641,9 +700,11 @@ impl std::error::Error for ValidationError {}
 mod tests {
     use super::{
         HydroUnitGroupViolation, HydroUnitStateViolation, HydroUnitViolation,
-        ThermalUnitStateViolation, ThermalUnitViolation, ValidationError,
+        ThermalUnitPastGenerationViolation, ThermalUnitStateViolation, ThermalUnitViolation,
+        ValidationError,
     };
-    use crate::{EntityId, ThermalUnitTransition};
+    use crate::test_support::date_time;
+    use crate::{EntityId, ThermalUnitTrajectoryKind};
 
     #[test]
     fn test_display_invalid_reference() {
@@ -711,33 +772,45 @@ mod tests {
         let msg = bounds.to_string();
         assert!(msg.contains("50"), "missing min: {msg}");
         assert!(msg.contains("40"), "missing max: {msg}");
+
+        let above_plant_max = ThermalUnitViolation::MinGenerationAbovePlantMax {
+            min_generation_mw: 120.0,
+            plant_max_mw: 100.0,
+        };
+        assert_eq!(
+            above_plant_max.to_string(),
+            "min_generation_mw 120 exceeds the plant maximum of 100 MW"
+        );
     }
 
     #[test]
-    fn test_display_thermal_unit_ramp_violations() {
-        let range = ThermalUnitViolation::RampLevelOutOfRange {
-            transition: ThermalUnitTransition::StartingUp,
+    fn test_display_thermal_unit_trajectory_violations() {
+        let range = ThermalUnitViolation::TrajectoryLevelOutOfRange {
+            kind: ThermalUnitTrajectoryKind::Startup,
             index: 2,
             level_mw: 45.5,
         };
         let msg = range.to_string();
-        assert!(msg.contains("startup"), "missing ramp name: {msg}");
+        assert!(msg.contains("startup"), "missing trajectory name: {msg}");
         assert!(msg.contains("level 2"), "missing index: {msg}");
         assert!(msg.contains("45.5"), "missing level: {msg}");
 
-        let order = ThermalUnitViolation::RampNotMonotone {
-            transition: ThermalUnitTransition::ShuttingDown,
+        let order = ThermalUnitViolation::TrajectoryNotMonotone {
+            kind: ThermalUnitTrajectoryKind::Shutdown,
             index: 1,
         };
-        let msg = order.to_string();
-        assert!(msg.contains("shutdown"), "missing ramp name: {msg}");
+        assert_eq!(
+            order.to_string(),
+            "shutdown trajectory is not monotone at level 1"
+        );
 
-        let endpoint = ThermalUnitViolation::RampEndpointNotAtMinimum {
-            transition: ThermalUnitTransition::StartingUp,
-            level_mw: 15.5,
+        let step = ThermalUnitViolation::InvalidTrajectoryStep {
+            kind: ThermalUnitTrajectoryKind::Shutdown,
+            step_hours: 0.25,
         };
-        let msg = endpoint.to_string();
-        assert!(msg.contains("15.5"), "missing level: {msg}");
+        let msg = step.to_string();
+        assert!(msg.contains("shutdown"), "missing trajectory name: {msg}");
+        assert!(msg.contains("0.25"), "missing step: {msg}");
     }
 
     #[test]
@@ -764,33 +837,79 @@ mod tests {
         assert!(msg.contains('6'), "missing thermal id: {msg}");
         assert!(msg.contains('8'), "missing unit id: {msg}");
         assert!(msg.contains("no unit"), "missing mention: {msg}");
+
+        let err = ValidationError::InvalidThermalUnitInitialState {
+            thermal_id: EntityId(6),
+            unit_id: EntityId(8),
+            violation: ThermalUnitStateViolation::MissingRecord,
+        };
+        let msg = err.to_string();
+        assert!(msg.contains('6'), "missing thermal id: {msg}");
+        assert!(msg.contains('8'), "missing unit id: {msg}");
+        assert!(
+            msg.contains("no initial-state record"),
+            "missing mention: {msg}"
+        );
+
+        let late = ThermalUnitStateViolation::SwitchedAfterStudyStart {
+            switched_at: date_time("2026-04-02T00:00:01"),
+            t0: date_time("2026-04-02T00:00:00"),
+        };
+        assert_eq!(
+            late.to_string(),
+            "switched_at 2026-04-02 00:00:01 is after the study start 2026-04-02 00:00:00"
+        );
+
+        assert_eq!(
+            ThermalUnitStateViolation::MissingPastGeneration.to_string(),
+            "the unit is dispatchable at the study start but has no past-generation window"
+        );
     }
 
     #[test]
-    fn test_display_thermal_unit_state_consistency_violations() {
-        let off = ThermalUnitStateViolation::OffWithGeneration {
-            previous_generation_mw: 5.0,
+    fn test_display_invalid_thermal_unit_past_generation() {
+        let overlap = ValidationError::InvalidThermalUnitPastGeneration {
+            thermal_id: EntityId(6),
+            unit_id: EntityId(8),
+            start: date_time("2023-12-31T22:30:00"),
+            violation: ThermalUnitPastGenerationViolation::Overlap {
+                previous_end: date_time("2023-12-31T23:00:00"),
+            },
         };
-        let msg = off.to_string();
-        assert!(msg.contains("Off"), "missing status: {msg}");
-        assert!(msg.contains('5'), "missing generation: {msg}");
+        assert_eq!(
+            overlap.to_string(),
+            "past-generation window of thermal 6 unit 8 starting 2023-12-31 22:30:00 is invalid: \
+             window starts before the previous window ends at 2023-12-31 23:00:00"
+        );
 
-        let on = ThermalUnitStateViolation::OnOutsideBounds {
-            previous_generation_mw: 10.0,
-            min_generation_mw: 20.0,
+        let inverted = ThermalUnitPastGenerationViolation::EmptyOrInverted {
+            end: date_time("2023-12-31T23:00:00"),
+        };
+        assert_eq!(
+            inverted.to_string(),
+            "window end 2023-12-31 23:00:00 must be after its start"
+        );
+
+        let newest = ThermalUnitPastGenerationViolation::NewestNotEndingAtStudyStart {
+            end: date_time("2023-12-31T23:30:00"),
+            t0: date_time("2024-01-01T00:00:00"),
+        };
+        assert_eq!(
+            newest.to_string(),
+            "newest window ends at 2023-12-31 23:30:00, \
+             not at the study start 2024-01-01 00:00:00"
+        );
+
+        let out_of_range = ThermalUnitPastGenerationViolation::ValueOutOfRange {
+            value_mw: 61.0,
             max_generation_mw: 60.0,
         };
-        let msg = on.to_string();
-        assert!(msg.contains("[20, 60]"), "missing bounds: {msg}");
-        assert!(msg.contains("10"), "missing generation: {msg}");
+        assert_eq!(out_of_range.to_string(), "value_mw 61 must lie in [0, 60]");
 
-        let trajectory = ThermalUnitStateViolation::GenerationNotOnTrajectory {
-            transition: ThermalUnitTransition::ShuttingDown,
-            previous_generation_mw: 7.0,
-        };
-        let msg = trajectory.to_string();
-        assert!(msg.contains("shutdown"), "missing ramp name: {msg}");
-        assert!(msg.contains('7'), "missing generation: {msg}");
+        assert_eq!(
+            ThermalUnitPastGenerationViolation::UnitNotDispatchable.to_string(),
+            "the unit is not dispatchable at the study start, so it takes no past-generation window"
+        );
     }
 
     #[test]

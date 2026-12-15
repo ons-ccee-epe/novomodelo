@@ -24,16 +24,14 @@ downstream D:
 
 So at stages 1 and 2, D is Filling while its DIRECT upstream U is still
 PreFilling. While U is PreFilling its dam is absent: U's release columns are
-pinned [0, 0] / cost-minimised, and U's realized inflow short-circuits onto D's
-water-balance row AND must also be counted on D's impound-retention cap. This
-case is the regression backstop for that retention-cap routing — U carries a
-large PreFilling inflow (50 m3/s) so the natural inflow arriving at D
-(z_D + z_U = 70 m3/s) far exceeds the per-stage impound cap
-(filling_min_rate_m3s = 10.0, cap rise = zeta * 10 = 25.92 hm3/stage with
-zeta = 720 h * 0.0036). With the cap correctly counting U's routed inflow, D
-must release the excess (spillage) instead of impounding it; omitting U's inflow
-from the cap would let D over-impound, so the storage trajectory (and the parity
-hash) discriminates the fix from the bug.
+pinned [0, 0] and U's realized inflow short-circuits onto D's water-balance row.
+U carries a large PreFilling inflow (50 m3/s), so the natural inflow arriving at
+D (z_D + z_U = 70 m3/s) far exceeds D's filling targets, which accumulate
+zeta * 10 = 25.92 hm3 per stage forward from the seed 0 (zeta = 720 h * 0.0036)
+and reach the 60 hm3 dead volume at stage 3. D holds its stage-1 and stage-2
+targets and spills the rest; at stage 3 the system is short of water, so D pays
+sigma_fill instead of holding 60 hm3. Dropping U's routed inflow would change D's
+spillage, and H3's storage trajectory and the parity hash with it.
 """
 
 import os
@@ -53,7 +51,8 @@ N_STAGES = 6
 #         stage:    0     1     2     3     4     5
 # D  (0):          20    20    20    20    20    20   (downstream filling, own inflow)
 # U  (1):          50    50    50    50    50    50   (upstream filling; large so the
-#                                                       PreFilling-routed inflow binds D's cap)
+#                                                       PreFilling-routed inflow far exceeds
+#                                                       D's targets)
 # H3 (2):          20    20    20    20    20    20   (real sink, own incremental)
 # H4 (3):          25    25    25    25    25    25   (off-cascade control)
 inflow_means = {

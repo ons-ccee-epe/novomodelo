@@ -15,6 +15,7 @@ class SimulationSummary(TypedDict):
 
     n_scenarios: int
     completed: int
+    failed: int
 
 class TrainingSummary(TypedDict):
     """Training headline fields.
@@ -47,10 +48,8 @@ class StochasticSummary(TypedDict, total=False):
     n_seasons: int
     ar_order: Any | None
     correlation_source: str | None
-    correlation_target: str | None
     correlation_dim: str | None
     opening_tree_source: str | None
-    opening_tree_moment_matching: str | None
     openings_per_stage: Any
     n_stages: int
     n_load_buses: int
@@ -69,22 +68,22 @@ class ProvenanceReport(TypedDict, total=False):
     """Nested `provenance` sub-dict (mirrors `provenance_to_dict`).
 
     `total=False` because the report carries conditional/variable nested keys;
-    `hydro_production` is itself a nested dict whose precise shape is not
-    load-bearing for discoverability, so it is typed `Any`.
+    `hydro_production` and `post_study` are nested dicts whose precise shape is
+    not load-bearing for discoverability, so they are typed `Any`. `post_study`
+    is present only when the run has a post-study calendar.
     """
 
     estimation_path: str
     seasonal_stats_source: str
     ar_coefficients_source: str
     correlation_source: str
-    correlation_target: str | None
     opening_tree_source: str
-    opening_tree_moment_matching: str | None
     n_hydros: int
     ar_method: str | None
     ar_max_order: int | None
     white_noise_fallbacks: list[int]
     hydro_production: Any
+    post_study: Any
 
 class RunResult(TypedDict):
     """Top-level result of `novomodelo.run.run(...)`.

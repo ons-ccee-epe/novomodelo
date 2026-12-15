@@ -121,7 +121,7 @@ fn resolve_travel_time_arcs(hydros: &[Hydro]) -> Vec<TravelTimeArc> {
 
 /// The resolution base for one arc: the water calendar exactly under a
 /// [`WaterDeliveryBasis::Declared`] basis, with no padding and no fallback;
-/// under [`WaterDeliveryBasis::Legacy`] [`extend_for_resolution`]'s padded base.
+/// under [`WaterDeliveryBasis::PaddedThermal`] [`extend_for_resolution`]'s padded base.
 /// The basis is passed in, never stored on [`DeliveryCalendar`], which feeds the
 /// frozen digest.
 fn resolution_base<'a>(
@@ -131,13 +131,78 @@ fn resolution_base<'a>(
 ) -> Cow<'a, [f64]> {
     match basis {
         WaterDeliveryBasis::Declared(_) => Cow::Borrowed(calendar.total_hours()),
-        WaterDeliveryBasis::Legacy => {
+        WaterDeliveryBasis::PaddedThermal => {
             Cow::Owned(extend_for_resolution(calendar.total_hours(), t_v))
         }
     }
 }
 
-/// The legacy-path base only, for a deck without a declared water calendar:
+/// The padding the runtime applies to a deck without a declared water calendar:
+/// the deepest travel-time arc and the number of trailing-duration stages
+/// appended to cover it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct WaterCalendarPadding {
+    pub(crate) trailing_stage_hours: f64,
+    pub(crate) padded_stage_count: usize,
+    pub(crate) upstream_hydro_id: EntityId,
+    pub(crate) downstream_hydro_id: EntityId,
+    pub(crate) travel_time_hours: f64,
+}
+
+/// The padding [`extend_for_resolution`] applies for `system`; `None` when it
+/// pads nothing: a declared water calendar, or no travel-time arc.
+///
+/// The deepest arc has the largest travel time; ties go to the smallest
+/// `(downstream, upstream)` hydro id pair, never to declaration order.
+pub(crate) fn water_calendar_padding(system: &System) -> Option<WaterCalendarPadding> {
+    let basis = WaterDeliveryBasis::of(system);
+    let WaterDeliveryBasis::PaddedThermal = basis else {
+        return None;
+    };
+    let hydros = system.hydros();
+    let ids = |arc: &TravelTimeArc| {
+        (
+            hydros[arc.downstream.get()].id,
+            hydros[arc.upstream.get()].id,
+        )
+    };
+    let deepest = resolve_travel_time_arcs(hydros)
+        .into_iter()
+        .max_by(|a, b| {
+            a.travel_time_hours
+                .total_cmp(&b.travel_time_hours)
+                .then_with(|| ids(b).cmp(&ids(a)))
+        })?;
+    let trailing_stage_hours = *DeliveryCalendar::water(system, basis)
+        .total_hours()
+        .last()?;
+    let (downstream_hydro_id, upstream_hydro_id) = ids(&deepest);
+    Some(WaterCalendarPadding {
+        trailing_stage_hours,
+        padded_stage_count: padded_stage_count(trailing_stage_hours, deepest.travel_time_hours),
+        upstream_hydro_id,
+        downstream_hydro_id,
+        travel_time_hours: deepest.travel_time_hours,
+    })
+}
+
+/// How many `last`-hour stages [`extend_for_resolution`] appends to cover
+/// `t_v` hours, by the same repeated addition: a division can land one stage
+/// off on an inexact multiple. Pinned by
+/// `padded_stage_count_stops_on_an_exact_multiple`.
+fn padded_stage_count(last: f64, t_v: f64) -> usize {
+    debug_assert!(last > 0.0, "every base calendar duration must be > 0.0");
+
+    let mut count = 0;
+    let mut padded_hours = 0.0_f64;
+    while padded_hours < t_v {
+        padded_hours += last;
+        count += 1;
+    }
+    count
+}
+
+/// The padded-thermal base only, for a deck without a declared water calendar:
 /// extends the base calendar ([`DeliveryCalendar::total_hours`]) with copies of
 /// its trailing duration so [`resolve_spread`] never sees a window it cannot
 /// absorb; its conservation check panics otherwise. Horizon capping is a
@@ -146,14 +211,9 @@ fn extend_for_resolution(base_calendar: &[f64], t_v: f64) -> Vec<f64> {
     let Some(&last) = base_calendar.last() else {
         return base_calendar.to_vec();
     };
-    debug_assert!(last > 0.0, "every base calendar duration must be > 0.0");
 
     let mut extended = base_calendar.to_vec();
-    let mut padded_hours = 0.0_f64;
-    while padded_hours < t_v {
-        extended.push(last);
-        padded_hours += last;
-    }
+    extended.resize(base_calendar.len() + padded_stage_count(last, t_v), last);
     extended
 }
 
@@ -459,106 +519,53 @@ mod neutrality_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use crate::test_support::ymd;
+    use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::{
-        Block, BlockMode, Bus, DeficitSegment, Hydro, HydroGenerationModel, HydroPenalties,
-        NoiseMethod, PostStudyStage, PostStudyStages, ScenarioSourceConfig, Stage, StageRiskConfig,
-        StageStateConfig, SystemBuilder, WaterBucketStages,
+        Block, BlockMode, Bus, DeficitSegment, Hydro, PostStudyStage, PostStudyStages, Stage,
+        SystemBuilder, WaterBucketStages,
     };
 
-    fn zero_penalties() -> HydroPenalties {
-        HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 0.0,
-        }
-    }
-
-    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, d).unwrap()
-    }
-
     fn hydro(id: i32, downstream_id: Option<i32>, travel_time_hours: Option<f64>) -> Hydro {
-        let mut hydro = Hydro {
-            unit_groups: Vec::new(),
-            id: EntityId(id),
-            name: format!("H{id}"),
-            operational_start_date: date(2024, 1, 1),
-            downstream_id: downstream_id.map(EntityId),
-            travel_time_hours,
-            entry_stage_id: None,
-            exit_stage_id: None,
-            min_storage_hm3: 0.0,
-            max_storage_hm3: 100.0,
-            min_outflow_m3s: 0.0,
-            max_outflow_m3s: None,
-            generation_model: HydroGenerationModel::ConstantProductivity,
-            min_turbined_m3s: 0.0,
-            max_turbined_m3s: 100.0,
-            specific_productivity_mw_per_m3s_per_m: None,
-            min_generation_mw: 0.0,
-            max_generation_mw: 100.0,
-            tailrace: None,
-            hydraulic_losses: None,
-            efficiency: None,
-            evaporation_coefficients_mm: None,
-            evaporation_reference_volumes_hm3: None,
-            diversion: None,
-            filling: None,
-            penalties: zero_penalties(),
-        };
-        hydro.declare_mirror_unit_group(EntityId(1));
-        hydro
+        builders::make_hydro(
+            EntityId(id),
+            HydroSpec {
+                name: format!("H{id}"),
+                bus_id: EntityId(1),
+                downstream_id: downstream_id.map(EntityId),
+                travel_time_hours,
+                max_storage_hm3: 100.0,
+                max_turbined_m3s: 100.0,
+                max_generation_mw: 100.0,
+                penalties: HydroPenalties::uniform(0.0),
+                ..HydroSpec::default()
+            },
+        )
     }
 
     fn stage_with_durations(id: i32, block_hours: &[f64]) -> Stage {
-        Stage {
-            index: usize::try_from(id).unwrap_or(0),
-            id,
-            start_date: date(2024, 1, 1),
-            end_date: date(2024, 2, 1),
-            season_id: None,
-            blocks: block_hours
-                .iter()
-                .enumerate()
-                .map(|(i, &h)| Block {
-                    index: i,
-                    name: format!("B{i}"),
-                    duration_hours: h,
-                })
-                .collect(),
-            block_mode: BlockMode::Parallel,
-            state_config: StageStateConfig {
-                storage: true,
-                inflow_lags: false,
+        builders::make_stage(
+            usize::try_from(id).unwrap_or(0),
+            StageSpec {
+                blocks: block_hours
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &h)| Block {
+                        index: i,
+                        name: format!("B{i}"),
+                        duration_hours: h,
+                    })
+                    .collect(),
+                ..StageSpec::default()
             },
-            risk_config: StageRiskConfig::Expectation,
-            scenario_config: ScenarioSourceConfig {
-                branching_factor: 1,
-                noise_method: NoiseMethod::Saa,
-            },
-        }
+        )
     }
 
     fn chronological_stage_with_durations(id: i32, block_hours: &[f64]) -> Stage {
-        Stage {
-            block_mode: BlockMode::Chronological,
-            ..stage_with_durations(id, block_hours)
-        }
+        let mut stage = stage_with_durations(id, block_hours);
+        stage.block_mode = BlockMode::Chronological;
+        stage
     }
 
     fn stages_with_durations(durations: &[f64]) -> Vec<Stage> {
@@ -574,16 +581,17 @@ mod tests {
     }
 
     fn test_bus() -> Bus {
-        Bus {
-            id: EntityId(1),
-            name: "B1".to_string(),
-            operational_start_date: date(2024, 1, 1),
-            deficit_segments: vec![DeficitSegment {
-                depth_mw: None,
-                cost_per_mwh: 500.0,
-            }],
-            excess_cost: 0.0,
-        }
+        builders::make_bus(
+            EntityId(1),
+            BusSpec {
+                name: "B1".to_string(),
+                deficit_segments: vec![DeficitSegment {
+                    depth_mw: None,
+                    cost_per_mwh: 500.0,
+                }],
+                ..BusSpec::default()
+            },
+        )
     }
 
     fn build_system(hydros: Vec<Hydro>, stages: Vec<Stage>) -> novomodelo_core::System {
@@ -620,12 +628,12 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, &duration_hours)| PostStudyStage {
-                    start_date: date(2024, 4 + u32::try_from(i).unwrap_or(0), 1),
+                    start_date: ymd(2024, 4 + u32::try_from(i).unwrap_or(0), 1),
                     duration_hours,
                 })
                 .collect(),
             thermal_bounds: Vec::new(),
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(Vec::new()),
         }
     }
 
@@ -720,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_fine_first_coarse_next_ic_anchor_deepens_beyond_in_study_max() {
+    fn padded_thermal_fine_first_coarse_next_ic_anchor_deepens_beyond_in_study_max() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(30.0));
         let durations = [24.0, 720.0, 720.0, 720.0];
@@ -757,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_uniform_calendar_ic_anchor_does_not_deepen() {
+    fn padded_thermal_uniform_calendar_ic_anchor_does_not_deepen() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(24.0));
         let durations = vec![24.0; 6];
@@ -782,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_horizon_cap_drops_lag_targeting_past_last_stage() {
+    fn padded_thermal_horizon_cap_drops_lag_targeting_past_last_stage() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1247,18 +1255,17 @@ mod tests {
     }
 
     /// Hand-derived against a 72h arc, 3 x 24h study stages, and a declared
-    /// post-study calendar of 2 x 12h stages: at the terminal study stage
+    /// water calendar of 6 x 12h stages: at the terminal study stage
     /// (anchor 2, `h_anchor = 24`), the arrival window `[72, 96)` falls
-    /// entirely past the 2 x 12h post-study calendar (ending at `+24`) and
-    /// the 6 x 12h pad beyond it, landing on pad copies 3 and 4
+    /// entirely on the last two declared stages
     /// (`k_5 = k_6 = 0.5`), so `stage_reach = 6`. The pad-only calendar
     /// (`extend_for_resolution` on the study-only vector) instead replicates
     /// 24h stages, whose window `[72, 96)` lands squarely on a single 24h pad
     /// copy (`stage_reach = 3`) — the value
-    /// `legacy_horizon_cap_drops_lag_targeting_past_last_stage` pins for the
+    /// `padded_thermal_horizon_cap_drops_lag_targeting_past_last_stage` pins for the
     /// same arc with no post-study calendar declared.
     #[test]
-    fn post_study_calendar_replaces_the_synthetic_pad_in_arrival_resolution() {
+    fn declared_water_calendar_replaces_the_synthetic_pad_in_arrival_resolution() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1266,7 +1273,10 @@ mod tests {
         let system_with_post_study = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[12.0, 12.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[12.0; 6]),
+                ..post_study_stages_hours(&[12.0, 12.0])
+            },
         );
         let system_pad_only = build_system(
             vec![downstream, upstream],
@@ -1304,11 +1314,11 @@ mod tests {
         assert_ne!(
             topology.n_buckets(),
             topology_pad_only.n_buckets(),
-            "the real post-study calendar must size differently than the replicated pad"
+            "the declared water calendar must size differently than the replicated pad"
         );
         assert_ne!(
             topology.per_stage_mask[2], topology_pad_only.per_stage_mask[2],
-            "the real post-study calendar must resolve a different terminal mask than the replicated pad"
+            "the declared water calendar must resolve a different terminal mask than the replicated pad"
         );
     }
 
@@ -1336,22 +1346,6 @@ mod tests {
     }
 
     #[test]
-    fn resolution_base_pads_from_thermal_stages() {
-        let system = build_system_with_post_study(
-            vec![hydro(1, None, None), hydro(2, Some(1), Some(300.0))],
-            uniform_stages(3, 24.0),
-            post_study_stages_hours(&[168.0, 168.0]),
-        );
-        let basis = WaterDeliveryBasis::of(&system);
-        let calendar = DeliveryCalendar::water(&system, basis);
-
-        let base = resolution_base(basis, &calendar, 300.0);
-
-        assert!(matches!(base, Cow::Owned(_)));
-        assert_eq!(&*base, extend_for_resolution(calendar.total_hours(), 300.0));
-    }
-
-    #[test]
     fn resolution_base_pads_without_post_study_file() {
         let durations = [24.0, 24.0, 24.0];
         let system = build_system(
@@ -1371,14 +1365,13 @@ mod tests {
     }
 
     #[test]
-    fn post_study_calendar_shorter_than_travel_time_still_pads() {
+    fn deck_without_post_study_calendar_pads_and_conserves_stage_weights() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
-        let system = build_system_with_post_study(
+        let system = build_system(
             vec![downstream, upstream],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[24.0]),
         );
 
         let basis = WaterDeliveryBasis::of(&system);
@@ -1394,9 +1387,94 @@ mod tests {
             let sum: f64 = k.iter().sum();
             assert!(
                 (sum - 1.0).abs() < 1e-9,
-                "k must conserve to 1.0 even though the declared post-study calendar (24h) is \
-                 shorter than the travel time (72h), got {k:?}"
+                "k must conserve to 1.0 even though the deck declares no post-study calendar \
+                 to cover the travel time (72h), got {k:?}"
             );
+        }
+    }
+
+    #[test]
+    fn padded_stage_count_stops_on_an_exact_multiple() {
+        assert_eq!(padded_stage_count(730.0, 1460.0), 2);
+        assert_eq!(padded_stage_count(730.0, 1461.0), 3);
+        assert_eq!(padded_stage_count(24.0, 0.0), 0);
+    }
+
+    #[test]
+    fn water_calendar_padding_none_with_declared_water_calendar() {
+        let system = build_system_with_post_study(
+            vec![hydro(1, None, None), hydro(2, Some(1), Some(300.0))],
+            uniform_stages(3, 24.0),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[168.0, 168.0]),
+                ..post_study_stages_hours(&[24.0])
+            },
+        );
+
+        assert_eq!(water_calendar_padding(&system), None);
+    }
+
+    #[test]
+    fn water_calendar_padding_none_without_arc() {
+        let system = build_system(vec![hydro(1, None, None)], uniform_stages(3, 24.0));
+
+        assert_eq!(water_calendar_padding(&system), None);
+    }
+
+    #[test]
+    fn water_calendar_padding_reports_deepest_arc_count_and_trailing_hours() {
+        let system = build_system(
+            vec![
+                hydro(1, None, None),
+                hydro(2, Some(1), Some(100.0)),
+                hydro(3, Some(1), Some(130.0)),
+            ],
+            stages_with_durations(&[24.0, 24.0, 48.0]),
+        );
+
+        let padding = water_calendar_padding(&system).expect("a padded-thermal deck with an arc");
+
+        assert_eq!(
+            padding,
+            WaterCalendarPadding {
+                trailing_stage_hours: 48.0,
+                padded_stage_count: 3,
+                upstream_hydro_id: EntityId(3),
+                downstream_hydro_id: EntityId(1),
+                travel_time_hours: 130.0,
+            }
+        );
+        let calendar = DeliveryCalendar::water(&system, WaterDeliveryBasis::of(&system));
+        let total_hours = calendar.total_hours();
+        assert_eq!(
+            padding.padded_stage_count,
+            extend_for_resolution(total_hours, padding.travel_time_hours).len() - total_hours.len()
+        );
+    }
+
+    /// The smaller `(downstream, upstream)` pair is the arc 7 -> 4, while the
+    /// arc 6 -> 5 has the smaller upstream id, so an `(upstream, downstream)`
+    /// order picks the wrong arc.
+    #[test]
+    fn water_calendar_padding_tie_breaks_on_smallest_downstream_then_upstream_id() {
+        let declared = || {
+            vec![
+                hydro(4, None, None),
+                hydro(5, None, None),
+                hydro(6, Some(5), Some(100.0)),
+                hydro(7, Some(4), Some(100.0)),
+            ]
+        };
+        let mut reversed = declared();
+        reversed.reverse();
+
+        for hydros in [declared(), reversed] {
+            let system = build_system(hydros, uniform_stages(3, 24.0));
+
+            let padding = water_calendar_padding(&system).expect("a padded-thermal deck with arcs");
+
+            assert_eq!(padding.downstream_hydro_id, EntityId(4));
+            assert_eq!(padding.upstream_hydro_id, EntityId(7));
         }
     }
 
@@ -1404,7 +1482,10 @@ mod tests {
     fn extended_calendar_topology_is_declaration_order_invariant() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(48.0));
-        let post_study = post_study_stages_hours(&[12.0, 12.0]);
+        let post_study = PostStudyStages {
+            water_bucket_stages: declared_water_stages(&[12.0; 4]),
+            ..post_study_stages_hours(&[12.0, 12.0])
+        };
 
         let system_a = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
@@ -1428,13 +1509,13 @@ mod tests {
         assert_eq!(topology_a.n_buckets(), topology_b.n_buckets());
     }
 
-    /// A declared post-study calendar whose stage durations exactly match the
-    /// synthetic pad (the last study stage's own duration) leaves
-    /// `extend_for_resolution`'s output unchanged, so every
-    /// [`TransitBucketTopology`] field and all three arc tables must equal
-    /// the same system built with no post-study calendar at all.
+    /// A declared water calendar whose stage durations exactly match the
+    /// synthetic pad (the last study stage's own duration, enough stages to
+    /// cover the arc) leaves `extend_for_resolution`'s output unchanged, so
+    /// every [`TransitBucketTopology`] field and all three arc tables must
+    /// equal the same system built with no post-study calendar at all.
     #[test]
-    fn post_study_calendar_matching_the_pad_is_topology_neutral() {
+    fn declared_water_calendar_matching_the_pad_is_topology_neutral() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1442,7 +1523,10 @@ mod tests {
         let system_with_calendar = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[24.0, 24.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[24.0; 3]),
+                ..post_study_stages_hours(&[])
+            },
         );
         let system_no_calendar = build_system(
             vec![downstream, upstream],
@@ -1497,12 +1581,12 @@ mod tests {
         );
     }
 
-    /// The power check for the neutral test above: a post-study calendar
+    /// The power check for the neutral test above: a declared water calendar
     /// whose duration DIFFERS from the pad must change the resolved
     /// topology, or the neutral comparison would pass on a no-op
     /// implementation.
     #[test]
-    fn post_study_calendar_differing_from_the_pad_changes_the_topology() {
+    fn declared_water_calendar_differing_from_the_pad_changes_the_topology() {
         let downstream = hydro(1, None, None);
         let upstream = hydro(2, Some(1), Some(72.0));
         let durations = [24.0, 24.0, 24.0];
@@ -1510,7 +1594,10 @@ mod tests {
         let system_with_calendar = build_system_with_post_study(
             vec![downstream.clone(), upstream.clone()],
             stages_with_durations(&durations),
-            post_study_stages_hours(&[6.0, 6.0]),
+            PostStudyStages {
+                water_bucket_stages: declared_water_stages(&[12.0; 6]),
+                ..post_study_stages_hours(&[])
+            },
         );
         let system_no_calendar = build_system(
             vec![downstream, upstream],
@@ -1542,7 +1629,7 @@ mod tests {
         assert!(
             topology_with_calendar.per_stage_mask != topology_no_calendar.per_stage_mask
                 || topology_with_calendar.column_order != topology_no_calendar.column_order,
-            "a post-study calendar differing from the pad must change per_stage_mask or \
+            "a declared water calendar differing from the pad must change per_stage_mask or \
              column_order, or the neutral test above has no power"
         );
     }

@@ -11,15 +11,14 @@
 
 use chrono::NaiveDate;
 use novomodelo_core::test_support::{
-    BusSpec, ContractSpec, HydroSpec, LineSpec, NcsSpec, PumpingSpec, ThermalSpec, ThermalUnitSpec,
-    ThermalUnitStateSpec, UnitGroupSpec, make_bus, make_contract, make_hydro, make_line, make_ncs,
-    make_pumping_station, make_thermal, make_thermal_unit, make_thermal_unit_state,
-    make_unit_group,
+    BusSpec, ContractSpec, HydroSpec, LineSpec, NcsSpec, PumpingSpec, ThermalSpec, UnitGroupSpec,
+    date_time, make_bus, make_contract, make_hydro, make_line, make_ncs, make_pumping_station,
+    make_thermal, make_thermal_unit, make_thermal_unit_state, make_unit_group,
 };
 use novomodelo_core::{
     Bus, DeficitSegment, DiversionChannel, EnergyContract, EntityId, FillingConfig, Hydro,
     HydroUnitGroup, InitialConditions, Line, NonControllableSource, PumpingStation, SystemBuilder,
-    Thermal, ThermalUnitStatus, ValidationError,
+    Thermal, ThermalUnit, ThermalUnitInitialState, ThermalUnitSwitch, ValidationError,
 };
 
 fn deficit_bus(id: i32) -> Bus {
@@ -166,13 +165,10 @@ fn thermal_unit_data_built_through_public_api_is_canonical() {
     let mut thermal = sized_thermal(1, 1);
     thermal.units = [2, 1]
         .into_iter()
-        .map(|id| {
-            make_thermal_unit(ThermalUnitSpec {
-                id,
-                min_generation_mw: 30.0,
-                max_generation_mw: 150.0,
-                ..Default::default()
-            })
+        .map(|id| ThermalUnit {
+            min_generation_mw: 30.0,
+            max_generation_mw: 150.0,
+            ..make_thermal_unit(id)
         })
         .collect();
 
@@ -181,20 +177,12 @@ fn thermal_unit_data_built_through_public_api_is_canonical() {
         .thermals(vec![thermal])
         .initial_conditions(InitialConditions {
             thermal_unit_states: vec![
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 2,
-                    status: ThermalUnitStatus::On,
-                    previous_generation_mw: 45.0,
-                    ..Default::default()
-                }),
-                make_thermal_unit_state(ThermalUnitStateSpec {
-                    thermal_id: 1,
-                    unit_id: 1,
-                    status: ThermalUnitStatus::Off,
-                    previous_generation_mw: 0.0,
-                    ..Default::default()
-                }),
+                ThermalUnitInitialState {
+                    last_switch: ThermalUnitSwitch::On,
+                    switched_at: date_time("2023-12-31T12:00:00"),
+                    ..make_thermal_unit_state(1, 2)
+                },
+                make_thermal_unit_state(1, 1),
             ],
             ..InitialConditions::default()
         })

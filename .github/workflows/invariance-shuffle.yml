@@ -1,14 +1,13 @@
 name: Invariance Shuffle Matrix
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-  # Optional nightly run — uncomment to dispatch automatically.
-  # schedule:
-  #   - cron: "0 3 * * *"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -17,6 +16,8 @@ env:
 jobs:
   shuffle-matrix-highs:
     name: Shuffle Matrix (HiGHS)
+    # The workflow reaches the public external repository with main; it runs only in the internal one.
+    if: github.repository_owner == 'onstec-modelos'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -36,6 +37,7 @@ jobs:
 
   shuffle-matrix-clp:
     name: Shuffle Matrix (CLP)
+    if: github.repository_owner == 'onstec-modelos'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

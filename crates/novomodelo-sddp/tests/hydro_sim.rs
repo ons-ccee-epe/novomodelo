@@ -22,6 +22,7 @@ mod common;
 mod simulation_only {
     //! Integration test for simulation-only round-trip: the FCF reconstructed from
     //! a written-then-reloaded policy checkpoint must evaluate identically.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -65,10 +66,12 @@ mod simulation_only {
         let config_path = case_dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -81,8 +84,15 @@ mod simulation_only {
         let hydro_models =
             prepare_hydro_models(&system, &case_dir, false).expect("prepare_hydro_models");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver");
@@ -251,6 +261,7 @@ mod d17_signed_evaporation {
     //! month it is 0. Under-evaporation in a negative month is capped at the same
     //! highest target. The row identity `e = tau(v) - f_plus + f_minus` ties the
     //! reported flow and slacks back to the target.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::SimulationSelection;
     use std::path::Path;
@@ -277,10 +288,19 @@ mod d17_signed_evaporation {
 
         let config_path = dir.join("config.json");
         let config = novomodelo_io::parse_config(&config_path).expect("config must parse");
-        let system = novomodelo_io::load_case(&dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&dir).expect("load_case must succeed");
 
-        let pr = prepare_stochastic(system, &dir, &config, 42, &ScenarioSource::default(), None)
-            .expect("prepare_stochastic must succeed");
+        let pr = prepare_stochastic(
+            system,
+            &dir,
+            &artifacts,
+            &config,
+            42,
+            &ScenarioSource::default(),
+            None,
+        )
+        .expect("prepare_stochastic must succeed");
         let system = pr.system;
         let stochastic = pr.stochastic;
 
@@ -301,8 +321,9 @@ mod d17_signed_evaporation {
             .simulation_scenario_source(sentinel)
             .expect("simulation_scenario_source must parse");
 
-        let construction = StudyParams::from_config(&config_with_sim, Vec::new())
-            .expect("StudyParams::from_config must succeed");
+        let construction =
+            StudyParams::from_config(&config_with_sim, Vec::new(), ScenarioLayer::default())
+                .expect("StudyParams::from_config must succeed");
 
         let mut setup = StudySetup::from_broadcast_params(
             &system,
@@ -460,6 +481,7 @@ mod d17_signed_evaporation {
 
 mod d41_energy_contracts_simulation {
     use novomodelo_io::config::SimulationSelection;
+    use novomodelo_io::constraints::ScenarioLayer;
     use std::path::Path;
     use std::sync::mpsc;
 
@@ -510,10 +532,12 @@ mod d41_energy_contracts_simulation {
             ..SimulationConfig::default()
         };
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -526,8 +550,15 @@ mod d41_energy_contracts_simulation {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup::new");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup::new");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -709,6 +740,7 @@ mod d41_energy_contracts_simulation {
 mod multi_resolution_integration {
     //! End-to-end integration test for the multi-resolution stage-transition pipeline
     //! on the D30 case (6 monthly stages followed by 4 quarterly stages).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -737,12 +769,13 @@ mod multi_resolution_integration {
     /// Uses `config.training_scenario_source()`, not [`ScenarioSource::default()`]:
     /// the default silently falls back to `InSample` and bypasses the PAR(1) pipeline.
     fn build_setup(case_dir: &Path, config: &novomodelo_io::Config) -> StudySetup {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let config_path = case_dir.join("config.json");
         let source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source");
-        let prep = prepare_stochastic(system, case_dir, config, 42, &source, None)
+        let prep = prepare_stochastic(system, case_dir, &artifacts, config, 42, &source, None)
             .expect("prepare_stochastic");
         let hydro_models =
             prepare_hydro_models(&prep.system, case_dir, false).expect("prepare_hydro_models");
@@ -752,6 +785,7 @@ mod multi_resolution_integration {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new")
     }
@@ -1181,6 +1215,7 @@ mod sparse_dense {
 mod decomp_integration {
     //! End-to-end integration test for the mixed-resolution pipeline on the D28
     //! case (5 weekly stages + 1 monthly terminal stage).
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -1286,12 +1321,13 @@ mod decomp_integration {
         case_dir: &Path,
         config: &novomodelo_io::Config,
     ) -> (StudySetup, novomodelo_core::System) {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let config_path = case_dir.join("config.json");
         let source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source");
-        let prep = prepare_stochastic(system, case_dir, config, 42, &source, None)
+        let prep = prepare_stochastic(system, case_dir, &artifacts, config, 42, &source, None)
             .expect("prepare_stochastic");
         let hydro_models =
             prepare_hydro_models(&prep.system, case_dir, false).expect("prepare_hydro_models");
@@ -1301,6 +1337,7 @@ mod decomp_integration {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new");
         (setup, prep.system)
@@ -1610,17 +1647,14 @@ mod transit_seed_output {
         StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroPastDefluence, HydroPenalties, HydroStageBounds,
-        HydroStorage, InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, System, SystemBuilder, ThermalBlockBounds,
+        DeficitSegment, EntityId, HydroPastDefluence, HydroStorage, InitialConditions, System,
+        SystemBuilder,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, PolicyConfig, RowSelectionConfig,
-        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
+        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
+        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
         UpperBoundEvaluationConfig,
     };
     use novomodelo_io::output::simulation_writer::{ScenarioWritePayload, SimulationParquetWriter};
@@ -1676,28 +1710,6 @@ mod transit_seed_output {
                 )
             })
             .collect()
-    }
-
-    fn hydro_penalties() -> HydroPenalties {
-        HydroPenalties {
-            spillage_cost: 0.01,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 500.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
-        }
     }
 
     /// Two hydros on one bus: upstream `U` (id 2) with a mandatory 50 m³/s
@@ -1756,66 +1768,6 @@ mod transit_seed_output {
             })
             .collect();
 
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 2,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 1_000.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 200.0,
-                    max_generation_mw: 500.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 500.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 2,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages,
-            },
-            &PenaltiesDefaults {
-                hydro: hydro_penalties(),
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
         let past_defluences = if with_arc {
             vec![HydroPastDefluence {
                 hydro_id: EntityId(UPSTREAM_ID),
@@ -1827,29 +1779,41 @@ mod transit_seed_output {
             vec![]
         };
 
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![downstream, upstream])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(InitialConditions {
-                storage: vec![
-                    HydroStorage {
-                        hydro_id: EntityId(DOWNSTREAM_ID),
-                        value_hm3: 100.0,
-                    },
-                    HydroStorage {
-                        hydro_id: EntityId(UPSTREAM_ID),
-                        value_hm3: 100.0,
-                    },
-                ],
-                past_defluences,
-                ..InitialConditions::default()
-            })
-            .build()
-            .expect("transit_seed_output: valid two-hydro cascade")
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![downstream.clone(), upstream.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .initial_conditions(InitialConditions {
+                        storage: vec![
+                            HydroStorage {
+                                hydro_id: EntityId(DOWNSTREAM_ID),
+                                value_hm3: 100.0,
+                            },
+                            HydroStorage {
+                                hydro_id: EntityId(UPSTREAM_ID),
+                                value_hm3: 100.0,
+                            },
+                        ],
+                        past_defluences: past_defluences.clone(),
+                        ..InitialConditions::default()
+                    })
+            },
+            |_, bounds, penalties| {
+                for stage in 0..n_stages {
+                    bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
+                    for hydro in 0..2 {
+                        let cell = penalties.hydro_penalties_mut(hydro, stage);
+                        cell.spillage_cost = 0.01;
+                        cell.storage_violation_below_cost = 500.0;
+                        cell.inflow_nonnegativity_cost = 1000.0;
+                        cell.fpha_violation_cost = 0.0;
+                    }
+                }
+            },
+        )
     }
 
     fn config(num_scenarios: u32) -> Config {
@@ -1859,6 +1823,7 @@ mod transit_seed_output {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
             },
             training: TrainingConfig {
@@ -1870,7 +1835,7 @@ mod transit_seed_output {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -2003,17 +1968,14 @@ mod transit_seed_round_trip {
         StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroPastDefluence, HydroPenalties, HydroStageBounds,
-        HydroStorage, InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, System, SystemBuilder, ThermalBlockBounds,
+        DeficitSegment, EntityId, HydroPastDefluence, HydroStorage, InitialConditions, System,
+        SystemBuilder,
     };
     use novomodelo_io::config::{
         BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, PolicyConfig, RowSelectionConfig,
-        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
+        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
+        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
         UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::SimulationScenarioResult;
@@ -2081,28 +2043,6 @@ mod transit_seed_round_trip {
             .collect()
     }
 
-    fn zero_hydro_stage_penalties() -> HydroPenalties {
-        HydroPenalties {
-            spillage_cost: 0.0,
-            diversion_cost: 0.0,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 0.0,
-            outflow_violation_above_cost: 0.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 0.0,
-        }
-    }
-
     /// A minimal upstream `U` -> downstream `J` cascade declaring a travel-time
     /// arc of `travel_time_hours`, its study starting at `base`, seeded from
     /// `past_defluences`. Both hydros' storage is pinned constant
@@ -2111,6 +2051,10 @@ mod transit_seed_round_trip {
     /// independent of the `config.policy.boundary` gate under test: no cut is
     /// ever injected, so theta carries no cost pressure that could change the
     /// release decision.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "build_with_resolved_tables runs its make closure twice, so the by-value arguments are cloned into each build"
+    )]
     fn build_system(
         base: NaiveDate,
         n_stages: usize,
@@ -2172,90 +2116,38 @@ mod transit_seed_round_trip {
             })
             .collect();
 
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 2,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages,
-                k_max: 0,
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![downstream.clone(), upstream.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .initial_conditions(InitialConditions {
+                        storage: vec![
+                            HydroStorage {
+                                hydro_id: EntityId(DOWNSTREAM_ID),
+                                value_hm3: PINNED_STORAGE_HM3,
+                            },
+                            HydroStorage {
+                                hydro_id: EntityId(UPSTREAM_ID),
+                                value_hm3: PINNED_STORAGE_HM3,
+                            },
+                        ],
+                        past_defluences: past_defluences.clone(),
+                        ..InitialConditions::default()
+                    })
             },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: PINNED_STORAGE_HM3,
-                    max_storage_hm3: PINNED_STORAGE_HM3,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 500.0,
-                    max_generation_mw: 1_000.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 500.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
+            |_, _, penalties| {
+                for stage in 0..n_stages {
+                    for hydro in 0..2 {
+                        penalties
+                            .hydro_penalties_mut(hydro, stage)
+                            .fpha_violation_cost = 0.0;
+                    }
+                }
             },
-        );
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 2,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages,
-            },
-            &PenaltiesDefaults {
-                hydro: zero_hydro_stage_penalties(),
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![downstream, upstream])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(InitialConditions {
-                storage: vec![
-                    HydroStorage {
-                        hydro_id: EntityId(DOWNSTREAM_ID),
-                        value_hm3: PINNED_STORAGE_HM3,
-                    },
-                    HydroStorage {
-                        hydro_id: EntityId(UPSTREAM_ID),
-                        value_hm3: PINNED_STORAGE_HM3,
-                    },
-                ],
-                past_defluences,
-                ..InitialConditions::default()
-            })
-            .build()
-            .expect("transit_seed_round_trip: valid two-hydro cascade")
+        )
     }
 
     fn config(boundary_on: bool) -> Config {
@@ -2265,6 +2157,7 @@ mod transit_seed_round_trip {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
             },
             training: TrainingConfig {
@@ -2276,7 +2169,7 @@ mod transit_seed_round_trip {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig {
@@ -2572,17 +2465,13 @@ mod diversion_outflow_bounds {
         StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroPenalties, HydroStageBounds, HydroStorage,
-        InitialConditions, LineBlockBounds, LineStagePenalties, NcsStagePenalties,
-        PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds, ResolvedBounds,
-        ResolvedPenalties, System, SystemBuilder, ThermalBlockBounds,
+        DeficitSegment, EntityId, HydroStorage, InitialConditions, System, SystemBuilder,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, PolicyConfig, RowSelectionConfig,
-        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
+        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
+        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
         UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::SimulationScenarioResult;
@@ -2658,37 +2547,6 @@ mod diversion_outflow_bounds {
             .collect()
     }
 
-    /// `Min`: spill dearer than diversion, so absent the floor the LP would route
-    /// the surplus through the cheaper canal, leaving `q + s` below `MIN_OUTFLOW`.
-    /// `Max`: spill cheaper than diversion, so the LP fills the natural channel to
-    /// the cap and diverts only the forced surplus. The high violation costs make
-    /// each bound bind rather than be paid off.
-    fn hydro_penalties(bound: Bound) -> HydroPenalties {
-        let (spillage_cost, diversion_cost) = match bound {
-            Bound::Min => (0.5, 0.0),
-            Bound::Max => (0.01, 10.0),
-        };
-        HydroPenalties {
-            spillage_cost,
-            diversion_cost,
-            turbined_cost: 0.0,
-            storage_violation_below_cost: 0.0,
-            filling_target_violation_cost: 0.0,
-            turbined_violation_below_cost: 0.0,
-            outflow_violation_below_cost: 1000.0,
-            outflow_violation_above_cost: 1000.0,
-            generation_violation_below_cost: 0.0,
-            fpha_violation_cost: 0.0,
-            evaporation_violation_cost: 0.0,
-            water_withdrawal_violation_cost: 0.0,
-            water_withdrawal_violation_pos_cost: 0.0,
-            water_withdrawal_violation_neg_cost: 0.0,
-            evaporation_violation_pos_cost: 0.0,
-            evaporation_violation_neg_cost: 0.0,
-            inflow_nonnegativity_cost: 1000.0,
-        }
-    }
-
     /// Source `S` (id 1) is run-of-river with a `MIN_OUTFLOW_M3S` floor and a
     /// diversion channel to target `T` (id 2). `T` is run-of-river with turbine
     /// headroom to absorb the whole diverted flow. Neither generates (default
@@ -2753,101 +2611,62 @@ mod diversion_outflow_bounds {
             })
             .collect();
 
-        let mut bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 2,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages,
-                k_max: 0,
+        let system = novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![source.clone(), target.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .initial_conditions(InitialConditions {
+                        storage: vec![
+                            HydroStorage {
+                                hydro_id: EntityId(SOURCE_ID),
+                                value_hm3: 0.0,
+                            },
+                            HydroStorage {
+                                hydro_id: EntityId(TARGET_ID),
+                                value_hm3: 0.0,
+                            },
+                        ],
+                        ..InitialConditions::default()
+                    })
             },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 0.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: DIVERSION_CAP_M3S,
-                    max_generation_mw: 500.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 500.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-        // Source-only resolved overrides at canonical position 0 (the exercised
-        // outflow bound, the diversion cap, and the sub-inflow turbine cap); the
-        // target keeps the defaults (no bounds, no diversion column).
-        for stage_idx in 0..n_stages {
-            let src = bounds.hydro_block_base_mut(0, stage_idx);
-            src.max_turbined_m3s = MAX_TURBINED_M3S;
-            src.max_diversion_m3s = diversion_cap_m3s;
-            match bound {
-                Bound::Min => src.min_outflow_m3s = MIN_OUTFLOW_M3S,
-                Bound::Max => src.max_outflow_m3s = Some(MAX_OUTFLOW_M3S),
-            }
-        }
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 2,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages,
-            },
-            &PenaltiesDefaults {
-                hydro: hydro_penalties(bound),
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
+            |_, bounds, penalties| {
+                // Source-only resolved overrides at canonical position 0 (the exercised
+                // outflow bound, the diversion cap, and the sub-inflow turbine cap); the
+                // target keeps the defaults (no bounds, no diversion column).
+                for stage_idx in 0..n_stages {
+                    let src = bounds.hydro_block_base_mut(0, stage_idx);
+                    src.max_turbined_m3s = MAX_TURBINED_M3S;
+                    src.max_diversion_m3s = diversion_cap_m3s;
+                    match bound {
+                        Bound::Min => src.min_outflow_m3s = MIN_OUTFLOW_M3S,
+                        Bound::Max => src.max_outflow_m3s = Some(MAX_OUTFLOW_M3S),
+                    }
+                }
+                // `Min`: spill dearer than diversion, so absent the floor the LP would route
+                // the surplus through the cheaper canal, leaving `q + s` below `MIN_OUTFLOW`.
+                // `Max`: spill cheaper than diversion, so the LP fills the natural channel to
+                // the cap and diverts only the forced surplus. The high violation costs make
+                // each bound bind rather than be paid off.
+                let (spillage_cost, diversion_cost) = match bound {
+                    Bound::Min => (0.5, 0.0),
+                    Bound::Max => (0.01, 10.0),
+                };
+                for stage_idx in 0..n_stages {
+                    for hydro in 0..2 {
+                        let cell = penalties.hydro_penalties_mut(hydro, stage_idx);
+                        cell.spillage_cost = spillage_cost;
+                        cell.diversion_cost = diversion_cost;
+                        cell.outflow_violation_below_cost = 1000.0;
+                        cell.outflow_violation_above_cost = 1000.0;
+                        cell.inflow_nonnegativity_cost = 1000.0;
+                        cell.fpha_violation_cost = 0.0;
+                    }
+                }
             },
         );
-
-        let system = SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![source, target])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .initial_conditions(InitialConditions {
-                storage: vec![
-                    HydroStorage {
-                        hydro_id: EntityId(SOURCE_ID),
-                        value_hm3: 0.0,
-                    },
-                    HydroStorage {
-                        hydro_id: EntityId(TARGET_ID),
-                        value_hm3: 0.0,
-                    },
-                ],
-                ..InitialConditions::default()
-            })
-            .build()
-            .expect("diversion_outflow_bounds: valid two-hydro diverting system");
 
         assert_eq!(
             system.hydros()[0].id,
@@ -2864,6 +2683,7 @@ mod diversion_outflow_bounds {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: Some(1.0),
             },
             training: TrainingConfig {
@@ -2875,7 +2695,7 @@ mod diversion_outflow_bounds {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -3085,16 +2905,14 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
     use novomodelo_core::scenario::InflowModel;
     use novomodelo_core::temporal::{Block, Stage};
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, ContractBlockBounds, EntityId, HydroBlockBounds,
-        HydroPastDefluence, HydroStageBounds, HydroStorage, InitialConditions, LineBlockBounds,
-        PostStudyStage, PostStudyStages, PostStudyThermalBound, PumpingBlockBounds, ResolvedBounds,
-        System, SystemBuilder, ThermalBlockBounds, WaterBucketStages,
+        EntityId, HydroPastDefluence, HydroStorage, InitialConditions, PostStudyStage,
+        PostStudyStages, PostStudyThermalBound, System, SystemBuilder, WaterBucketStages,
     };
     use novomodelo_io::config::{
         BoundaryPolicy, Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, ParallelismConfig, PolicyConfig,
-        RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig, TrainingConfig,
-        TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig, StoppingMode, StoppingRuleConfig,
+        TrainingConfig, TrainingSelection, TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::indexer::StateDim;
     use novomodelo_sddp::setup::StageIdx;
@@ -3211,96 +3029,15 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                 min_mw: 0.0,
                 max_mw: 100.0,
             }],
-            water_bucket_stages: WaterBucketStages::FromThermalStages,
+            water_bucket_stages: WaterBucketStages::Declared(
+                (0..2)
+                    .map(|k| PostStudyStage {
+                        start_date: study_end() + Duration::days(30 * k),
+                        duration_hours: POST_STUDY_HOURS,
+                    })
+                    .collect(),
+            ),
         }
-    }
-
-    fn bounds() -> ResolvedBounds {
-        ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 2,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: N_STAGES,
-                k_max: 1,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 1_000.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 200.0,
-                    max_generation_mw: 500.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 1.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        )
-    }
-
-    fn penalties() -> novomodelo_core::resolved::ResolvedPenalties {
-        use novomodelo_core::HydroPenalties;
-        use novomodelo_core::resolved::{
-            BusStagePenalties, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec,
-            PenaltiesDefaults, ResolvedPenalties,
-        };
-        ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 2,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: N_STAGES,
-            },
-            &PenaltiesDefaults {
-                hydro: HydroPenalties {
-                    spillage_cost: 0.01,
-                    diversion_cost: 0.0,
-                    turbined_cost: 0.0,
-                    storage_violation_below_cost: 500.0,
-                    filling_target_violation_cost: 0.0,
-                    turbined_violation_below_cost: 0.0,
-                    outflow_violation_below_cost: 0.0,
-                    outflow_violation_above_cost: 0.0,
-                    generation_violation_below_cost: 0.0,
-                    fpha_violation_cost: 0.0,
-                    evaporation_violation_cost: 0.0,
-                    water_withdrawal_violation_cost: 0.0,
-                    water_withdrawal_violation_pos_cost: 0.0,
-                    water_withdrawal_violation_neg_cost: 0.0,
-                    evaporation_violation_pos_cost: 0.0,
-                    evaporation_violation_neg_cost: 0.0,
-                    inflow_nonnegativity_cost: 1_000.0,
-                },
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        )
     }
 
     /// The combined deck: a water travel-time arc (`UPSTREAM_ID` ->
@@ -3385,18 +3122,30 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
             ..Default::default()
         };
 
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![downstream, upstream])
-            .thermals(vec![thermal])
-            .stages(stages())
-            .inflow_models(inflow_models)
-            .bounds(bounds())
-            .penalties(penalties())
-            .initial_conditions(initial_conditions)
-            .post_study_stages(Some(post_study_stages()))
-            .build()
-            .expect("combined deck: water arc + post-study anticipated thermal must build")
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![downstream.clone(), upstream.clone()])
+                    .thermals(vec![thermal.clone()])
+                    .stages(stages())
+                    .inflow_models(inflow_models.clone())
+                    .initial_conditions(initial_conditions.clone())
+                    .post_study_stages(Some(post_study_stages()))
+            },
+            |_, bounds, penalties| {
+                for stage in 0..N_STAGES {
+                    bounds.hydro_block_base_mut(1, stage).min_outflow_m3s = 0.0;
+                    for hydro in 0..2 {
+                        let cell = penalties.hydro_penalties_mut(hydro, stage);
+                        cell.spillage_cost = 0.01;
+                        cell.storage_violation_below_cost = 500.0;
+                        cell.inflow_nonnegativity_cost = 1_000.0;
+                        cell.fpha_violation_cost = 0.0;
+                    }
+                }
+            },
+        )
     }
 
     fn config() -> Config {
@@ -3406,6 +3155,7 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::Penalty,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 // Unscaled: the priced `theta` and the propagated cut
                 // coefficient compare directly against ALPHA/BETA_* with no
                 // COST_SCALE_FACTOR back-out.
@@ -3422,7 +3172,7 @@ mod water_arc_and_post_study_anticipated_coexist_on_extended_layout {
                 solver: TrainingSolverConfig::default(),
                 parallelism: ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig {
@@ -3874,6 +3624,7 @@ mod generic_slack_penalty_basis {
     //! same holds for the stored-energy form of the row, written in `MWh` with
     //! the `integrated_accumulated_productivity_mwh_per_hm3` coefficient and a
     //! `@share * @max_stored_energy_mwh` floor.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use chrono::NaiveDate;
     use novomodelo_core::scenario::InflowModel;
@@ -3882,19 +3633,16 @@ mod generic_slack_penalty_basis {
         StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ComputedParameter,
-        ConstraintExpression, ContractBlockBounds, DeficitSegment, EntityId, GenericConstraint,
-        HydroBlockBounds, HydroStageBounds, HydroStorage, InitialConditions, LineBlockBounds,
-        LineStagePenalties, LinearTerm, NcsStagePenalties, ParameterKind, PenaltiesCountsSpec,
-        PenaltiesDefaults, PenaltyBasis, PumpingBlockBounds, ResolvedBounds,
-        ResolvedGenericConstraintBounds, ResolvedPenalties, ScalarExpr, ScalarParameter,
-        SlackConfig, System, SystemBuilder, ThermalBlockBounds, VariableRef,
+        ComputedParameter, ConstraintExpression, DeficitSegment, EntityId, GenericConstraint,
+        HydroStorage, InitialConditions, LinearTerm, ParameterKind, PenaltyBasis,
+        ResolvedGenericConstraintBounds, ScalarExpr, ScalarParameter, SlackConfig, System,
+        SystemBuilder, VariableRef,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod, ModelingConfig, PolicyConfig, RowSelectionConfig,
-        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
-        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, PolicyConfig,
+        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationSelection,
+        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
         UpperBoundEvaluationConfig,
     };
     use novomodelo_sddp::StudySetup;
@@ -4094,6 +3842,10 @@ mod generic_slack_penalty_basis {
         hydro_models
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "build_with_resolved_tables runs its make closure twice, so the by-value arguments are cloned into each build"
+    )]
     fn build_system(floor: GenericConstraint, row_lower: f64, stages: Vec<Stage>) -> System {
         let bus = make_bus(
             EntityId(BUS_ID),
@@ -4130,89 +3882,30 @@ mod generic_slack_penalty_basis {
             })
             .collect();
 
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: MAX_STORAGE_HM3,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 100.0,
-                    max_generation_mw: 100.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 1,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages,
-            },
-            &PenaltiesDefaults {
-                hydro: HydroSpec::default().penalties,
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
         let id_map: HashMap<i32, usize> = [(CONSTRAINT_ID, 0)].into_iter().collect();
         let rows = (0..n_stages as i32)
             .map(|stage| (CONSTRAINT_ID, stage, None::<i32>, Some(row_lower), None));
         let generic_bounds = ResolvedGenericConstraintBounds::new(&id_map, rows);
 
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![hydro])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .generic_constraints(vec![floor])
-            .resolved_generic_bounds(generic_bounds)
-            .initial_conditions(InitialConditions {
-                storage: vec![HydroStorage {
-                    hydro_id: EntityId(HYDRO_ID),
-                    value_hm3: INITIAL_STORAGE_HM3,
-                }],
-                ..InitialConditions::default()
-            })
-            .build()
-            .expect("generic_slack_penalty_basis: valid one-hydro system")
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![hydro.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .generic_constraints(vec![floor.clone()])
+                    .resolved_generic_bounds(generic_bounds.clone())
+                    .initial_conditions(InitialConditions {
+                        storage: vec![HydroStorage {
+                            hydro_id: EntityId(HYDRO_ID),
+                            value_hm3: INITIAL_STORAGE_HM3,
+                        }],
+                        ..InitialConditions::default()
+                    })
+            },
+            |_, _, _| {},
+        )
     }
 
     fn config() -> Config {
@@ -4222,6 +3915,7 @@ mod generic_slack_penalty_basis {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: InflowNonNegativityMethod::None,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
             },
             training: TrainingConfig {
@@ -4233,7 +3927,7 @@ mod generic_slack_penalty_basis {
                 solver: TrainingSolverConfig::default(),
                 parallelism: novomodelo_io::config::ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -4270,6 +3964,7 @@ mod generic_slack_penalty_basis {
             stochastic_in_code(&system),
             hydro_models,
             stored_energy_parameters(),
+            ScenarioLayer::default(),
         )
         .expect("generic_slack_penalty_basis: stored-energy study builds")
     }
@@ -4384,5 +4079,235 @@ mod generic_slack_penalty_basis {
         assert_violations(&violations, DIVERSION_FLOOR_HM3, |hours| {
             PENALTY * DIVERSION_FLOOR_HM3 * hours
         });
+    }
+}
+
+mod deficit_cost_follows_lp {
+    //! The simulation's reported deficit cost follows the per-block deficit
+    //! coefficients the stage LP carries, so a block override of a bus's
+    //! deficit curve reaches the cost of exactly its stage and block.
+
+    use chrono::NaiveDate;
+    use novomodelo_core::temporal::{
+        Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
+        StageStateConfig,
+    };
+    use novomodelo_core::{
+        DeficitDepthOverride, DeficitSegment, EntityId, LoadModel, ResolvedDeficitDepths, System,
+        SystemBuilder,
+    };
+    use novomodelo_io::config::{
+        Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
+        InflowNonNegativityMethod, InflowResidualConfig, ModelingConfig, ParallelismConfig,
+        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
+        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
+        TrainingSolverConfig, UpperBoundEvaluationConfig,
+    };
+
+    use super::common::builders::{BusSpec, StageSpec, make_bus, make_stage};
+    use super::common::{build_setup_in_code, run_simulation};
+
+    const BUS_ID: i32 = 1;
+    const LOAD_MW: f64 = 50.0;
+    const FIRST_SEGMENT_COST: f64 = 500.0;
+    const LAST_SEGMENT_COST: f64 = 5000.0;
+    const BASE_DEPTH_MW: f64 = 10.0;
+    const OVERRIDE_DEPTH_MW: f64 = 30.0;
+    const STAGE0_HOURS: f64 = 744.0;
+    const OVERRIDDEN_BLOCK_HOURS: f64 = 200.0;
+    const OTHER_BLOCK_HOURS: f64 = 472.0;
+    const STAGE_BLOCK_HOURS: [&[f64]; 2] = [
+        &[STAGE0_HOURS],
+        &[OVERRIDDEN_BLOCK_HOURS, OTHER_BLOCK_HOURS],
+    ];
+    const MAX_BLOCKS: usize = 2;
+    const OVERRIDE_DEPTH: DeficitDepthOverride = DeficitDepthOverride::Capped(OVERRIDE_DEPTH_MW);
+
+    /// derived: the first segment covers `BASE_DEPTH_MW` of the load at its cost and the
+    /// last covers the remainder, per hour.
+    const BASE_COST_PER_HOUR: f64 =
+        BASE_DEPTH_MW * FIRST_SEGMENT_COST + (LOAD_MW - BASE_DEPTH_MW) * LAST_SEGMENT_COST;
+    /// derived: the block override deepens the first segment to `OVERRIDE_DEPTH_MW`; the
+    /// cost stays the base curve's.
+    const OVERRIDE_COST_PER_HOUR: f64 =
+        OVERRIDE_DEPTH_MW * FIRST_SEGMENT_COST + (LOAD_MW - OVERRIDE_DEPTH_MW) * LAST_SEGMENT_COST;
+    /// derived: stage 0 has no override.
+    const STAGE0_COST: f64 = BASE_COST_PER_HOUR * STAGE0_HOURS;
+    /// derived: only block 0 of stage 1 is overridden.
+    const STAGE1_OVERRIDE_COST: f64 =
+        OVERRIDE_COST_PER_HOUR * OVERRIDDEN_BLOCK_HOURS + BASE_COST_PER_HOUR * OTHER_BLOCK_HOURS;
+    /// derived: the twin without the table prices every hour of stage 1 at the base curve.
+    const STAGE1_BASE_COST: f64 = BASE_COST_PER_HOUR * (OVERRIDDEN_BLOCK_HOURS + OTHER_BLOCK_HOURS);
+
+    fn stages() -> Vec<Stage> {
+        let mut start = NaiveDate::from_ymd_opt(2024, 1, 1).expect("valid date");
+        STAGE_BLOCK_HOURS
+            .iter()
+            .enumerate()
+            .map(|(i, hours)| {
+                let end = start + chrono::Duration::hours(hours.iter().sum::<f64>() as i64);
+                let stage = make_stage(
+                    i,
+                    StageSpec {
+                        start_date: start,
+                        end_date: end,
+                        blocks: hours
+                            .iter()
+                            .enumerate()
+                            .map(|(k, &duration_hours)| Block {
+                                index: k,
+                                name: format!("S{k}"),
+                                duration_hours,
+                            })
+                            .collect(),
+                        block_mode: BlockMode::Parallel,
+                        state_config: StageStateConfig {
+                            storage: true,
+                            inflow_lags: false,
+                        },
+                        risk_config: StageRiskConfig::Expectation,
+                        scenario_config: ScenarioSourceConfig {
+                            branching_factor: 1,
+                            noise_method: NoiseMethod::Saa,
+                        },
+                        ..Default::default()
+                    },
+                );
+                start = end;
+                stage
+            })
+            .collect()
+    }
+
+    /// One bus, no supply and a fixed load, so the deficit is the whole load. A
+    /// `block_override` replaces the first segment's depth at block 0 of stage 1.
+    fn system(block_override: Option<DeficitDepthOverride>) -> System {
+        let bus = make_bus(
+            EntityId(BUS_ID),
+            BusSpec {
+                deficit_segments: vec![
+                    DeficitSegment {
+                        depth_mw: Some(BASE_DEPTH_MW),
+                        cost_per_mwh: FIRST_SEGMENT_COST,
+                    },
+                    DeficitSegment {
+                        depth_mw: None,
+                        cost_per_mwh: LAST_SEGMENT_COST,
+                    },
+                ],
+                excess_cost: 0.0,
+                ..Default::default()
+            },
+        );
+        let n_stages = STAGE_BLOCK_HOURS.len();
+        let load_models: Vec<LoadModel> = (0..n_stages)
+            .map(|i| LoadModel {
+                bus_id: EntityId(BUS_ID),
+                stage_id: i as i32,
+                mean_mw: LOAD_MW,
+                std_mw: 0.0,
+            })
+            .collect();
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .stages(stages())
+                    .load_models(load_models.clone())
+            },
+            |pass1, _, penalties| {
+                if let Some(depth) = block_override {
+                    let counts: Vec<usize> = pass1
+                        .buses()
+                        .iter()
+                        .map(|bus| bus.deficit_segments.len())
+                        .collect();
+                    let mut table = ResolvedDeficitDepths::new(&counts, n_stages, MAX_BLOCKS);
+                    *table
+                        .block_override_mut(0, 1, 0, 0)
+                        .expect("override cell is in range") = depth;
+                    penalties.set_bus_deficit_depths(table);
+                }
+            },
+        )
+    }
+
+    fn config() -> Config {
+        Config {
+            schema: None,
+            modeling: ModelingConfig {
+                inflow_non_negativity: InflowNonNegativityConfig {
+                    method: InflowNonNegativityMethod::None,
+                },
+                inflow_residual: InflowResidualConfig::default(),
+                cost_scale_factor: None,
+            },
+            training: TrainingConfig {
+                enabled: true,
+                tree_seed: Some(42),
+                stopping_rules: Some(vec![StoppingRuleConfig::IterationLimit { limit: 3 }]),
+                stopping_mode: StoppingMode::Any,
+                cut_selection: RowSelectionConfig::default(),
+                solver: TrainingSolverConfig::default(),
+                parallelism: ParallelismConfig::default(),
+                scenario_source: None,
+                selection: Some(TrainingSelection::sampled(1)),
+            },
+            upper_bound_evaluation: UpperBoundEvaluationConfig::default(),
+            policy: PolicyConfig::default(),
+            simulation: IoSimulationConfig {
+                enabled: true,
+                io_channel_capacity: 16,
+                selection: Some(SimulationSelection::Sampled { num_scenarios: 1 }),
+                ..IoSimulationConfig::default()
+            },
+            exports: ExportsConfig::default(),
+            estimation: EstimationConfig::default(),
+        }
+    }
+
+    /// The stage-level `deficit_cost` the simulation reports for each stage.
+    fn stage_deficit_costs(system: System) -> Vec<f64> {
+        let mut setup = build_setup_in_code(system, &config());
+        let results = run_simulation(&mut setup, 3);
+        assert_eq!(results.len(), 1, "exactly one scenario must be produced");
+        results[0]
+            .stages
+            .iter()
+            .map(|stage| {
+                stage
+                    .costs
+                    .iter()
+                    .find(|cost| cost.block_id.is_none())
+                    .expect("one stage-level cost record")
+                    .deficit_cost
+            })
+            .collect()
+    }
+
+    fn assert_stage_costs(actual: &[f64], expected: [f64; 2]) {
+        assert_eq!(actual.len(), expected.len());
+        for (stage, (&cost, expected)) in actual.iter().zip(expected).enumerate() {
+            assert!(
+                (cost - expected).abs() <= 1e-9 * expected.abs(),
+                "stage {stage}: expected a deficit cost of {expected}, got {cost}"
+            );
+        }
+    }
+
+    #[test]
+    fn deficit_cost_follows_the_overridden_lp_coefficient() {
+        assert_ne!(
+            STAGE1_OVERRIDE_COST, STAGE1_BASE_COST,
+            "the override must move the stage-1 cost"
+        );
+        let costs = stage_deficit_costs(system(Some(OVERRIDE_DEPTH)));
+        assert_stage_costs(&costs, [STAGE0_COST, STAGE1_OVERRIDE_COST]);
+    }
+
+    #[test]
+    fn deficit_cost_twin_without_override_follows_the_base_curve() {
+        let costs = stage_deficit_costs(system(None));
+        assert_stage_costs(&costs, [STAGE0_COST, STAGE1_BASE_COST]);
     }
 }

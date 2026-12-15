@@ -229,7 +229,7 @@ def test_study_train_then_simulate(tmp_path: pathlib.Path) -> None:
     policy = study.train()
     sim = study.simulate(policy)
 
-    assert sim == {"n_scenarios": 100, "completed": 100}, (
+    assert sim == {"n_scenarios": 100, "completed": 100, "failed": 0}, (
         "simulate() must return the scenario counts as a dict"
     )
     assert (tmp_path / "simulation" / "_SUCCESS").exists(), (
@@ -292,8 +292,8 @@ def test_repeated_simulate_one_policy(tmp_path: pathlib.Path) -> None:
     sim_1 = study.simulate(policy, output_dir=str(out_1))
     sim_2 = study.simulate(policy, output_dir=str(out_2))
 
-    assert sim_1 == {"n_scenarios": 100, "completed": 100}
-    assert sim_2 == {"n_scenarios": 100, "completed": 100}
+    assert sim_1 == {"n_scenarios": 100, "completed": 100, "failed": 0}
+    assert sim_2 == {"n_scenarios": 100, "completed": 100, "failed": 0}
 
     cost_1 = _read_simulation_metadata(out_1)["cost"]["mean_cost"]
     cost_2 = _read_simulation_metadata(out_2)["cost"]["mean_cost"]
@@ -389,7 +389,7 @@ def test_load_policy_then_simulate_matches_run(tmp_path: pathlib.Path) -> None:
     )
 
     sim = study.simulate(policy)
-    assert sim == {"n_scenarios": 100, "completed": 100}
+    assert sim == {"n_scenarios": 100, "completed": 100, "failed": 0}
 
 
 def test_policy_evaluate_matches_cut_matrix_max(tmp_path: pathlib.Path) -> None:
@@ -483,7 +483,7 @@ def test_train_and_simulate_docstrings_name_written_paths(
 
     Unconditional paths documented in the train/simulate docstrings must both
     exist on disk after a 1dtoy train+simulate AND appear verbatim in the
-    corresponding __doc__. The four historically drifted paths must be absent.
+    corresponding __doc__. The four `false_paths`, which neither writes, must be absent.
     """
     import novomodelo
 

@@ -3,9 +3,9 @@
 use super::super::{ValidationContext, rules, schema::ParsedData};
 use super::CORR_TOLERANCE;
 
-// ── Rules 14-16: Correlation matrix validation ────────────────────────────────
+// ── Correlation matrix validation ─────────────────────────────────────────────
 
-/// Rules 14-16: validates correlation matrix symmetry, diagonal, and
+/// Validates correlation matrix symmetry, diagonal, and
 /// off-diagonal range for all groups in all profiles of the correlation model.
 ///
 /// Only runs when `data.correlation` is `Some`.
@@ -19,7 +19,7 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
             let n = group.entities.len();
             let group_name = &group.name;
 
-            // Rules 14-16 require a square matrix; the matrix row count is guaranteed
+            // The checks below require a square matrix; the matrix row count is guaranteed
             // to match entity count by Layer 4 (dimensional check 4). Be defensive.
             if group.matrix.len() != n {
                 continue;
@@ -82,7 +82,7 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
 
 // ── M4: Same-type enforcement within correlation groups ──────────────────────
 
-/// Rule 16a: validates that all entities within each correlation group share the same
+/// Validates that all entities within each correlation group share the same
 /// `entity_type` value. Mixed groups produce incorrect covariance matrices.
 pub(super) fn check_correlation_same_type(data: &ParsedData, ctx: &mut ValidationContext) {
     let Some(correlation) = &data.correlation else {
@@ -134,7 +134,7 @@ mod tests {
 
     use crate::validation::{ErrorKind, ValidationContext};
 
-    // ── Rule 14: Correlation matrix symmetry ──────────────────────────────────
+    // ── Correlation matrix symmetry ───────────────────────────────────────────
 
     /// Asymmetric matrix (matrix[0][1] != matrix[1][0]) produces a
     /// `BusinessRuleViolation` with "symmetric" in the message.
@@ -175,7 +175,7 @@ mod tests {
         );
     }
 
-    // ── Rule 15: Correlation matrix diagonal ──────────────────────────────────
+    // ── Correlation matrix diagonal ───────────────────────────────────────────
 
     /// Diagonal entry not equal to 1.0 produces a `BusinessRuleViolation`.
     #[test]
@@ -207,7 +207,7 @@ mod tests {
         );
     }
 
-    // ── Rule 16: Correlation coefficient range ────────────────────────────────
+    // ── Correlation coefficient range ─────────────────────────────────────────
 
     /// Off-diagonal entry > 1.0 produces a `BusinessRuleViolation`.
     #[test]
@@ -239,7 +239,7 @@ mod tests {
         );
     }
 
-    // ── Rule 16a: Correlation group entity-type coherence ─────────────────────
+    // ── Correlation group entity-type coherence ───────────────────────────────
 
     /// A group mixing `inflow` and `load` entities produces exactly one
     /// `BusinessRuleViolation` error and no warning.

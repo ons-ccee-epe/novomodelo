@@ -23,8 +23,8 @@
 //!   stage's commitment bound). Any other caller is a design question, not an
 //!   implementation detail.
 //!
-//! Most entity tables share a uniform flat entity/stage layout; [`ResolvedBounds`]
-//! documents the exact stride for each family, including thermal's extended one.
+//! Every entity table shares one flat entity/stage layout, documented on
+//! [`ResolvedBounds`].
 //! Populated by `novomodelo-io` after base bounds are overlaid with stage-specific
 //! overrides; never modified after construction.
 
@@ -258,10 +258,8 @@ pub struct ContractBlockBounds {
 
 /// Pre-resolved bound table for all entities across all stages.
 ///
-/// Most tables index `data[entity_idx * n_stages + stage_idx]`, computed by the
-/// private `cell_index` helper; the `thermal` table uses an extended
-/// `n_stages + k_max` stride computed by `thermal_cell_index` — see
-/// [`thermal_stage_axis_len`](Self::thermal_stage_axis_len).
+/// Every table indexes `data[entity_idx * n_stages + stage_idx]`, computed by the
+/// private `cell_index` helper.
 ///
 /// # Examples
 ///
@@ -288,7 +286,7 @@ pub struct ContractBlockBounds {
 /// let contract_default = ContractBlockBounds { min_mw: 0.0, max_mw: 50.0, price_per_mwh: 80.0 };
 ///
 /// let table = ResolvedBounds::new(
-///     &BoundsCountsSpec { n_hydros: 2, n_thermals: 1, n_lines: 1, n_pumping: 1, n_contracts: 1, n_stages: 3, k_max: 0 },
+///     &BoundsCountsSpec { n_hydros: 2, n_thermals: 1, n_lines: 1, n_pumping: 1, n_contracts: 1, n_stages: 3 },
 ///     &BoundsDefaults {
 ///         hydro: hydro_default, hydro_block: hydro_block_default,
 ///         thermal_block: thermal_block_default,
@@ -301,74 +299,17 @@ pub struct ContractBlockBounds {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(try_from = "ResolvedBoundsWire"))]
 pub struct ResolvedBounds {
-    /// Stride for every entity table except `thermal` — see the layout note above.
     n_stages: usize,
-    /// Stride for the `thermal` Vec; equals `n_stages + k_max`. Required on the
-    /// wire and never defaulted: a missing or zero stride (with `thermal`
-    /// non-empty) is rejected by [`ResolvedBoundsWire`]'s `TryFrom`, because
-    /// defaulting to `0` would alias every thermal to thermal 0's stage block and
-    /// silently return wrong bounds.
-    thermal_stage_axis_len: usize,
-    hydro: Vec<HydroCell>,
-    /// Indexed `[thermal_idx * thermal_stage_axis_len + stage_idx]`. The stage axis
-    /// is extended by `k_max` cells per thermal: `[0, n_stages)` is the study
-    /// horizon, `[n_stages, n_stages + k_max)` the padding for delivery-stage
-    /// lookups by anticipated-decision columns.
-    thermal: Vec<ThermalBlockBounds>,
-    line: Vec<LineBlockBounds>,
-    pumping: Vec<PumpingBlockBounds>,
-    contract: Vec<ContractBlockBounds>,
-    block: ResolvedBlockBounds,
-    group: ResolvedHydroUnitGroupBounds,
-}
-
-/// Deserialization shadow for [`ResolvedBounds`].
-///
-/// Has no `serde(default)` on `thermal_stage_axis_len`, so a missing field is
-/// rejected rather than aliasing every thermal to thermal 0; the `TryFrom` below
-/// also rejects a present-but-zero stride with a non-empty thermal table.
-#[cfg(feature = "serde")]
-#[derive(serde::Deserialize)]
-struct ResolvedBoundsWire {
-    n_stages: usize,
-    thermal_stage_axis_len: usize,
     hydro: Vec<HydroCell>,
     thermal: Vec<ThermalBlockBounds>,
     line: Vec<LineBlockBounds>,
     pumping: Vec<PumpingBlockBounds>,
     contract: Vec<ContractBlockBounds>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     block: ResolvedBlockBounds,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     group: ResolvedHydroUnitGroupBounds,
-}
-
-#[cfg(feature = "serde")]
-impl TryFrom<ResolvedBoundsWire> for ResolvedBounds {
-    type Error = String;
-
-    fn try_from(wire: ResolvedBoundsWire) -> Result<Self, Self::Error> {
-        if !wire.thermal.is_empty() && wire.thermal_stage_axis_len == 0 {
-            return Err(
-                "thermal_stage_axis_len must be > 0 when the thermal table is non-empty; \
-                 a zero stride aliases every thermal to thermal 0"
-                    .to_string(),
-            );
-        }
-        Ok(Self {
-            n_stages: wire.n_stages,
-            thermal_stage_axis_len: wire.thermal_stage_axis_len,
-            hydro: wire.hydro,
-            thermal: wire.thermal,
-            line: wire.line,
-            pumping: wire.pumping,
-            contract: wire.contract,
-            block: wire.block,
-            group: wire.group,
-        })
-    }
 }
 
 /// Entity counts for constructing a [`ResolvedBounds`] table.
@@ -386,9 +327,6 @@ pub struct BoundsCountsSpec {
     pub n_contracts: usize,
     /// Number of time stages.
     pub n_stages: usize,
-    /// Maximum lead-stages `K_max` across anticipated thermals; the thermal
-    /// Vec stage axis is sized `n_stages + k_max`. Zero means no padding.
-    pub k_max: usize,
 }
 
 /// Default per-stage bound values for each entity type.
@@ -425,7 +363,6 @@ impl ResolvedBounds {
     pub fn empty() -> Self {
         Self {
             n_stages: 0,
-            thermal_stage_axis_len: 0,
             hydro: Vec::new(),
             thermal: Vec::new(),
             line: Vec::new(),
@@ -445,16 +382,14 @@ impl ResolvedBounds {
             counts.n_stages > 0,
             "ResolvedBounds::new: n_stages must be > 0 (got 0)"
         );
-        let thermal_axis = counts.n_stages + counts.k_max;
         let hydro_cell = HydroCell {
             stage: defaults.hydro,
             block: defaults.hydro_block,
         };
         Self {
             n_stages: counts.n_stages,
-            thermal_stage_axis_len: thermal_axis,
             hydro: vec![hydro_cell; counts.n_hydros * counts.n_stages],
-            thermal: vec![defaults.thermal_block; counts.n_thermals * thermal_axis],
+            thermal: vec![defaults.thermal_block; counts.n_thermals * counts.n_stages],
             line: vec![defaults.line_block; counts.n_lines * counts.n_stages],
             pumping: vec![defaults.pumping_block; counts.n_pumping * counts.n_stages],
             contract: vec![defaults.contract_block; counts.n_contracts * counts.n_stages],
@@ -463,10 +398,9 @@ impl ResolvedBounds {
         }
     }
 
-    /// Return the flat index for `(entity_index, stage_index)` in the uniform
-    /// `n_stages`-strided tables (`hydro`, `line`, `pumping`, `contract`);
-    /// `thermal` uses its own extended stride — see
-    /// [`thermal_cell_index`](Self::thermal_cell_index).
+    /// Return the flat index for `(entity_index, stage_index)`; a
+    /// `stage_index >= n_stages` lands on the next entity's cells, which only
+    /// the debug assertion catches.
     #[inline]
     fn cell_index(&self, entity_index: usize, stage_index: usize) -> usize {
         debug_assert!(
@@ -506,7 +440,7 @@ impl ResolvedBounds {
     /// let bounds = ResolvedBounds::new(
     ///     &BoundsCountsSpec {
     ///         n_hydros: 1, n_thermals: 0, n_lines: 0, n_pumping: 0, n_contracts: 0,
-    ///         n_stages: 1, k_max: 0,
+    ///         n_stages: 1,
     ///     },
     ///     &BoundsDefaults {
     ///         hydro: HydroStageBounds {
@@ -534,17 +468,6 @@ impl ResolvedBounds {
     #[must_use]
     pub fn hydro_bounds(&self, hydro_index: usize, stage_index: usize) -> &HydroStageBounds {
         &self.hydro[self.cell_index(hydro_index, stage_index)].stage
-    }
-
-    /// Return the flat `self.thermal` index for `(thermal_index, stage_index)`,
-    /// asserting the stride invariant every thermal accessor relies on.
-    #[inline]
-    fn thermal_cell_index(&self, thermal_index: usize, stage_index: usize) -> usize {
-        debug_assert!(
-            self.thermal.is_empty() || self.thermal_stage_axis_len > 0,
-            "thermal_stage_axis_len must be > 0 when the thermal table is non-empty"
-        );
-        thermal_index * self.thermal_stage_axis_len + stage_index
     }
 
     /// Return a mutable reference to the hydro stage-level bounds cell for
@@ -575,16 +498,13 @@ impl ResolvedBounds {
     /// Return a mutable reference to the thermal block-base cell for in-place
     /// update; see [`thermal_block_base`](Self::thermal_block_base) for the
     /// overlay-ignoring read this writes through to.
-    ///
-    /// `stage_index` is valid in `[0, thermal_stage_axis_len())`; indices
-    /// `>= n_stages()` write into the padded delivery-stage region.
     #[inline]
     pub fn thermal_block_base_mut(
         &mut self,
         thermal_index: usize,
         stage_index: usize,
     ) -> &mut ThermalBlockBounds {
-        let idx = self.thermal_cell_index(thermal_index, stage_index);
+        let idx = self.cell_index(thermal_index, stage_index);
         &mut self.thermal[idx]
     }
 
@@ -739,7 +659,7 @@ impl ResolvedBounds {
     /// let bounds = ResolvedBounds::new(
     ///     &BoundsCountsSpec {
     ///         n_hydros: 0, n_thermals: 1, n_lines: 0, n_pumping: 0, n_contracts: 0,
-    ///         n_stages: 1, k_max: 0,
+    ///         n_stages: 1,
     ///     },
     ///     &BoundsDefaults {
     ///         hydro: hydro_default,
@@ -763,7 +683,7 @@ impl ResolvedBounds {
         stage_index: usize,
         block_index: usize,
     ) -> ThermalBlockBounds {
-        let cell = self.thermal[self.thermal_cell_index(thermal_index, stage_index)];
+        let cell = self.thermal[self.cell_index(thermal_index, stage_index)];
         let over = self
             .block
             .thermal_override(thermal_index, stage_index, block_index);
@@ -812,7 +732,7 @@ impl ResolvedBounds {
     /// let bounds = ResolvedBounds::new(
     ///     &BoundsCountsSpec {
     ///         n_hydros: 0, n_thermals: 0, n_lines: 1, n_pumping: 0, n_contracts: 0,
-    ///         n_stages: 1, k_max: 0,
+    ///         n_stages: 1,
     ///     },
     ///     &BoundsDefaults {
     ///         hydro: hydro_default,
@@ -883,7 +803,7 @@ impl ResolvedBounds {
     /// let bounds = ResolvedBounds::new(
     ///     &BoundsCountsSpec {
     ///         n_hydros: 0, n_thermals: 0, n_lines: 0, n_pumping: 1, n_contracts: 0,
-    ///         n_stages: 1, k_max: 0,
+    ///         n_stages: 1,
     ///     },
     ///     &BoundsDefaults {
     ///         hydro: hydro_default,
@@ -955,7 +875,7 @@ impl ResolvedBounds {
     /// let bounds = ResolvedBounds::new(
     ///     &BoundsCountsSpec {
     ///         n_hydros: 0, n_thermals: 0, n_lines: 0, n_pumping: 0, n_contracts: 1,
-    ///         n_stages: 1, k_max: 0,
+    ///         n_stages: 1,
     ///     },
     ///     &BoundsDefaults {
     ///         hydro: hydro_default,
@@ -1015,7 +935,7 @@ impl ResolvedBounds {
     /// load-time over-commitment validator (`check_committed_value_bounds`,
     /// reading the delivery stage's commitment bound); this accessor serves
     /// them. Any other caller is a design question, not an implementation
-    /// detail. `stage_index` may land in the padded delivery-stage region.
+    /// detail.
     #[inline]
     #[must_use]
     pub fn thermal_block_base(
@@ -1023,7 +943,7 @@ impl ResolvedBounds {
         thermal_index: usize,
         stage_index: usize,
     ) -> ThermalBlockBounds {
-        self.thermal[self.thermal_cell_index(thermal_index, stage_index)]
+        self.thermal[self.cell_index(thermal_index, stage_index)]
     }
 
     /// Return the block-eligible line columns at `(line_index, stage_index)`,
@@ -1112,17 +1032,6 @@ impl ResolvedBounds {
             );
             self.contract.len() / self.n_stages
         }
-    }
-
-    /// Return the stride used to index the thermal Vec; equals `n_stages() + k_max`.
-    ///
-    /// `k_max` is the maximum lead-stages across anticipated thermals. The thermal
-    /// table reserves indices `[n_stages(), thermal_stage_axis_len())` for
-    /// delivery-stage lookups by anticipated-decision columns.
-    #[inline]
-    #[must_use]
-    pub fn thermal_stage_axis_len(&self) -> usize {
-        self.thermal_stage_axis_len
     }
 }
 
@@ -1228,7 +1137,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 3,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hb,
@@ -1288,7 +1196,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 3,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hb,
@@ -1315,67 +1222,6 @@ mod tests {
     }
 
     #[test]
-    fn test_thermal_stage_axis_extends_with_k_max() {
-        let tbb = ThermalBlockBounds {
-            min_generation_mw: 0.0,
-            max_generation_mw: 100.0,
-            cost_per_mwh: 0.0,
-        };
-        let table = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 0,
-                n_thermals: 2,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: 3,
-                k_max: 2,
-            },
-            &BoundsDefaults {
-                thermal_block: tbb,
-                ..zero_defaults()
-            },
-        );
-        assert_eq!(table.thermal_stage_axis_len(), 5);
-        let padded = table.thermal_block_base(1, 4);
-        assert!((padded.max_generation_mw - 100.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn test_thermal_stage_axis_zero_k_max_unchanged() {
-        let tbb = ThermalBlockBounds {
-            min_generation_mw: 0.0,
-            max_generation_mw: 50.0,
-            cost_per_mwh: 0.0,
-        };
-        let table = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 0,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: 4,
-                k_max: 0,
-            },
-            &BoundsDefaults {
-                thermal_block: tbb,
-                ..zero_defaults()
-            },
-        );
-        assert_eq!(table.thermal_stage_axis_len(), table.n_stages());
-        let last = table.thermal_block_base(0, 3);
-        assert!((last.max_generation_mw - 50.0).abs() < f64::EPSILON);
-    }
-
-    #[test]
-    fn test_empty_bounds_has_zero_thermal_axis() {
-        let empty = ResolvedBounds::empty();
-        assert_eq!(empty.thermal_stage_axis_len(), 0);
-        assert_eq!(empty.n_stages(), 0);
-    }
-
-    #[test]
     fn test_n_pumping_recovers_station_count() {
         let table = ResolvedBounds::new(
             &BoundsCountsSpec {
@@ -1385,7 +1231,6 @@ mod tests {
                 n_pumping: 2,
                 n_contracts: 0,
                 n_stages: 3,
-                k_max: 0,
             },
             &zero_defaults(),
         );
@@ -1394,7 +1239,7 @@ mod tests {
 
     #[test]
     fn test_n_pumping_zero_when_no_stations() {
-        let table = make_bounds_for_boundary_tests(4, 0);
+        let table = make_bounds_for_boundary_tests(4);
         assert_eq!(table.n_pumping(), 0);
     }
 
@@ -1403,34 +1248,33 @@ mod tests {
         assert_eq!(ResolvedBounds::empty().n_pumping(), 0);
     }
 
-    // ─── Thermal-bounds padding boundary tests ───────────────────────────────
+    // ─── Thermal stage-axis boundary tests ───────────────────────────────────
     //
     // This module verifies only the uniform `BoundsDefaults.thermal_block` fill; the
     // per-thermal base-fill semantics are owned by `novomodelo-io`'s resolution tests,
     // which construct `Thermal` entities.
 
-    /// Sentinel defaults used by the thermal-padding boundary tests. Values are
-    /// picked so an off-by-one read returns a value that does not collide with
-    /// any plausible production default.
+    /// Sentinel defaults used by the thermal boundary tests. Values are picked so
+    /// an off-by-one read returns a value that does not collide with any
+    /// plausible production default.
     const T_BLOCK_DEFAULT: ThermalBlockBounds = ThermalBlockBounds {
         min_generation_mw: 7.0,
         max_generation_mw: 77.0,
         cost_per_mwh: 7.7,
     };
 
-    /// Construct a `ResolvedBounds` with one thermal entity, the given
-    /// `n_stages` / `k_max`, and `T_BLOCK_DEFAULT` as the thermal
-    /// default. Other entity types are zero-sized.
-    fn make_bounds_for_boundary_tests(n_stages: usize, k_max: usize) -> ResolvedBounds {
+    /// Construct a `ResolvedBounds` with two thermal entities, the given
+    /// `n_stages`, and `T_BLOCK_DEFAULT` as the thermal default. Other entity
+    /// types are zero-sized.
+    fn make_bounds_for_boundary_tests(n_stages: usize) -> ResolvedBounds {
         ResolvedBounds::new(
             &BoundsCountsSpec {
                 n_hydros: 0,
-                n_thermals: 1,
+                n_thermals: 2,
                 n_lines: 0,
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages,
-                k_max,
             },
             &BoundsDefaults {
                 thermal_block: T_BLOCK_DEFAULT,
@@ -1439,13 +1283,12 @@ mod tests {
         )
     }
 
-    /// `T - 1`: writing a distinctive value via `thermal_block_base_mut` at the
-    /// last study stage and reading it back via `thermal_block_base` must
-    /// return the written value — the padding region must not shadow study
-    /// stages.
+    /// Thermal 0's last study stage and thermal 1's first stage are adjacent
+    /// cells: a write to the first reads back and leaves the second at the
+    /// default.
     #[test]
     fn test_thermal_bounds_at_last_study_stage() {
-        let mut table = make_bounds_for_boundary_tests(5, 3);
+        let mut table = make_bounds_for_boundary_tests(5);
         let written_block = ThermalBlockBounds {
             min_generation_mw: 11.0,
             max_generation_mw: 111.0,
@@ -1456,129 +1299,31 @@ mod tests {
         assert!((read_block.min_generation_mw - 11.0).abs() < f64::EPSILON);
         assert!((read_block.max_generation_mw - 111.0).abs() < f64::EPSILON);
         assert!((read_block.cost_per_mwh - 1.1).abs() < f64::EPSILON);
+
+        let neighbor = table.thermal_block_base(1, 0);
+        assert_eq!(
+            neighbor.max_generation_mw.to_bits(),
+            T_BLOCK_DEFAULT.max_generation_mw.to_bits()
+        );
+        assert_eq!(
+            neighbor.cost_per_mwh.to_bits(),
+            T_BLOCK_DEFAULT.cost_per_mwh.to_bits()
+        );
     }
 
-    /// `T`: the first padded stage must contain the uniform thermal default
-    /// after `ResolvedBounds::new` — no spillover from any non-existent prior
-    /// override and no zero-initialization regression.
-    #[test]
-    fn test_thermal_bounds_at_first_padded_stage() {
-        let table = make_bounds_for_boundary_tests(5, 3);
-        let padded = table.thermal_block_base(0, 5);
-        assert!(
-            (padded.min_generation_mw - T_BLOCK_DEFAULT.min_generation_mw).abs() < f64::EPSILON
-        );
-        assert!(
-            (padded.max_generation_mw - T_BLOCK_DEFAULT.max_generation_mw).abs() < f64::EPSILON
-        );
-        assert!((padded.cost_per_mwh - T_BLOCK_DEFAULT.cost_per_mwh).abs() < f64::EPSILON);
-    }
-
-    /// `T + K_max - 1`: the last padded stage must still return the uniform
-    /// thermal default — the padded region is contiguous and uniform.
-    #[test]
-    fn test_thermal_bounds_at_last_padded_stage() {
-        let table = make_bounds_for_boundary_tests(5, 3);
-        let padded = table.thermal_block_base(0, 7);
-        assert!(
-            (padded.min_generation_mw - T_BLOCK_DEFAULT.min_generation_mw).abs() < f64::EPSILON
-        );
-        assert!(
-            (padded.max_generation_mw - T_BLOCK_DEFAULT.max_generation_mw).abs() < f64::EPSILON
-        );
-        assert!((padded.cost_per_mwh - T_BLOCK_DEFAULT.cost_per_mwh).abs() < f64::EPSILON);
-    }
-
-    /// `T + K_max`: one past the padding region must panic in debug builds.
-    /// Gated by `#[cfg(debug_assertions)]` because release builds may silently
-    /// read adjacent memory via `Vec` indexing.
+    /// `stage_index == n_stages` on thermal 0 lands inside the table, on
+    /// thermal 1's first cell, so only `cell_index`'s debug assertion catches it.
     #[test]
     #[cfg(debug_assertions)]
     fn test_thermal_block_base_out_of_range_panics_in_debug() {
-        let table = make_bounds_for_boundary_tests(5, 3);
+        let table = make_bounds_for_boundary_tests(5);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = table.thermal_block_base(0, 8);
+            let _ = table.thermal_block_base(0, 5);
         }));
         assert!(
             result.is_err(),
-            "thermal_block_base(0, 8) must panic in debug builds when n_stages=5, k_max=3"
+            "thermal_block_base(0, 5) must panic in debug builds when n_stages=5"
         );
-    }
-
-    /// `n_stages()` returns the *study horizon* length, not the padded axis.
-    /// The padded region is internal to the thermal storage; consumers that
-    /// iterate the study horizon (forward/backward passes, simulation) must
-    /// continue to see `n_stages() == 5`.
-    #[test]
-    fn test_n_stages_unchanged_with_padding() {
-        let table = make_bounds_for_boundary_tests(5, 3);
-        assert_eq!(table.n_stages(), 5);
-    }
-
-    /// `thermal_stage_axis_len()` returns `n_stages + k_max`. This is the
-    /// public accessor anticipated-decision consumers use to validate that
-    /// `t + K_i` lookups remain in-range.
-    #[test]
-    fn test_thermal_stage_axis_len_equals_n_plus_k_max() {
-        let table = make_bounds_for_boundary_tests(5, 3);
-        assert_eq!(table.thermal_stage_axis_len(), 8);
-    }
-
-    /// Asserts `thermal_stage_axis_len() == n_stages + k_max` across a sweep of
-    /// `(n_stages, k_max, n_thermals)` configurations.
-    mod bounds_padding_invariants {
-        use super::{
-            BoundsCountsSpec, BoundsDefaults, ResolvedBounds, T_BLOCK_DEFAULT, zero_defaults,
-        };
-
-        #[test]
-        fn axis_len_matches_n_plus_k_max() {
-            // n_stages starts at 1: ResolvedBounds::new debug-asserts n_stages > 0,
-            // so the 0 case is exercised separately by
-            // new_with_zero_n_stages_panics_in_debug.
-            let n_stages_grid = [1_usize, 5, 12];
-            let k_max_grid = [0_usize, 1, 3, 10];
-            let n_thermals_grid = [0_usize, 1, 5];
-
-            let mut count: usize = 0;
-            for &n_stages in &n_stages_grid {
-                for &k_max in &k_max_grid {
-                    for &n_thermals in &n_thermals_grid {
-                        let table = ResolvedBounds::new(
-                            &BoundsCountsSpec {
-                                n_hydros: 0,
-                                n_thermals,
-                                n_lines: 0,
-                                n_pumping: 0,
-                                n_contracts: 0,
-                                n_stages,
-                                k_max,
-                            },
-                            &BoundsDefaults {
-                                thermal_block: T_BLOCK_DEFAULT,
-                                ..zero_defaults()
-                            },
-                        );
-                        assert_eq!(
-                            table.thermal_stage_axis_len(),
-                            n_stages + k_max,
-                            "axis_len mismatch at (n_stages={n_stages}, k_max={k_max}, n_thermals={n_thermals})"
-                        );
-                        assert_eq!(
-                            table.n_stages(),
-                            n_stages,
-                            "n_stages mismatch at (n_stages={n_stages}, k_max={k_max}, n_thermals={n_thermals})"
-                        );
-                        count += 1;
-                    }
-                }
-            }
-            // Guards against accidental loop truncation if the grids are edited.
-            assert!(
-                count >= 27,
-                "expected at least 27 sweep combinations, got {count}"
-            );
-        }
     }
 
     /// Zero-valued defaults for every entity family; a test overrides only the
@@ -1684,7 +1429,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 3,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hb,
@@ -1698,110 +1442,6 @@ mod tests {
         let json = serde_json::to_string(&original).expect("serialize");
         let restored: ResolvedBounds = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(original, restored);
-    }
-
-    /// Roundtrip with a non-zero `k_max`: guards against silent data loss in
-    /// the `thermal_stage_axis_len` field. With `serde(default)` on that
-    /// field, an absent JSON key would deserialize back to `0`, aliasing all
-    /// thermals to thermal 0's cells. This test ensures the field is actually
-    /// serialized.
-    #[cfg(feature = "serde")]
-    #[test]
-    fn test_resolved_bounds_serde_roundtrip_with_padding() {
-        let hb = make_hydro_bounds();
-        let hbl = make_hydro_block_bounds();
-        let tbb = ThermalBlockBounds {
-            min_generation_mw: 0.0,
-            max_generation_mw: 200.0,
-            cost_per_mwh: 60.0,
-        };
-        let lb = LineBlockBounds {
-            direct_mw: 50.0,
-            reverse_mw: 50.0,
-        };
-        let pb = PumpingBlockBounds {
-            min_flow_m3s: 0.0,
-            max_flow_m3s: 20.0,
-        };
-        let cb = ContractBlockBounds {
-            min_mw: 0.0,
-            max_mw: 50.0,
-            price_per_mwh: 80.0,
-        };
-
-        let original = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 2,
-                n_lines: 1,
-                n_pumping: 1,
-                n_contracts: 1,
-                n_stages: 3,
-                k_max: 2,
-            },
-            &BoundsDefaults {
-                hydro: hb,
-                hydro_block: hbl,
-                thermal_block: tbb,
-                line_block: lb,
-                pumping_block: pb,
-                contract_block: cb,
-            },
-        );
-        assert_eq!(original.thermal_stage_axis_len(), 5);
-        let json = serde_json::to_string(&original).expect("serialize");
-        let restored: ResolvedBounds = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(
-            restored.thermal_stage_axis_len(),
-            original.thermal_stage_axis_len(),
-            "thermal_stage_axis_len must survive serde roundtrip"
-        );
-        assert_eq!(original, restored);
-    }
-
-    /// A JSON payload that omits `thermal_stage_axis_len` while the thermal
-    /// table is non-empty must be **rejected**, not silently defaulted to `0`.
-    /// A zero stride would alias every thermal to thermal 0's stage block; the
-    /// `serde(try_from = "ResolvedBoundsWire")` path errors instead.
-    #[cfg(feature = "serde")]
-    #[test]
-    fn deserialize_missing_thermal_axis_len_with_thermals_is_rejected() {
-        let json = r#"{
-            "n_stages": 1,
-            "hydro": [],
-            "thermal": [{"min_generation_mw": 0.0, "max_generation_mw": 100.0, "cost_per_mwh": 50.0}],
-            "line": [],
-            "pumping": [],
-            "contract": []
-        }"#;
-        let result: Result<ResolvedBounds, _> = serde_json::from_str(json);
-        assert!(
-            result.is_err(),
-            "deserializing a non-empty thermal table without thermal_stage_axis_len \
-             must error, got Ok"
-        );
-    }
-
-    /// A present-but-zero `thermal_stage_axis_len` with a non-empty thermal
-    /// table is also rejected by the `TryFrom` cross-field check.
-    #[cfg(feature = "serde")]
-    #[test]
-    fn deserialize_zero_thermal_axis_len_with_thermals_is_rejected() {
-        let json = r#"{
-            "n_stages": 1,
-            "thermal_stage_axis_len": 0,
-            "hydro": [],
-            "thermal": [{"min_generation_mw": 0.0, "max_generation_mw": 100.0, "cost_per_mwh": 50.0}],
-            "line": [],
-            "pumping": [],
-            "contract": []
-        }"#;
-        let result: Result<ResolvedBounds, _> = serde_json::from_str(json);
-        assert!(
-            result.is_err(),
-            "deserializing a non-empty thermal table with thermal_stage_axis_len=0 \
-             must error, got Ok"
-        );
     }
 
     /// `ResolvedBounds::new` documents `n_stages > 0` as a precondition and
@@ -1818,7 +1458,6 @@ mod tests {
                     n_pumping: 1,
                     n_contracts: 1,
                     n_stages: 0,
-                    k_max: 0,
                 },
                 &zero_defaults(),
             )
@@ -1957,7 +1596,6 @@ mod tests {
                 n_pumping: n_entities,
                 n_contracts: n_entities,
                 n_stages,
-                k_max: 0,
             },
             &zero_defaults(),
         );
@@ -2091,7 +1729,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 thermal_block: tbb,
@@ -2143,7 +1780,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 thermal_block: tbb,
@@ -2201,7 +1837,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 thermal_block: tbb,
@@ -2298,7 +1933,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 line_block: lb,
@@ -2358,7 +1992,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 pumping_block: pb,
@@ -2419,7 +2052,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 1,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 contract_block: cb,
@@ -2483,7 +2115,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: make_hydro_bounds(),
@@ -2572,39 +2203,6 @@ mod tests {
     }
 
     #[test]
-    fn test_thermal_block_base_reads_padded_delivery_stage() {
-        let mut table = make_bounds_for_boundary_tests(5, 3);
-        let written_block = ThermalBlockBounds {
-            min_generation_mw: 21.0,
-            max_generation_mw: 210.0,
-            cost_per_mwh: 2.1,
-        };
-        *table.thermal_block_base_mut(0, 6) = written_block;
-
-        let base = table.thermal_block_base(0, 6);
-        assert_eq!(
-            base.min_generation_mw.to_bits(),
-            written_block.min_generation_mw.to_bits()
-        );
-        assert_eq!(
-            base.max_generation_mw.to_bits(),
-            written_block.max_generation_mw.to_bits()
-        );
-        assert_eq!(
-            base.cost_per_mwh.to_bits(),
-            written_block.cost_per_mwh.to_bits()
-        );
-
-        let neighbor = table.thermal_block_base(0, 5);
-        assert_eq!(
-            neighbor.min_generation_mw.to_bits(),
-            T_BLOCK_DEFAULT.min_generation_mw.to_bits(),
-            "an untouched padded cell must keep the uniform default, distinguishing \
-             a correct stage_index-aware read from one that ignores stage_index"
-        );
-    }
-
-    #[test]
     fn test_optional_column_override_replaces_and_falls_through() {
         let mut hydro_block_default = make_hydro_block_bounds();
         hydro_block_default.max_outflow_m3s = None;
@@ -2617,7 +2215,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro_block: hydro_block_default,
@@ -2688,7 +2285,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 1,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro_block: HydroBlockBounds::default(),
@@ -2758,7 +2354,6 @@ mod tests {
                 n_pumping: 1,
                 n_contracts: 1,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: hb,
@@ -2811,7 +2406,6 @@ mod tests {
     fn test_resolved_bounds_wire_absent_overlay_defaults_to_empty() {
         let json = r#"{
             "n_stages": 1,
-            "thermal_stage_axis_len": 1,
             "hydro": [],
             "thermal": [],
             "line": [],
@@ -2833,7 +2427,6 @@ mod tests {
                 n_pumping: 0,
                 n_contracts: 0,
                 n_stages: 2,
-                k_max: 0,
             },
             &BoundsDefaults {
                 hydro: make_hydro_bounds(),
@@ -2877,7 +2470,6 @@ mod tests {
 
         let absent_group_json = r#"{
             "n_stages": 1,
-            "thermal_stage_axis_len": 1,
             "hydro": [],
             "thermal": [],
             "line": [],

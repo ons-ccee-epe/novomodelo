@@ -62,7 +62,6 @@ impl StorageBoundaryGrid {
     /// byte-encoding snapshot — the no-`..` destructure fails to
     /// compile the moment a field is added, so the digest cannot silently
     /// drop it.
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn canonical_fields(self) -> [usize; 2] {
         let Self {
             storage_internal_start,

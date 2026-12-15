@@ -78,7 +78,8 @@ pub(super) struct ForwardNodeSolve<'a> {
 ///
 /// # Errors
 ///
-/// Propagates `SddpError::Infeasible`/`SddpError::Solver` from the LP solve.
+/// Propagates `SddpError::NonFiniteGenericConstraint` from the prep and
+/// `SddpError::Infeasible`/`SddpError::Solver` from the LP solve.
 pub(super) fn solve_forward_node_core<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
@@ -104,7 +105,7 @@ pub(super) fn solve_forward_node_core<S: SolverInterface + Send>(
     let state = training_ctx.state;
     let is_terminal = training_ctx.horizon.is_terminal(t.next().0);
 
-    prepare_stage_solve(ws, ctx, training_ctx, solve, resident);
+    prepare_stage_solve(ws, ctx, training_ctx, solve, resident)?;
     // Zero theta at the terminal stage (no successor to penalise), but NOT when
     // boundary cuts are loaded: those constrain theta from below and must stay
     // visible in the objective.
@@ -232,9 +233,11 @@ fn prepare_stage_solve<S: SolverInterface + Send>(
     training_ctx: &TrainingContext<'_>,
     solve: &ForwardNodeSolve<'_>,
     resident: &CutStateProjection,
-) {
+) -> Result<(), SddpError> {
     let ForwardNodeSolve {
         t,
+        scenario_index,
+        iteration,
         raw_noise,
         pool,
         opening_solver,
@@ -256,5 +259,6 @@ fn prepare_stage_solve<S: SolverInterface + Send>(
             opening_solver,
         },
         pool.active_cuts().map(|(slot, _, _)| slot),
-    );
+    )
+    .map_err(|fault| fault.at_solve(t.0, iteration, scenario_index))
 }

@@ -4,9 +4,9 @@
 //! sections (`bus`, `line`, `hydro`, `non_controllable_source`) through
 //! intermediate serde types to the flat [`GlobalPenaltyDefaults`], and validates
 //! it. Every penalty is strictly positive except `hydro.turbined_cost`
-//! (constant-head plants have `gamma_v = 0`) and
-//! `non_controllable_source.curtailment_cost` (curtailing is then free), which
-//! may be zero.
+//! (constant-head plants have `gamma_v = 0`), `hydro.diversion_cost` (canal
+//! flow may be free) and `non_controllable_source.curtailment_cost` (curtailing
+//! is then free), which may be zero.
 //!
 //! See the penalty system spec §3 for the full requirements.
 
@@ -18,6 +18,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 use crate::LoadError;
+use crate::deficit_curve::check_deficit_curve;
 
 /// Root object of `penalties.json`.
 #[derive(Deserialize)]
@@ -57,7 +58,7 @@ pub(crate) struct RawBusPenalties {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct RawDeficitSegment {
-    /// MW depth of this segment. `null` means the segment is unbounded (last segment).
+    /// MW depth of this segment, at least 0. `null` means the segment is unbounded (last segment).
     depth_mw: Option<f64>,
     /// Cost per `MWh` of deficit in this segment ($/`MWh`).
     cost: f64,
@@ -82,7 +83,7 @@ pub(crate) struct RawHydroPenalties {
     spillage_cost: f64,
     /// Turbined-flow regularization cost ($/(m³/s·h)). Must be >= 0.
     turbined_cost: f64,
-    /// Diversion flow penalty ($/(m³/s·h)).
+    /// Diversion flow penalty ($/(m³/s·h)). Must be >= 0.
     diversion_cost: f64,
     /// Storage below-minimum violation penalty ($/hm³).
     storage_violation_below_cost: f64,
@@ -134,9 +135,10 @@ pub(crate) struct RawNcsPenalties {
 /// | ---------------------------------------------- | -------------------------- |
 /// | File not found / read failure                  | [`LoadError::IoError`]     |
 /// | Invalid JSON syntax or missing required field  | [`LoadError::ParseError`]  |
-/// | Penalty value ≤ 0.0                            | [`LoadError::SchemaError`] |
+/// | Penalty < 0.0, or 0.0 where it must be > 0.0   | [`LoadError::SchemaError`] |
 /// | Last deficit segment has `depth_mw` set        | [`LoadError::SchemaError`] |
 /// | Deficit costs are not monotonically increasing | [`LoadError::SchemaError`] |
+/// | Non-last deficit `depth_mw` null or negative   | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -179,55 +181,13 @@ fn validate_bus(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
         });
     }
 
-    if bus.deficit_segments.is_empty() {
-        return Err(LoadError::SchemaError {
+    check_deficit_curve(bus.deficit_segments.iter().map(|s| (s.depth_mw, s.cost))).map_err(
+        |defect| LoadError::SchemaError {
             path: path.to_path_buf(),
-            field: "bus.deficit_segments".to_string(),
-            message: "deficit_segments must not be empty".to_string(),
-        });
-    }
-
-    for (i, seg) in bus.deficit_segments.iter().enumerate() {
-        if seg.cost <= 0.0 {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("bus.deficit_segments[{i}].cost"),
-                message: format!("penalty value must be > 0.0, got {}", seg.cost),
-            });
-        }
-    }
-
-    let last_idx = bus.deficit_segments.len() - 1;
-    let last = &bus.deficit_segments[last_idx];
-    if last.depth_mw.is_some() {
-        return Err(LoadError::SchemaError {
-            path: path.to_path_buf(),
-            field: format!("bus.deficit_segments[{last_idx}].depth_mw"),
-            message: "the last deficit segment must have depth_mw: null (uncapped final segment)"
-                .to_string(),
-        });
-    }
-
-    for i in 1..bus.deficit_segments.len() {
-        let prev_cost = bus.deficit_segments[i - 1].cost;
-        let curr_cost = bus.deficit_segments[i].cost;
-        if curr_cost <= prev_cost {
-            return Err(LoadError::SchemaError {
-                path: path.to_path_buf(),
-                field: format!("bus.deficit_segments[{i}].cost"),
-                message: format!(
-                    "deficit segment costs must be monotonically increasing: \
-                     segment[{}].cost ({}) must be > segment[{}].cost ({})",
-                    i,
-                    curr_cost,
-                    i - 1,
-                    prev_cost,
-                ),
-            });
-        }
-    }
-
-    Ok(())
+            field: defect.field_path("bus.deficit_segments"),
+            message: defect.message,
+        },
+    )
 }
 
 fn validate_line(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
@@ -247,18 +207,21 @@ fn validate_line(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
 fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
     let h = &raw.hydro;
 
-    // turbined_cost >= 0: zero is valid for constant-head plants (gamma_v = 0).
-    if h.turbined_cost < 0.0 {
-        return Err(LoadError::SchemaError {
-            path: path.to_path_buf(),
-            field: "hydro.turbined_cost".to_string(),
-            message: format!("penalty value must be >= 0.0, got {}", h.turbined_cost),
-        });
+    for (field, value) in [
+        ("hydro.turbined_cost", h.turbined_cost),
+        ("hydro.diversion_cost", h.diversion_cost),
+    ] {
+        if value < 0.0 {
+            return Err(LoadError::SchemaError {
+                path: path.to_path_buf(),
+                field: field.to_string(),
+                message: format!("penalty value must be >= 0.0, got {value}"),
+            });
+        }
     }
 
-    let fields: &[(&str, f64)] = &[
+    for (field, value) in [
         ("hydro.spillage_cost", h.spillage_cost),
-        ("hydro.diversion_cost", h.diversion_cost),
         (
             "hydro.storage_violation_below_cost",
             h.storage_violation_below_cost,
@@ -292,9 +255,7 @@ fn validate_hydro(raw: &RawPenalties, path: &Path) -> Result<(), LoadError> {
             "hydro.water_withdrawal_violation_cost",
             h.water_withdrawal_violation_cost,
         ),
-    ];
-
-    for &(field, value) in fields {
+    ] {
         if value <= 0.0 {
             return Err(LoadError::SchemaError {
                 path: path.to_path_buf(),
@@ -416,7 +377,7 @@ mod tests {
       }
     }"#;
 
-    // ── AC: parse valid penalties — all fields match ───────────────────────────
+    // ── parse valid penalties — all fields match ───────────────────────────────
 
     /// Given a valid `penalties.json` with 2 deficit segments and all penalty
     /// fields, `parse_penalties` returns `Ok(defaults)` with correct field mapping.
@@ -510,7 +471,7 @@ mod tests {
         assert_eq!(defaults, expected);
     }
 
-    // ── AC: negative penalty values → SchemaError ─────────────────────────────
+    // ── negative penalty values → SchemaError ─────────────────────────────────
 
     /// Given a `penalties.json` with a negative penalty value, `parse_penalties`
     /// returns `Err(LoadError::SchemaError)` with the offending field name.
@@ -594,7 +555,7 @@ mod tests {
         }
     }
 
-    // ── AC: last deficit segment not uncapped → SchemaError ───────────────────
+    // ── last deficit segment not uncapped → SchemaError ───────────────────────
 
     /// Given a `penalties.json` where the last deficit segment has
     /// `depth_mw: 200.0` (not null), `parse_penalties` returns
@@ -654,7 +615,7 @@ mod tests {
         );
     }
 
-    // ── AC: non-monotonic deficit costs → SchemaError ─────────────────────────
+    // ── non-monotonic deficit costs → SchemaError ─────────────────────────────
 
     /// Given a `penalties.json` with non-monotonically increasing deficit segment
     /// costs, `parse_penalties` returns `Err(LoadError::SchemaError)`.
@@ -702,7 +663,7 @@ mod tests {
         }
     }
 
-    // ── AC: missing required field → ParseError ───────────────────────────────
+    // ── missing required field → ParseError ───────────────────────────────────
 
     /// Given a `penalties.json` with a missing required field (`hydro` section
     /// omitted), `parse_penalties` returns `Err(LoadError::ParseError)`.
@@ -769,7 +730,7 @@ mod tests {
         }
     }
 
-    // ── AC: file not found → IoError ─────────────────────────────────────────
+    // ── file not found → IoError ─────────────────────────────────────────────
 
     /// Given a nonexistent path, `parse_penalties` returns `Err(LoadError::IoError)`.
     #[test]
@@ -900,7 +861,7 @@ mod tests {
         }
     }
 
-    fn penalties_json_with_ncs_curtailment_cost(curtailment_cost: f64) -> String {
+    fn penalties_json_with_costs(diversion_cost: f64, curtailment_cost: f64) -> String {
         format!(
             r#"{{
           "bus": {{
@@ -910,7 +871,7 @@ mod tests {
           "line": {{ "exchange_cost": 2.0 }},
           "hydro": {{
             "spillage_cost": 0.01, "turbined_cost": 0.05,
-            "diversion_cost": 0.1, "storage_violation_below_cost": 10000.0,
+            "diversion_cost": {diversion_cost:?}, "storage_violation_below_cost": 10000.0,
             "filling_target_violation_cost": 50000.0,
             "turbined_violation_below_cost": 500.0,
             "outflow_violation_below_cost": 500.0,
@@ -927,14 +888,14 @@ mod tests {
 
     #[test]
     fn test_parse_penalties_ncs_curtailment_cost_zero_valid() {
-        let f = write_json(&penalties_json_with_ncs_curtailment_cost(0.0));
+        let f = write_json(&penalties_json_with_costs(0.1, 0.0));
         let defaults = parse_penalties(f.path()).expect("curtailment_cost = 0.0 should be valid");
         assert_eq!(defaults.ncs_curtailment_cost.to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
     fn test_parse_penalties_ncs_curtailment_cost_negative_invalid() {
-        let f = write_json(&penalties_json_with_ncs_curtailment_cost(-0.0001));
+        let f = write_json(&penalties_json_with_costs(0.1, -0.0001));
         let err = parse_penalties(f.path()).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
@@ -945,7 +906,27 @@ mod tests {
         }
     }
 
-    // ── AC: unknown fields → ParseError ──────────────────────────────────────
+    #[test]
+    fn test_parse_penalties_diversion_cost_zero_valid() {
+        let f = write_json(&penalties_json_with_costs(0.0, 0.005));
+        let defaults = parse_penalties(f.path()).expect("diversion_cost = 0.0 should be valid");
+        assert_eq!(defaults.hydro.diversion_cost.to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn test_parse_penalties_diversion_cost_negative_invalid() {
+        let f = write_json(&penalties_json_with_costs(-0.0001, 0.005));
+        let err = parse_penalties(f.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(field, "hydro.diversion_cost");
+                assert!(message.contains(">= 0.0"), "got: {message}");
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    // ── unknown fields → ParseError ──────────────────────────────────────────
 
     /// An unknown top-level field (e.g. `version`) is rejected by
     /// `deny_unknown_fields`.
@@ -1016,5 +997,117 @@ mod tests {
         assert_eq!(defaults.bus_deficit_segments[0].depth_mw, Some(500.0));
         assert_eq!(defaults.bus_deficit_segments[1].depth_mw, Some(1000.0));
         assert!(defaults.bus_deficit_segments[2].depth_mw.is_none());
+    }
+
+    #[test]
+    fn test_parse_penalties_negative_deficit_depth_refused() {
+        let json = r#"{
+          "bus": {
+            "deficit_segments": [
+              { "depth_mw": -1.0, "cost": 500.0 },
+              { "depth_mw": null, "cost": 5000.0 }
+            ],
+            "excess_cost": 100.0
+          },
+          "line": { "exchange_cost": 2.0 },
+          "hydro": {
+            "spillage_cost": 0.01, "turbined_cost": 0.05,
+            "diversion_cost": 0.1, "storage_violation_below_cost": 10000.0,
+            "filling_target_violation_cost": 50000.0,
+            "turbined_violation_below_cost": 500.0,
+            "outflow_violation_below_cost": 500.0,
+            "outflow_violation_above_cost": 500.0,
+            "generation_violation_below_cost": 1000.0,
+            "fpha_violation_cost": 60000.0,
+            "evaporation_violation_cost": 5000.0,
+            "water_withdrawal_violation_cost": 1000.0
+          },
+          "non_controllable_source": { "curtailment_cost": 0.005 }
+        }"#;
+
+        let f = write_json(json);
+        let err = parse_penalties(f.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(field, "bus.deficit_segments[0].depth_mw");
+                assert!(
+                    message.contains(">= 0.0, got -1"),
+                    "message should name the negative depth, got: {message}"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_penalties_middle_null_deficit_depth_refused() {
+        let json = r#"{
+          "bus": {
+            "deficit_segments": [
+              { "depth_mw": 500.0, "cost": 1000.0 },
+              { "depth_mw": null, "cost": 3000.0 },
+              { "depth_mw": null, "cost": 5000.0 }
+            ],
+            "excess_cost": 100.0
+          },
+          "line": { "exchange_cost": 2.0 },
+          "hydro": {
+            "spillage_cost": 0.01, "turbined_cost": 0.05,
+            "diversion_cost": 0.1, "storage_violation_below_cost": 10000.0,
+            "filling_target_violation_cost": 50000.0,
+            "turbined_violation_below_cost": 500.0,
+            "outflow_violation_below_cost": 500.0,
+            "outflow_violation_above_cost": 500.0,
+            "generation_violation_below_cost": 1000.0,
+            "fpha_violation_cost": 60000.0,
+            "evaporation_violation_cost": 5000.0,
+            "water_withdrawal_violation_cost": 1000.0
+          },
+          "non_controllable_source": { "curtailment_cost": 0.005 }
+        }"#;
+
+        let f = write_json(json);
+        let err = parse_penalties(f.path()).unwrap_err();
+        match &err {
+            LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(field, "bus.deficit_segments[1].depth_mw");
+                assert_eq!(
+                    message,
+                    "only the last deficit segment may have depth_mw: null"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_penalties_zero_deficit_depth_accepted() {
+        let json = r#"{
+          "bus": {
+            "deficit_segments": [
+              { "depth_mw": 0.0, "cost": 1000.0 },
+              { "depth_mw": null, "cost": 5000.0 }
+            ],
+            "excess_cost": 100.0
+          },
+          "line": { "exchange_cost": 2.0 },
+          "hydro": {
+            "spillage_cost": 0.01, "turbined_cost": 0.05,
+            "diversion_cost": 0.1, "storage_violation_below_cost": 10000.0,
+            "filling_target_violation_cost": 50000.0,
+            "turbined_violation_below_cost": 500.0,
+            "outflow_violation_below_cost": 500.0,
+            "outflow_violation_above_cost": 500.0,
+            "generation_violation_below_cost": 1000.0,
+            "fpha_violation_cost": 60000.0,
+            "evaporation_violation_cost": 5000.0,
+            "water_withdrawal_violation_cost": 1000.0
+          },
+          "non_controllable_source": { "curtailment_cost": 0.005 }
+        }"#;
+
+        let f = write_json(json);
+        let defaults = parse_penalties(f.path()).unwrap();
+        assert_eq!(defaults.bus_deficit_segments[0].depth_mw, Some(0.0));
     }
 }

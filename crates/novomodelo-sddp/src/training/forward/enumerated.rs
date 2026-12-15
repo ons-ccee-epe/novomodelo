@@ -20,14 +20,12 @@ use std::time::Instant;
 
 use novomodelo_core::{TrainingEvent, WorkerTimingPhase};
 use novomodelo_solver::{SolverInterface, StageTemplate};
-use novomodelo_stochastic::{
-    ClassSampleRequest, ForwardNoiseTables, ForwardSampler, SampleRequest,
-};
+use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler};
 use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 
 use crate::{
     claim_scatter::{ClaimCursor, canonical_scatter},
-    context::{StageContext, TrainingContext},
+    context::{SampleDraw, StageContext, TrainingContext},
     cut::FutureCostFunction,
     dcs::DcsParams,
     error::SddpError,
@@ -130,13 +128,9 @@ impl EnumeratedForwardScratch {
         self.arena = (0..n_nodes)
             .map(|_| NodeVisit {
                 node: NodePos(usize::MAX),
-                stage_cost: 0.0,
-                node_id: NodeId(0),
                 out_state: vec![0.0; n_state],
-                accum: AccumSnapshot::default(),
-                partial_sum: Vec::new(),
-                basis: None,
                 fused: FusedTerminalSlice::with_capacity(n_state),
+                ..NodeVisit::default()
             })
             .collect();
         self.solved = vec![false; n_nodes].into();
@@ -624,10 +618,8 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
 
         #[allow(clippy::cast_possible_truncation)]
         let (i32_it, s32, t32) = (params.iteration as u32, global_scenario as u32, t.0 as u32);
-        let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
-        let pinned_scenario = node_graph.node_pinned_scenario(node);
-
         if parent_node.is_none() {
+            let (node_opening_offset, node_opening_len) = node_graph.node_opening_range(node);
             let class_req = ClassSampleRequest {
                 iteration: i32_it,
                 scenario: s32,
@@ -637,7 +629,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
                 noise_group_id: 0,
                 node_opening_offset,
                 node_opening_len,
-                pinned_scenario,
+                pinned_scenario: node_graph.node_pinned_scenario(node),
             };
             params.sampler.apply_initial_state(
                 &class_req,
@@ -646,20 +638,19 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
             );
         }
 
-        let noise = params.sampler.sample(SampleRequest {
-            iteration: i32_it,
-            scenario: s32,
-            stage: t32,
-            stage_idx: t.0,
-            noise_buf: &mut raw_noise_buf,
-            corr_scratch: &mut corr_scratch,
-            total_scenarios: total_scenarios_u32,
-            noise_group_id: params.ctx.noise_group_id_at(t),
-            node_opening_offset,
-            node_opening_len,
-            pinned_scenario,
-            tables: params.noise_tables,
-        })?;
+        let noise = params.sampler.sample(params.ctx.sample_request(
+            node_graph,
+            t,
+            node,
+            SampleDraw {
+                iteration: i32_it,
+                scenario: s32,
+                total_scenarios: total_scenarios_u32,
+                tables: params.noise_tables,
+                noise_buf: &mut raw_noise_buf,
+                corr_scratch: &mut corr_scratch,
+            },
+        ))?;
 
         // Reuse the capture slot at `count`, growing only until the widest stage's
         // frontier is covered; every buffer inside is then reused across stages
@@ -1266,7 +1257,7 @@ mod tests {
                 let stats = ws.solver.statistics();
                 (
                     o + stats.basis_offered,
-                    r + stats.basis_reconstructions,
+                    r + ws.basis_reconstructions,
                     f + stats.basis_consistency_failures,
                 )
             })

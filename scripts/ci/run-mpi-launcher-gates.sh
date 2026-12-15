@@ -2,11 +2,13 @@
 #
 # run-mpi-launcher-gates.sh — launch the MPI world-size gates under mpiexec.
 #
-# Each gate trains on the real MPI world. Most compare the result with the
-# single-rank reference; the checkpoint gate makes every rank fail one periodic
-# write in-band and checks what rank 0 leaves on disk. Under plain `cargo test`
-# the world has one rank, so these tests prove something only when a launcher
-# starts them on several ranks. Every gate in the table runs at 2 and 4 ranks.
+# Each gate runs on the real MPI world. Most train and compare the result with
+# the single-rank reference; the checkpoint gate makes every rank fail one
+# periodic write in-band and checks what rank 0 leaves on disk; the allgatherv
+# gate counts the heap allocations of the backend's collective. Under plain
+# `cargo test` the world has one rank, so these tests prove something only when
+# a launcher starts them on several ranks. Every gate in the table runs at 2 and
+# 4 ranks.
 #
 # One probe runs the first gate on a world larger than its forward passes and
 # requires the refusal that leaves a rank without a trial: a non-zero exit and
@@ -45,11 +47,13 @@ readonly GATES=(
     "test_mpi_sync_cuts_invariant k_fan_branching_rank_invariance::k_fan_final_lb_bitwise_invariant_across_world_size"
     "periodic_checkpoint a_failed_periodic_write_on_the_world_leaves_the_last_whole_checkpoint_and_a_partial_beside_it"
     "mpi_wire compact_fold_determinism::compact_lag_study_is_world_size_invariant"
+    "mpi_wire compact_fold_determinism::compact_lognormal_lag_study_is_world_size_invariant"
     "mpi_wire compact_fold_determinism::compact_d43_is_world_size_invariant"
     "mpi_wire compact_fold_determinism::compact_fused_slice_is_world_size_invariant"
     "cut_basis solve_cache_equivalence::fpha_lag_study_trains_to_the_same_bits_with_the_solve_caches_bypassed_on_the_world"
     "mpi_wire trial_isolated_lag_chain::weekly_closing_month_is_world_size_invariant"
     "mpi_wire trial_isolated_lag_chain::monthly_quarterly_rebuild_is_world_size_invariant"
+    "ferrompi_allgatherv_no_alloc allgatherv_allocates_nothing_after_the_first_call"
 )
 readonly RANK_COUNTS=(2 4)
 readonly OVERSIZED_GATE="${GATES[0]}"

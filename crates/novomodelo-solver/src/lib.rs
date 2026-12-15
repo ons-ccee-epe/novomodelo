@@ -1,11 +1,11 @@
 //! # novomodelo-solver
 //!
-//! LP/MIP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo) power systems ecosystem.
+//! LP solver abstraction for the [Novomodelo](https://github.com/ons-ccee-epe/novomodelo) power systems ecosystem.
 //!
 //! This crate defines a backend-agnostic interface for mathematical programming
 //! solvers, with a default [HiGHS](https://highs.dev) backend:
 //!
-//! - **Solver trait**: unified API for LP and MIP problem construction, solving,
+//! - **Solver trait**: unified API for LP problem construction, solving,
 //!   and dual/basis extraction.
 //! - **`HiGHS` backend** (`highs` feature, on by default): an open-source
 //!   solver suited to iterative LP solving in power system optimization;

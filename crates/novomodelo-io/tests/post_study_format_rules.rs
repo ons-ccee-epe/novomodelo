@@ -1,5 +1,5 @@
-//! Classification of `post_study_stages.json` into its legacy, current, and
-//! mixed formats, driven through the public `validate_case` pipeline.
+//! Classification of `post_study_stages.json` by the keys it declares, driven
+//! through the public `validate_case` pipeline.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
@@ -11,16 +11,11 @@ use tempfile::TempDir;
 mod helpers;
 use helpers::{make_minimal_case, write_file};
 
-enum Water {
-    FromThermalStages,
-    Declared(usize),
-}
-
 enum Expected {
     Carrier {
         thermal_stages: usize,
         thermal_bounds: usize,
-        water: Water,
+        water_stages: usize,
     },
     Rejected {
         message: &'static str,
@@ -57,47 +52,59 @@ struct UnusedCase {
     unused_keys: &'static [&'static str],
 }
 
-enum LegacyOutcome {
-    Warnings(usize),
-    MixedRejected,
+enum Boundary {
+    Current,
+    Legacy(Option<&'static str>),
 }
 
-struct LegacyCase {
+enum ListOutcome {
+    Accepted,
+    Rejected { fragments: &'static [&'static str] },
+    Warned { key: &'static str },
+}
+
+struct ListCase {
+    name: &'static str,
+    boundary: Boundary,
+    deck: Deck,
+    lists: &'static str,
+    outcome: ListOutcome,
+}
+
+struct DeprecationCase {
     name: &'static str,
     deck: Deck,
     post_study: Option<&'static str>,
-    outcome: LegacyOutcome,
+    warnings: usize,
 }
 
-const MIGRATION_SCRIPT: &str = "scripts/migrate/post_study_stages.py";
 const THERMAL_PAIR_MESSAGE: &str =
     "`thermal_stages` and `thermal_bounds` must be declared together";
+
+fn sole_error_entry<T>(name: &str, result: Result<T, LoadError>) -> String {
+    let Err(LoadError::ConstraintError { description }) = result else {
+        panic!("{name}: expected a validation error");
+    };
+    let [entry] = description.lines().collect::<Vec<_>>()[..] else {
+        panic!("{name}: expected exactly one error, got:\n{description}");
+    };
+    entry.to_owned()
+}
 
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            name: "legacy",
+            name: "stages key",
             json: r#"{
               "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-              "thermal_bounds": [
-                { "thermal_id": 86, "post_study_stage_index": 0, "cost_per_mwh": 210.0, "min_mw": 0.0, "max_mw": 350.0 }
-              ]
+              "thermal_bounds": []
             }"#,
-            expected: Expected::Carrier {
-                thermal_stages: 1,
-                thermal_bounds: 1,
-                water: Water::FromThermalStages,
-            },
-        },
-        Case {
-            name: "legacy missing thermal_bounds",
-            json: r#"{ "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }] }"#,
             expected: Expected::Rejected {
-                message: "missing field `thermal_bounds`",
+                message: "unknown field `stages`",
             },
         },
         Case {
-            name: "current full",
+            name: "full",
             json: r#"{
               "thermal_stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
               "thermal_bounds": [
@@ -111,16 +118,16 @@ fn cases() -> Vec<Case> {
             expected: Expected::Carrier {
                 thermal_stages: 1,
                 thermal_bounds: 1,
-                water: Water::Declared(2),
+                water_stages: 2,
             },
         },
         Case {
-            name: "current water only",
+            name: "water only",
             json: r#"{ "water_bucket_stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }] }"#,
             expected: Expected::Carrier {
                 thermal_stages: 0,
                 thermal_bounds: 0,
-                water: Water::Declared(1),
+                water_stages: 1,
             },
         },
         Case {
@@ -129,46 +136,11 @@ fn cases() -> Vec<Case> {
             expected: Expected::Carrier {
                 thermal_stages: 0,
                 thermal_bounds: 0,
-                water: Water::Declared(0),
+                water_stages: 0,
             },
         },
         Case {
-            name: "mixed stages and thermal_stages",
-            json: r#"{
-              "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-              "thermal_stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-              "thermal_bounds": []
-            }"#,
-            expected: Expected::Rejected {
-                message: MIGRATION_SCRIPT,
-            },
-        },
-        Case {
-            name: "mixed stages and water_bucket_stages",
-            json: r#"{
-              "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-              "thermal_bounds": [],
-              "water_bucket_stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }]
-            }"#,
-            expected: Expected::Rejected {
-                message: MIGRATION_SCRIPT,
-            },
-        },
-        Case {
-            name: "legacy calendar diagnostics name stages",
-            json: r#"{
-              "stages": [
-                { "start_date": "2024-02-01", "duration_hours": 696.0 },
-                { "start_date": "2024-04-01", "duration_hours": 720.0 }
-              ],
-              "thermal_bounds": []
-            }"#,
-            expected: Expected::Rejected {
-                message: "(stages start_date=2024-04-01)",
-            },
-        },
-        Case {
-            name: "current calendar diagnostics name thermal_stages",
+            name: "calendar diagnostics name thermal_stages",
             json: r#"{
               "thermal_stages": [
                 { "start_date": "2024-02-01", "duration_hours": 696.0 },
@@ -200,7 +172,7 @@ fn cases() -> Vec<Case> {
             expected: Expected::Carrier {
                 thermal_stages: 0,
                 thermal_bounds: 0,
-                water: Water::Declared(0),
+                water_stages: 0,
             },
         },
         Case {
@@ -225,7 +197,7 @@ fn post_study_file_format_table() {
             Expected::Carrier {
                 thermal_stages,
                 thermal_bounds,
-                water,
+                water_stages,
             } => {
                 let (system, _) = result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
                 let ps = system
@@ -233,24 +205,11 @@ fn post_study_file_format_table() {
                     .unwrap_or_else(|| panic!("{}: carrier missing", case.name));
                 assert_eq!(ps.thermal_stages.len(), thermal_stages, "{}", case.name);
                 assert_eq!(ps.thermal_bounds.len(), thermal_bounds, "{}", case.name);
-                match (water, &ps.water_bucket_stages) {
-                    (Water::FromThermalStages, WaterBucketStages::FromThermalStages) => {}
-                    (Water::Declared(n), WaterBucketStages::Declared(stages)) => {
-                        assert_eq!(stages.len(), n, "{}", case.name);
-                    }
-                    (_, actual) => panic!("{}: unexpected water carrier {actual:?}", case.name),
-                }
+                let WaterBucketStages::Declared(stages) = &ps.water_bucket_stages;
+                assert_eq!(stages.len(), water_stages, "{}", case.name);
             }
             Expected::Rejected { message } => {
-                let Err(LoadError::ConstraintError { description }) = result else {
-                    panic!("{}: expected a validation error", case.name);
-                };
-                let [entry] = description.lines().collect::<Vec<_>>()[..] else {
-                    panic!(
-                        "{}: expected exactly one error, got:\n{description}",
-                        case.name
-                    );
-                };
+                let entry = sole_error_entry(case.name, result);
                 assert!(
                     entry.contains("post_study_stages.json") && entry.contains(message),
                     "{}: unexpected error entry: {entry}",
@@ -441,17 +400,6 @@ fn water_cases() -> Vec<WaterCase> {
             },
         },
         WaterCase {
-            name: "arc deck, legacy file",
-            deck: Deck::Arc,
-            post_study: Some(
-                r#"{
-                  "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-                  "thermal_bounds": []
-                }"#,
-            ),
-            outcome: WaterOutcome::Accepted,
-        },
-        WaterCase {
             name: "arc deck, no file",
             deck: Deck::Arc,
             post_study: None,
@@ -475,15 +423,7 @@ fn water_calendar_table() {
                 result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
             }
             WaterOutcome::Rejected { fragments } => {
-                let Err(LoadError::ConstraintError { description }) = result else {
-                    panic!("{}: expected a validation error", case.name);
-                };
-                let [entry] = description.lines().collect::<Vec<_>>()[..] else {
-                    panic!(
-                        "{}: expected exactly one error, got:\n{description}",
-                        case.name
-                    );
-                };
+                let entry = sole_error_entry(case.name, result);
                 for fragment in fragments {
                     assert!(
                         entry.contains("post_study_stages.json") && entry.contains(fragment),
@@ -496,105 +436,63 @@ fn water_calendar_table() {
     }
 }
 
-fn legacy_cases() -> Vec<LegacyCase> {
+fn deprecation_cases() -> Vec<DeprecationCase> {
     vec![
-        LegacyCase {
-            name: "legacy file",
-            deck: Deck::NoArc,
-            post_study: Some(
-                r#"{
-                  "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-                  "thermal_bounds": []
-                }"#,
-            ),
-            outcome: LegacyOutcome::Warnings(1),
-        },
-        LegacyCase {
+        DeprecationCase {
             name: "arc deck, no file",
             deck: Deck::Arc,
             post_study: None,
-            outcome: LegacyOutcome::Warnings(1),
+            warnings: 1,
         },
-        LegacyCase {
+        DeprecationCase {
             name: "no-arc deck, no file",
             deck: Deck::NoArc,
             post_study: None,
-            outcome: LegacyOutcome::Warnings(0),
+            warnings: 0,
         },
-        LegacyCase {
-            name: "current file",
+        DeprecationCase {
+            name: "file",
             deck: Deck::NoArc,
             post_study: Some(
                 r#"{ "thermal_stages": [], "thermal_bounds": [], "water_bucket_stages": [] }"#,
             ),
-            outcome: LegacyOutcome::Warnings(0),
-        },
-        LegacyCase {
-            name: "mixed file",
-            deck: Deck::NoArc,
-            post_study: Some(
-                r#"{
-                  "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-                  "thermal_stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-                  "thermal_bounds": []
-                }"#,
-            ),
-            outcome: LegacyOutcome::MixedRejected,
+            warnings: 0,
         },
     ]
 }
 
 #[test]
-fn legacy_format_warning_table() {
-    for case in legacy_cases() {
+fn deprecation_warning_table() {
+    for case in deprecation_cases() {
         let dir = TempDir::new().unwrap();
         write_cascade_deck(&dir, &case.deck);
         if let Some(json) = case.post_study {
             write_file(dir.path(), "post_study_stages.json", json);
         }
-        let result = validate_case(dir.path());
+        let (_, report) =
+            validate_case(dir.path()).unwrap_or_else(|e| panic!("{}: {e}", case.name));
 
-        match case.outcome {
-            LegacyOutcome::Warnings(expected) => {
-                let (_, report) = result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
-                let deprecations: Vec<_> = report
-                    .warnings
-                    .iter()
-                    .filter(|entry| {
-                        entry.file.ends_with("post_study_stages.json")
-                            && entry.message.contains("is deprecated")
-                    })
-                    .collect();
-                assert_eq!(
-                    deprecations.len(),
-                    expected,
-                    "{}: {deprecations:?}",
-                    case.name
-                );
-                for entry in deprecations {
-                    for name in [
-                        "thermal_stages",
-                        "water_bucket_stages",
-                        "scripts/migrate/post_study_stages.py",
-                    ] {
-                        assert!(
-                            entry.message.contains(name),
-                            "{}: {}",
-                            case.name,
-                            entry.message
-                        );
-                    }
-                }
-            }
-            LegacyOutcome::MixedRejected => {
-                let Err(LoadError::ConstraintError { description }) = result else {
-                    panic!("{}: expected a validation error", case.name);
-                };
+        let deprecations: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|entry| {
+                entry.file.ends_with("post_study_stages.json")
+                    && entry.message.contains("is deprecated")
+            })
+            .collect();
+        assert_eq!(
+            deprecations.len(),
+            case.warnings,
+            "{}: {deprecations:?}",
+            case.name
+        );
+        for entry in deprecations {
+            for name in ["`post_study_water_stages`", "'stages.json'", "padded"] {
                 assert!(
-                    description.contains("cannot be mixed")
-                        && !description.contains("is deprecated"),
-                    "{}: {description}",
-                    case.name
+                    entry.message.contains(name),
+                    "{}: {}",
+                    case.name,
+                    entry.message
                 );
             }
         }
@@ -620,15 +518,6 @@ fn unused_cases() -> Vec<UnusedCase> {
             deck: Deck::NoArc,
             post_study: r#"{ "thermal_stages": [], "thermal_bounds": [] }"#,
             unused_keys: &["thermal_stages"],
-        },
-        UnusedCase {
-            name: "legacy file, deck with neither",
-            deck: Deck::NoArc,
-            post_study: r#"{
-              "stages": [{ "start_date": "2024-02-01", "duration_hours": 696.0 }],
-              "thermal_bounds": []
-            }"#,
-            unused_keys: &[],
         },
         UnusedCase {
             name: "arc deck, covering water calendar",
@@ -671,6 +560,234 @@ fn unused_calendar_warning_table() {
                 case.name,
                 entry.message
             );
+        }
+    }
+}
+
+const WATER_LIST_COVERING_ARC: &str = r#""post_study_water_stages": [
+  { "id": 10, "start_date": "2024-02-01", "end_date": "2024-02-08" },
+  { "id": 11, "start_date": "2024-02-08", "end_date": "2024-02-16" }
+]"#;
+const WATER_LIST_ONE_DAY_SHORT: &str = r#""post_study_water_stages": [
+  { "id": 10, "start_date": "2024-02-01", "end_date": "2024-02-08" },
+  { "id": 11, "start_date": "2024-02-08", "end_date": "2024-02-15" }
+]"#;
+const WATER_LIST_ONE_STAGE: &str = r#""post_study_water_stages": [
+  { "id": 10, "start_date": "2024-02-01", "end_date": "2024-03-01" }
+]"#;
+const THERMAL_LIST_ONE_STAGE: &str = r#""post_study_thermal_stages": [
+  { "id": 1, "start_date": "2024-02-01", "end_date": "2024-03-01" }
+]"#;
+const LEGACY_FILE: &str =
+    r#"{ "thermal_stages": [], "thermal_bounds": [], "water_bucket_stages": [] }"#;
+
+fn list_cases() -> Vec<ListCase> {
+    const WATER_MISSING: ListOutcome = ListOutcome::Rejected {
+        fragments: &[
+            "(post_study_water_stages): ",
+            "omits `post_study_water_stages`",
+            "hydro 1",
+        ],
+    };
+    const STAGES_JSON_WITH_LEGACY_FILES: ListOutcome = ListOutcome::Rejected {
+        fragments: &[
+            ": stages.json declares a post_study_* list",
+            "initial_conditions.json",
+            "boundary_conditions.json",
+        ],
+    };
+    vec![
+        ListCase {
+            name: "arc deck, no post-study list",
+            boundary: Boundary::Current,
+            deck: Deck::Arc,
+            lists: "",
+            outcome: WATER_MISSING,
+        },
+        ListCase {
+            name: "arc deck, thermal list only",
+            boundary: Boundary::Current,
+            deck: Deck::Arc,
+            lists: THERMAL_LIST_ONE_STAGE,
+            outcome: WATER_MISSING,
+        },
+        ListCase {
+            name: "arc deck, empty water list",
+            boundary: Boundary::Current,
+            deck: Deck::Arc,
+            lists: r#""post_study_water_stages": []"#,
+            outcome: ListOutcome::Rejected {
+                fragments: &["(post_study_water_stages): ", "covers 0 h", "arc of 360 h"],
+            },
+        },
+        ListCase {
+            name: "arc deck, water list one day short",
+            boundary: Boundary::Current,
+            deck: Deck::Arc,
+            lists: WATER_LIST_ONE_DAY_SHORT,
+            outcome: ListOutcome::Rejected {
+                fragments: &[
+                    "(post_study_water_stages): ",
+                    "covers 336 h",
+                    "arc of 360 h",
+                ],
+            },
+        },
+        ListCase {
+            name: "arc deck, covering water list",
+            boundary: Boundary::Current,
+            deck: Deck::Arc,
+            lists: WATER_LIST_COVERING_ARC,
+            outcome: ListOutcome::Accepted,
+        },
+        ListCase {
+            name: "no-arc deck, no post-study list",
+            boundary: Boundary::Current,
+            deck: Deck::NoArc,
+            lists: "",
+            outcome: ListOutcome::Accepted,
+        },
+        ListCase {
+            name: "no-arc deck, water list",
+            boundary: Boundary::Current,
+            deck: Deck::NoArc,
+            lists: WATER_LIST_ONE_STAGE,
+            outcome: ListOutcome::Warned {
+                key: "post_study_water_stages",
+            },
+        },
+        ListCase {
+            name: "no anticipated thermal, thermal list",
+            boundary: Boundary::Current,
+            deck: Deck::NoArc,
+            lists: THERMAL_LIST_ONE_STAGE,
+            outcome: ListOutcome::Warned {
+                key: "post_study_thermal_stages",
+            },
+        },
+        ListCase {
+            name: "legacy deck without post_study_stages.json, water list",
+            boundary: Boundary::Legacy(None),
+            deck: Deck::NoArc,
+            lists: WATER_LIST_ONE_STAGE,
+            outcome: STAGES_JSON_WITH_LEGACY_FILES,
+        },
+        ListCase {
+            name: "legacy deck with post_study_stages.json, thermal list",
+            boundary: Boundary::Legacy(Some(LEGACY_FILE)),
+            deck: Deck::NoArc,
+            lists: THERMAL_LIST_ONE_STAGE,
+            outcome: STAGES_JSON_WITH_LEGACY_FILES,
+        },
+    ]
+}
+
+fn write_list_case(dir: &TempDir, case: &ListCase) {
+    write_cascade_deck(dir, &case.deck);
+    let lists = if case.lists.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", case.lists)
+    };
+    write_file(
+        dir.path(),
+        "stages.json",
+        &format!(
+            r#"{{
+              "policy_graph": {{
+                "type": "finite_horizon",
+                "annual_discount_rate": 0.06,
+                "transitions": []
+              }},
+              "stages": [{{
+                "id": 0,
+                "start_date": "2024-01-01",
+                "end_date": "2024-02-01",
+                "blocks": [{{ "id": 0, "name": "FLAT", "hours": 744.0 }}],
+                "num_openings": 50
+              }}]{lists}
+            }}"#
+        ),
+    );
+    match &case.boundary {
+        Boundary::Current => {
+            std::fs::remove_file(dir.path().join("initial_conditions.json")).unwrap();
+            let boundary = match case.deck {
+                Deck::Arc => {
+                    r#"{ "hydros": [{ "hydro_id": 1, "past_defluences": [
+                      { "start_date": "2023-12-01", "end_date": "2024-01-01", "value_m3s": 200.0 }
+                    ] }] }"#
+                }
+                Deck::NoArc => "{}",
+            };
+            write_file(dir.path(), "boundary_conditions.json", boundary);
+        }
+        Boundary::Legacy(post_study) => {
+            if let Some(json) = post_study {
+                write_file(dir.path(), "post_study_stages.json", json);
+            }
+        }
+    }
+}
+
+#[test]
+fn stages_json_post_study_list_table() {
+    for case in list_cases() {
+        let dir = TempDir::new().unwrap();
+        write_list_case(&dir, &case);
+        let result = validate_case(dir.path());
+
+        match case.outcome {
+            ListOutcome::Accepted => {
+                let (_, report) = result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                assert!(
+                    !report
+                        .warnings
+                        .iter()
+                        .any(|entry| entry.message.contains("has no effect")),
+                    "{}: {:?}",
+                    case.name,
+                    report.warnings
+                );
+            }
+            ListOutcome::Rejected { fragments } => {
+                let entry = sole_error_entry(case.name, result);
+                assert!(
+                    entry.starts_with("[BusinessRuleViolation] stages.json"),
+                    "{}: unexpected error entry: {entry}",
+                    case.name
+                );
+                for fragment in fragments {
+                    assert!(
+                        entry.contains(fragment),
+                        "{}: `{fragment}` missing from: {entry}",
+                        case.name
+                    );
+                }
+            }
+            ListOutcome::Warned { key } => {
+                let (_, report) = result.unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                let unused: Vec<_> = report
+                    .warnings
+                    .iter()
+                    .filter(|entry| entry.message.contains("has no effect"))
+                    .collect();
+                let [entry] = unused[..] else {
+                    panic!(
+                        "{}: expected exactly one warning, got: {unused:?}",
+                        case.name
+                    );
+                };
+                assert_eq!(entry.file, "stages.json", "{}", case.name);
+                assert_eq!(entry.entity.as_deref(), Some(key), "{}", case.name);
+                assert!(
+                    entry.message.starts_with("stages.json declares")
+                        && entry.message.contains(&format!("`{key}`")),
+                    "{}: {}",
+                    case.name,
+                    entry.message
+                );
+            }
         }
     }
 }
@@ -725,7 +842,7 @@ fn anticipated_thermal_deck_does_not_warn_on_thermal_stages() {
 }
 
 #[test]
-fn legacy_format_rule_is_a_registered_warning() {
+fn missing_file_rule_is_a_registered_warning() {
     let rule = RULES
         .iter()
         .find(|rule| rule.id == "semantic.5a.59")
@@ -749,10 +866,10 @@ fn unused_calendar_rules_are_registered_warnings() {
 #[test]
 fn post_study_format_rules_are_registered_errors() {
     for id in [
-        "semantic.5a.60",
         "semantic.5a.61",
         "semantic.5a.62",
         "semantic.5a.63",
+        "semantic.5a.71",
     ] {
         let rule = RULES
             .iter()

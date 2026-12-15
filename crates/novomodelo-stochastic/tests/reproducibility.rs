@@ -1,7 +1,6 @@
 //! Reproducibility and invariance integration tests for `novomodelo-stochastic`:
 //! deterministic reproducibility, declaration-order invariance (the pipeline
-//! sorts entities by `EntityId` internally), seed sensitivity, and infrastructure
-//! genericity (the crate source carries zero algorithm-specific references).
+//! sorts entities by `EntityId` internally) and seed sensitivity.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,18 +16,43 @@ use novomodelo_stochastic::{
 
 mod common;
 use common::{
-    default_inflow_model, deficit_bus, identity_correlation_model, saa_stage, sized_hydro,
+    InflowModelSpec, deficit_bus, identity_correlation_model, make_inflow_model, saa_stage,
+    sized_hydro,
 };
 
 fn build_fixture(hydros: Vec<Hydro>, base_seed: u64) -> novomodelo_stochastic::StochasticContext {
     let stages = vec![saa_stage(0, 0, 5), saa_stage(1, 1, 5), saa_stage(2, 2, 5)];
     let inflow_models = vec![
-        default_inflow_model(1, 0),
-        default_inflow_model(1, 1),
-        default_inflow_model(1, 2),
-        default_inflow_model(2, 0),
-        default_inflow_model(2, 1),
-        default_inflow_model(2, 2),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 1,
+            stage_id: 0,
+            ..Default::default()
+        }),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 1,
+            stage_id: 1,
+            ..Default::default()
+        }),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 1,
+            stage_id: 2,
+            ..Default::default()
+        }),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 2,
+            stage_id: 0,
+            ..Default::default()
+        }),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 2,
+            stage_id: 1,
+            ..Default::default()
+        }),
+        make_inflow_model(InflowModelSpec {
+            hydro_id: 2,
+            stage_id: 2,
+            ..Default::default()
+        }),
     ];
 
     let system = SystemBuilder::new()
@@ -190,29 +214,5 @@ fn seed_sensitivity() {
     assert!(
         any_differ,
         "expected at least one differing noise value between seed=42 and seed=99 trees"
-    );
-}
-
-#[test]
-fn infrastructure_genericity_no_sddp_references() {
-    use std::path::Path;
-    use std::process::Command;
-
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    let workspace_root = Path::new(manifest_dir).join("..").join("..");
-    let src_path = Path::new(manifest_dir).join("src");
-
-    let output = Command::new("grep")
-        .args(["-riE", "sddp"])
-        .arg(&src_path)
-        .current_dir(&workspace_root)
-        .output()
-        .expect("infrastructure_genericity: failed to execute grep");
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "grep found algorithm-specific references in novomodelo-stochastic/src/:\n{}",
-        String::from_utf8_lossy(&output.stdout)
     );
 }

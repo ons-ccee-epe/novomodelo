@@ -1,0 +1,62 @@
+name: Differential
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base revision; the comparison starts at its merge base with head
+        required: true
+        default: origin/main
+      head:
+        description: Head revision (a commit, a tag or origin/<branch>)
+        required: true
+        default: HEAD
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+jobs:
+  differential:
+    name: Differential (base vs head)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install pyarrow
+      - name: Compare the base and head revisions
+        env:
+          DIFFERENTIAL_PYTHON: python
+          BASE_REV: ${{ inputs.base }}
+          HEAD_REV: ${{ inputs.head }}
+        run: |
+          status=0
+          bash scripts/ci/run-differential.sh --base "$BASE_REV" --head "$HEAD_REV" --out "${{ runner.temp }}/differential" || status=$?
+          report="${{ runner.temp }}/differential/report/differential-report.md"
+          if [[ -f "$report" ]]; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+      - name: Upload the differential report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: differential-report
+          path: ${{ runner.temp }}/differential/report

@@ -15,9 +15,11 @@ pub use energy_contract::{ContractType, EnergyContract};
 pub use hydro::{
     DiversionChannel, EfficiencyModel, FillingConfig, HydraulicLossesModel, Hydro,
     HydroGenerationModel, HydroPenalties, HydroTurbineType, HydroUnit, HydroUnitGroup,
-    TailraceModel, TailracePoint, has_turbine_capacity,
+    TailraceFlow, TailraceFlowInfluence, TailraceModel, TailracePoint, has_turbine_capacity,
 };
 pub use line::Line;
 pub use non_controllable::NonControllableSource;
 pub use pumping_station::PumpingStation;
-pub use thermal::{AnticipatedConfig, THERMAL_RAMP_INTERVAL_HOURS, Thermal, ThermalUnit};
+pub use thermal::{
+    AnticipatedConfig, PowerTrajectory, Thermal, ThermalUnit, ThermalUnitTrajectoryKind,
+};

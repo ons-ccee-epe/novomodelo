@@ -78,7 +78,8 @@ pub(super) fn solve_backward_opening<S: SolverInterface + Send>(
         &child_cut_rows(training_ctx, child),
         noise,
         opening_solver,
-    );
+    )
+    .map_err(|fault| fault.at_solve(s.0, succ.iteration, scenario))?;
 
     // Moved out before the solve to avoid a borrow conflict with `view`'s
     // lifetime; pre-warmed capacity is reused across openings.

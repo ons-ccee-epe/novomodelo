@@ -32,10 +32,22 @@ fn sum_forward_deltas(log: &[SolverStatsLogEntry]) -> SolverStatsDelta {
     )
 }
 
+/// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
+/// index in months): the study-stage calendar each module's `write_test_checkpoint`
+/// feeds `build_stage_cuts_payloads` to self-describe each pool's
+/// `priced_state_date`.
+fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
+    let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
+    (0..n_pools as u32)
+        .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
+        .collect()
+}
+
 mod boundary_cuts {
     //! Terminal-stage boundary cuts: a consumer study loads boundary cuts from a
     //! source checkpoint; they must inject into the terminal pool and the lower
     //! bound must not degrade versus the same study without them.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -52,6 +64,7 @@ mod boundary_cuts {
     };
     use novomodelo_solver::ActiveSolver;
 
+    use super::ascending_stage_end_dates;
     use super::common::StubComm;
     use super::common::selection_fingerprint::SelectionFingerprint;
 
@@ -62,17 +75,6 @@ mod boundary_cuts {
             .parent()
             .unwrap()
             .join("examples/deterministic/d01-thermal-dispatch")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     fn write_test_checkpoint(
@@ -154,10 +156,12 @@ mod boundary_cuts {
         case_dir: &Path,
         config: &novomodelo_io::Config,
     ) -> (StudySetup, novomodelo_core::System) {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let prep = prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -172,6 +176,7 @@ mod boundary_cuts {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new");
         (setup, prep.system)
@@ -484,10 +489,7 @@ mod cut_subgradient_parity {
 
     use chrono::NaiveDate;
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ContractBlockBounds, DeficitSegment,
-        EntityId, HydroBlockBounds, HydroPenalties, HydroStageBounds, LineBlockBounds,
-        LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
-        PumpingBlockBounds, ResolvedBounds, ResolvedPenalties, SystemBuilder, ThermalBlockBounds,
+        DeficitSegment, EntityId, HydroPenalties, SystemBuilder,
         entities::hydro::HydroGenerationModel,
         scenario::{InflowModel, LoadModel},
         temporal::{
@@ -639,95 +641,17 @@ mod cut_subgradient_parity {
             std_mw: 0.0,
         }];
 
-        let bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 1,
-                n_thermals: 0,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: 1,
-                k_max: 0,
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .hydros(vec![hydro.clone()])
+                    .stages(stages.clone())
+                    .inflow_models(inflow_models.clone())
+                    .load_models(load_models.clone())
             },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 200.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 50.0,
-                    max_generation_mw: 100.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 0.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
-            },
-        );
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 1,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: 1,
-            },
-            &PenaltiesDefaults {
-                hydro: HydroPenalties {
-                    spillage_cost: 0.01,
-                    diversion_cost: 0.0,
-                    turbined_cost: 0.0,
-                    storage_violation_below_cost: 0.0,
-                    filling_target_violation_cost: 0.0,
-                    turbined_violation_below_cost: 0.0,
-                    outflow_violation_below_cost: 0.0,
-                    outflow_violation_above_cost: 0.0,
-                    generation_violation_below_cost: 0.0,
-                    fpha_violation_cost: 5000.0,
-                    evaporation_violation_cost: 0.0,
-                    water_withdrawal_violation_cost: 0.0,
-                    water_withdrawal_violation_pos_cost: 0.0,
-                    water_withdrawal_violation_neg_cost: 0.0,
-                    evaporation_violation_pos_cost: 0.0,
-                    evaporation_violation_neg_cost: 0.0,
-                    inflow_nonnegativity_cost: 1000.0,
-                },
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .hydros(vec![hydro])
-            .stages(stages)
-            .inflow_models(inflow_models)
-            .load_models(load_models)
-            .bounds(bounds)
-            .penalties(penalties)
-            .build()
-            .expect("fpha_evap_system: valid")
+            |_, _, _| {},
+        )
     }
 
     fn fpha_production() -> ProductionModelSet {
@@ -865,6 +789,7 @@ mod basis_reconstruct_churn {
     //! eviction and new cuts, with no churn, or with every earlier cut
     //! deactivated; under the churn the lower bound reaches the d03 optimum.
     //! Slot pairing is pinned by `hybrid_reconstruction`, not here.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
     use std::path::Path;
@@ -918,7 +843,7 @@ mod basis_reconstruct_churn {
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        config.training.selection = Some(TrainingSelection::Sampled { forward_passes: 3 });
+        config.training.selection = Some(TrainingSelection::sampled(3));
         config.training.stopping_rules =
             Some(vec![StoppingRuleConfig::IterationLimit { limit: 8 }]);
 
@@ -931,10 +856,12 @@ mod basis_reconstruct_churn {
         // forward passes of one iteration, the floor.
         config.training.cut_selection.max_active_per_stage = Some(3);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -947,8 +874,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -1019,9 +953,6 @@ mod basis_reconstruct_churn {
 
         let fwd = sum_forward_deltas(&result.solver_stats_log);
 
-        // basis_reconstructions is excluded from forward-log MPI packing, so it is
-        // always 0 in these entries; basis_consistency_failures == 0 is the proxy
-        // for "reconstruction is active and producing valid bases".
         assert_eq!(
             fwd.basis_consistency_failures, 0,
             "basis_reconstruct_churn: expected 0 basis rejections, got {} \
@@ -1050,17 +981,19 @@ mod basis_reconstruct_churn {
         let config_path = case_dir.join("config.json");
         let mut config = novomodelo_io::parse_config(&config_path).expect("config must parse");
 
-        config.training.selection = Some(TrainingSelection::Sampled { forward_passes: 2 });
+        config.training.selection = Some(TrainingSelection::sampled(2));
         config.training.stopping_rules =
             Some(vec![StoppingRuleConfig::IterationLimit { limit: 3 }]);
 
         config.training.cut_selection.selection = None;
         config.training.cut_selection.max_active_per_stage = None;
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1073,8 +1006,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
@@ -1096,9 +1036,6 @@ mod basis_reconstruct_churn {
 
         let fwd = sum_forward_deltas(&result.solver_stats_log);
 
-        // basis_reconstructions is excluded from forward-log MPI packing (always 0
-        // here); basis_consistency_failures == 0 is the proxy for "reconstruction is
-        // active and producing valid bases".
         assert_eq!(
             fwd.basis_consistency_failures, 0,
             "no_churn: expected 0 basis rejections, got {}",
@@ -1118,10 +1055,10 @@ mod basis_reconstruct_churn {
 
     /// Full-churn edge case: every iteration-1 cut deactivated before the
     /// iteration-2 forward pass, so the reconstruction path meets an empty FCF.
-    /// Phase 2 rebuilds a fresh cold-start `setup2` with no stored basis, so
-    /// `basis_reconstructions == 0` is expected and the classification assertion is
-    /// dropped on purpose; the safety goal is that an empty FCF neither panics nor
-    /// produces an invalid basis (`basis_consistency_failures == 0`).
+    /// Phase 2 rebuilds a fresh cold-start `setup2` with no stored basis, so no
+    /// reconstruction runs (`SolverWorkspace::basis_reconstructions` stays 0); the
+    /// safety goal is that an empty FCF neither panics nor produces an invalid basis
+    /// (`basis_consistency_failures == 0`).
     #[test]
     fn test_basis_reconstruct_full_churn_no_rows_preserved() {
         let case_dir = d01_case_dir();
@@ -1131,15 +1068,18 @@ mod basis_reconstruct_churn {
         // Two IterationLimit rules in "any" mode: limit 2 sizes the FCF pool to
         // (2+1) × forward_passes slots/stage (capacity headroom); limit 1 fires first
         // and stops after iteration 1.
-        config.training.selection = Some(TrainingSelection::Sampled { forward_passes: 2 });
+        config.training.selection = Some(TrainingSelection::sampled(2));
         config.training.stopping_rules = Some(vec![
             StoppingRuleConfig::IterationLimit { limit: 2 },
             StoppingRuleConfig::IterationLimit { limit: 1 },
         ]);
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case phase1 must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir)
+                .expect("load_case phase1 must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1152,8 +1092,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup phase1 must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup phase1 must build");
 
         let comm = StubComm;
         let mut solver1 = ActiveSolver::new().expect("ActiveSolver phase1 must succeed");
@@ -1211,11 +1158,15 @@ mod basis_reconstruct_churn {
         // phase-1 setup with the new stopping rule: rebuild a fresh setup from the same
         // system and transplant the fully-deactivated FCF into it.
         {
-            let system2 =
-                novomodelo_io::load_case(&case_dir).expect("load_case phase2 must succeed");
+            let novomodelo_io::LoadedCase {
+                system: system2,
+                artifacts: artifacts2,
+            } = novomodelo_io::load_case_with_artifacts(&case_dir)
+                .expect("load_case phase2 must succeed");
             let prepare2 = prepare_stochastic(
                 system2,
                 &case_dir,
+                &artifacts2,
                 &config,
                 42,
                 &ScenarioSource::default(),
@@ -1227,8 +1178,15 @@ mod basis_reconstruct_churn {
             let hydro2 = prepare_hydro_models(&system2, &case_dir, false)
                 .expect("prepare_hydro_models phase2");
 
-            let mut setup2 = StudySetup::new(&system2, &config, stochastic2, hydro2, Vec::new())
-                .expect("StudySetup phase2");
+            let mut setup2 = StudySetup::new(
+                &system2,
+                &config,
+                stochastic2,
+                hydro2,
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("StudySetup phase2");
 
             // Read the placeholder-FCF metadata before the mutable borrow below
             // (borrow checker).
@@ -1307,7 +1265,7 @@ mod basis_reconstruct_churn {
 
         // 2 iterations so iter 2's forward pass captures a basis with non-empty
         // cut_row_slots into basis_cache for the simulation warm-start.
-        config.training.selection = Some(TrainingSelection::Sampled { forward_passes: 2 });
+        config.training.selection = Some(TrainingSelection::sampled(2));
         config.training.stopping_rules =
             Some(vec![StoppingRuleConfig::IterationLimit { limit: 2 }]);
 
@@ -1317,10 +1275,12 @@ mod basis_reconstruct_churn {
         config.simulation.enabled = true;
         config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 2 });
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1333,8 +1293,15 @@ mod basis_reconstruct_churn {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let mut train_solver = ActiveSolver::new().expect("ActiveSolver for training must succeed");
@@ -1404,6 +1371,7 @@ mod basis_reconstruct_churn {
 }
 
 mod selection_in_a_training_run {
+    use novomodelo_io::constraints::ScenarioLayer;
     use std::collections::BTreeMap;
     use std::num::NonZeroU32;
     use std::path::Path;
@@ -1473,18 +1441,18 @@ mod selection_in_a_training_run {
             .join("examples/1dtoy");
         let mut config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-        config.training.selection = Some(TrainingSelection::Sampled {
-            forward_passes: FORWARD_PASSES,
-        });
+        config.training.selection = Some(TrainingSelection::sampled(FORWARD_PASSES));
         config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
             limit: iterations,
         }]);
         configure(&mut config);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepared = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -1500,6 +1468,7 @@ mod selection_in_a_training_run {
             prepared.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
         (setup, system)
@@ -2277,7 +2246,7 @@ mod selection_in_a_training_run {
         };
         let lp_solves = |forward: f64, backward: f64| {
             let mut setup = super::common::fresh_setup_with_openings(&case_dir, 5, |config| {
-                config.training.selection = Some(TrainingSelection::Sampled { forward_passes: 4 });
+                config.training.selection = Some(TrainingSelection::sampled(4));
                 config.training.stopping_rules =
                     Some(vec![StoppingRuleConfig::IterationLimit { limit: 10 }]);
                 config.training.cut_selection.selection = Some(SelectionMethod::Dynamic {
@@ -2770,7 +2739,7 @@ mod trial_state_store {
         selection: Option<SelectionMethod>,
     ) -> impl FnOnce(&mut Config) {
         move |config| {
-            config.training.selection = Some(TrainingSelection::Sampled { forward_passes });
+            config.training.selection = Some(TrainingSelection::sampled(forward_passes));
             config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
                 limit: ITERATIONS,
             }]);
@@ -3169,6 +3138,7 @@ mod hybrid_reconstruction {
 mod warm_start {
     //! Warm-start training: a run resumed from saved cuts reuses them
     //! (`prefix_len() > 0`) and yields a lower bound no worse than fresh training.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
 
@@ -3184,6 +3154,7 @@ mod warm_start {
     };
     use novomodelo_solver::ActiveSolver;
 
+    use super::ascending_stage_end_dates;
     use super::common::StubComm;
 
     fn d01_case_dir() -> std::path::PathBuf {
@@ -3193,17 +3164,6 @@ mod warm_start {
             .parent()
             .unwrap()
             .join("examples/deterministic/d01-thermal-dispatch")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     fn write_test_checkpoint(
@@ -3257,10 +3217,12 @@ mod warm_start {
     }
 
     fn build_setup(case_dir: &Path, config: &novomodelo_io::Config) -> StudySetup {
-        let system = novomodelo_io::load_case(case_dir).expect("load_case");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(case_dir).expect("load_case");
         let prep = prepare_stochastic(
             system,
             case_dir,
+            &artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -3275,6 +3237,7 @@ mod warm_start {
             prep.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup::new")
     }
@@ -3639,6 +3602,7 @@ mod test_backward_cache_reduces_pivots {
     //!
     //! The 20× bound on the baseline mean sits well above the observed ~4× state-drift
     //! regression while still catching order-of-magnitude blowups.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -3699,10 +3663,12 @@ mod test_backward_cache_reduces_pivots {
         config.training.cut_selection.selection = None;
         config.training.cut_selection.max_active_per_stage = None;
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepare_result = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -3715,8 +3681,15 @@ mod test_backward_cache_reduces_pivots {
         let hydro_models = prepare_hydro_models(&system, &case_dir, false)
             .expect("prepare_hydro_models must succeed");
 
-        let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-            .expect("StudySetup must build");
+        let mut setup = StudySetup::new(
+            &system,
+            &config,
+            stochastic,
+            hydro_models,
+            Vec::new(),
+            ScenarioLayer::default(),
+        )
+        .expect("StudySetup must build");
 
         let comm = StubComm;
         let (tx, _rx) = mpsc::channel();
@@ -3888,10 +3861,12 @@ mod group_state_invariance {
         system: System,
         config: &novomodelo_io::Config,
         case_dir: &Path,
+        artifacts: &novomodelo_io::CaseArtifacts,
     ) -> (StudySetup, System) {
         let prepare_result = prepare_stochastic(
             system,
             case_dir,
+            artifacts,
             config,
             42,
             &ScenarioSource::default(),
@@ -3996,12 +3971,17 @@ mod group_state_invariance {
         let config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
 
-        let two_bus_system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase {
+            system: two_bus_system,
+            artifacts,
+        } = novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let mirror_groups = single_mirror_group(&two_bus_system, 0);
         let mirror_system = rebuild_with_hydro0_groups(&two_bus_system, mirror_groups);
 
-        let (setup_two_bus, system_two_bus) = train_short_run(two_bus_system, &config, &case_dir);
-        let (setup_mirror, system_mirror) = train_short_run(mirror_system, &config, &case_dir);
+        let (setup_two_bus, system_two_bus) =
+            train_short_run(two_bus_system, &config, &case_dir, &artifacts);
+        let (setup_mirror, system_mirror) =
+            train_short_run(mirror_system, &config, &case_dir, &artifacts);
 
         let cells_two_bus = n_cells_h0(&system_two_bus);
         let cells_mirror = n_cells_h0(&system_mirror);
@@ -4042,16 +4022,20 @@ mod group_state_invariance {
         let config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
 
-        let base_system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase {
+            system: base_system,
+            artifacts,
+        } = novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
 
         let same_bus_groups_h0 = same_bus_groups(&base_system);
         let same_bus_system = rebuild_with_hydro0_groups(&base_system, same_bus_groups_h0);
         let (setup_same_bus, system_same_bus) =
-            train_short_run(same_bus_system, &config, &case_dir);
+            train_short_run(same_bus_system, &config, &case_dir, &artifacts);
 
         let mirror_groups = single_mirror_group(&base_system, 0);
         let mirror_system = rebuild_with_hydro0_groups(&base_system, mirror_groups);
-        let (setup_mirror, system_mirror) = train_short_run(mirror_system, &config, &case_dir);
+        let (setup_mirror, system_mirror) =
+            train_short_run(mirror_system, &config, &case_dir, &artifacts);
 
         assert_eq!(
             n_cells_h0(&system_same_bus),
@@ -4087,6 +4071,7 @@ mod range_warm_start_determinism {
     //! LP is economically forced to rest exactly at the row's upper bound — a
     //! degenerate coincident-bound row (`bound_lower == bound_upper`) could never
     //! demonstrate this economic forcing, since it would pin there trivially.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
@@ -4103,19 +4088,15 @@ mod range_warm_start_determinism {
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, StageRiskConfig, StageStateConfig,
     };
     use novomodelo_core::{
-        BoundsCountsSpec, BoundsDefaults, BusStagePenalties, ConstraintExpression,
-        ContractBlockBounds, DeficitSegment, EntityId, GenericConstraint, HydroBlockBounds,
-        HydroPenalties, HydroStageBounds, LineBlockBounds, LineStagePenalties, LinearTerm,
-        NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults, PumpingBlockBounds,
-        ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedPenalties, SystemBuilder,
-        ThermalBlockBounds, VariableRef,
+        ConstraintExpression, DeficitSegment, EntityId, GenericConstraint, LinearTerm,
+        ResolvedGenericConstraintBounds, SystemBuilder, VariableRef,
     };
     use novomodelo_io::config::{
         Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod as CfgInflowMethod, ModelingConfig, ParallelismConfig,
-        PolicyConfig, RowSelectionConfig, SimulationConfig as IoSimulationConfig,
-        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
-        TrainingSolverConfig,
+        InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
+        ParallelismConfig, PolicyConfig, RowSelectionConfig,
+        SimulationConfig as IoSimulationConfig, SimulationSelection, StoppingMode,
+        StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
     };
     use novomodelo_io::output::policy::{read_policy_checkpoint, write_policy_checkpoint};
     use novomodelo_io::test_support::producer_block_defaults;
@@ -4135,6 +4116,7 @@ mod range_warm_start_determinism {
     };
     use novomodelo_solver::{ActiveSolver, Basis, BasisStatus};
 
+    use super::ascending_stage_end_dates;
     use super::common::builders::{
         BusSpec, StageSpec, ThermalSpec, make_bus, make_stage, make_thermal,
     };
@@ -4292,6 +4274,10 @@ mod range_warm_start_determinism {
     /// A 2-stage, 1-bus, 1-thermal, 0-hydro system: bus deficit cost 1000/MWh,
     /// thermal T0 [0, 30] MW at 50/MWh, demand 20 MW (`std = 0`) both stages.
     /// Economics mirror `examples/deterministic/d13-generic-constraint`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "build_with_resolved_tables runs its make closure twice, so the by-value arguments are cloned into each build"
+    )]
     fn build_system(
         constraints: Vec<GenericConstraint>,
         bounds: ResolvedGenericConstraintBounds,
@@ -4375,96 +4361,22 @@ mod range_warm_start_determinism {
             })
             .collect();
 
-        let resolved_bounds = ResolvedBounds::new(
-            &BoundsCountsSpec {
-                n_hydros: 0,
-                n_thermals: 1,
-                n_lines: 0,
-                n_pumping: 0,
-                n_contracts: 0,
-                n_stages: 2,
-                k_max: 0,
+        novomodelo_sddp::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(vec![bus.clone()])
+                    .thermals(vec![thermal.clone()])
+                    .stages(stages.clone())
+                    .load_models(load_models.clone())
+                    .generic_constraints(constraints.clone())
+                    .resolved_generic_bounds(bounds.clone())
             },
-            &BoundsDefaults {
-                hydro: HydroStageBounds {
-                    min_storage_hm3: 0.0,
-                    max_storage_hm3: 0.0,
-                    filling_min_rate_m3s: 0.0,
-                    water_withdrawal_m3s: 0.0,
-                },
-                hydro_block: HydroBlockBounds {
-                    max_turbined_m3s: 0.0,
-                    max_generation_mw: 0.0,
-                    ..Default::default()
-                },
-                thermal_block: ThermalBlockBounds {
-                    min_generation_mw: 0.0,
-                    max_generation_mw: 30.0,
-                    cost_per_mwh: 0.0,
-                },
-                line_block: LineBlockBounds {
-                    direct_mw: 0.0,
-                    reverse_mw: 0.0,
-                },
-                pumping_block: PumpingBlockBounds {
-                    min_flow_m3s: 0.0,
-                    max_flow_m3s: 0.0,
-                },
-                contract_block: ContractBlockBounds {
-                    min_mw: 0.0,
-                    max_mw: 0.0,
-                    price_per_mwh: 0.0,
-                },
+            |_, b, _| {
+                for stage in 0..2 {
+                    b.thermal_block_base_mut(0, stage).cost_per_mwh = 0.0;
+                }
             },
-        );
-
-        let penalties = ResolvedPenalties::new(
-            &PenaltiesCountsSpec {
-                n_hydros: 0,
-                n_buses: 1,
-                n_lines: 0,
-                n_ncs: 0,
-                n_stages: 2,
-            },
-            &PenaltiesDefaults {
-                hydro: HydroPenalties {
-                    spillage_cost: 0.0,
-                    diversion_cost: 0.0,
-                    turbined_cost: 0.0,
-                    storage_violation_below_cost: 0.0,
-                    filling_target_violation_cost: 0.0,
-                    turbined_violation_below_cost: 0.0,
-                    outflow_violation_below_cost: 0.0,
-                    outflow_violation_above_cost: 0.0,
-                    generation_violation_below_cost: 0.0,
-                    fpha_violation_cost: 0.0,
-                    evaporation_violation_cost: 0.0,
-                    water_withdrawal_violation_cost: 0.0,
-                    water_withdrawal_violation_pos_cost: 0.0,
-                    water_withdrawal_violation_neg_cost: 0.0,
-                    evaporation_violation_pos_cost: 0.0,
-                    evaporation_violation_neg_cost: 0.0,
-                    inflow_nonnegativity_cost: 0.0,
-                },
-                bus: BusStagePenalties { excess_cost: 0.0 },
-                line: LineStagePenalties { exchange_cost: 0.0 },
-                ncs: NcsStagePenalties {
-                    curtailment_cost: 0.0,
-                },
-            },
-        );
-
-        SystemBuilder::new()
-            .buses(vec![bus])
-            .thermals(vec![thermal])
-            .stages(stages)
-            .load_models(load_models)
-            .bounds(resolved_bounds)
-            .penalties(penalties)
-            .generic_constraints(constraints)
-            .resolved_generic_bounds(bounds)
-            .build()
-            .expect("build_system: valid")
+        )
     }
 
     fn build_config(limit: u32) -> Config {
@@ -4474,6 +4386,7 @@ mod range_warm_start_determinism {
                 inflow_non_negativity: InflowNonNegativityConfig {
                     method: CfgInflowMethod::None,
                 },
+                inflow_residual: InflowResidualConfig::default(),
                 cost_scale_factor: None,
             },
             training: TrainingConfig {
@@ -4485,7 +4398,7 @@ mod range_warm_start_determinism {
                 solver: TrainingSolverConfig::default(),
                 parallelism: ParallelismConfig::default(),
                 scenario_source: None,
-                selection: Some(TrainingSelection::Sampled { forward_passes: 1 }),
+                selection: Some(TrainingSelection::sampled(1)),
             },
             upper_bound_evaluation: novomodelo_io::config::UpperBoundEvaluationConfig::default(),
             policy: PolicyConfig::default(),
@@ -4519,17 +4432,6 @@ mod range_warm_start_determinism {
             .zip(templates[0].row_upper.iter())
             .position(|(&lo, &hi)| lo == 3.0 && hi == 8.0)
             .expect("the range row [3, 8] must be present in stage 0's structural template")
-    }
-
-    /// Ascending, distinct `end_date` per pool (`2030-01-01` plus the pool
-    /// index in months) — the study-stage calendar [`write_test_checkpoint`]
-    /// feeds [`build_stage_cuts_payloads`] to self-describe each pool's
-    /// `priced_state_date`.
-    fn ascending_stage_end_dates(n_pools: usize) -> Vec<chrono::NaiveDate> {
-        let base = chrono::NaiveDate::from_ymd_opt(2030, 1, 1).unwrap();
-        (0..n_pools as u32)
-            .map(|i| base.checked_add_months(chrono::Months::new(i)).unwrap())
-            .collect()
     }
 
     /// Local mirror of the `warm_start` mod's checkpoint writer (module-scoped
@@ -5052,8 +4954,8 @@ mod range_warm_start_determinism {
     /// `generic_constraints.json`'s 3 constraints (including `band`, the range
     /// one) produces a bit-identical LP (`frozen_templates`' CSC arrays and row
     /// bounds) and a bit-identical result (`final_lb`) through the real
-    /// `novomodelo_io::load_case -> train` pipeline. Gated behind `slow-tests`: it
-    /// builds and trains 6 full case directories.
+    /// `novomodelo_io::load_case_with_artifacts -> train` pipeline. Gated behind
+    /// `slow-tests`: it builds and trains 6 full case directories.
     #[test]
     #[cfg_attr(
         not(feature = "slow-tests"),
@@ -5076,7 +4978,8 @@ mod range_warm_start_determinism {
             let dir = tmp.path();
 
             let config = novomodelo_io::parse_config(&dir.join("config.json")).expect("config");
-            let system = novomodelo_io::load_case(dir).expect("load_case must succeed");
+            let novomodelo_io::LoadedCase { system, artifacts } =
+                novomodelo_io::load_case_with_artifacts(dir).expect("load_case must succeed");
 
             let ids: Vec<i32> = system
                 .generic_constraints()
@@ -5090,14 +4993,29 @@ mod range_warm_start_determinism {
                  of generic_constraints.json's declared order {order:?}"
             );
 
-            let pr = prepare_stochastic(system, dir, &config, 42, &ScenarioSource::default(), None)
-                .expect("prepare_stochastic must succeed");
+            let pr = prepare_stochastic(
+                system,
+                dir,
+                &artifacts,
+                &config,
+                42,
+                &ScenarioSource::default(),
+                None,
+            )
+            .expect("prepare_stochastic must succeed");
             let system = pr.system;
             let stochastic = pr.stochastic;
             let hydro_models = prepare_hydro_models(&system, dir, false)
                 .expect("prepare_hydro_models must succeed");
-            let mut setup = StudySetup::new(&system, &config, stochastic, hydro_models, Vec::new())
-                .expect("StudySetup::new must succeed");
+            let mut setup = StudySetup::new(
+                &system,
+                &config,
+                stochastic,
+                hydro_models,
+                Vec::new(),
+                ScenarioLayer::default(),
+            )
+            .expect("StudySetup::new must succeed");
 
             let comm = StubComm;
             let mut solver = ActiveSolver::new().expect("ActiveSolver::new");
@@ -5250,6 +5168,7 @@ mod simulation_cut_set {
     //! training basis by slot over its rows: under `All` the LP holds the cuts
     //! selection and the cap deactivated, and a run with nothing deactivated
     //! has one set.
+    use novomodelo_io::constraints::ScenarioLayer;
 
     use std::path::Path;
     use std::sync::mpsc;
@@ -5288,9 +5207,7 @@ mod simulation_cut_set {
             .join("examples/deterministic/d03-two-hydro-cascade");
         let mut config =
             novomodelo_io::parse_config(&case_dir.join("config.json")).expect("config must parse");
-        config.training.selection = Some(TrainingSelection::Sampled {
-            forward_passes: FORWARD_PASSES,
-        });
+        config.training.selection = Some(TrainingSelection::sampled(FORWARD_PASSES));
         config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
             limit: ITERATIONS,
         }]);
@@ -5300,10 +5217,12 @@ mod simulation_cut_set {
         });
         configure(&mut config);
 
-        let system = novomodelo_io::load_case(&case_dir).expect("load_case must succeed");
+        let novomodelo_io::LoadedCase { system, artifacts } =
+            novomodelo_io::load_case_with_artifacts(&case_dir).expect("load_case must succeed");
         let prepared = prepare_stochastic(
             system,
             &case_dir,
+            &artifacts,
             &config,
             42,
             &ScenarioSource::default(),
@@ -5319,6 +5238,7 @@ mod simulation_cut_set {
             prepared.stochastic,
             hydro_models,
             Vec::new(),
+            ScenarioLayer::default(),
         )
         .expect("StudySetup must build");
 
@@ -5480,7 +5400,8 @@ mod solve_cache_equivalence {
 
     use novomodelo_comm::{BackendKind, Communicator, LocalBackend, create_communicator};
     use novomodelo_io::config::{
-        BackwardScheduler, SelectionMethod, StoppingRuleConfig, TrainingSelection,
+        BackwardScheduler, InflowResidualDistribution, SelectionMethod, StoppingRuleConfig,
+        TrainingSelection,
     };
     use novomodelo_sddp::test_support::decks::committed_decks;
     use novomodelo_sddp::test_support::template_structure::state_lag_dims;
@@ -5521,11 +5442,25 @@ mod solve_cache_equivalence {
             openings,
             ..FphaLagOptions::default()
         });
-        config.training.selection = Some(TrainingSelection::Sampled { forward_passes });
+        config.training.selection = Some(TrainingSelection::sampled(forward_passes));
         config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
             limit: iterations,
         }]);
         config.training.cut_selection.selection = selection;
+        build_setup_in_code_with_models(system, &config, hydro_models)
+    }
+
+    fn lognormal_lag_study() -> StudySetup {
+        let (system, mut config, hydro_models) = fpha_lag_study_with(FphaLagOptions {
+            openings: WORLD_OPENINGS,
+            ..FphaLagOptions::default()
+        });
+        config.training.selection = Some(TrainingSelection::sampled(FORWARD_PASSES));
+        config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
+            limit: ITERATIONS,
+        }]);
+        config.training.cut_selection.selection = None;
+        config.modeling.inflow_residual.distribution = InflowResidualDistribution::Lognormal3p;
         build_setup_in_code_with_models(system, &config, hydro_models)
     }
 
@@ -5663,6 +5598,22 @@ mod solve_cache_equivalence {
                 bypassed.1.slab_misses > 0,
                 "{label}: the bypass recomputed no bracket"
             );
+        }
+    }
+
+    #[test]
+    fn lognormal_lag_study_trains_to_the_same_bits_with_the_solve_caches_bypassed() {
+        for backward_scheduler in [BY_SCENARIO, BY_NODE] {
+            let (cached, bypassed) =
+                train_cached_and_bypassed(lognormal_lag_study, &StubComm, backward_scheduler);
+            let label = format!("lognormal {backward_scheduler:?}");
+
+            assert!(
+                stores_a_lag_cut(&cached.0),
+                "{label}: no stored cut has a nonzero lag coefficient"
+            );
+            assert_same_bits(&label, &cached, &bypassed);
+            assert_eq!(cached.1.slab_misses, 0, "{label}: cached slab misses");
         }
     }
 
@@ -5870,5 +5821,121 @@ mod solve_cache_equivalence {
     }
 }
 
+mod first_iteration_trial_storage {
+    use novomodelo_core::System;
+    use novomodelo_io::config::{
+        FirstIterationTrialStorage, InflowNonNegativityMethod as CfgInflowMethod,
+        StoppingRuleConfig, TrainingSelection,
+    };
+    use novomodelo_sddp::setup::NodePos;
+
+    use super::common::in_code_studies::{
+        chronological_noise_hydro_models, chronological_noise_study, negative_draw_water_value_spec,
+    };
+    use super::common::{
+        build_setup_in_code_with_models, stored_trial_states, train_storing_trial_states,
+    };
+
+    const FORWARD_PASSES: usize = 4;
+    const N_HYDROS: usize = 2;
+
+    fn study() -> (System, novomodelo_io::Config) {
+        chronological_noise_study(&negative_draw_water_value_spec(CfgInflowMethod::Truncation))
+    }
+
+    /// The root stage's trial states of every iteration, in slot order.
+    fn root_trial_states(
+        first_iteration_trial_storage: FirstIterationTrialStorage,
+        iterations: u32,
+    ) -> Vec<Vec<f64>> {
+        let spec = negative_draw_water_value_spec(CfgInflowMethod::Truncation);
+        let (system, mut config) = chronological_noise_study(&spec);
+        config.training.selection = Some(TrainingSelection::Sampled {
+            forward_passes: u32::try_from(FORWARD_PASSES).expect("forward passes fit u32"),
+            first_iteration_trial_storage,
+        });
+        config.training.stopping_rules = Some(vec![StoppingRuleConfig::IterationLimit {
+            limit: iterations,
+        }]);
+        let hydro_models = chronological_noise_hydro_models(&spec, &system);
+        let mut setup = build_setup_in_code_with_models(system, &config, hydro_models);
+        train_storing_trial_states("storage grid study", &mut setup);
+        stored_trial_states(&setup, NodePos(0))
+    }
+
+    /// derived: pass `k` of `N` holds `min + (k / N) * (max - min)` of each hydro.
+    fn grid_storage(pass: usize) -> Vec<f64> {
+        let (system, _) = study();
+        let share = [0.25, 0.5, 0.75, 1.0][pass];
+        system
+            .hydros()
+            .iter()
+            .map(|h| h.min_storage_hm3 + share * (h.max_storage_hm3 - h.min_storage_hm3))
+            .collect()
+    }
+
+    #[test]
+    fn the_first_backward_pass_visits_the_even_storage_grid() {
+        let states = root_trial_states(FirstIterationTrialStorage::StorageGrid, 1);
+
+        assert_eq!(states.len(), FORWARD_PASSES);
+        for (pass, state) in states.iter().enumerate() {
+            assert_eq!(state[..N_HYDROS], grid_storage(pass)[..], "pass {pass}");
+        }
+    }
+
+    #[test]
+    fn without_the_option_the_first_backward_pass_visits_the_forward_storage() {
+        let states = root_trial_states(FirstIterationTrialStorage::Forward, 1);
+
+        assert!(
+            (0..FORWARD_PASSES).any(|pass| states[pass][..N_HYDROS] != grid_storage(pass)[..]),
+            "the forward path must differ from the grid for the grid test to have power"
+        );
+    }
+
+    #[test]
+    fn the_grid_keeps_the_inflow_lags_of_the_forward_path() {
+        let on_grid = root_trial_states(FirstIterationTrialStorage::StorageGrid, 1);
+        let forward = root_trial_states(FirstIterationTrialStorage::Forward, 1);
+
+        assert!(
+            on_grid[0].len() > N_HYDROS,
+            "the study must carry inflow lags"
+        );
+        for (pass, (grid_state, forward_state)) in on_grid.iter().zip(&forward).enumerate() {
+            assert_eq!(
+                grid_state[N_HYDROS..],
+                forward_state[N_HYDROS..],
+                "pass {pass}"
+            );
+        }
+    }
+
+    #[test]
+    fn iterations_after_the_first_visit_the_forward_storage() {
+        let states = root_trial_states(FirstIterationTrialStorage::StorageGrid, 2);
+
+        assert_eq!(states.len(), 2 * FORWARD_PASSES);
+        assert!(
+            (0..FORWARD_PASSES)
+                .any(|pass| states[FORWARD_PASSES + pass][..N_HYDROS] != grid_storage(pass)[..]),
+            "iteration 2 must leave the grid"
+        );
+    }
+}
+
 #[path = "cut_basis/cut_row_push_coverage.rs"]
 mod cut_row_push_coverage;
+
+#[path = "cut_basis/boundary_lag_civil_month.rs"]
+mod boundary_lag_civil_month;
+
+#[path = "cut_basis/lag_calendar_fixtures.rs"]
+mod lag_calendar_fixtures;
+
+#[path = "cut_basis/boundary_lag_period_dating.rs"]
+mod boundary_lag_period_dating;
+
+#[path = "cut_basis/boundary_period_dated_load.rs"]
+mod boundary_period_dated_load;

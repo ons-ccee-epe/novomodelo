@@ -1,8 +1,9 @@
 //! Integration tests for the estimation pipeline.
 //!
 //! Exercises [`novomodelo_sddp::estimate_from_history`] end-to-end with a real
-//! temporary case directory, a synthetic `inflow_history.parquet`, and minimal
-//! supporting files. Stages span the full history period so every observation
+//! temporary case directory, a synthetic `inflow_history.parquet` whose parsed
+//! rows the `System` carries as `load_case` gives them, and minimal supporting
+//! files. Stages span the full history period so every observation
 //! date falls within a stage's `[start_date, end_date)` range, which
 //! seasonal-statistics estimation requires.
 
@@ -27,14 +28,14 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::NaiveDate;
 use novomodelo_core::{
-    DeficitSegment, EntityId, SystemBuilder,
+    DeficitSegment, EntityId, InflowHistoryRow, SystemBuilder,
     entities::hydro::{HydroGenerationModel, HydroPenalties},
     temporal::{
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
         StageStateConfig,
     },
 };
-use novomodelo_io::Config;
+use novomodelo_io::{Config, parse_inflow_history, test_support::case_artifacts_for_partial_case};
 use novomodelo_sddp::{EstimationPath, HistoryEstimate, estimate_from_history};
 use parquet::arrow::ArrowWriter;
 use tempfile::TempDir;
@@ -79,14 +80,14 @@ fn date_to_date32(date: NaiveDate) -> i32 {
 /// reader) as well as falling inside the stage's own window. Values use a
 /// seasonal sine-wave pattern to give non-trivial autocorrelation structure
 /// for PAR(p) fitting.
-fn write_inflow_history(path: &Path) {
-    write_inflow_history_n_years(path, N_YEARS);
+fn write_inflow_history(path: &Path) -> Vec<InflowHistoryRow> {
+    write_inflow_history_n_years(path, N_YEARS)
 }
 
 /// [`write_inflow_history`], parameterized over the number of years so a caller
 /// can grow the per-season observation count past a fixed minimum-sample
 /// threshold in the correlation-estimation path.
-fn write_inflow_history_n_years(path: &Path, n_years: usize) {
+fn write_inflow_history_n_years(path: &Path, n_years: usize) -> Vec<InflowHistoryRow> {
     let schema = inflow_history_schema();
 
     let mut hydro_ids: Vec<i32> = Vec::new();
@@ -133,6 +134,8 @@ fn write_inflow_history_n_years(path: &Path, n_years: usize) {
     let mut writer = ArrowWriter::try_new(file, schema, None).expect("ArrowWriter");
     writer.write(&batch).expect("write batch");
     writer.close().expect("close writer");
+
+    parse_inflow_history(path).expect("written history parses")
 }
 
 // ── Case directory helpers ────────────────────────────────────────────────────
@@ -187,7 +190,7 @@ fn create_minimal_case_skeleton(case_dir: &Path, order_selection: &str, max_orde
 /// (0 = January, …, 11 = December) so every observation in `inflow_history.parquet`
 /// falls within a stage's `[start_date, end_date)` window — mirroring what
 /// `load_case` produces from per-stage `season_id` fields.
-fn build_system_with_one_hydro() -> novomodelo_core::System {
+fn build_system_with_one_hydro(inflow_history: Vec<InflowHistoryRow>) -> novomodelo_core::System {
     let bus = make_bus(
         EntityId::from(BUS_ID),
         BusSpec {
@@ -299,6 +302,7 @@ fn build_system_with_one_hydro() -> novomodelo_core::System {
         .buses(vec![bus])
         .hydros(vec![hydro])
         .stages(stages)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid system")
 }
@@ -320,14 +324,14 @@ fn test_estimate_from_history_fixed_order() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 2);
-    write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
+    let history = write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
 
-    let system = build_system_with_one_hydro();
+    let system = build_system_with_one_hydro(history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("estimation should succeed with 15 years of monthly data");
 
     // Per-season estimates are expanded to every stage sharing the same season_id,
@@ -381,14 +385,14 @@ fn test_estimate_from_history_aic_order() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", MAX_ORDER);
-    write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
+    let history = write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
 
-    let system = build_system_with_one_hydro();
+    let system = build_system_with_one_hydro(history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("AIC estimation should succeed with 15 years of monthly data");
 
     let models = updated.inflow_models();
@@ -494,7 +498,7 @@ fn generate_par1_interleaved(
 /// The Jan2000, Feb2000, Jan2001, ... chronological ordering ensures the lag-1
 /// lookup (which looks `lag` positions back in the sorted-by-date observations)
 /// finds the cross-season predecessor PAR(1) needs.
-fn write_par1_inflow_history(path: &Path, n_hydros: usize) {
+fn write_par1_inflow_history(path: &Path, n_hydros: usize) -> Vec<InflowHistoryRow> {
     let schema = inflow_history_schema();
 
     let mut hydro_ids: Vec<i32> = Vec::new();
@@ -536,13 +540,18 @@ fn write_par1_inflow_history(path: &Path, n_hydros: usize) {
     let mut writer = ArrowWriter::try_new(file, schema, None).expect("ArrowWriter");
     writer.write(&batch).expect("write batch");
     writer.close().expect("close writer");
+
+    parse_inflow_history(path).expect("written history parses")
 }
 
 /// Build a `System` with `n_hydros` hydros and `N_OBS_PER_SEASON` years of stages,
 /// each year a January stage (`season_id` 0) and a February stage (`season_id` 1),
 /// so every PAR(1) observation (dated the 15th) falls within a stage's
 /// `[1st, 1st-of-next)` window.
-fn build_system_for_par1(n_hydros: usize) -> novomodelo_core::System {
+fn build_system_for_par1(
+    n_hydros: usize,
+    inflow_history: Vec<InflowHistoryRow>,
+) -> novomodelo_core::System {
     use novomodelo_core::{
         DeficitSegment, EntityId, SystemBuilder,
         entities::hydro::{Hydro, HydroGenerationModel, HydroPenalties},
@@ -681,6 +690,7 @@ fn build_system_for_par1(n_hydros: usize) -> novomodelo_core::System {
         .buses(vec![bus])
         .hydros(hydros)
         .stages(stages)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid system for PAR(1) round-trip")
 }
@@ -694,14 +704,14 @@ fn test_estimation_round_trip_par1() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 1);
-    write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), 1);
+    let history = write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), 1);
 
-    let system = build_system_for_par1(1);
+    let system = build_system_for_par1(1, history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("PAR(1) estimation with N=200 per season should succeed");
 
     let n_stages_rt = N_OBS_PER_SEASON * N_SEASONS_RT;
@@ -803,10 +813,12 @@ fn write_user_inflow_seasonal_stats(case_dir: &Path) {
 /// `build_system_for_par1(1)` with pre-loaded inflow models carrying `USER_MEAN` /
 /// `USER_STD` and empty `ar_coefficients` — the state after `load_case` has parsed
 /// `inflow_seasonal_stats.parquet`, before estimation.
-fn build_system_for_par1_with_user_stats() -> novomodelo_core::System {
+fn build_system_for_par1_with_user_stats(
+    inflow_history: Vec<InflowHistoryRow>,
+) -> novomodelo_core::System {
     use novomodelo_core::scenario::InflowModel;
 
-    let base = build_system_for_par1(1);
+    let base = build_system_for_par1(1, Vec::new());
     let stages = base.stages();
 
     let inflow_models: Vec<InflowModel> = stages
@@ -848,6 +860,7 @@ fn build_system_for_par1_with_user_stats() -> novomodelo_core::System {
         .hydros(hydros_owned)
         .stages(stages_owned)
         .inflow_models(inflow_models)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid system for PAR(1) partial estimation")
 }
@@ -861,9 +874,9 @@ fn test_partial_estimation_end_to_end() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 2);
-    write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), 1);
+    let history = write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), 1);
     write_user_inflow_seasonal_stats(case_dir);
-    let system = build_system_for_par1_with_user_stats();
+    let system = build_system_for_par1_with_user_stats(history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
@@ -871,7 +884,8 @@ fn test_partial_estimation_end_to_end() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config).expect("partial estimation must succeed");
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
+        .expect("partial estimation must succeed");
 
     assert_eq!(
         path,
@@ -929,14 +943,15 @@ fn test_estimation_round_trip_two_hydros() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 1);
-    write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), N_HYDROS);
+    let history =
+        write_par1_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"), N_HYDROS);
 
-    let system = build_system_for_par1(N_HYDROS);
+    let system = build_system_for_par1(N_HYDROS, history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated, ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("PAR(1) estimation with 2 hydros should succeed");
 
     let models = updated.inflow_models();
@@ -1015,7 +1030,11 @@ fn monthly_season_map() -> novomodelo_core::SeasonMap {
 /// a 12-season `SeasonMap` on `policy_graph` — the fixture
 /// `run_user_ar_estimation`'s pre-study synthesis needs to resolve out-of-window
 /// lag seasons.
-fn build_season_mapped_system(first_season: usize, n: usize) -> novomodelo_core::System {
+fn build_season_mapped_system(
+    first_season: usize,
+    n: usize,
+    inflow_history: Vec<InflowHistoryRow>,
+) -> novomodelo_core::System {
     use novomodelo_core::{HorizonGraph, PolicyGraphType};
 
     let bus = make_bus(
@@ -1131,6 +1150,7 @@ fn build_season_mapped_system(first_season: usize, n: usize) -> novomodelo_core:
         .hydros(vec![hydro])
         .stages(stages)
         .policy_graph(policy_graph)
+        .inflow_history(inflow_history)
         .build()
         .expect("valid season-mapped system")
 }
@@ -1177,10 +1197,10 @@ fn user_ar_prestudy_synthesizes_history_derived_lag_stats() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 2);
-    write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
+    let history = write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
     write_user_inflow_ar_coefficients(case_dir, 4, 2);
 
-    let system = build_season_mapped_system(8, 4);
+    let system = build_season_mapped_system(8, 4, history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
@@ -1188,7 +1208,7 @@ fn user_ar_prestudy_synthesizes_history_derived_lag_stats() {
         report,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1230,17 +1250,17 @@ fn user_ar_prestudy_full_year_study_synthesizes_nothing() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 2);
-    write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
+    let history = write_inflow_history(&case_dir.join("scenarios/inflow_history.parquet"));
     write_user_inflow_ar_coefficients(case_dir, 12, 2);
 
-    let system = build_season_mapped_system(0, 12);
+    let system = build_season_mapped_system(0, 12, history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("full-year UserArHistoryStats estimation must succeed");
 
     assert_eq!(
@@ -1293,20 +1313,20 @@ fn user_ar_prestudy_correlation_uses_extended_stages() {
     let case_dir = dir.path();
 
     create_minimal_case_skeleton(case_dir, "pacf", 2);
-    write_inflow_history_n_years(
+    let history = write_inflow_history_n_years(
         &case_dir.join("scenarios/inflow_history.parquet"),
         HISTORY_YEARS,
     );
     write_user_inflow_ar_coefficients(case_dir, 4, 2);
 
-    let system = build_season_mapped_system(8, 4);
+    let system = build_season_mapped_system(8, 4, history);
     let config = parse_config(case_dir);
 
     let HistoryEstimate {
         system: updated,
         path,
         ..
-    } = estimate_from_history(system, case_dir, &config)
+    } = estimate_from_history(system, &case_artifacts_for_partial_case(case_dir), &config)
         .expect("UserArHistoryStats estimation must succeed");
 
     assert_eq!(
