@@ -7,6 +7,7 @@ use std::fmt::{self, Display};
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::ValidationError;
 use novomodelo_io::validation::diagnostic::Diagnostic;
+use novomodelo_io::validation::referential::EntityLocator;
 use novomodelo_io::{ConstraintReason, LoadError, OutputError, ParseDetail, SchemaReason};
 use novomodelo_sddp::policy::full_fcf_load::FullFcfLoadError;
 use novomodelo_sddp::validation_reason::{InflowResidualWarning, PolicyLoadWarning};
@@ -419,9 +420,9 @@ pub trait DiagnosticText {
     /// Renders a library validation finding.
     fn diagnostic(&self, diagnostic: &Diagnostic) -> String;
 
-    /// Renders the finding's location for the `(entity)` part of its line, from the typed locator
-    /// when the finding carries one, else the recorded `entity` string verbatim.
-    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String>;
+    /// Renders the `(entity)` head of a finding's line from the entry's typed locator when it has
+    /// one, else the recorded `entity` string verbatim.
+    fn entity(&self, locator: Option<&EntityLocator>, entity: Option<&str>) -> Option<String>;
 
     /// Renders a coded library tracing warning from its `arg.*` values in site order; `None`
     /// leaves the stock English text, which a locale returns for an unknown code or for

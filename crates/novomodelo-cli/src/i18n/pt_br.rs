@@ -51,7 +51,7 @@ pub(super) fn plural<N: Copy + PartialEq + From<u8>, T>(n: N, one: T, many: T) -
     if n == N::from(1) { one } else { many }
 }
 
-const ENTITY_TYPES: &[(&str, &str, &str)] = &[
+pub(crate) const ENTITY_TYPES: &[(&str, &str, &str)] = &[
     ("Hydro", "UHE", "a UHE"),
     ("hydro", "UHE", "a UHE"),
     ("Thermal", "UTE", "a UTE"),
@@ -4246,13 +4246,10 @@ impl DiagnosticText for PtBr {
         }
     }
 
-    fn entity(&self, diagnostic: &Diagnostic, entity: Option<&str>) -> Option<String> {
-        if let Diagnostic::Referential(d) = diagnostic
-            && let Some(locator) = d.locator()
-        {
-            return Some(entity_locator(&locator));
-        }
-        entity.map(str::to_owned)
+    fn entity(&self, locator: Option<&EntityLocator>, entity: Option<&str>) -> Option<String> {
+        locator
+            .map(entity_locator)
+            .or_else(|| entity.map(str::to_owned))
     }
 
     fn library_warning(&self, code: &str, args: &[(&'static str, WarningValue)]) -> Option<String> {

@@ -258,36 +258,6 @@ impl ReferentialDiagnostic {
         }
     }
 
-    /// The locator of the referring row, entity, term or data read, for a finding recorded
-    /// under one; its `Display` is the finding's recorded entity.
-    #[must_use]
-    pub fn locator(&self) -> Option<EntityLocator> {
-        match self {
-            Self::UndeclaredEntity { location, .. }
-            | Self::UndeclaredTermEntity { location, .. } => Some(location.clone()),
-            Self::BusWithoutUnitGroup {
-                constraint_id,
-                term_index,
-                ..
-            }
-            | Self::UndeclaredStubContract {
-                constraint_id,
-                term_index,
-                ..
-            } => Some(EntityLocator::ConstraintTerm {
-                constraint_id: *constraint_id,
-                term_index: *term_index,
-            }),
-            Self::UnknownCorrelationEntityType { .. }
-            | Self::UndeclaredUnitGroup { .. }
-            | Self::GenericBoundsWithoutEndpoint { .. }
-            | Self::GenericBoundsInverted { .. }
-            | Self::GenericBoundReferenceWithoutRows { .. }
-            | Self::NcsBoundsInvalidStage { .. }
-            | Self::NcsFactorInvalidStage { .. } => None,
-        }
-    }
-
     /// One finding per variant, named by the variant.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
@@ -4803,7 +4773,6 @@ mod tests {
     #[test]
     fn locator_matches_the_recorded_entity() {
         use crate::constraints::scenario::ConstraintScenario;
-        use crate::validation::diagnostic::Diagnostic;
         use novomodelo_core::VariableRef;
 
         let constraint = generic_constraint(
@@ -4839,15 +4808,9 @@ mod tests {
 
         let mut located = Vec::new();
         for entry in ctx.errors().into_iter().chain(ctx.warnings()) {
-            if let Diagnostic::Referential(d) = entry.diagnostic()
-                && let Some(locator) = d.locator()
-            {
-                assert_eq!(
-                    entry.locator().map(ToString::to_string),
-                    entry.entity,
-                    "{entry:?}"
-                );
-                located.push(locator);
+            if let Some(locator) = entry.locator() {
+                assert_eq!(Some(locator.to_string()), entry.entity, "{entry:?}");
+                located.push(locator.clone());
             }
         }
         let expected = [

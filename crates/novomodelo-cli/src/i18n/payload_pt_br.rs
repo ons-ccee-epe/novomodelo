@@ -133,7 +133,7 @@ impl PayloadText for PtBr {
                 .iter()
                 .map(|entry| {
                     entry.line_at(
-                        self.entity(entry.diagnostic(), entry.entity.as_deref())
+                        self.entity(entry.locator(), entry.entity.as_deref())
                             .as_deref(),
                         self.diagnostic(entry.diagnostic()),
                     )
