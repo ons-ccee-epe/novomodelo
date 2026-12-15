@@ -1569,7 +1569,9 @@ impl PtBr {
                 "UHE {hydro_id} sem estatísticas sazonais de afluência para o estágio {stage_id}"
             ),
             DimensionalDiagnostic::LoadStatsMissing { bus_id, stage_id } => {
-                format!("Bus {bus_id} sem estatísticas sazonais de carga para o estágio {stage_id}")
+                format!(
+                    "barramento {bus_id} sem estatísticas sazonais de carga para o estágio {stage_id}"
+                )
             }
             DimensionalDiagnostic::CorrelationRowCountMismatch {
                 group,
@@ -1703,7 +1705,7 @@ impl PtBr {
                  invertido não é permitido"
             ),
             ReferentialDiagnostic::GenericBoundReferenceWithoutRows { constraint_id } => format!(
-                "GenericConstraint {constraint_id} declara uma referência de limite, mas não tem \
+                "restrição genérica {constraint_id} declara uma referência de limite, mas não tem \
                  linhas de ativação em generic_constraint_bounds.parquet: a referência não se \
                  aplicaria a nada"
             ),
@@ -1870,8 +1872,9 @@ impl PtBr {
                 entry_stage_id,
                 exit_stage_id,
             } => format!(
-                "{entity_kind} {id}: entry_stage_id ({entry_stage_id}) >= exit_stage_id \
-                 ({exit_stage_id}); a entrada deve preceder a saída"
+                "{} {id}: entry_stage_id ({entry_stage_id}) >= exit_stage_id \
+                 ({exit_stage_id}); a entrada deve preceder a saída",
+                entity_type_label(entity_kind)
             ),
             HydroDiagnostic::FillingStartStageUnknown {
                 hydro_id,
@@ -2389,9 +2392,9 @@ impl PtBr {
 
     fn commitments_subject(legacy_format: bool, thermal_id: i32) -> String {
         if legacy_format {
-            format!("Thermal {thermal_id}: past_anticipated_commitments")
+            format!("UTE {thermal_id}: past_anticipated_commitments")
         } else {
-            format!("thermal {thermal_id}: commitments")
+            format!("UTE {thermal_id}: commitments")
         }
     }
 
@@ -2446,7 +2449,7 @@ impl PtBr {
                 min_generation_mw,
                 max_generation_mw,
             } => format!(
-                "Thermal {thermal_id}: min_generation_mw ({min_generation_mw}) > \
+                "UTE {thermal_id}: min_generation_mw ({min_generation_mw}) > \
                  max_generation_mw ({max_generation_mw}); os limites de geração são inconsistentes"
             ),
             ThermalDiagnostic::LeadTimeExceedsHorizon {
@@ -2454,12 +2457,12 @@ impl PtBr {
                 lead_time_hours,
                 total_horizon_hours,
             } => format!(
-                "Thermal {thermal_id}: lead_time excede o horizonte de estudo \
+                "UTE {thermal_id}: lead_time excede o horizonte de estudo \
                  (lead_time={lead_time_hours}, total_horizon_hours={total_horizon_hours}); \
                  a usina nunca consegue entregar dentro do horizonte de estudo"
             ),
             ThermalDiagnostic::LeadStagesZero { thermal_id } => format!(
-                "Thermal {thermal_id}: anticipated_config.lead_stages deve ser >= 1, mas o valor \
+                "UTE {thermal_id}: anticipated_config.lead_stages deve ser >= 1, mas o valor \
                  recebido é 0"
             ),
             ThermalDiagnostic::LeadStagesExceedHorizon {
@@ -2467,7 +2470,7 @@ impl PtBr {
                 lead_stages,
                 n_stages,
             } => format!(
-                "Thermal {thermal_id}: lead_stages excede o horizonte de estudo \
+                "UTE {thermal_id}: lead_stages excede o horizonte de estudo \
                  (lead_stages={lead_stages}, n_stages={n_stages}); \
                  a usina nunca consegue entregar dentro do horizonte de estudo"
             ),
@@ -2475,7 +2478,7 @@ impl PtBr {
                 thermal_id,
                 legacy_format: true,
             } => format!(
-                "Thermal {thermal_id}: falta uma entrada em \
+                "UTE {thermal_id}: falta uma entrada em \
                  initial_conditions.past_anticipated_commitments; toda usina termelétrica com \
                  despacho antecipado deve ter ao menos uma janela de compromisso"
             ),
@@ -2483,7 +2486,7 @@ impl PtBr {
                 thermal_id,
                 legacy_format: false,
             } => format!(
-                "thermal {thermal_id}: nenhum compromisso de despacho em boundary_conditions.json; \
+                "UTE {thermal_id}: nenhum compromisso de despacho em boundary_conditions.json; \
                  toda usina termelétrica com despacho antecipado deve ter ao menos uma \
                  janela de compromisso"
             ),
@@ -2491,7 +2494,7 @@ impl PtBr {
                 thermal_id,
                 legacy_format: true,
             } => format!(
-                "Thermal {thermal_id}: é referenciada em past_anticipated_commitments, mas não é \
+                "UTE {thermal_id}: é referenciada em past_anticipated_commitments, mas não é \
                  uma usina termelétrica com despacho antecipado (anticipated_config é None \
                  ou a usina termelétrica não existe)"
             ),
@@ -2499,7 +2502,7 @@ impl PtBr {
                 thermal_id,
                 legacy_format: false,
             } => format!(
-                "thermal {thermal_id}: é referenciada em commitments, mas não é uma usina \
+                "UTE {thermal_id}: é referenciada em commitments, mas não é uma usina \
                  termelétrica com despacho antecipado (anticipated_config é None ou a usina \
                  termelétrica não existe)"
             ),
@@ -2510,7 +2513,7 @@ impl PtBr {
                 previous_hours,
                 next_hours,
             } => format!(
-                "Thermal {thermal_id}: a janela ativa de anticipated_config.lead_stages={lead_stages} \
+                "UTE {thermal_id}: a janela ativa de anticipated_config.lead_stages={lead_stages} \
                  abrange uma transição de cadência de estágios entre o estágio {stage_index} \
                  ({previous_hours}h) e o estágio {} ({next_hours}h); uma antecedência fixa em \
                  número de estágios corresponde a uma antecedência física diferente de cada lado \
@@ -2652,7 +2655,7 @@ impl PtBr {
                 thermal_id,
             } => format!(
                 "Constraint \"{constraint_name}\": anticipated_decision({thermal_id}) referencia \
-                 Thermal {thermal_id}, que não é uma usina termelétrica com despacho \
+                 a UTE {thermal_id}, que não é uma usina termelétrica com despacho \
                  antecipado (anticipated_config é None). A coluna anticipated_decision só existe \
                  para usinas com anticipated_config definido."
             ),
@@ -2671,7 +2674,7 @@ impl PtBr {
                 legacy_format: true,
                 stage: (index, _),
             } => format!(
-                "Thermal {thermal_id}: a antecedência alcança o estágio pós-estudo de índice \
+                "UTE {thermal_id}: a antecedência alcança o estágio pós-estudo de índice \
                  {index}, mas post_study_stages.json não tem entrada em thermal_bounds para \
                  (thermal_id {thermal_id}, post_study_stage_index {index})."
             ),
@@ -2680,7 +2683,7 @@ impl PtBr {
                 legacy_format: false,
                 stage: (_, id),
             } => format!(
-                "thermal {thermal_id}: o estágio {id} é decidido dentro do estudo e precisa de \
+                "UTE {thermal_id}: o estágio {id} é decidido dentro do estudo e precisa de \
                  uma linha de post_study_bounds em boundary_conditions.json."
             ),
             ThermalDiagnostic::FixedCommitmentsDoNotTilePostStudyStages {
@@ -2725,7 +2728,7 @@ impl PtBr {
                 station_id,
                 hydro_id,
             } => format!(
-                "PumpingStation {station_id} tem source_hydro_id == destination_hydro_id \
+                "usina elevatória {station_id} tem source_hydro_id == destination_hydro_id \
                  ({hydro_id}): uma usina elevatória deve transferir água entre dois \
                  reservatórios distintos"
             ),
@@ -2737,7 +2740,7 @@ impl PtBr {
             } => {
                 let side = if *destination { "destino" } else { "origem" };
                 format!(
-                    "PumpingStation {station_id}: ativa no estágio {stage_id} enquanto sua usina \
+                    "usina elevatória {station_id}: ativa no estágio {stage_id} enquanto sua usina \
                      hidrelétrica de {side} {hydro_id} não está em operação nesse estágio (antes \
                      de entry_stage_id, a partir de exit_stage_id, ou em enchimento); uma usina \
                      elevatória só pode operar dentro das janelas de operação das usinas \
@@ -2829,7 +2832,7 @@ impl PtBr {
                 stage_id,
                 block_id,
             } => format!(
-                "Bus {bus_id}: penalty_overrides_bus_deficit define depth_mw de \
+                "barramento {bus_id}: penalty_overrides_bus_deficit define depth_mw de \
                  segment_index={segment_index} duas vezes para stage_id={stage_id}, {}",
                 Self::block_scope(*block_id)
             ),
@@ -2889,7 +2892,7 @@ impl PtBr {
                 stage_id,
                 block_id,
             } => format!(
-                "Thermal {thermal_id}: a linha de thermal_bounds em stage_id={stage_id} traz \
+                "UTE {thermal_id}: a linha de thermal_bounds em stage_id={stage_id} traz \
                  block_id={block_id}, mas a usina termelétrica {thermal_id} declara \
                  anticipated_config; a sua decisão de compromisso é tomada no nível do estágio, \
                  enquanto a reconciliação do estágio de entrega compara os limites de cada \
@@ -2959,7 +2962,7 @@ impl PtBr {
 
     fn bus_deficit_key_site(bus_id: i32, stage_id: i32, block_id: Option<i32>) -> String {
         format!(
-            "Bus {bus_id}: curva de penalty_overrides_bus_deficit (stage_id={stage_id}, {})",
+            "barramento {bus_id}: curva de penalty_overrides_bus_deficit (stage_id={stage_id}, {})",
             Self::block_scope(block_id)
         )
     }
@@ -3283,7 +3286,7 @@ impl PtBr {
                 value,
                 tolerance,
             } => format!(
-                "CorrelationGroup '{group}': a entrada diagonal matrix[{index}][{index}] é \
+                "grupo de correlação '{group}': a entrada diagonal matrix[{index}][{index}] é \
                  {value}, esperado 1.0 (±{tolerance}); a diagonal da matriz de correlação deve \
                  ser 1.0"
             ),
@@ -3293,7 +3296,7 @@ impl PtBr {
                 column,
                 value,
             } => format!(
-                "CorrelationGroup '{group}': a entrada fora da diagonal matrix[{row}][{column}] é \
+                "grupo de correlação '{group}': a entrada fora da diagonal matrix[{row}][{column}] é \
                  {value}, fora do intervalo válido [-1.0, 1.0]; os coeficientes de correlação \
                  devem estar em [-1.0, 1.0]"
             ),
@@ -3305,7 +3308,7 @@ impl PtBr {
                 mirrored_value,
                 tolerance,
             } => format!(
-                "CorrelationGroup '{group}': a matriz de correlação não é simétrica em \
+                "grupo de correlação '{group}': a matriz de correlação não é simétrica em \
                  ({row},{column}): matrix[{row}][{column}]={value}, mas \
                  matrix[{column}][{row}]={mirrored_value}; a tolerância é {tolerance}"
             ),
@@ -3316,7 +3319,7 @@ impl PtBr {
                 entity_id,
                 entity_type,
             } => format!(
-                "CorrelationGroup '{group}': a entidade {first_entity_id} tem o tipo \
+                "grupo de correlação '{group}': a entidade {first_entity_id} tem o tipo \
                  '{first_entity_type}', mas a entidade {entity_id} tem o tipo '{entity_type}'; \
                  todas as entidades de um grupo devem compartilhar o mesmo entity_type"
             ),
@@ -3336,7 +3339,7 @@ impl PtBr {
                     "considere uma potência de 2 positiva".to_owned()
                 };
                 format!(
-                    "Stage {stage_id}: qmc_sobol com num_openings={num_openings}, que não é uma \
+                    "estágio {stage_id}: qmc_sobol com num_openings={num_openings}, que não é uma \
                      potência de 2; as sequências de Sobol têm uniformidade ótima em potências de \
                      2 ({suggestion})"
                 )

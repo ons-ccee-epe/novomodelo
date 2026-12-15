@@ -2462,7 +2462,21 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
     );
 }
 
-const ENGLISH_TYPE_LABELS: &[&str] = &["Hydro"];
+const ENGLISH_TYPE_LABELS: &[&str] = &[
+    "Hydro",
+    "Thermal",
+    "Bus",
+    "Line",
+    "Contract",
+    "EnergyContract",
+    "Pumping",
+    "PumpingStation",
+    "NonControllableSource",
+    "GenericConstraint",
+    "CorrelationEntity",
+    "Stage",
+    "CorrelationGroup",
+];
 
 const TYPE_LABEL_ALLOWED: &[(&str, &str, &str)] = &[];
 
@@ -2471,7 +2485,13 @@ fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
         let before = text[..at].chars().next_back();
         let after = text[at + label.len()..].strip_prefix(' ');
         before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'))
-            && after.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            && after.is_some_and(|rest| {
+                if label == "CorrelationGroup" {
+                    rest.starts_with(|c: char| c == '\'' || c.is_ascii_alphabetic())
+                } else {
+                    rest.starts_with(|c: char| c.is_ascii_digit())
+                }
+            })
     })
 }
 
