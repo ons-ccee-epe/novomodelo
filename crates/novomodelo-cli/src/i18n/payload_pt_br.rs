@@ -450,8 +450,8 @@ fn policy_load_warning(warning: &PolicyLoadWarning) -> String {
             current_slots,
         } => format!(
             "manifesto de entidades ausente (slots da origem: {source_slots}, slots atuais: \
-             {current_slots}); não foi possível verificar a identidade dos slots, apenas \
-             state_dimension é conferido"
+             {current_slots}); não foi possível verificar a identidade dos slots, e a \
+             verificação usa apenas state_dimension"
         ),
         PolicyLoadWarning::DormantSlotActivated {
             index,
@@ -715,8 +715,8 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
              variável de estado errada"
         ),
         PolicyLoadReason::NoBoundaryDate { case } => format!(
-            "caso {}: o estudo não declara nenhum estágio não negativo, portanto não tem data de \
-             fronteira para carregar uma política de fronteira",
+            "caso {}: o estudo não declara nenhum estágio não negativo, portanto não tem uma \
+             data de fronteira que sirva de referência para carregar uma política de fronteira",
             case.display()
         ),
         PolicyLoadReason::BoundaryPredatesSelfDescribingCuts { path } => format!(
@@ -798,8 +798,8 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             study,
             source,
         } => format!(
-            "política de fronteira em {}: incompatibilidade no ciclo sazonal (o estudo é {}, a \
-             origem é {})",
+            "política de fronteira em {}: incompatibilidade no ciclo sazonal (ciclo do estudo: \
+             {}, ciclo da origem: {})",
             path.display(),
             season_cycle_label(*study),
             season_cycle_label(*source)
@@ -815,9 +815,9 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             plural(*study, "período sazonal", "períodos sazonais")
         ),
         PolicyLoadReason::HydroMissingFromBoundarySeasons { path, hydro } => format!(
-            "política de fronteira em {}: a UHE {hydro} tem um item modelado de período \
-             sazonal/ordem do modelo PAR de afluência no estudo atual, mas nenhum na origem da \
-             fronteira (a fronteira foi ajustada para um conjunto diferente de processos de \
+            "política de fronteira em {}: a UHE {hydro} tem, no estudo atual, um item de período \
+             sazonal/ordem do modelo PAR para a afluência modelada, mas nenhum na origem da \
+             fronteira (a fronteira foi ajustada com um conjunto diferente de processos de \
              afluência)",
             path.display()
         ),
@@ -835,18 +835,18 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
         PolicyLoadReason::BoundaryPlantsNotPriced { hydros } => {
             let names = hydros
                 .iter()
-                .map(|id| format!("UHE {id}"))
+                .map(|id| format!("a UHE {id}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "a política de fronteira não precifica {names}; ela foi treinada para um \
+                "a política de fronteira não precifica {names}; ela foi treinada com um \
                  conjunto diferente de usinas"
             )
         }
         PolicyLoadReason::BoundaryLagCoefficientsMissing { missing } => {
             let names = missing
                 .iter()
-                .map(|(id, depth)| format!("UHE {id} na profundidade de defasagem {depth}"))
+                .map(|(id, depth)| format!("a UHE {id} na profundidade de defasagem {depth}"))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
@@ -864,7 +864,7 @@ fn policy_load_reason(reason: &PolicyLoadReason) -> String {
             "incompatibilidade de state_dimension da política de fronteira: a política tem \
              {policy}, o sistema atual tem {current} (uma causa comum é uma incompatibilidade na \
              profundidade do estado de defasagem); um manifesto de entidades ausente não pode ser \
-             reconciliado por slot, portanto uma dimensão de estado diferente não pode ser \
+             reconciliado por slot, portanto uma dimensão do estado diferente não pode ser \
              resolvida"
         ),
         PolicyLoadReason::BoundarySuperset { path, summary } => format!(
@@ -992,7 +992,7 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
              interval_start={interval_start}, interval_end={interval_end}"
         ),
         ReconcileReason::StoragePlantNotPriced { hydro } => format!(
-            "a política de fronteira não precifica a UHE {hydro}; ela foi treinada para um \
+            "a política de fronteira não precifica a UHE {hydro}; ela foi treinada com um \
              conjunto diferente de usinas"
         ),
         ReconcileReason::LagCoefficientMissing { hydro, depth } => format!(

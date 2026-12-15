@@ -1532,6 +1532,64 @@ fn pt_br_stochastic_warnings_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let cases = [
+        (
+            reason("SeasonCycleMismatch"),
+            "(ciclo do estudo: mensal, ciclo da origem: semanal)",
+            "(o estudo é mensal, a origem é semanal)",
+        ),
+        (
+            reason("HydroMissingFromBoundarySeasons"),
+            "a UHE 7 tem, no estudo atual, um item de período sazonal/ordem do modelo PAR para a \
+             afluência modelada, mas nenhum na origem da fronteira (a fronteira foi ajustada com \
+             um conjunto diferente de processos de afluência)",
+            "um item modelado de período",
+        ),
+        (
+            reason("BoundaryStateDimensionMismatch"),
+            "portanto uma dimensão do estado diferente não pode ser resolvida",
+            "uma dimensão de estado diferente",
+        ),
+        (
+            reason("BoundaryPlantsNotPriced"),
+            "a política de fronteira não precifica a UHE 3, a UHE 7; ela foi treinada com um \
+             conjunto diferente de usinas",
+            "não precifica UHE 3, UHE 7; ela foi treinada para",
+        ),
+        (
+            reason("StoragePlantNotPriced"),
+            "a política de fronteira não precifica a UHE 7; ela foi treinada com um conjunto \
+             diferente de usinas",
+            "treinada para um conjunto",
+        ),
+        (
+            reason("BoundaryLagCoefficientsMissing"),
+            "de afluência para a UHE 3 na profundidade de defasagem 1, a UHE 7 na profundidade \
+             de defasagem 2:",
+            "de afluência para UHE 3 na profundidade de defasagem 1, UHE 7 na",
+        ),
+        (
+            reason("NoBoundaryDate"),
+            "portanto não tem uma data de fronteira que sirva de referência para carregar uma \
+             política de fronteira",
+            "portanto não tem data de fronteira para carregar",
+        ),
+        (
+            PtBr.policy_load_warning(&policy_load_warning_sample("ManifestUnverifiable")),
+            "não foi possível verificar a identidade dos slots, e a verificação usa apenas \
+             state_dimension",
+            "apenas state_dimension é conferido",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
