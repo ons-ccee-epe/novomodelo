@@ -1618,9 +1618,13 @@ fn extract_class(
                 .collect();
             let missing: Vec<i32> = (0..c_i32).filter(|m| !es.contains(m)).collect();
             if !out_of_range.is_empty() || !missing.is_empty() {
-                ctx.record(
+                ctx.record_at(
                     file,
-                    Some(format!("{name} entity {e} stage {stage_id}")),
+                    EntityLocator::ExternalScenarioEntity {
+                        class: name,
+                        entity_id: e,
+                        stage_id,
+                    },
                     ScenariosDiagnostic::ExternalScenarioIdSetMismatch {
                         class: name.to_string(),
                         stage_id,
@@ -1660,9 +1664,12 @@ fn check_raw_c_agreement(
         for (t, (&bc, &oc)) in base.raw_c.iter().zip(other.raw_c.iter()).enumerate() {
             if bc != oc {
                 let stage_id = study_ids.get(t).copied().unwrap_or_default();
-                ctx.record(
+                ctx.record_at(
                     other.file,
-                    Some(format!("stage {stage_id}")),
+                    EntityLocator::Entity {
+                        entity_type: "stage",
+                        id: stage_id,
+                    },
                     ScenariosDiagnostic::ExternalColumnCountDisagreement {
                         first_class: base.name.to_string(),
                         second_class: other.name.to_string(),
@@ -1714,9 +1721,12 @@ fn check_prefix_coherence(
             walk.extend_to(class, cn, cm, sn);
             if let Some((s, e, va, vb)) = walk.disagreement.filter(|&(s, ..)| s <= sn) {
                 let stage_id = resolver.id_at(s).unwrap_or_default();
-                ctx.record(
+                ctx.record_at(
                     class.file,
-                    Some(format!("edge {}->{}", tr.source_id, tr.target_id)),
+                    EntityLocator::ScenarioTransition {
+                        source_id: tr.source_id,
+                        target_id: tr.target_id,
+                    },
                     ScenariosDiagnostic::ExternalPrefixIncoherent {
                         class: class.name.to_string(),
                         source_column: cn,

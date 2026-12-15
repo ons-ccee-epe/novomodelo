@@ -4,6 +4,7 @@ use std::fmt;
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -212,9 +213,12 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
                     let val = group.matrix[i][j];
 
                     if i == j && (val - 1.0).abs() > CORR_TOLERANCE {
-                        ctx.record(
+                        ctx.record_at(
                             "scenarios/correlation.json",
-                            Some(format!("CorrelationGroup {group_name}")),
+                            EntityLocator::CorrelationGroup {
+                                name: group_name.clone(),
+                                quoted: false,
+                            },
                             CorrelationDiagnostic::DiagonalNotOne {
                                 group: group_name.clone(),
                                 index: i,
@@ -225,9 +229,12 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
                     }
 
                     if i != j && !((-1.0_f64)..=1.0).contains(&val) {
-                        ctx.record(
+                        ctx.record_at(
                             "scenarios/correlation.json",
-                            Some(format!("CorrelationGroup {group_name}")),
+                            EntityLocator::CorrelationGroup {
+                                name: group_name.clone(),
+                                quoted: false,
+                            },
                             CorrelationDiagnostic::OffDiagonalOutOfRange {
                                 group: group_name.clone(),
                                 row: i,
@@ -241,9 +248,12 @@ pub(super) fn check_correlation_matrices(data: &ParsedData, ctx: &mut Validation
                     if i < j {
                         let symmetric = group.matrix[j][i];
                         if (val - symmetric).abs() > CORR_TOLERANCE {
-                            ctx.record(
+                            ctx.record_at(
                                 "scenarios/correlation.json",
-                                Some(format!("CorrelationGroup {group_name}")),
+                                EntityLocator::CorrelationGroup {
+                                    name: group_name.clone(),
+                                    quoted: false,
+                                },
                                 CorrelationDiagnostic::NotSymmetric {
                                     group: group_name.clone(),
                                     row: i,
@@ -278,9 +288,12 @@ pub(super) fn check_correlation_same_type(data: &ParsedData, ctx: &mut Validatio
             let first_type = &group.entities[0].entity_type;
             for entity in &group.entities[1..] {
                 if entity.entity_type != *first_type {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/correlation.json",
-                        Some(format!("CorrelationGroup '{}'", group.name)),
+                        EntityLocator::CorrelationGroup {
+                            name: group.name.clone(),
+                            quoted: true,
+                        },
                         CorrelationDiagnostic::MixedEntityTypes {
                             group: group.name.clone(),
                             first_entity_id: group.entities[0].id.0,
@@ -500,6 +513,50 @@ mod tests {
             "empty correlation and inflow should produce no errors, got: {:?}",
             ctx.errors()
         );
+    }
+
+    #[test]
+    fn correlation_group_findings_carry_their_head_locator() {
+        use crate::validation::referential::EntityLocator;
+
+        let bad_diagonal = make_corr_group("BadDiag", vec![vec![0.9, 0.0], vec![0.0, 1.0]]);
+        let mut mixed = make_corr_group("Mixed", vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        mixed.entities[1].entity_type = "load".to_string();
+
+        let mut ctx = ValidationContext::new();
+        for group in [bad_diagonal, mixed] {
+            let data = make_data_5b(
+                vec![make_hydro_ordered_penalties(1)],
+                make_stages_5b(vec![0]),
+                vec![make_bus_with_deficit(1, 10.0)],
+                vec![],
+                vec![],
+                Some(make_correlation(group)),
+            );
+            validate_semantic_stages_penalties_scenarios(&data, &mut ctx);
+        }
+        let errors = ctx.errors();
+
+        for (name, quoted, entity) in [
+            ("BadDiag", false, "CorrelationGroup BadDiag"),
+            ("Mixed", true, "CorrelationGroup 'Mixed'"),
+        ] {
+            let locator = EntityLocator::CorrelationGroup {
+                name: name.to_string(),
+                quoted,
+            };
+            assert_eq!(locator.to_string(), entity);
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
+                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
+                errors
+                    .iter()
+                    .map(|e| (&e.entity, e.locator()))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     #[test]

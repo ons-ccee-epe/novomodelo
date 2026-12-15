@@ -1195,9 +1195,12 @@ fn check_scenario_references(
                             "NonControllableSource",
                         ),
                         other => {
-                            ctx.record(
+                            ctx.record_at(
                                 "scenarios/correlation.json",
-                                Some(format!("CorrelationEntity({other}, {})", entity.id.0)),
+                                EntityLocator::CorrelationEntity {
+                                    entity_type: other.to_owned(),
+                                    id: entity.id.0,
+                                },
                                 ReferentialDiagnostic::UnknownCorrelationEntityType {
                                     entity_type: other.to_owned(),
                                 },

@@ -13,6 +13,7 @@ use crate::config::{ForwardPassesResolution, Openings};
 
 use super::super::{
     ValidationContext,
+    referential::EntityLocator,
     rules::{self, ValidationRule},
     schema::ParsedData,
 };
@@ -664,9 +665,12 @@ pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
         .map(|n| {
             let idx = resolver.resolve(n.stage_id);
             if idx.is_none() {
-                ctx.record(
+                ctx.record_at(
                     "stages.json",
-                    Some(format!("node {}", n.id)),
+                    EntityLocator::Entity {
+                        entity_type: "node",
+                        id: n.id,
+                    },
                     StagesDiagnostic::NodeStageNotDeclared {
                         node_id: n.id,
                         stage_id: n.stage_id,
@@ -683,9 +687,12 @@ pub(super) fn check_node_graph(data: &ParsedData, ctx: &mut ValidationContext) {
     for (pos, n) in nodes.iter().enumerate() {
         if id_to_pos.insert(n.id, pos).is_some() {
             dup = true;
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("node {}", n.id)),
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: n.id,
+                },
                 StagesDiagnostic::NodeIdDuplicate { node_id: n.id },
             );
         }
@@ -776,17 +783,23 @@ fn check_realization_rules(
         let classes = &occupancy[idx];
 
         match (classes.is_empty(), node.scenario_id) {
-            (false, None) => ctx.record(
+            (false, None) => ctx.record_at(
                 "stages.json",
-                Some(format!("node {}", node.id)),
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: node.id,
+                },
                 StagesDiagnostic::NodeScenarioIdMissing {
                     node_id: node.id,
                     stage_id: node.stage_id,
                 },
             ),
-            (true, Some(k)) => ctx.record(
+            (true, Some(k)) => ctx.record_at(
                 "stages.json",
-                Some(format!("node {}", node.id)),
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: node.id,
+                },
                 StagesDiagnostic::NodeScenarioIdUnexpected {
                     node_id: node.id,
                     stage_id: node.stage_id,
@@ -799,9 +812,12 @@ fn check_realization_rules(
         if let Some(k) = node.scenario_id {
             for (class_name, raw_c) in classes {
                 if usize::try_from(k).map_or(true, |ku| ku >= *raw_c) {
-                    ctx.record(
+                    ctx.record_at(
                         "stages.json",
-                        Some(format!("node {}", node.id)),
+                        EntityLocator::Entity {
+                            entity_type: "node",
+                            id: node.id,
+                        },
                         StagesDiagnostic::NodeScenarioIdOutOfRange {
                             node_id: node.id,
                             scenario_id: k,
@@ -898,9 +914,12 @@ fn check_empty_stages(
     for (t, &occ) in occupied.iter().enumerate() {
         if !occ {
             let sid = study_ids[t];
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("stage {sid}")),
+                EntityLocator::Entity {
+                    entity_type: "stage",
+                    id: sid,
+                },
                 StagesDiagnostic::StageWithoutNode { stage_id: sid },
             );
         }
@@ -1011,9 +1030,12 @@ fn check_reachable_nodes(
     }
     for (pos, node) in nodes.iter().enumerate() {
         if !reachable[pos] {
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("node {}", node.id)),
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: node.id,
+                },
                 StagesDiagnostic::NodeUnreachable {
                     node_id: node.id,
                     stage_id: node.stage_id,
@@ -1037,9 +1059,12 @@ fn check_no_mid_horizon_leaf(
             && let Some(idx) = stage_index[pos]
             && idx + 1 < n_stages
         {
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("node {}", node.id)),
+                EntityLocator::Entity {
+                    entity_type: "node",
+                    id: node.id,
+                },
                 StagesDiagnostic::NodeMidHorizonLeaf {
                     node_id: node.id,
                     stage_id: node.stage_id,
@@ -1086,9 +1111,12 @@ fn check_recombinable_signature(
             *count += 1;
             if *count == 2 && !warned {
                 warned = true;
-                ctx.record(
+                ctx.record_at(
                     "stages.json",
-                    Some(format!("stage {sid}")),
+                    EntityLocator::Entity {
+                        entity_type: "stage",
+                        id: sid,
+                    },
                     StagesDiagnostic::RecombinableSubtrees { stage_id: sid },
                 );
             }
@@ -1133,14 +1161,20 @@ pub(super) fn check_num_openings_declaration(data: &ParsedData, ctx: &mut Valida
         let generated = occupancy[idx].is_empty();
         let declared = data.stages.openings_declared.contains(&stage_id);
         match (generated, declared) {
-            (true, false) => ctx.record(
+            (true, false) => ctx.record_at(
                 "stages.json",
-                Some(format!("stage {stage_id}")),
+                EntityLocator::Entity {
+                    entity_type: "stage",
+                    id: stage_id,
+                },
                 StagesDiagnostic::NumOpeningsMissing { stage_id },
             ),
-            (false, true) => ctx.record(
+            (false, true) => ctx.record_at(
                 "stages.json",
-                Some(format!("stage {stage_id}")),
+                EntityLocator::Entity {
+                    entity_type: "stage",
+                    id: stage_id,
+                },
                 StagesDiagnostic::NumOpeningsUnexpected { stage_id },
             ),
             _ => {}
@@ -1243,9 +1277,12 @@ pub(super) fn check_sampling_method_meaningfulness(data: &ParsedData, ctx: &mut 
                 .is_some_and(|idx| !occ[idx].is_empty())
         });
         if multi_node || external {
-            ctx.record(
+            ctx.record_at(
                 "stages.json",
-                Some(format!("stage {stage_id}")),
+                EntityLocator::Entity {
+                    entity_type: "stage",
+                    id: stage_id,
+                },
                 StagesDiagnostic::SamplingMethodInert { stage_id },
             );
         }
@@ -1990,6 +2027,42 @@ mod tests {
             "empty stage must be rejected: {:?}",
             ctx.errors()
         );
+    }
+
+    #[test]
+    fn stage_and_node_findings_carry_their_head_locator() {
+        use crate::validation::referential::EntityLocator;
+
+        let empty_stage = run(&node_graph_data(2, vec![node(0, 0, None)], vec![]));
+        let unreachable = run(&node_graph_data(
+            3,
+            vec![
+                node(0, 0, None),
+                node(1, 1, None),
+                node(2, 2, None),
+                node(99, 1, None),
+            ],
+            vec![edge(0, 1, 1.0), edge(1, 2, 1.0), edge(99, 2, 1.0)],
+        ));
+
+        for (ctx, entity_type, id, entity) in [
+            (&empty_stage, "stage", 1, "stage 1"),
+            (&unreachable, "node", 99, "node 99"),
+        ] {
+            let locator = EntityLocator::Entity { entity_type, id };
+            assert_eq!(locator.to_string(), entity);
+            let errors = ctx.errors();
+            assert!(
+                errors
+                    .iter()
+                    .any(|e| e.locator() == Some(&locator) && e.entity.as_deref() == Some(entity)),
+                "no finding carries {locator:?} with entity {entity:?}, got: {:?}",
+                errors
+                    .iter()
+                    .map(|e| (&e.entity, e.locator()))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 
     /// An unreachable node is rejected naming the node.

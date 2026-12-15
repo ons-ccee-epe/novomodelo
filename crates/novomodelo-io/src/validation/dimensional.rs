@@ -292,12 +292,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
                 let n_rows = group.matrix.len();
 
                 if n_rows != n_entities {
-                    ctx.record(
+                    ctx.record_at(
                         "scenarios/correlation.json",
-                        Some(format!(
-                            "group '{}' in profile '{}'",
-                            group.name, profile_name
-                        )),
+                        EntityLocator::CorrelationProfileGroup {
+                            group: group.name.clone(),
+                            profile: profile_name.clone(),
+                        },
                         DimensionalDiagnostic::CorrelationRowCountMismatch {
                             group: group.name.clone(),
                             profile: profile_name.clone(),
@@ -310,12 +310,12 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
 
                 for (i, row) in group.matrix.iter().enumerate() {
                     if row.len() != n_entities {
-                        ctx.record(
+                        ctx.record_at(
                             "scenarios/correlation.json",
-                            Some(format!(
-                                "group '{}' in profile '{}'",
-                                group.name, profile_name
-                            )),
+                            EntityLocator::CorrelationProfileGroup {
+                                group: group.name.clone(),
+                                profile: profile_name.clone(),
+                            },
                             DimensionalDiagnostic::CorrelationRowLengthMismatch {
                                 group: group.name.clone(),
                                 profile: profile_name.clone(),
