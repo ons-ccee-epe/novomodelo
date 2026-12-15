@@ -278,7 +278,7 @@ fn correlation_resolve_reason(reason: &CorrelationResolveReason) -> String {
             entity_id,
             profile_name,
         } => format!(
-            "a entidade de ID {entity_id} aparece em mais de um grupo de correlação no perfil \
+            "a entidade com id {entity_id} aparece em mais de um grupo de correlação no perfil \
              '{profile_name}'; os grupos devem ser disjuntos"
         ),
         CorrelationResolveReason::GroupWithoutEntities { group_name } => {
@@ -306,8 +306,8 @@ fn historical_library_reason(reason: &HistoricalLibraryReason) -> String {
              estágios do estudo devem ter um season_id atribuído"
         ),
         HistoricalLibraryReason::NoCompleteWindow => "nenhuma janela histórica válida \
-             encontrada: garanta que o histórico de afluências cubra os períodos sazonais \
-             exigidos em pelo menos um ano inicial"
+             encontrada: garanta que o histórico de vazões cubra os períodos sazonais \
+             exigidos para pelo menos um ano de início"
             .to_owned(),
         HistoricalLibraryReason::NonFiniteEta {
             value,
@@ -316,7 +316,7 @@ fn historical_library_reason(reason: &HistoricalLibraryReason) -> String {
             hydro_id,
         } => format!(
             "V2.3: a biblioteca histórica contém eta não finito {value} na janela do ano \
-             {year}, estágio de id {stage_id}, usina hidrelétrica de id {hydro_id}"
+             {year}, estágio com id {stage_id}, usina hidrelétrica com id {hydro_id}"
         ),
     }
 }
@@ -487,12 +487,13 @@ fn policy_load_warning(warning: &PolicyLoadWarning) -> String {
                 }
             };
             format!(
-                "bases armazenadas não usadas: {} de {} não cabem no PL atual (primeira: nó {}, \
-                 {misfit}); uma base armazenada só é usada quando o seu número de colunas é igual \
-                 ao do PL, o seu número de linhas é igual às linhas do modelo do PL mais as suas \
-                 linhas de corte registradas, o seu número de entradas básicas é igual ao seu \
-                 número de linhas e todo slot de linha de corte registrado contém um corte \
-                 carregado; a política foi treinada com um PL diferente",
+                "bases armazenadas não usadas: {} de {} não são compatíveis com o PL atual \
+                 (primeira: nó {}, {misfit}); uma base armazenada só é usada quando o seu número \
+                 de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas \
+                 do modelo do PL mais o das suas linhas de corte registradas, o seu número de \
+                 entradas básicas é igual ao seu número de linhas e todo slot registrado de \
+                 linha de corte contém um corte carregado; a política foi treinada com um PL \
+                 diferente",
                 unused.count, unused.total, unused.first_node
             )
         }

@@ -1590,6 +1590,66 @@ fn pt_br_boundary_policy_load_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_stored_state_and_history_reasons_print_the_decided_wording() {
+    let data = |name| {
+        PtBr.insufficient_data_reason(&named_sample(InsufficientDataReason::samples(), name))
+    };
+    let unused =
+        || PtBr.policy_load_warning(&policy_load_warning_sample("UnusedStoredBases::Columns"));
+    let cases = [
+        (
+            unused(),
+            "não são compatíveis com o PL atual (primeira: nó",
+            "não cabem no PL atual",
+        ),
+        (
+            unused(),
+            "o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas \
+             linhas de corte registradas",
+            "igual às linhas do modelo do PL",
+        ),
+        (
+            unused(),
+            "todo slot registrado de linha de corte contém um corte carregado",
+            "todo slot de linha de corte registrado",
+        ),
+        (
+            data("HistoricalLibrary::NoCompleteWindow"),
+            "garanta que o histórico de vazões cubra os períodos sazonais exigidos para pelo \
+             menos um ano de início",
+            "histórico de afluências",
+        ),
+        (
+            data("HistoricalLibrary::NoCompleteWindow"),
+            "para pelo menos um ano de início",
+            "em pelo menos um ano inicial",
+        ),
+        (
+            data("HistoricalLibrary::NonFiniteEta"),
+            "estágio com id 5, usina hidrelétrica com id 12",
+            "estágio de id 5",
+        ),
+        (
+            data("HistoricalLibrary::NonFiniteEta"),
+            "usina hidrelétrica com id 12",
+            "usina hidrelétrica de id",
+        ),
+        (
+            PtBr.invalid_correlation_reason(&named_sample(
+                InvalidCorrelationReason::samples(),
+                "Resolve::EntityInSeveralGroups",
+            )),
+            "a entidade com id 7 aparece em mais de um grupo de correlação",
+            "a entidade de ID 7",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;

@@ -20,9 +20,9 @@ erro: config.json: erro de validação da configuração: modeling.inflow_residu
 
 # case: stochastic-error
 Validação: 1 erro, 0 avisos em <CASE>
-erro: scenarios/: erro estocástico: dados insuficientes: nenhuma janela histórica válida encontrada: garanta que o histórico de afluências cubra os períodos sazonais exigidos em pelo menos um ano inicial
+erro: scenarios/: erro estocástico: dados insuficientes: nenhuma janela histórica válida encontrada: garanta que o histórico de vazões cubra os períodos sazonais exigidos para pelo menos um ano de início
 
 # case: policy-load-warning
 Caso válido: 1 barramento, 1 UHE, 2 UTE, 0 linhas
 Validação: 0 erros, 1 aviso em <CASE>
-aviso: <CASE>/output/./policy: bases armazenadas não usadas: 4 de 4 não cabem no PL atual (primeira: nó 0, 17 colunas, o PL tem 16); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual às linhas do modelo do PL mais as suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot de linha de corte registrado contém um corte carregado; a política foi treinada com um PL diferente
+aviso: <CASE>/output/./policy: bases armazenadas não usadas: 4 de 4 não são compatíveis com o PL atual (primeira: nó 0, 17 colunas, o PL tem 16); uma base armazenada só é usada quando o seu número de colunas é igual ao do PL, o seu número de linhas é igual ao número de linhas do modelo do PL mais o das suas linhas de corte registradas, o seu número de entradas básicas é igual ao seu número de linhas e todo slot registrado de linha de corte contém um corte carregado; a política foi treinada com um PL diferente
