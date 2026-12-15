@@ -2518,20 +2518,20 @@ fn production_reason(reason: &ProductionReason) -> String {
              percentil, não ambos"
             .to_owned(),
         ProductionReason::ReferenceVolumeNeither => {
-            "reference_volume deve definir exatamente um de volume_hm3 ou percentile".to_owned()
+            "reference_volume deve definir exatamente um entre volume_hm3 e percentile".to_owned()
         }
         ProductionReason::PercentileOutOfRange { value } => {
             format!("percentile deve ser finito e estar em [0.0, 1.0]; recebido {value}")
         }
         ProductionReason::AngleToleranceOutOfRange { value } => format!(
-            "a tolerância de ângulo (tolerance_deg) deve ser finita e estar em [0, 90]; \
+            "tolerance_deg do método \"angle\" deve ser finito e estar em [0, 90]; \
              recebido {value}"
         ),
-        ProductionReason::DistanceToleranceInvalid { value } => format!(
-            "a tolerância de distância (tolerance_pct) deve ser finita e >= 0; recebido {value}"
-        ),
+        ProductionReason::DistanceToleranceInvalid { value } => {
+            format!("tolerance_pct do método \"distance\" deve ser finito e >= 0; recebido {value}")
+        }
         ProductionReason::DistanceSamplesZero { n_samples } => {
-            format!("n_samples da tolerância de distância deve ser >= 1; recebido {n_samples}")
+            format!("n_samples do método \"distance\" deve ser >= 1; recebido {n_samples}")
         }
         ProductionReason::ProductivityValueInvalid { value } => {
             format!("o valor deve ser finito e não negativo (>= 0.0); recebido {value}")
@@ -2764,7 +2764,7 @@ fn stages_reason(reason: &StagesReason) -> String {
             format!("os ids de patamar devem ser contíguos (0..{count}); recebido {ids:?}")
         }
         StagesReason::UnknownRiskMeasure { value } => format!(
-            "texto de medida de risco não reconhecido '{value}'; esperado \"expectation\" ou um \
+            "medida de risco '{value}' não reconhecida; esperado \"expectation\" ou um \
              objeto CVaR"
         ),
         StagesReason::CvarAlphaOutOfRange { alpha } => {

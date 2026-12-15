@@ -1980,6 +1980,42 @@ fn pt_br_production_model_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_plane_reduction_and_risk_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.schema_reason(&schema_reason_sample(name));
+    let cases = [
+        (
+            reason("AngleToleranceOutOfRange"),
+            "tolerance_deg do método \"angle\" deve ser finito e estar em [0, 90]; recebido",
+            "a tolerância de ângulo (tolerance_deg)",
+        ),
+        (
+            reason("DistanceToleranceInvalid"),
+            "tolerance_pct do método \"distance\" deve ser finito e >= 0; recebido",
+            "a tolerância de distância (tolerance_pct)",
+        ),
+        (
+            reason("DistanceSamplesZero"),
+            "n_samples do método \"distance\" deve ser >= 1; recebido",
+            "n_samples da tolerância de distância",
+        ),
+        (
+            reason("UnknownRiskMeasure"),
+            "medida de risco 'cvar' não reconhecida; esperado",
+            "texto de medida de risco",
+        ),
+        (
+            reason("ReferenceVolumeNeither"),
+            "exatamente um entre volume_hm3 e percentile",
+            "exatamente um de volume_hm3 ou percentile",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
