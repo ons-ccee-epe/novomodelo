@@ -8,6 +8,8 @@ use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
 use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
+use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
+use novomodelo_io::schema_reason::common::{CommonReason, CycleKind};
 use novomodelo_io::schema_reason::config::ConfigReason;
 use novomodelo_io::schema_reason::stages::StagesReason;
 use novomodelo_io::validation::diagnostic::{
@@ -2136,6 +2138,93 @@ fn pt_br_energy_conversion_reasons_print_the_decided_wording() {
             schema("ScalarParameterCannotRead"),
             "lê a capacidade de uma usina, que um parâmetro escalar não pode ler",
             "a capacidade da usina",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
+fn pt_br_expression_and_hydro_schema_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.schema_reason(&schema_reason_sample(name));
+    let parameter_cycle = PtBr.schema_reason(&SchemaReason::Common(Box::new(
+        CommonReason::ReferenceCycle {
+            kind: CycleKind::ExpressionParameter,
+            path: ["x", "y", "x"].map(str::to_owned).to_vec(),
+        },
+    )));
+    let moved = PtBr.schema_reason(&SchemaReason::Column(ColumnReason::RetiredColumn {
+        name: "reference_volume_hm3".to_owned(),
+        instruction: RetiredColumnInstruction::ReferenceVolumeMoved,
+    }));
+    let cases = [
+        (
+            moved,
+            "não é mais lida; em vez disso, declare reference_volume em \
+             system/hydro_production_models.json",
+            "em seu lugar",
+        ),
+        (
+            reason("ReferenceCycle"),
+            "ciclo de referências entre expressões nomeadas detectado: a -> b -> a",
+            "ciclo de referências de expressões",
+        ),
+        (
+            parameter_cycle,
+            "ciclo de referências entre parâmetros escalares do tipo \"expression\" detectado: \
+             x -> y -> x",
+            "referências de parâmetros",
+        ),
+        (
+            PtBr.validation_reason(&validation_reason_sample(
+                "ResolvedParameters::ExpressionCycle",
+            )),
+            "os parâmetros de expressão formam um ciclo de referências ou dependem de um: 'a', 'b'",
+            "formam ou dependem de um ciclo",
+        ),
+        (
+            reason("NestingTooDeep"),
+            "a expressão tem mais de 256 níveis de aninhamento",
+            "aninha mais de",
+        ),
+        (
+            reason("PairFormNotAccepted"),
+            "identifica uma linha pelos seus barramentos de extremidade e só é aceita em",
+            "endereça uma linha",
+        ),
+        (
+            reason("NamedReferenceTooLarge"),
+            "a referência à expressão nomeada \"@",
+            "referência de expressão nomeada",
+        ),
+        (
+            reason("InfluenceListedTwice"),
+            "a UHE 3 está listada mais de uma vez em outflow_influences",
+            "UHE 3 listada",
+        ),
+        (
+            reason("InfluenceListsItself"),
+            "a vazão defluente da própria UHE é definida por own_outflow_factor, e não por ela \
+             listar a si mesma",
+            "defluente própria",
+        ),
+        (
+            reason("SecondRelationalOperator"),
+            "um intervalo com dois operadores relacionais na mesma expressão não é suportado — \
+             divida em duas restrições",
+            "intervalo relacional duplo",
+        ),
+        (
+            reason("MissingColumn"),
+            "coluna obrigatória \"hydro_id\" ausente",
+            "coluna obrigatória ausente",
+        ),
+        (
+            reason("NameHasOuterWhitespace"),
+            "o nome não pode ter espaços em branco no início ou no fim",
+            "ter espaços no início",
         ),
     ];
     for (text, wanted, replaced) in cases {

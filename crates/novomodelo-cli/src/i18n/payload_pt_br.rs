@@ -1775,7 +1775,7 @@ fn resolved_parameters_error(err: &ResolvedParametersError) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "os parâmetros de expressão formam ou dependem de um ciclo de referências: {names}"
+                "os parâmetros de expressão formam um ciclo de referências ou dependem de um: {names}"
             )
         }
     }
@@ -1938,7 +1938,7 @@ fn common_reason(reason: &CommonReason) -> String {
             format!("start_date {start_date} duplicado em {key}")
         }
         CommonReason::ReferenceCycle { kind, path } => format!(
-            "ciclo de referências de {} detectado: {}",
+            "ciclo de referências entre {} detectado: {}",
             cycle_kind(*kind),
             path.join(" -> ")
         ),
@@ -1991,7 +1991,7 @@ fn column_reason(reason: &ColumnReason) -> String {
             known.join(", ")
         ),
         ColumnReason::MissingColumn { name } => {
-            format!("coluna obrigatória ausente \"{name}\"")
+            format!("coluna obrigatória \"{name}\" ausente")
         }
         ColumnReason::WrongColumnType {
             name,
@@ -2163,8 +2163,8 @@ fn expression_reason(reason: &ExpressionReason) -> String {
             "esperado um operador de comparação (<, <=, >, >=, ==)".to_owned()
         }
         ExpressionReason::SecondRelationalOperator => "uma expressão de restrição genérica admite \
-             no máximo um operador relacional (<=, >=, ==); um intervalo relacional duplo na \
-             mesma expressão não é suportado — divida em duas restrições"
+             no máximo um operador relacional (<=, >=, ==); um intervalo com dois operadores \
+             relacionais na mesma expressão não é suportado — divida em duas restrições"
             .to_owned(),
         ExpressionReason::BareComparison { op } => format!(
             "'{op}' isolado não é um operador válido em uma expressão de restrição; use '{op}=' \
@@ -2182,7 +2182,7 @@ fn expression_reason(reason: &ExpressionReason) -> String {
         }
         ExpressionReason::MissingClosingParenthesis => "parêntese de fechamento ausente".to_owned(),
         ExpressionReason::NestingTooDeep { max } => {
-            format!("a expressão aninha mais de {max} níveis")
+            format!("a expressão tem mais de {max} níveis de aninhamento")
         }
         ExpressionReason::RelationalNotAtTopLevel => {
             "um operador relacional só é permitido no nível mais externo".to_owned()
@@ -2271,8 +2271,8 @@ fn expression_reason(reason: &ExpressionReason) -> String {
             format!("o termo de dados \"{name}\" não tem id de parâmetro")
         }
         ExpressionReason::PairFormNotAccepted { name } => format!(
-            "a forma de par (source_bus=, target_bus=) endereça uma linha pelos barramentos de \
-             extremidade e só é aceita em \"line_exchange\" ou \"line_flow\", não em \"{name}\""
+            "a forma de par (source_bus=, target_bus=) identifica uma linha pelos seus barramentos \
+             de extremidade e só é aceita em \"line_exchange\" ou \"line_flow\", não em \"{name}\""
         ),
         ExpressionReason::PairFormKeyExpected { name } => format!(
             "esperado \"source_bus\" ou \"target_bus\" na forma de par de \"{name}\"; escreva \
@@ -2345,7 +2345,7 @@ fn expression_reason(reason: &ExpressionReason) -> String {
             expression_reason(inner)
         ),
         ExpressionReason::NamedReferenceTooLarge { name, max } => format!(
-            "a referência de expressão nomeada \"@{name}\" se expande em mais de {max} operações \
+            "a referência à expressão nomeada \"@{name}\" se expande em mais de {max} operações \
              de coeficiente; isso indica um padrão de referência exponencial (por exemplo, uma \
              cadeia de duplicação \"@e = @prev + @prev\")"
         ),
@@ -2405,11 +2405,11 @@ fn hydros_reason(reason: &HydrosReason) -> String {
             format!("{name} deve ser finito e >= 0; recebido {value}")
         }
         HydrosReason::InfluenceListedTwice { hydro_id, list } => {
-            format!("UHE {hydro_id} listada mais de uma vez em {list}")
+            format!("a UHE {hydro_id} está listada mais de uma vez em {list}")
         }
         HydrosReason::InfluenceListsItself { hydro_id } => format!(
-            "a UHE {hydro_id} lista a si mesma em outflow_influences; a vazão defluente própria de \
-             uma UHE é definida por own_outflow_factor, e não por sua listagem"
+            "a UHE {hydro_id} lista a si mesma em outflow_influences; a vazão defluente da própria \
+             UHE é definida por own_outflow_factor, e não por ela listar a si mesma"
         ),
         HydrosReason::EvaporationArrayLength { array, len } => format!(
             "evaporation.{array} deve ter exatamente 12 elementos (um por mês do calendário); \
@@ -2548,7 +2548,7 @@ fn scalar_parameters_reason(reason: &ScalarParametersReason) -> String {
         ScalarParametersReason::DuplicateParameterId { id } => format!("id {id} duplicado"),
         ScalarParametersReason::EmptyName => "o nome não pode ser vazio".to_owned(),
         ScalarParametersReason::NameHasOuterWhitespace { name } => {
-            format!("o nome não pode ter espaços no início ou no fim; recebido {name:?}")
+            format!("o nome não pode ter espaços em branco no início ou no fim; recebido {name:?}")
         }
         ScalarParametersReason::DuplicateName { name } => format!("nome {name:?} duplicado"),
         ScalarParametersReason::PayloadFieldForOtherKind {
@@ -2904,7 +2904,7 @@ fn retired_column_instruction(instruction: RetiredColumnInstruction) -> &'static
             "ela é derivada dos coeficientes AR na carga de dados; remova a coluna"
         }
         RetiredColumnInstruction::ReferenceVolumeMoved => {
-            "declare reference_volume em system/hydro_production_models.json em seu lugar"
+            "em vez disso, declare reference_volume em system/hydro_production_models.json"
         }
     }
 }
