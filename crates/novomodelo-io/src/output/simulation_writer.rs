@@ -251,11 +251,11 @@ pub struct HydroRowDuals {
     pub max_outflow: Option<f64>,
     /// Plant minimum turbined-flow row, per (m³/s)·h.
     pub plant_min_turbine: Option<f64>,
-    /// Plant minimum generation row, per MWh.
+    /// Plant minimum generation row, per `MWh`.
     pub plant_min_generation: Option<f64>,
     /// Plant maximum turbined-flow row, per (m³/s)·h.
     pub plant_max_turbine: Option<f64>,
-    /// Plant maximum generation row, per MWh.
+    /// Plant maximum generation row, per `MWh`.
     pub plant_max_generation: Option<f64>,
     /// Filling-target row, per hm³.
     pub filling_target: Option<f64>,

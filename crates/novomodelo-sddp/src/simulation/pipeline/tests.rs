@@ -662,7 +662,7 @@ fn simulation_load_patches_applied() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -821,7 +821,7 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -925,7 +925,7 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0], vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1044,7 +1044,7 @@ fn simulation_state_set_profile_reaches_current_profile_after_run() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1144,7 +1144,7 @@ fn loaded_template(
                 result_tx: &tx,
                 event_sender: None,
                 extraction: StageExtraction {
-                    duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                    duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                     hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                     block_hours_per_stage: &[vec![1.0]],
                     entity_counts: &entity_counts,
@@ -1297,7 +1297,7 @@ fn simulation_inflow_extraction_unaffected() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1531,7 +1531,7 @@ fn simulation_truncation_keeps_the_raw_rhs_and_fixes_the_slack_bounds() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1655,7 +1655,7 @@ fn simulation_none_method_produces_raw_negative_noise() {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1989,7 +1989,7 @@ mod dcs_simulation {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -2416,7 +2416,7 @@ mod anticipated_ring_matches_forward_propagation {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0], vec![1.0], vec![1.0]],
                 entity_counts: &entity_counts,
@@ -2857,7 +2857,7 @@ mod scenario_assembly {
             result_tx: &tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![720.0], vec![720.0]],
                 entity_counts: &entity_counts,

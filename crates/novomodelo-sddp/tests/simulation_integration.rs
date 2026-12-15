@@ -802,7 +802,7 @@ fn train_simulate_write_cycle() {
             result_tx: &result_tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &vec![vec![744.0]; fx.n_stages],
                 entity_counts: &entity_counts,
@@ -1317,7 +1317,7 @@ fn simulation_min_outflow_slack_extracted_from_primal() {
             result_tx: &result_tx,
             event_sender: None,
             extraction: StageExtraction {
-                duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &block_hours_per_stage,
                 entity_counts: &entity_counts,
@@ -1492,7 +1492,7 @@ fn enumerated_census_k1_matches_sampled_single_scenario() {
                     result_tx: &result_tx,
                     event_sender: None,
                     extraction: StageExtraction {
-                        duals_export: &novomodelo_io::config::DualsExportConfig::Default,
+                        duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                         hydro_cell_index: &hydro_cell_index,
                         block_hours_per_stage: &block_hours_per_stage,
                         entity_counts: &entity_counts,
