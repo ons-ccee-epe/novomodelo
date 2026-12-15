@@ -98,12 +98,11 @@ pub(super) fn entity_type_label(label: &str) -> &str {
         reason = "used only by the inactive locale's methods; compiled so a missing item fails the build"
     )
 )]
-fn entity_type_reference(label: &str) -> String {
+fn entity_type_reference(label: &str) -> &str {
     ENTITY_TYPES
         .iter()
         .find(|(known, ..)| *known == label)
         .map_or(label, |(_, _, term)| term)
-        .to_owned()
 }
 
 impl NumberText for PtBr {
