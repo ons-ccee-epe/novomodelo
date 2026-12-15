@@ -502,8 +502,8 @@ const ROWS: &[ParityRow] = &[
              relative factor and must be at least the primal feasibility tolerance of \
              the backward solver profile",
             "training.cut_selection.selection.violation_tolerance (0.0000000001) é um fator \
-             relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
-             solver da fase backward",
+             relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil \
+             do solver da fase backward",
         ),
     },
     ParityRow {
@@ -622,8 +622,8 @@ const ROWS: &[ParityRow] = &[
              the simulation solver profile (0.0000001); raise it, or omit it to use \
              each phase's solver tolerance",
             "training.cut_selection.selection.violation_tolerance (0.00000001) é um fator \
-             relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
-             solver da fase simulação (0.0000001); aumente-o ou omita-o para usar a \
+             relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil \
+             do solver da fase simulação (0.0000001); aumente-o, ou omita-o para usar a \
              tolerância do solver de cada fase",
         ),
     },

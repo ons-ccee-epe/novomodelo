@@ -1418,11 +1418,11 @@ fn params_reason(reason: &ParamsReason) -> String {
             )
         }
         ParamsReason::BoundStallingToleranceInvalid { tolerance } => format!(
-            "o critério de parada bound_stalling exige que tolerance seja finita e >= 0; \
+            "o critério de parada bound_stalling exige que tolerance seja finito e >= 0; \
              recebido {tolerance}"
         ),
-        ParamsReason::GapToleranceMissing => "o critério de parada gap exige que ao menos um \
-             entre tolerance / relative_tolerance esteja presente"
+        ParamsReason::GapToleranceMissing => "o critério de parada gap exige que pelo menos um \
+             dos campos tolerance / relative_tolerance esteja presente"
             .to_owned(),
         ParamsReason::CostScaleFactorInvalid { cost_scale_factor } => format!(
             "modeling.cost_scale_factor deve ser finito e > 0; recebido {cost_scale_factor}"
@@ -1480,8 +1480,8 @@ fn setup_reason(reason: &SetupReason) -> String {
             };
             format!(
                 "training.cut_selection.selection.violation_tolerance ({value}) é um fator \
-                 relativo e deve ser pelo menos a tolerância de viabilidade primal do perfil do \
-                 solver da fase {phase} ({tolerance}); aumente-o ou omita-o para usar a \
+                 relativo e deve ser no mínimo igual à tolerância de viabilidade primal do perfil \
+                 do solver da fase {phase} ({tolerance}); aumente-o, ou omita-o para usar a \
                  tolerância do solver de cada fase"
             )
         }
@@ -1697,7 +1697,7 @@ fn resolved_generic_coefficients_error(err: &ResolvedGenericCoefficientsError) -
             let location = match location {
                 NonFiniteLocation::LowerBound => "o limite inferior".to_owned(),
                 NonFiniteLocation::UpperBound => "o limite superior".to_owned(),
-                NonFiniteLocation::EndpointShift => "o deslocamento de extremidade".to_owned(),
+                NonFiniteLocation::EndpointShift => "o deslocamento do extremo".to_owned(),
                 NonFiniteLocation::Coefficient { variable } => {
                     format!("o coeficiente de {variable}")
                 }

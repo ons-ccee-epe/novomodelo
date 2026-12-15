@@ -1879,6 +1879,49 @@ fn pt_br_boundary_reconcile_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_loop_parameter_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let non_finite = PtBr.validation_reason(&ValidationReason::Setup(
+        SetupReason::GenericCoefficients(ResolvedGenericCoefficientsError::NonFinite {
+            constraint_id: 500,
+            constraint_name: "ramp".to_owned(),
+            location: NonFiniteLocation::EndpointShift,
+            value: f64::INFINITY,
+            stage_id: 4,
+            block: 1,
+        }),
+    ));
+    let cases = [
+        (
+            reason("BoundStallingToleranceInvalid"),
+            "exige que tolerance seja finito e >= 0; recebido -0.5",
+            "seja finita",
+        ),
+        (
+            reason("ViolationToleranceBelowSolverTolerance"),
+            "deve ser no mínimo igual à tolerância de viabilidade primal do perfil do solver da \
+             fase backward (0.000001); aumente-o, ou omita-o para usar a tolerância do solver \
+             de cada fase",
+            "deve ser pelo menos a tolerância",
+        ),
+        (
+            non_finite,
+            "o deslocamento do extremo resulta no valor não finito",
+            "extremidade",
+        ),
+        (
+            reason("GapToleranceMissing"),
+            "exige que pelo menos um dos campos tolerance / relative_tolerance esteja presente",
+            "ao menos um",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;
