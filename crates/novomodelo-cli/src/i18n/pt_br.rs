@@ -3798,6 +3798,7 @@ fn entity_locator(l: &EntityLocator) -> String {
         EntityLocator::Entity { entity_type, id } => {
             format!("{} {id}", entity_type_label(entity_type))
         }
+        EntityLocator::Season { id } => format!("período sazonal {id}"),
         EntityLocator::UnitGroup {
             hydro_id,
             unit_group_id,

@@ -508,6 +508,7 @@ mod tests {
                 file: "system/thermals.json".to_string(),
                 entity: None,
                 message: "thermal has zero capacity".to_string(),
+                locator: None,
                 diagnostic: None,
             }],
         }
@@ -761,6 +762,7 @@ mod tests {
             file: "constraints/generic_constraints.json".to_string(),
             entity: Some("GenericConstraint 1 term[0]".to_string()),
             message: diagnostic.to_string(),
+            locator: None,
             diagnostic: Some(diagnostic.clone()),
         };
 
@@ -845,6 +847,7 @@ mod tests {
                 file: "system/buses.json".to_string(),
                 entity: Some("bus_01".to_string()),
                 message: "bus is unreferenced".to_string(),
+                locator: None,
                 diagnostic: None,
             }],
         };
@@ -863,6 +866,7 @@ mod tests {
             file: file.to_string(),
             entity: entity.map(str::to_string),
             message: message.to_string(),
+            locator: None,
             diagnostic: None,
         };
         let cases = [

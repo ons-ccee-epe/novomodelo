@@ -120,7 +120,7 @@ pub enum ReferentialDiagnostic {
     },
 }
 
-/// Where a dangling reference was found: the referring row, entity, term or data read.
+/// Where a finding was found: a row, entity, unit group, season, term or data read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityLocator {
     /// An indexed row of an input table.
@@ -136,6 +136,11 @@ pub enum EntityLocator {
         entity_type: &'static str,
         /// Entity id.
         id: i32,
+    },
+    /// A season of the season map.
+    Season {
+        /// Season id.
+        id: usize,
     },
     /// A unit group of a hydro.
     UnitGroup {
@@ -421,6 +426,7 @@ impl fmt::Display for EntityLocator {
         match self {
             Self::Row { row_type, index } => write!(f, "{row_type}[{index}]"),
             Self::Entity { entity_type, id } => write!(f, "{entity_type} {id}"),
+            Self::Season { id } => write!(f, "Season {id}"),
             Self::UnitGroup {
                 hydro_id,
                 unit_group_id,
@@ -577,9 +583,9 @@ fn emit_dangling_ref_at(
     id: i32,
     ctx: &mut ValidationContext,
 ) {
-    ctx.record(
+    ctx.record_at(
         descriptor.file,
-        Some(location.to_string()),
+        location,
         ReferentialDiagnostic::UndeclaredEntity {
             location,
             target_entity: descriptor.target_entity,
@@ -1487,9 +1493,9 @@ fn check_generic_constraint_expression_references(
                 TermFault::Undeclared(entity, id) => {
                     emit_undeclared_term_entity(ctx, file, location, entity, id);
                 }
-                TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.record(
+                TermFault::BusWithoutUnitGroup { hydro_id, bus_id } => ctx.record_at(
                     file,
-                    Some(location.to_string()),
+                    location,
                     ReferentialDiagnostic::BusWithoutUnitGroup {
                         constraint_id: constraint.id.0,
                         term_index: term_idx,
@@ -1497,9 +1503,9 @@ fn check_generic_constraint_expression_references(
                         hydro_id,
                     },
                 ),
-                TermFault::UndeclaredContract(contract_id) => ctx.record(
+                TermFault::UndeclaredContract(contract_id) => ctx.record_at(
                     file,
-                    Some(location.to_string()),
+                    location,
                     ReferentialDiagnostic::UndeclaredStubContract {
                         constraint_id: constraint.id.0,
                         term_index: term_idx,
@@ -1758,9 +1764,9 @@ fn emit_undeclared_term_entity(
     entity: &'static str,
     id: i32,
 ) {
-    ctx.record(
+    ctx.record_at(
         file,
-        Some(location.to_string()),
+        location,
         ReferentialDiagnostic::UndeclaredTermEntity {
             location,
             entity,
@@ -4758,8 +4764,8 @@ mod tests {
                 && let Some(locator) = d.locator()
             {
                 assert_eq!(
-                    entry.entity.as_deref(),
-                    Some(locator.to_string().as_str()),
+                    entry.locator().map(ToString::to_string),
+                    entry.entity,
                     "{entry:?}"
                 );
                 located.push(locator);

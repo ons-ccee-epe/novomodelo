@@ -2,9 +2,9 @@
 //!
 //! This module provides the [`ValidationContext`] collector that every validation layer
 //! reports into, the [`ErrorKind`] and [`Severity`] enums, and the [`rules`] table. A layer
-//! adds a finding only through [`ValidationContext::record`], with a typed
-//! [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the finding's kind
-//! and severity.
+//! adds a finding only through [`ValidationContext::record`] or [`ValidationContext::record_at`],
+//! with a typed [`diagnostic::Diagnostic`] whose rule, one of [`rules::RULES`], supplies the
+//! finding's kind and severity.
 //!
 //! ## Design
 //!
@@ -42,6 +42,7 @@ use std::path::PathBuf;
 use crate::{ConstraintReason, LoadError};
 
 use self::diagnostic::Diagnostic;
+use self::referential::EntityLocator;
 
 // ── Severity ─────────────────────────────────────────────────────────────────
 
@@ -115,6 +116,7 @@ pub struct ValidationEntry {
     pub file: PathBuf,
     /// Optional identifier of the entity involved (e.g., `"hydro_042"`).
     pub entity: Option<String>,
+    locator: Option<EntityLocator>,
     diagnostic: Diagnostic,
 }
 
@@ -129,6 +131,12 @@ impl ValidationEntry {
     #[must_use]
     pub fn diagnostic(&self) -> &Diagnostic {
         &self.diagnostic
+    }
+
+    /// The typed locator the finding was recorded at, if any.
+    #[must_use]
+    pub fn locator(&self) -> Option<&EntityLocator> {
+        self.locator.as_ref()
     }
 
     /// The finding as one `[Kind] file (entity): text` line.
@@ -187,13 +195,38 @@ impl ValidationContext {
         entity: Option<impl Into<String>>,
         diagnostic: impl Into<Diagnostic>,
     ) {
-        let diagnostic = diagnostic.into();
+        self.push(file.into(), entity.map(Into::into), None, diagnostic.into());
+    }
+
+    /// Adds a typed diagnostic at `locator`; the recorded entity is the locator's `Display`.
+    pub fn record_at(
+        &mut self,
+        file: impl Into<PathBuf>,
+        locator: EntityLocator,
+        diagnostic: impl Into<Diagnostic>,
+    ) {
+        self.push(
+            file.into(),
+            Some(locator.to_string()),
+            Some(locator),
+            diagnostic.into(),
+        );
+    }
+
+    fn push(
+        &mut self,
+        file: PathBuf,
+        entity: Option<String>,
+        locator: Option<EntityLocator>,
+        diagnostic: Diagnostic,
+    ) {
         let rule = diagnostic.rule();
         self.entries.push(ValidationEntry {
             severity: rule.severity,
             kind: rule.kind,
-            file: file.into(),
-            entity: entity.map(Into::into),
+            file,
+            entity,
+            locator,
             diagnostic,
         });
     }
@@ -290,6 +323,44 @@ mod tests {
     use super::*;
     use crate::schema_reason::common::CommonReason;
     use crate::{JsonSyntaxError, ParseDetail, SchemaReason};
+
+    #[test]
+    fn record_at_records_the_locator_and_its_display() {
+        use super::referential::EntityLocator;
+
+        let undeclared = |location| ReferentialDiagnostic::UndeclaredEntity {
+            location,
+            target_entity: "Bus",
+            id: 9,
+            field: "bus_id",
+        };
+        let hydro = EntityLocator::Entity {
+            entity_type: "Hydro",
+            id: 3,
+        };
+        let season = EntityLocator::Season { id: 2 };
+
+        let mut ctx = ValidationContext::new();
+        ctx.record_at("system/hydros.json", hydro, undeclared(hydro));
+        ctx.record_at("system/seasons.json", season, undeclared(season));
+        ctx.record(
+            "system/buses.json",
+            Some("x"),
+            ReferentialDiagnostic::UndeclaredStubContract {
+                constraint_id: 1,
+                term_index: 0,
+                contract_id: 3,
+            },
+        );
+
+        let entries: Vec<_> = ctx.errors().into_iter().chain(ctx.warnings()).collect();
+        assert_eq!(entries[0].entity.as_deref(), Some("Hydro 3"));
+        assert_eq!(entries[0].locator(), Some(&hydro));
+        assert_eq!(entries[1].entity.as_deref(), Some("Season 2"));
+        assert_eq!(entries[1].locator(), Some(&season));
+        assert_eq!(entries[2].entity.as_deref(), Some("x"));
+        assert_eq!(entries[2].locator(), None);
+    }
 
     #[test]
     fn test_context_empty() {
