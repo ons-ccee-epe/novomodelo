@@ -517,8 +517,8 @@ const ROWS: &[ParityRow] = &[
              active rows and dynamic runs no selection pass, so an evicted row never \
              returns — remove the cap, or use the `level1` method",
             "training.cut_selection.max_active_per_stage é inadmissível com o método de \
-             seleção de cortes dynamic; uma resolução lazy toma seus candidatos das linhas \
-             ativas e o dynamic não executa passada de seleção, então uma linha eliminada \
+             seleção de cortes dynamic; uma resolução preguiçosa (lazy) obtém seus candidatos \
+             das linhas ativas e o dynamic não executa a seleção, então uma linha removida \
              nunca retorna — remova o limite ou use o método `level1`",
         ),
     },
@@ -533,9 +533,9 @@ const ROWS: &[ParityRow] = &[
              activity, so the cap would evict by generation order alone — remove the \
              cap, or use sampled forward selection",
             "training.cut_selection.max_active_per_stage é inadmissível sob a travessia \
-             forward enumerada; a travessia enumerada não registra quais cortes ficam ativos \
-             na solução, então o limite eliminaria apenas pela ordem de geração — remova o \
-             limite ou use a seleção forward amostrada",
+             forward enumerada; a travessia enumerada não registra a atividade na solução dos \
+             cortes, então o limite removeria apenas pela ordem de geração — remova o limite \
+             ou use a seleção forward amostrada",
         ),
     },
     ParityRow {

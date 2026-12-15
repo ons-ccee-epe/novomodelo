@@ -1716,6 +1716,60 @@ fn pt_br_training_session_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_cut_cap_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let cases = [
+        (
+            reason("DynamicCutSetAllOverInactiveCuts"),
+            "e uma resolução preguiçosa (lazy) com o método dynamic lê somente os cortes ativos",
+            "resolução lazy",
+        ),
+        (
+            reason("ResumeWithoutBindingCounters"),
+            "exige os contadores de atividade na solução lidos por",
+            "contadores de cortes ativos na solução",
+        ),
+        (
+            reason("DynamicCutSelectionUnderEnumerated"),
+            "nunca resolve de forma preguiçosa (lazy) e não registra a atividade na solução dos \
+             cortes",
+            "quais cortes ficam ativos na solução",
+        ),
+        (
+            reason("DynamicCutSelectionUnderEnumerated"),
+            "da resolução preguiçosa do forward enumerado",
+            "da resolução lazy do forward enumerado",
+        ),
+        (
+            reason("BudgetUnderDynamicCutSelection"),
+            "uma resolução preguiçosa (lazy) obtém seus candidatos das linhas ativas e o dynamic \
+             não executa a seleção, então uma linha removida nunca retorna",
+            "passada de seleção",
+        ),
+        (
+            reason("BudgetUnderDynamicCutSelection"),
+            "uma linha removida nunca retorna",
+            "linha eliminada",
+        ),
+        (
+            reason("BudgetUnderEnumerated"),
+            "não registra a atividade na solução dos cortes, então o limite removeria apenas pela \
+             ordem de geração",
+            "quais cortes ficam ativos na solução",
+        ),
+        (
+            reason("BudgetUnderEnumerated"),
+            "o limite removeria apenas",
+            "o limite eliminaria",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;

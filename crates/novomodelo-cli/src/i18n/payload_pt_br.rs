@@ -944,7 +944,7 @@ fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
             stored_phrase = iteration_window(*stored)
         ),
         FullFcfLoadReason::ResumeWithoutBindingCounters { reader } => format!(
-            "a retomada exige os contadores de cortes ativos na solução lidos por {reader}; o \
+            "a retomada exige os contadores de atividade na solução lidos por {reader}; o \
              checkpoint não traz nenhum (foi gravado por uma execução sem max_active_per_stage nem \
              o método dynamic); continue com policy.mode = warm_start ou treine novamente"
         ),
@@ -957,8 +957,8 @@ fn full_fcf_load_reason(reason: &FullFcfLoadReason) -> String {
             "training.cut_selection.selection.method = dynamic não pode simular \
              simulation.cut_set = all sobre esta política: {} contém {held} cortes, dos quais \
              {active} estão ativos (a política foi gravada por uma execução que desativa cortes), \
-             e uma resolução lazy com o método dynamic lê somente os cortes ativos; defina \
-             simulation.cut_set = active ou use o método level1",
+             e uma resolução preguiçosa (lazy) com o método dynamic lê somente os cortes ativos; \
+             defina simulation.cut_set = active ou use o método level1",
             simulated_pool(*pool)
         ),
     }
@@ -1521,22 +1521,22 @@ fn setup_reason(reason: &SetupReason) -> String {
             .to_owned(),
         SetupReason::DynamicCutSelectionUnderEnumerated => "a seleção de cortes dynamic é \
              inadmissível sob a travessia forward enumerada; o backward enumerado nunca resolve \
-             de forma lazy e não registra quais cortes ficam ativos na solução, então a janela de semente \
-             da resolução lazy do forward enumerado nunca avançaria além da iteração geradora de \
-             um corte — combine a seleção forward enumerada com o método `level1` ou com nenhum \
-             método de seleção"
+             de forma preguiçosa (lazy) e não registra a atividade na solução dos cortes, então a \
+             janela de semente da resolução preguiçosa do forward enumerado nunca avançaria além \
+             da iteração geradora de um corte — combine a seleção forward enumerada com o método \
+             `level1` ou com nenhum método de seleção"
             .to_owned(),
         SetupReason::BudgetUnderDynamicCutSelection => {
             "training.cut_selection.max_active_per_stage \
-             é inadmissível com o método de seleção de cortes dynamic; uma resolução lazy toma \
-             seus candidatos das linhas ativas e o dynamic não executa passada de seleção, então \
-             uma linha eliminada nunca retorna — remova o limite ou use o método `level1`"
+             é inadmissível com o método de seleção de cortes dynamic; uma resolução preguiçosa \
+             (lazy) obtém seus candidatos das linhas ativas e o dynamic não executa a seleção, \
+             então uma linha removida nunca retorna — remova o limite ou use o método `level1`"
                 .to_owned()
         }
         SetupReason::BudgetUnderEnumerated => "training.cut_selection.max_active_per_stage é \
-             inadmissível sob a travessia forward enumerada; a travessia enumerada não registra \
-             quais cortes ficam ativos na solução, então o limite eliminaria apenas pela ordem de geração \
-             — remova o limite ou use a seleção forward amostrada"
+             inadmissível sob a travessia forward enumerada; a travessia enumerada não registra a \
+             atividade na solução dos cortes, então o limite removeria apenas pela ordem de \
+             geração — remova o limite ou use a seleção forward amostrada"
             .to_owned(),
         SetupReason::EnumeratedCountExceedsU32 { axis, derived } => {
             let (axis, count_noun) = match axis {
