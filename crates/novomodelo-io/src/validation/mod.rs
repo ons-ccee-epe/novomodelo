@@ -328,8 +328,6 @@ mod tests {
 
     #[test]
     fn record_at_records_the_locator_and_its_display() {
-        use super::referential::EntityLocator;
-
         let undeclared = |location| ReferentialDiagnostic::UndeclaredEntity {
             location,
             target_entity: "Bus",

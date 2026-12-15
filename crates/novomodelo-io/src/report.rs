@@ -253,8 +253,6 @@ mod tests {
 
     #[test]
     fn report_entries_carry_the_locator() {
-        use crate::validation::referential::EntityLocator;
-
         let locator = EntityLocator::Season { id: 2 };
         let mut ctx = ValidationContext::new();
         ctx.record_at(
