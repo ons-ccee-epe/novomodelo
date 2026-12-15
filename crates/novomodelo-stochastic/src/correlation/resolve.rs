@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use novomodelo_core::{CorrelationModel, EntityId};
+use novomodelo_core::{CorrelationModel, CorrelationProfile, EntityId};
 
 use crate::{
     ClassDimensions, CorrelationResolveReason, InvalidCorrelationReason, StochasticError,
@@ -148,7 +148,6 @@ impl DecomposedCorrelation {
     /// let dims = ClassDimensions { n_hydros: 2, n_load_buses: 0, n_ncs: 0 };
     /// let dc = DecomposedCorrelation::build(&model, &entity_order, dims).unwrap();
     /// ```
-    #[allow(clippy::too_many_lines)]
     pub fn build(
         model: &CorrelationModel,
         entity_order: &[EntityId],
@@ -195,42 +194,7 @@ impl DecomposedCorrelation {
         };
 
         for (profile_name, profile) in &model.profiles {
-            for group in &profile.groups {
-                if group.entities.len() > 1 {
-                    let first_type = &group.entities[0].entity_type;
-                    if let Some(mixed) =
-                        group.entities.iter().find(|e| e.entity_type != *first_type)
-                    {
-                        return Err(StochasticError::InvalidCorrelation {
-                            profile_name: profile_name.clone(),
-                            reason: InvalidCorrelationReason::Internal(format!(
-                                "correlation group '{}' contains mixed entity types: \
-                                 found '{}' and '{}'; \
-                                 all entities in a group must share the same entity_type",
-                                group.name, first_type, mixed.entity_type,
-                            )),
-                        });
-                    }
-                }
-            }
-
-            // Overlapping groups (an entity ID in more than one group) produce incorrect covariance.
-            let mut seen: HashSet<EntityId> = HashSet::new();
-            for group in &profile.groups {
-                for entity in &group.entities {
-                    if !seen.insert(entity.id) {
-                        return Err(StochasticError::InvalidCorrelation {
-                            profile_name: profile_name.clone(),
-                            reason: InvalidCorrelationReason::Resolve(
-                                CorrelationResolveReason::EntityInSeveralGroups {
-                                    entity_id: entity.id.0,
-                                    profile_name: profile_name.clone(),
-                                },
-                            ),
-                        });
-                    }
-                }
-            }
+            validate_profile_groups(profile_name, profile)?;
 
             let mut group_factors: Vec<GroupFactor> = Vec::with_capacity(profile.groups.len());
             for group in &profile.groups {
@@ -437,6 +401,48 @@ impl DecomposedCorrelation {
 /// Groups of `class` that `apply_groups_for_class` applies: those with at least
 /// one resolved entity, to which [`restrict_to_resolved_members`] has narrowed a
 /// partially resolved group's factor.
+/// Refuses a profile whose groups mix entity types or share an entity.
+fn validate_profile_groups(
+    profile_name: &str,
+    profile: &CorrelationProfile,
+) -> Result<(), StochasticError> {
+    for group in &profile.groups {
+        if group.entities.len() > 1 {
+            let first_type = &group.entities[0].entity_type;
+            if let Some(mixed) = group.entities.iter().find(|e| e.entity_type != *first_type) {
+                return Err(StochasticError::InvalidCorrelation {
+                    profile_name: profile_name.to_string(),
+                    reason: InvalidCorrelationReason::Internal(format!(
+                        "correlation group '{}' contains mixed entity types: \
+                         found '{}' and '{}'; \
+                         all entities in a group must share the same entity_type",
+                        group.name, first_type, mixed.entity_type,
+                    )),
+                });
+            }
+        }
+    }
+
+    // Overlapping groups (an entity ID in more than one group) produce incorrect covariance.
+    let mut seen: HashSet<EntityId> = HashSet::new();
+    for group in &profile.groups {
+        for entity in &group.entities {
+            if !seen.insert(entity.id) {
+                return Err(StochasticError::InvalidCorrelation {
+                    profile_name: profile_name.to_string(),
+                    reason: InvalidCorrelationReason::Resolve(
+                        CorrelationResolveReason::EntityInSeveralGroups {
+                            entity_id: entity.id.0,
+                            profile_name: profile_name.to_string(),
+                        },
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn active_groups(groups: &[GroupFactor], class: EntityClass) -> impl Iterator<Item = &GroupFactor> {
     groups
         .iter()
