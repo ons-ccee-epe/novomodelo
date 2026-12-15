@@ -1832,6 +1832,53 @@ fn pt_br_cut_cap_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_boundary_reconcile_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let cases = [
+        (
+            reason("SourceIntervalStartUndecodable"),
+            "o slot de origem da família forward da política de fronteira (entity_id=3, \
+             subindex=2) tem interval_start",
+            "o slot da família forward da origem",
+        ),
+        (
+            reason("SourceIntervalEndUndecodable"),
+            "o slot de origem da família forward da política de fronteira (entity_id=3, \
+             subindex=2) tem interval_end",
+            "o slot da família forward da origem",
+        ),
+        (
+            reason("SourceIntervalNonPositive"),
+            "o slot de origem da família forward da política de fronteira (entity_id=3, \
+             subindex=2) tem um intervalo de entrega não positivo",
+            "o slot da família forward da origem",
+        ),
+        (
+            reason("TargetIntervalStartUndecodable"),
+            "o slot de destino da família forward da política de fronteira (entity_id=3, \
+             subindex=2) tem interval_start",
+            "o slot da família forward de destino",
+        ),
+        (
+            reason("TargetIntervalEndUndecodable"),
+            "o slot de destino da família forward da política de fronteira (entity_id=3, \
+             subindex=2) tem interval_end",
+            "o slot da família forward de destino",
+        ),
+        (
+            reason("LagReferenceDateDiffers"),
+            "referencia um passado diferente daquele do estudo atual: fronteira 2024-12-01, \
+             atual 2025-01-01",
+            "diferente do estudo atual",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;

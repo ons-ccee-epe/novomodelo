@@ -971,7 +971,7 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
             subindex,
             interval_start,
         } => format!(
-            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+            "o slot de origem da família forward da política de fronteira (entity_id={entity_id}, \
              subindex={subindex}) tem interval_start {interval_start} não decodificável"
         ),
         ReconcileReason::SourceIntervalEndUndecodable {
@@ -979,7 +979,7 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
             subindex,
             interval_end,
         } => format!(
-            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+            "o slot de origem da família forward da política de fronteira (entity_id={entity_id}, \
              subindex={subindex}) tem interval_end {interval_end} não decodificável"
         ),
         ReconcileReason::SourceIntervalNonPositive {
@@ -988,7 +988,7 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
             interval_start,
             interval_end,
         } => format!(
-            "o slot da família forward da origem da política de fronteira (entity_id={entity_id}, \
+            "o slot de origem da família forward da política de fronteira (entity_id={entity_id}, \
              subindex={subindex}) tem um intervalo de entrega não positivo: \
              interval_start={interval_start}, interval_end={interval_end}"
         ),
@@ -1008,15 +1008,15 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
             current,
         } => format!(
             "o coeficiente de defasagem de afluência da política de fronteira para a UHE {hydro} \
-             na profundidade de defasagem {depth} referencia um passado diferente do estudo \
-             atual: fronteira {boundary}, atual {current}"
+             na profundidade de defasagem {depth} referencia um passado diferente daquele do \
+             estudo atual: fronteira {boundary}, atual {current}"
         ),
         ReconcileReason::TargetIntervalStartUndecodable {
             entity_id,
             subindex,
             interval_start,
         } => format!(
-            "o slot da família forward de destino da política de fronteira (entity_id={entity_id}, \
+            "o slot de destino da família forward da política de fronteira (entity_id={entity_id}, \
              subindex={subindex}) tem interval_start {interval_start} não decodificável"
         ),
         ReconcileReason::TargetIntervalEndUndecodable {
@@ -1024,7 +1024,7 @@ fn reconcile_reason(reason: &ReconcileReason) -> String {
             subindex,
             interval_end,
         } => format!(
-            "o slot da família forward de destino da política de fronteira (entity_id={entity_id}, \
+            "o slot de destino da família forward da política de fronteira (entity_id={entity_id}, \
              subindex={subindex}) tem interval_end {interval_end} não decodificável"
         ),
     }
