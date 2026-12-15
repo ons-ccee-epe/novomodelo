@@ -24,7 +24,7 @@ use novomodelo_sddp::policy::full_fcf_load::{FullFcfLoadError, FullFcfLoadKind};
 use novomodelo_sddp::policy::{NonFiniteLocation, ResolvedGenericCoefficientsError};
 use novomodelo_sddp::production::{FphaCoefficient, FphaFittingError};
 use novomodelo_sddp::validation_reason::{
-    FullFcfLoadReason, InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning,
+    EnumeratedAxis, FullFcfLoadReason, InflowResidualWarning, PolicyLoadReason, PolicyLoadWarning,
     ProductionModelReason, SetupReason,
 };
 use novomodelo_sddp::{
@@ -1707,6 +1707,68 @@ fn pt_br_training_session_reasons_print_the_decided_wording() {
             reason("VisitBoundOverflow"),
             "a rejeição é reproduzível (determinística para uma mesma semente)",
             "determinística pela semente",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
+fn pt_br_scenario_selection_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.validation_reason(&validation_reason_sample(name));
+    let simulation_axis = PtBr.validation_reason(&ValidationReason::Setup(
+        SetupReason::EnumeratedCountExceedsU32 {
+            axis: EnumeratedAxis::Simulation,
+            derived: 7,
+        },
+    ));
+    let cases = [
+        (
+            reason("DynamicCutSelectionUnderEnumerated"),
+            "a janela de semeadura da resolução preguiçosa",
+            "janela de semente",
+        ),
+        (
+            reason("GapUnderRiskAversion"),
+            "o critério de parada gap é inadmissível sob a medida de risco efetiva",
+            "`gap`",
+        ),
+        (
+            reason("GapUnderRiskAversion"),
+            "admite um critério gap sob uma medida de risco uniforme",
+            "`gap`",
+        ),
+        (
+            reason("GapUnderNonuniformRisk"),
+            "o critério de parada gap sob a seleção forward enumerada exige",
+            "`gap`",
+        ),
+        (
+            reason("GapUnderSampledSelection"),
+            "o critério de parada gap é inadmissível sob a seleção forward amostrada",
+            "`gap`",
+        ),
+        (
+            reason("GapUnderSampledSelection"),
+            "que um critério gap exige — um critério gap admite apenas",
+            "`gap`",
+        ),
+        (
+            reason("EnumeratedCountExceedsU32"),
+            "a seleção enumerada de cenários do treinamento derivou 5000000000 caminhos",
+            "seleção de cenários enumerada de treinamento",
+        ),
+        (
+            simulation_axis,
+            "a seleção enumerada de cenários da simulação derivou 7 caminhos",
+            "seleção de cenários enumerada de simulação",
+        ),
+        (
+            reason("InSampleClassUnderExternalNodes"),
+            "— configure a classe load com seleção externa",
+            "defina a classe",
         ),
     ];
     for (text, wanted, replaced) in cases {

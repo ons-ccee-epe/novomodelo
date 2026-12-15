@@ -1499,30 +1499,30 @@ fn setup_reason(reason: &SetupReason) -> String {
              {n_entities}, mas a largura do bloco de noise_entity_order é {block_width}"
         ),
         SetupReason::GapUnderRiskAversion { stage, measure } => format!(
-            "o critério de parada `gap` é inadmissível sob a medida de risco efetiva diferente \
+            "o critério de parada gap é inadmissível sob a medida de risco efetiva diferente \
              de expectation no estágio {stage} ({measure:?}) com seleção forward amostrada; a \
-             seleção forward enumerada admite um critério `gap` sob uma medida de risco uniforme"
+             seleção forward enumerada admite um critério gap sob uma medida de risco uniforme"
         ),
         SetupReason::GapUnderNonuniformRisk {
             stage,
             measure,
             stage0_measure,
         } => format!(
-            "o critério de parada `gap` sob a seleção forward enumerada exige uma medida de risco \
+            "o critério de parada gap sob a seleção forward enumerada exige uma medida de risco \
              uniforme em todos os estágios; o estágio {stage} ({measure:?}) difere do estágio 0 \
              ({stage0_measure:?}). O limite superior ajustado ao risco aplica uma única medida \
              CVaR estática aos custos dos caminhos enumerados, o que é indefinido quando os \
              estágios diferem"
         ),
-        SetupReason::GapUnderSampledSelection => "o critério de parada `gap` é inadmissível sob \
+        SetupReason::GapUnderSampledSelection => "o critério de parada gap é inadmissível sob \
              a seleção forward amostrada; o limite superior é então uma estimativa estatística, \
-             não o limite exato que um critério `gap` exige — um critério `gap` admite apenas a \
+             não o limite exato que um critério gap exige — um critério gap admite apenas a \
              seleção forward enumerada"
             .to_owned(),
         SetupReason::DynamicCutSelectionUnderEnumerated => "a seleção de cortes dynamic é \
              inadmissível sob a travessia forward enumerada; o backward enumerado nunca resolve \
              de forma preguiçosa (lazy) e não registra a atividade na solução dos cortes, então a \
-             janela de semente da resolução preguiçosa do forward enumerado nunca avançaria além \
+             janela de semeadura da resolução preguiçosa do forward enumerado nunca avançaria além \
              da iteração geradora de um corte — combine a seleção forward enumerada com o método \
              `level1` ou com nenhum método de seleção"
             .to_owned(),
@@ -1540,11 +1540,11 @@ fn setup_reason(reason: &SetupReason) -> String {
             .to_owned(),
         SetupReason::EnumeratedCountExceedsU32 { axis, derived } => {
             let (axis, count_noun) = match axis {
-                EnumeratedAxis::Training => ("treinamento", "simulações forward"),
-                EnumeratedAxis::Simulation => ("simulação", "cenários"),
+                EnumeratedAxis::Training => ("do treinamento", "simulações forward"),
+                EnumeratedAxis::Simulation => ("da simulação", "cenários"),
             };
             format!(
-                "a seleção de cenários enumerada de {axis} derivou {derived} caminhos do grafo da \
+                "a seleção enumerada de cenários {axis} derivou {derived} caminhos do grafo da \
                  política, excedendo o número de {count_noun} que o motor endereça em u32"
             )
         }
@@ -1593,7 +1593,7 @@ fn setup_reason(reason: &SetupReason) -> String {
                 "o nó {node} (estágio {stage}) fixa uma coluna de cenários externa, mas a classe \
                  {class} sorteia {count} {entities} sob seleção dentro da amostra (in-sample); um \
                  grafo de nós com coluna externa admite apenas classes não vazias totalmente \
-                 externas (uma classe sem entidades é isenta) — defina a classe {class} como \
+                 externas (uma classe sem entidades é isenta) — configure a classe {class} com \
                  seleção externa",
                 entities = plural(*count, "entidade", "entidades")
             )
