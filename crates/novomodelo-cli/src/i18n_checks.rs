@@ -2234,6 +2234,38 @@ fn pt_br_expression_and_hydro_schema_reasons_print_the_decided_wording() {
 }
 
 #[test]
+fn pt_br_policy_path_and_stage_resolve_reasons_print_the_decided_wording() {
+    let reason = |name| PtBr.schema_reason(&schema_reason_sample(name));
+    let cases = [
+        (
+            reason("PolicyPathCoversOutputDir"),
+            "\"..\" indica o diretório de saída ou um de seus ancestrais",
+            "nomeia o diretório",
+        ),
+        (
+            reason("PolicyPathInWrittenDir"),
+            "\"simulation\" indica simulation, que contém arquivos que uma execução grava",
+            "nomeia simulation",
+        ),
+        (
+            reason("PolicyPathInWrittenDir"),
+            "escolha um diretório que não o indique nem o contenha, como \"./policy\"",
+            "não o nomeie",
+        ),
+        (
+            reason("StageResolve"),
+            "stage_id 5 não corresponde a nenhum estágio declarado do estudo; ids declarados de \
+             estágio do estudo: [0, 1]",
+            "estágio do estudo declarado",
+        ),
+    ];
+    for (text, wanted, replaced) in cases {
+        assert!(text.contains(wanted), "`{wanted}` not in {text}");
+        assert!(!text.contains(replaced), "`{replaced}` in {text}");
+    }
+}
+
+#[test]
 fn pt_br_delegates_only_number_formatting() {
     for (file, source) in PT_BR_SOURCES {
         let mut in_number_text = false;

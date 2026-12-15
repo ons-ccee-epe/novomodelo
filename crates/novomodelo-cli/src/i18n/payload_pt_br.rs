@@ -2049,7 +2049,7 @@ fn config_reason(reason: &ConfigReason) -> String {
             dir.display()
         ),
         ConfigReason::PolicyPathCoversOutputDir { value } => format!(
-            "{value:?} nomeia o diretório de saída ou um de seus ancestrais, que a gravação de um \
+            "{value:?} indica o diretório de saída ou um de seus ancestrais, que a gravação de um \
              checkpoint substituiria; escolha outro diretório, como \"./policy\""
         ),
         ConfigReason::PolicyPathInRemovedDir {
@@ -2068,7 +2068,7 @@ fn config_reason(reason: &ConfigReason) -> String {
             cleared_dir,
         } => format!(
             "{value:?} {} {cleared_dir}, que contém arquivos que uma execução grava e que a \
-             gravação de um checkpoint substituiria; escolha um diretório que não o nomeie nem o \
+             gravação de um checkpoint substituiria; escolha um diretório que não o indique nem o \
              contenha, como \"./policy\"",
             cleared_dir_relation(*relation)
         ),
@@ -2873,8 +2873,8 @@ pub(super) fn deficit_curve_defect(defect: &DeficitCurveDefect) -> String {
 
 pub(super) fn stage_resolve_error(error: &StageResolveError) -> String {
     format!(
-        "stage_id {} não corresponde a nenhum estágio do estudo declarado; ids de estágio \
-         declarados: {:?}",
+        "stage_id {} não corresponde a nenhum estágio declarado do estudo; ids declarados de \
+         estágio do estudo: {:?}",
         error.stage_id, error.declared
     )
 }
@@ -2888,7 +2888,7 @@ fn weight_sum_defect(defect: WeightSumDefect) -> &'static str {
 
 fn cleared_dir_relation(relation: ClearedDirRelation) -> &'static str {
     match relation {
-        ClearedDirRelation::Names => "nomeia",
+        ClearedDirRelation::Names => "indica",
         ClearedDirRelation::Contains => "contém",
         ClearedDirRelation::LiesInside => "fica dentro de",
     }

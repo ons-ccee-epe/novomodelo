@@ -234,7 +234,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "names the output directory or one of its ancestors",
-            "nomeia o diretório de saída ou um de seus ancestrais",
+            "indica o diretório de saída ou um de seus ancestrais",
         ),
     },
     ParityRow {
@@ -246,7 +246,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "names the output directory or one of its ancestors",
-            "nomeia o diretório de saída ou um de seus ancestrais",
+            "indica o diretório de saída ou um de seus ancestrais",
         ),
     },
     ParityRow {
@@ -258,7 +258,7 @@ const ROWS: &[ParityRow] = &[
         },
         fragment: by_locale(
             "names the output directory or one of its ancestors",
-            "nomeia o diretório de saída ou um de seus ancestrais",
+            "indica o diretório de saída ou um de seus ancestrais",
         ),
     },
     ParityRow {
@@ -268,7 +268,7 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::PlainRefusal,
         fragment: by_locale(
             "names the output directory or one of its ancestors",
-            "nomeia o diretório de saída ou um de seus ancestrais",
+            "indica o diretório de saída ou um de seus ancestrais",
         ),
     },
     ParityRow {
@@ -278,7 +278,7 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::PlainRefusal,
         fragment: by_locale(
             "names the output directory or one of its ancestors",
-            "nomeia o diretório de saída ou um de seus ancestrais",
+            "indica o diretório de saída ou um de seus ancestrais",
         ),
     },
     ParityRow {
@@ -308,7 +308,7 @@ const ROWS: &[ParityRow] = &[
         outcome: Outcome::PlainRefusal,
         fragment: by_locale(
             "names simulation/solver, which holds files a run writes",
-            "nomeia simulation/solver, que contém arquivos que uma execução grava",
+            "indica simulation/solver, que contém arquivos que uma execução grava",
         ),
     },
     ParityRow {
