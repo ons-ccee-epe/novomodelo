@@ -1213,6 +1213,20 @@ const STOCK_FRAGMENTS: &[(&str, &str)] = &[
     ("io.estimation.std_ratio_diverges", "std ratio diverges"),
 ];
 
+fn library_warning_args(
+    code: &str,
+    arg_names: &[&'static str],
+) -> Vec<(&'static str, WarningValue)> {
+    if code == GROUPS_CODE {
+        Vec::from(groups_args(&sample_groups()[..1], 1))
+    } else {
+        arg_names
+            .iter()
+            .map(|name| (*name, WarningValue::UInt(1)))
+            .collect()
+    }
+}
+
 #[test]
 fn pt_br_translates_every_library_warning_code() {
     let exported = [
@@ -1238,14 +1252,7 @@ fn pt_br_translates_every_library_warning_code() {
         "the fragment table and the exported code lists differ"
     );
     for (code, arg_names) in exported {
-        let args: Vec<_> = if code == GROUPS_CODE {
-            Vec::from(groups_args(&sample_groups()[..1], 1))
-        } else {
-            arg_names
-                .iter()
-                .map(|name| (*name, WarningValue::UInt(1)))
-                .collect()
-        };
+        let args = library_warning_args(code, arg_names);
         assert!(
             En.library_warning(code, &args).is_none(),
             "{code}: the English locale must leave the stock text"
@@ -2452,6 +2459,88 @@ fn pt_br_entity_type_labels_translate_locators_and_references() {
             expected_type: "Bus"
         }),
         "linha 1 tem referência inválida no campo 'source_bus_id': não existe barramento com id 9"
+    );
+}
+
+const ENGLISH_TYPE_LABELS: &[&str] = &["Hydro"];
+
+const TYPE_LABEL_ALLOWED: &[(&str, &str, &str)] = &[];
+
+fn english_type_label_at(text: &str, label: &str) -> Option<usize> {
+    text.match_indices(label).map(|(at, _)| at).find(|&at| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + label.len()..].strip_prefix(' ');
+        before.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == ':'))
+            && after.is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+#[test]
+fn pt_br_renders_no_english_type_label() {
+    fn owned<E>(
+        samples: &[(&str, E)],
+        render: impl Fn(&E) -> String,
+    ) -> impl Iterator<Item = (String, String)> {
+        samples
+            .iter()
+            .map(move |(name, sample)| ((*name).to_owned(), render(sample)))
+    }
+
+    let mut texts: Vec<(String, String)> = Vec::new();
+    for (name, diagnostic) in Diagnostic::samples() {
+        if matches!(diagnostic, Diagnostic::Referential(_)) {
+            let entity = PtBr.entity(&diagnostic, None);
+            texts.extend(entity.map(|text| (name.clone(), text)));
+        }
+        texts.push((name, PtBr.diagnostic(&diagnostic)));
+    }
+    let exported = [
+        novomodelo_sddp::WARNING_CODES,
+        novomodelo_stochastic::WARNING_CODES,
+        novomodelo_io::WARNING_CODES,
+    ]
+    .concat();
+    for (code, arg_names) in exported {
+        let args = library_warning_args(code, arg_names);
+        let text = PtBr
+            .library_warning(code, &args)
+            .expect("every exported code has a Portuguese text");
+        texts.push((code.to_owned(), text));
+    }
+    texts.extend(owned(&sddp_error_samples(), |e| PtBr.sddp_error(e)));
+    texts.extend(owned(&simulation_error_samples(), |e| {
+        PtBr.simulation_error(e)
+    }));
+    texts.extend(owned(&stochastic_error_samples(), |e| {
+        PtBr.stochastic_error(e)
+    }));
+    texts.extend(owned(&load_error_samples(), |e| PtBr.load_error(e)));
+    texts.extend(owned(&output_error_samples(), |e| PtBr.output_error(e)));
+    texts.extend(owned(&core_validation_error_samples(), |e| {
+        PtBr.core_validation_error(e)
+    }));
+    texts.extend(owned(&policy_load_error_samples(), |e| {
+        PtBr.policy_load_error(e)
+    }));
+
+    let mut failures = Vec::new();
+    for (name, text) in &texts {
+        for label in ENGLISH_TYPE_LABELS {
+            let allowed = TYPE_LABEL_ALLOWED
+                .iter()
+                .any(|(allowed_name, allowed_label, _)| {
+                    allowed_name == name && allowed_label == label
+                });
+            if !allowed && english_type_label_at(text, label).is_some() {
+                failures.push(format!("{name}: {label} in {text}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} rendered texts carry an English type label:\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
 
