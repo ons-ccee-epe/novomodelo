@@ -15,8 +15,8 @@ use crate::{
             BasisApply, StageBasis, StageModel, StageNodeOutputs, StageNodeSolve, StagePolicy,
             StageRecording, TerminalTheta, solve_stage_node,
         },
+        stage_solve_prep::closing_partial_sum,
     },
-    training::stage_solve_prep::closing_partial_sum,
     trajectory::TrajectoryRecord,
     workspace::{BasisStoreSliceMut, SolverWorkspace},
 };

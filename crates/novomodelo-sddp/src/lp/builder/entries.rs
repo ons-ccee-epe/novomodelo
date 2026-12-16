@@ -9881,7 +9881,7 @@ mod pumping_water_tests {
     /// reads every `lp/builder/` source file and asserts none mentions that symbol,
     /// so a future "simplification" that wires the soft dual in by hand fails here.
     /// The dual-extraction function itself lives in
-    /// `training/backward/duals_extraction.rs`, untouched by this family.
+    /// `cut/duals_extraction.rs`, untouched by this family.
     ///
     /// The forbidden symbol is assembled from chars so this guard's own source text
     /// does not contain the literal (which would make the test flag itself).

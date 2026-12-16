@@ -26,16 +26,22 @@
 //!   hot path and the DCS path.
 //! - [`chain_rule`] — the cut lag coefficients and intercept rebuilt from the
 //!   compact LP's duals.
+//! - `duals_extraction` — an opening's duals read off its solved LP and folded into
+//!   the cut's coefficients.
+//! - `binding_count` — the binding-cut slot increments of a backward solve and their
+//!   fold into the stage's metadata.
 //! - `trial_states` — the per-slot rows of the state each scored cut was
 //!   computed at, reached through [`CutPool`].
 //! - `ownership` — the per-state record of the Level 1 owner, a cache of the
 //!   ownership function, reached through [`CutPool`].
 
 pub mod basis_reconstruct;
+pub(crate) mod binding_count;
 pub mod chain_rule;
 pub mod cut_selection;
 pub mod cut_sync;
 pub mod dcs;
+pub(crate) mod duals_extraction;
 pub mod fcf;
 mod ownership;
 pub mod pool;

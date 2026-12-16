@@ -5,22 +5,19 @@ use novomodelo_solver::{SolverInterface, StageTemplate};
 
 use crate::{
     context::{StageContext, TrainingContext},
-    cut::{CutPool, CutSet, chain_rule::ChainRuleScratch},
+    cut::{
+        CutPool, CutSet,
+        chain_rule::ChainRuleScratch,
+        duals_extraction::{
+            ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+        },
+    },
     error::SddpError,
     indexer::{ChainRuleSlots, CutStateProjection},
     setup::node_graph::{NodePos, StageIdx},
     simulation::{
         extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
-    },
-    training::{
-        backward::{
-            ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
-        },
-        stage_solve_prep::{
-            SingleSolvePrepParams, StageSolvePrep, StateSource,
-            debug_assert_live_weight_is_replayed,
-        },
     },
     workspace::{CapturedBasis, ScratchBuffers, SolverWorkspace},
 };
@@ -30,6 +27,9 @@ use super::{
     stage_solve::{
         StageInputs, advance_worker_state, fill_unscaled, fill_unscaled_dual,
         run_stage_solve_terminal_static,
+    },
+    stage_solve_prep::{
+        SingleSolvePrepParams, StageSolvePrep, StateSource, debug_assert_live_weight_is_replayed,
     },
 };
 

@@ -120,15 +120,15 @@ use crate::{
     setup::NodeId,
     setup::node_graph::{NodeGraph, NodePos, StageIdx, Traversal},
     solve::StageOpeningSolver,
+    solve::stage_solve_prep::{
+        BracketSource, LoadedCutRows, PartialSumSource, StageSolvePrep, StateSource,
+    },
     solver_stats::SolverStatsDelta,
     state_exchange::ExchangeBuffers,
     test_support::{
         self, StageContextFixture,
         bound_recording::{BoundRecordingSolver, BoundWrite, RecordedSolve},
         empty_row_batch, equipment_free_geometry, permissive_state_boxes,
-    },
-    training::stage_solve_prep::{
-        BracketSource, LoadedCutRows, PartialSumSource, StageSolvePrep, StateSource,
     },
     trajectory::{FrozenBrackets, TrajectoryRecord},
     workspace::{

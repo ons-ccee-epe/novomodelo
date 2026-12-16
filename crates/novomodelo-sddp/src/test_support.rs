@@ -60,6 +60,9 @@ use crate::StudySetup;
 use crate::bucket_topology::{TransitBucketTopology, build_transit_bucket_topology};
 use crate::context::{StageContext, TrainingContext};
 use crate::cut::chain_rule::ChainRuleScratch;
+use crate::cut::duals_extraction::{
+    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+};
 use crate::cut::pool::CutPool;
 use crate::cut::row::fill_cut_rows;
 use crate::error::SddpError;
@@ -99,18 +102,17 @@ use crate::setup::{ResolvedStateLayout, resolve_state_layout};
 use crate::solve::StageOpeningSolver;
 use crate::solve::solver_phase::SolverProfiles;
 use crate::solve::stage_solve::assemble_outgoing_state;
+use crate::solve::stage_solve_prep::{
+    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
+};
 #[cfg(test)]
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use crate::time_value::{PostStudyResolved, TimeValue};
 use crate::training::backward::{
-    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, by_node_block_count,
-    extract_opening_cut, fill_external_opening_noise, resolve_block_size,
+    by_node_block_count, fill_external_opening_noise, resolve_block_size,
 };
 use crate::training::forward::ForwardResult;
 use crate::training::session::TrainingSession;
-use crate::training::stage_solve_prep::{
-    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
-};
 use crate::trajectory::TrajectoryRecord;
 use crate::workspace::{ScratchBuffers, SolverWorkspace, WorkspaceSizing};
 use novomodelo_core::scenario::{ExternalLoadRow, ExternalScenarioRow};
