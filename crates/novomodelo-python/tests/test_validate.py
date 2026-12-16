@@ -14,10 +14,13 @@ import json
 import pathlib
 import shutil
 import tempfile
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+from _json_edit import edit_json
 
 VALID_CASE_1DTOY = "examples/1dtoy"
 VALID_CASE_4REE = "examples/4ree"
@@ -109,14 +112,12 @@ def test_validate_emits_penalty_ordering_warning() -> None:
         # same-unit ($/MWh) comparand. 1dtoy carries an entity-level deficit
         # segment on its single bus, so system/buses.json is the resolved cost
         # source.
-        buses_path = case_dir / "system" / "buses.json"
-        with buses_path.open() as f:
-            buses = json.load(f)
-        for bus in buses["buses"]:
-            for segment in bus["deficit_segments"]:
-                segment["cost"] = 500.0
-        with buses_path.open("w") as f:
-            json.dump(buses, f, indent=2)
+        def edit(buses: Any) -> None:
+            for bus in buses["buses"]:
+                for segment in bus["deficit_segments"]:
+                    segment["cost"] = 500.0
+
+        edit_json(case_dir / "system" / "buses.json", edit)
 
         result = novomodelo.io.validate(str(case_dir))
 
@@ -169,11 +170,11 @@ def _write_zero_means_at_stages_0_and_2(case_dir: pathlib.Path) -> None:
 def _set_inflow_residual_distribution(
     case_dir: pathlib.Path, distribution: str
 ) -> None:
-    config_path = case_dir / "config.json"
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["modeling"]["inflow_residual"] = {"distribution": distribution}
-    config["modeling"]["inflow_non_negativity"] = {"method": "none"}
-    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    def edit(config: Any) -> None:
+        config["modeling"]["inflow_residual"] = {"distribution": distribution}
+        config["modeling"]["inflow_non_negativity"] = {"method": "none"}
+
+    edit_json(case_dir / "config.json", edit)
 
 
 def test_validate_lognormal_3p_warns_about_a_fallback_prone_study() -> None:
@@ -183,10 +184,11 @@ def test_validate_lognormal_3p_warns_about_a_fallback_prone_study() -> None:
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
     try:
         _write_zero_means_at_stages_0_and_2(case_dir)
-        hydros_path = case_dir / "system" / "hydros.json"
-        hydros = json.loads(hydros_path.read_text())
-        hydros["hydros"][0]["name"] = "FURNAS"
-        hydros_path.write_text(json.dumps(hydros, indent=2))
+
+        def edit(hydros: Any) -> None:
+            hydros["hydros"][0]["name"] = "FURNAS"
+
+        edit_json(case_dir / "system" / "hydros.json", edit)
 
         _set_inflow_residual_distribution(case_dir, "lognormal_3p")
         result = novomodelo.io.validate(str(case_dir))
@@ -259,11 +261,12 @@ def test_validate_warns_on_a_minimum_outflow_before_the_hydro_operates() -> None
 
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
     try:
-        hydros_path = case_dir / "system" / "hydros.json"
-        hydros = json.loads(hydros_path.read_text())
-        hydros["hydros"][0]["name"] = "FURNAS"
-        hydros["hydros"][0]["entry_stage_id"] = 2
-        hydros_path.write_text(json.dumps(hydros, indent=2))
+
+        def edit(hydros: Any) -> None:
+            hydros["hydros"][0]["name"] = "FURNAS"
+            hydros["hydros"][0]["entry_stage_id"] = 2
+
+        edit_json(case_dir / "system" / "hydros.json", edit)
         (case_dir / "constraints").mkdir()
         pq.write_table(
             pa.table(
@@ -343,16 +346,13 @@ def test_validate_basis_activity_window_is_rejected() -> None:
 
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
     try:
-        config_path = case_dir / "config.json"
-        with config_path.open() as f:
-            config = json.load(f)
 
-        config.setdefault("training", {}).setdefault("cut_selection", {})[
-            "basis_activity_window"
-        ] = 100
+        def edit(config: Any) -> None:
+            config.setdefault("training", {}).setdefault("cut_selection", {})[
+                "basis_activity_window"
+            ] = 100
 
-        with config_path.open("w") as f:
-            json.dump(config, f, indent=2)
+        edit_json(case_dir / "config.json", edit)
 
         result = novomodelo.io.validate(str(case_dir))
         assert result["valid"] is False, (
@@ -479,16 +479,13 @@ def test_validate_missing_boundary_checkpoint_returns_invalid() -> None:
 
     case_dir = copy_case_to_tempdir(VALID_CASE_1DTOY)
     try:
-        config_path = case_dir / "config.json"
-        with config_path.open() as f:
-            config = json.load(f)
 
-        policy = config.get("policy", {})
-        policy["boundary"] = {"path": str(case_dir / "no_such_policy")}
-        config["policy"] = policy
+        def edit(config: Any) -> None:
+            policy = config.get("policy", {})
+            policy["boundary"] = {"path": str(case_dir / "no_such_policy")}
+            config["policy"] = policy
 
-        with config_path.open("w") as f:
-            json.dump(config, f)
+        edit_json(case_dir / "config.json", edit)
 
         result = novomodelo.io.validate(str(case_dir))
         assert result["valid"] is False, (
@@ -537,17 +534,17 @@ def _build_case_with_boundary_and_scalar_parameter(
     target_case = tmp_path / "target"
     shutil.copytree(VALID_CASE_1DTOY, target_case)
 
-    config_path = target_case / "config.json"
-    config = json.loads(config_path.read_text())
-    policy = config.get("policy", {})
-    policy["boundary"] = {"path": str(source_policy_dir)}
-    config["policy"] = policy
-    config_path.write_text(json.dumps(config))
+    def edit(config: Any) -> None:
+        policy = config.get("policy", {})
+        policy["boundary"] = {"path": str(source_policy_dir)}
+        config["policy"] = policy
+
+    edit_json(target_case / "config.json", edit)
 
     constraints_dir = target_case / "constraints"
     constraints_dir.mkdir(exist_ok=True)
     (constraints_dir / "generic_parameters.json").write_text(
-        json.dumps({"scalar_parameters": [entry]})
+        json.dumps({"scalar_parameters": [entry]}), encoding="utf-8"
     )
     return target_case
 
@@ -645,7 +642,7 @@ def _write_scalar_parameters(
     constraints_dir = case_dir / "constraints"
     constraints_dir.mkdir(exist_ok=True)
     (constraints_dir / "generic_parameters.json").write_text(
-        json.dumps({"scalar_parameters": scalar_parameters})
+        json.dumps({"scalar_parameters": scalar_parameters}), encoding="utf-8"
     )
 
 
