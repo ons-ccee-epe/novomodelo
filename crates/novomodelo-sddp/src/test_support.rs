@@ -1929,6 +1929,19 @@ pub fn prep_for_counterfactual_probe<S: SolverInterface + Send>(
     );
 }
 
+/// The unscaled solution of the last recorded stage solve on `ws`, the values the
+/// simulation extraction reads: `(primal, row duals, reduced costs)`.
+#[must_use]
+pub fn last_recorded_solution<S: SolverInterface>(
+    ws: &SolverWorkspace<S>,
+) -> (&[f64], &[f64], &[f64]) {
+    (
+        &ws.scratch.unscaled_primal,
+        &ws.scratch.unscaled_dual,
+        &ws.scratch.unscaled_reduced_cost,
+    )
+}
+
 /// One compact opening a [`opening_cut_for_probe`] call solves.
 pub struct ProbeOpening<'a> {
     /// The solved stage.

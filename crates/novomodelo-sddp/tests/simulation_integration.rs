@@ -2754,9 +2754,13 @@ mod duals_export {
     use novomodelo_io::output::simulation_writer::{
         DualRowFamily, DualUnit, HydroCellDuals, HydroRowDuals,
     };
-    use novomodelo_sddp::simulation::types::{SimulationDualResult, SimulationStageResult};
+    use std::sync::mpsc;
 
-    use super::common::{fresh_setup_with, run_simulation};
+    use novomodelo_sddp::simulation::types::{SimulationDualResult, SimulationStageResult};
+    use novomodelo_sddp::test_support::last_recorded_solution;
+    use novomodelo_solver::ActiveSolver;
+
+    use super::common::{StubComm, fresh_setup_with, run_simulation};
 
     const D53: &str = "../../examples/deterministic/d53-hydro-cell-min-floor";
 
@@ -3097,6 +3101,83 @@ mod duals_export {
                 }
             }
         }
+    }
+
+    /// The row duals and reduced costs the extraction reads close the stage LP:
+    /// `d_j = c_j − Σ_i a_ij·π_i` for every column of d13's last stage, which
+    /// holds a hydro, a thermal, a line and a generic row and no cut row. `c` and
+    /// `A` are unscaled from the template (`c̃_j/s_j`, `ã_ij/(r_i·s_j)`), so a
+    /// dual multiplied by its row scale or a reduced cost multiplied by its
+    /// column scale fails it.
+    #[test]
+    fn the_recorded_duals_close_the_stage_lp_column_by_column() {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+        });
+        let mut solver = ActiveSolver::new().expect("ActiveSolver::new must succeed");
+        let outcome = setup
+            .train(&mut solver, &StubComm, 1, ActiveSolver::new, None, None)
+            .expect("train must return Ok");
+        assert!(
+            outcome.error.is_none(),
+            "training error: {:?}",
+            outcome.error
+        );
+        let mut pool = setup
+            .create_workspace_pool(&StubComm, 1, ActiveSolver::new)
+            .expect("workspace pool");
+        let (result_tx, result_rx) = mpsc::sync_channel(1);
+        let drain = std::thread::spawn(move || result_rx.into_iter().count());
+        setup
+            .simulate(
+                &mut pool.workspaces,
+                &StubComm,
+                &result_tx,
+                None,
+                None,
+                &outcome.result.basis_cache,
+            )
+            .expect("simulate must succeed");
+        drop(result_tx);
+        assert_eq!(drain.join().expect("drain thread"), 1);
+
+        let templates = &setup.inputs.stage_data.stage_templates.templates;
+        let template = templates.last().expect("d13 has stages");
+        let (_, dual, reduced_cost) = last_recorded_solution(&pool.workspaces[0]);
+        assert_eq!(reduced_cost.len(), template.num_cols);
+        assert_eq!(
+            dual.len(),
+            template.num_rows,
+            "the last stage loads no cut row"
+        );
+        let scale = |scales: &[f64], i: usize| scales.get(i).copied().unwrap_or(1.0);
+
+        let mut priced_cols = 0;
+        for (col, &reduced) in reduced_cost.iter().enumerate() {
+            let col_scale = scale(&template.col_scale, col);
+            let start = usize::try_from(template.col_starts[col]).expect("start fits usize");
+            let end = usize::try_from(template.col_starts[col + 1]).expect("end fits usize");
+            let cost = template.objective[col] / col_scale;
+            let mut row_terms = 0.0;
+            let mut magnitude = cost.abs();
+            for k in start..end {
+                let row = usize::try_from(template.row_indices[k]).expect("row fits usize");
+                let entry = template.values[k] / (scale(&template.row_scale, row) * col_scale);
+                row_terms += entry * dual[row];
+                magnitude += (entry * dual[row]).abs();
+            }
+            let gap = (cost - row_terms - reduced).abs();
+            assert!(
+                gap <= 1e-6 * magnitude.max(1.0),
+                "column {col}: c − Aᵀπ = {} but the reduced cost is {reduced} (gap {gap:e})",
+                cost - row_terms,
+            );
+            priced_cols += usize::from(reduced != 0.0);
+        }
+        assert!(dual.iter().any(|&y| y != 0.0), "some row must carry a dual");
+        assert!(priced_cols > 0, "some column must carry a reduced cost");
     }
 
     const D51: &str = "../../examples/deterministic/d51-split-plant-two-bus";
