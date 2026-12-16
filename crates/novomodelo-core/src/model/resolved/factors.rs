@@ -5,8 +5,8 @@
 
 /// Pre-resolved per-block load scaling factors.
 ///
-/// O(1) lookup by `(bus_index, stage_index, block_index)` into dense 3D storage
-/// (`n_buses * n_stages * max_blocks`); `1.0` for absent entries (no scaling).
+/// O(1) lookup by `(load_index, stage_index, block_index)` into dense 3D storage
+/// (`n_loads * n_stages * max_blocks`); `1.0` for absent entries (no scaling).
 ///
 /// # Examples
 ///
@@ -19,7 +19,7 @@
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ResolvedLoadFactors {
-    /// Flat 3D array indexed `(bus_idx * n_stages + stage_idx) * max_blocks + block_idx`.
+    /// Flat 3D array indexed `(load_idx * n_stages + stage_idx) * max_blocks + block_idx`.
     factors: Vec<f64>,
     n_stages: usize,
     max_blocks: usize,
@@ -28,7 +28,7 @@ pub struct ResolvedLoadFactors {
 impl ResolvedLoadFactors {
     /// Create an empty load factors table; all lookups return `1.0`.
     ///
-    /// The default when no `load_factors.json` exists.
+    /// The default when no `system/load_block_factors.parquet` exists.
     ///
     /// # Examples
     ///
@@ -54,38 +54,38 @@ impl ResolvedLoadFactors {
     ///
     /// [`set`]: Self::set
     #[must_use]
-    pub fn new(n_buses: usize, n_stages: usize, max_blocks: usize) -> Self {
+    pub fn new(n_loads: usize, n_stages: usize, max_blocks: usize) -> Self {
         Self {
-            factors: vec![1.0; n_buses * n_stages * max_blocks],
+            factors: vec![1.0; n_loads * n_stages * max_blocks],
             n_stages,
             max_blocks,
         }
     }
 
-    /// Set the load factor for a specific `(bus_idx, stage_idx, block_idx)` triple.
+    /// Set the load factor for a specific `(load_idx, stage_idx, block_idx)` triple.
     ///
     /// # Panics
     ///
     /// Panics if any index is out of bounds.
-    pub fn set(&mut self, bus_idx: usize, stage_idx: usize, block_idx: usize, value: f64) {
-        let idx = (bus_idx * self.n_stages + stage_idx) * self.max_blocks + block_idx;
+    pub fn set(&mut self, load_idx: usize, stage_idx: usize, block_idx: usize, value: f64) {
+        let idx = (load_idx * self.n_stages + stage_idx) * self.max_blocks + block_idx;
         self.factors[idx] = value;
     }
 
-    /// Look up the load factor for a `(bus_idx, stage_idx, block_idx)` triple.
+    /// Look up the load factor for a `(load_idx, stage_idx, block_idx)` triple.
     /// Returns `1.0` when the table is empty or the flat index lands past `Vec::len`.
     ///
     /// The `1.0` fallback only holds for indices past `Vec::len`; a per-dimension
     /// overflow that stays within `Vec::len` (e.g. `block_idx >= max_blocks` with a
-    /// small `bus_idx`) aliases a neighbouring cell. Callers pass only in-range
+    /// small `load_idx`) aliases a neighbouring cell. Callers pass only in-range
     /// dimensions — do not rely on the fallback for arbitrary out-of-range triples.
     #[inline]
     #[must_use]
-    pub fn factor(&self, bus_idx: usize, stage_idx: usize, block_idx: usize) -> f64 {
+    pub fn factor(&self, load_idx: usize, stage_idx: usize, block_idx: usize) -> f64 {
         if self.factors.is_empty() {
             return 1.0;
         }
-        let idx = (bus_idx * self.n_stages + stage_idx) * self.max_blocks + block_idx;
+        let idx = (load_idx * self.n_stages + stage_idx) * self.max_blocks + block_idx;
         self.factors.get(idx).copied().unwrap_or(1.0)
     }
 }
@@ -291,11 +291,11 @@ mod tests {
     #[test]
     fn test_load_factors_new_default_is_one() {
         let t = ResolvedLoadFactors::new(2, 1, 3);
-        for bus in 0..2 {
+        for load in 0..2 {
             for blk in 0..3 {
                 assert!(
-                    (t.factor(bus, 0, blk) - 1.0).abs() < f64::EPSILON,
-                    "expected 1.0 at ({bus}, 0, {blk})"
+                    (t.factor(load, 0, blk) - 1.0).abs() < f64::EPSILON,
+                    "expected 1.0 at ({load}, 0, {blk})"
                 );
             }
         }

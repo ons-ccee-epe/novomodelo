@@ -6,7 +6,7 @@ Run with: python3 generate_parquet.py
 Produces:
   - inflow_seasonal_stats.parquet
   - inflow_ar_coefficients.parquet
-  - load_seasonal_stats.parquet
+  - ../system/load_series.parquet
   - inflow_history.parquet
 
 Case: 1 bus (B0), 1 hydro (H0), 5 stages, PAR(1) with psi=0.5, OutOfSample
@@ -20,7 +20,7 @@ Stages 0-3 share one January lag period, so only stage 3 finalizes it.
 The inflow_seasonal_stats includes the pre-study stage (id=-1) and all 5 study stages.
 The inflow_ar_coefficients covers the 5 study stages (PAR coefficients apply to study
 stages only; pre-study stage is the lag initialization point).
-Load is deterministic: mean=50.0 MW, std=0.0 for all 5 study stages.
+Load is a deterministic series: 50.0 MW for all 5 study stages.
 
 The inflow_history covers the single pre-study occurrence [2023-12-01, 2024-01-01)
 at 200.0 m3/s — the stage-0 lag-1 seed, at full coverage so it casts to the same
@@ -108,37 +108,36 @@ ar_path = os.path.join(script_dir, "inflow_ar_coefficients.parquet")
 pq.write_table(ar_table, ar_path, compression="zstd")
 print(f"wrote {len(ar_table)} rows -> {ar_path}")
 
-# ── load_seasonal_stats.parquet ───────────────────────────────────────────────
+# ── ../system/load_series.parquet ─────────────────────────────────────────────
 #
-# Schema: bus_id (INT32), stage_id (INT32), mean_mw (FLOAT64), std_mw (FLOAT64)
+# Schema: load_id (INT32), stage_id (INT32), value_mw (FLOAT64)
 #
-# Deterministic load: mean=50.0 MW, std=0.0 for all 5 study stages.
+# Deterministic load series: 50.0 MW for all 5 study stages.
 
-load_bus_ids = [0, 0, 0, 0, 0]
+load_ids = [0, 0, 0, 0, 0]
 load_stage_ids = [0, 1, 2, 3, 4]
-load_mean_mw = [50.0, 50.0, 50.0, 50.0, 50.0]
-load_std_mw = [0.0, 0.0, 0.0, 0.0, 0.0]
+load_value_mw = [50.0, 50.0, 50.0, 50.0, 50.0]
 
 load_schema = pa.schema(
     [
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("mean_mw", pa.float64(), nullable=False),
-        pa.field("std_mw", pa.float64(), nullable=False),
+        pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
 
 load_table = pa.table(
     {
-        "bus_id": pa.array(load_bus_ids, type=pa.int32()),
+        "load_id": pa.array(load_ids, type=pa.int32()),
         "stage_id": pa.array(load_stage_ids, type=pa.int32()),
-        "mean_mw": pa.array(load_mean_mw, type=pa.float64()),
-        "std_mw": pa.array(load_std_mw, type=pa.float64()),
+        "value_mw": pa.array(load_value_mw, type=pa.float64()),
     },
     schema=load_schema,
 )
 
-load_path = os.path.join(script_dir, "load_seasonal_stats.parquet")
+system_dir = os.path.join(os.path.dirname(script_dir), "system")
+os.makedirs(system_dir, exist_ok=True)
+load_path = os.path.join(system_dir, "load_series.parquet")
 pq.write_table(load_table, load_path, compression="zstd")
 print(f"wrote {len(load_table)} rows -> {load_path}")
 

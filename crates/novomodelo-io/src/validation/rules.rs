@@ -167,9 +167,6 @@ declare_rules! {
     DIMENSIONAL_INFLOW_STATS_COVERAGE = "dimensional.1",
         Dimensional, DimensionMismatch, Error,
         "An active or filling hydro has no inflow seasonal statistics for a study stage";
-    DIMENSIONAL_LOAD_STATS_COVERAGE = "dimensional.2",
-        Dimensional, DimensionMismatch, Error,
-        "A bus has no load seasonal statistics for a study stage";
     DIMENSIONAL_CORRELATION_ROW_COUNT = "dimensional.3",
         Dimensional, DimensionMismatch, Error,
         "A correlation group's matrix row count differs from its entity count";
@@ -546,6 +543,36 @@ declare_rules! {
     SEMANTIC_FPHA_PRECOMPUTED_PLANE_NEGATIVE_AT_ZERO_TURBINING = "semantic.5b.55",
         Semantic, ModelQuality, Warning,
         "A precomputed FPHA plane falls below 0 MW with no turbined flow and no spillage at the fitting window's lowest storage";
+    SEMANTIC_LOAD_FILE_DUPLICATE_KEY = "semantic.5b.56",
+        Semantic, BusinessRuleViolation, Error,
+        "A load data file (series, seasonal statistics or block profile) repeats a key; the external scenarios parser refuses its own repeated keys";
+    SEMANTIC_LOAD_VALUE_NEGATIVE = "semantic.5b.57",
+        Semantic, InvalidValue, Error,
+        "A load series value_mw, a load seasonal mean_mw or a load block factor is negative";
+    SEMANTIC_LOAD_STAGE_COVERAGE = "semantic.5b.58",
+        Semantic, BusinessRuleViolation, Error,
+        "A load present in a load data file has no row for a study stage, or, under the external load scheme, for a stage and scenario of the external library";
+    SEMANTIC_LOAD_ROW_OUTSIDE_STUDY = "semantic.5b.59",
+        Semantic, ModelQuality, Warning,
+        "A load data file has a row whose stage_id is not a study stage";
+    SEMANTIC_EXTERNAL_LOAD_NEGATIVE = "semantic.5b.60",
+        Semantic, ModelQuality, Warning,
+        "An external load scenario value_mw is negative";
+    SEMANTIC_LOAD_PROFILE_MEAN_NOT_ONE = "semantic.5b.61",
+        Semantic, ModelQuality, Warning,
+        "A load block profile's duration-weighted mean over its stage's blocks differs from 1 by more than 1e-4; the profile is not renormalized";
+    SEMANTIC_LOAD_DECLARED_TWICE = "semantic.5b.62",
+        Semantic, BusinessRuleViolation, Error,
+        "A load is declared in more than one source: a series row in load_series.parquet and a seasonal model or external scenarios";
+    SEMANTIC_LOAD_UNDECLARED = "semantic.5b.63",
+        Semantic, BusinessRuleViolation, Error,
+        "A load has no declaration: no series, no seasonal model and no external scenarios, or only external scenarios while some phase does not use the external load scheme";
+    SEMANTIC_LOAD_MODEL_ZERO_DEVIATION = "semantic.5b.64",
+        Semantic, ModelQuality, Warning,
+        "A load absent from the external scenarios has a seasonal model whose std_mw is 0 at every stage; a series in load_series.parquet declares it";
+    SEMANTIC_LOAD_MODEL_UNUSED = "semantic.5b.65",
+        Semantic, ModelQuality, Warning,
+        "A load has a seasonal model while every phase uses the external load scheme; the model is not read";
     PRODUCTIVITY_SUPPLIED_TWICE = "productivity_resolution.1",
         ProductivityResolution, SchemaViolation, Error,
         "A hydro's stage productivity is supplied by both hydro_production_models.json and hydro_energy_productivity.parquet";
@@ -571,6 +598,7 @@ mod tests {
     use crate::validation::{Severity, ValidationContext};
 
     const RETIRED_RULE_IDS: &[&str] = &[
+        "dimensional.2",
         "travel_time.11",
         "travel_time.13",
         "semantic.5a.16",

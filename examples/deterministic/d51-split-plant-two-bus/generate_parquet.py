@@ -7,7 +7,7 @@ Produces:
   - system/fpha_hyperplanes.parquet
   - system/hydro_energy_productivity.parquet
   - scenarios/inflow_seasonal_stats.parquet
-  - scenarios/load_seasonal_stats.parquet
+  - system/load_series.parquet
   - constraints/hydro_bounds.parquet
   - constraints/thermal_bounds.parquet
 
@@ -145,32 +145,30 @@ inflow_table = pa.table(
 )
 write_table(inflow_table, "scenarios/inflow_seasonal_stats.parquet")
 
-# ── scenarios/load_seasonal_stats.parquet ──────────────────────────────────
+# ── system/load_series.parquet ─────────────────────────────────────────────
 #
-# Schema: bus_id (INT32), stage_id (INT32), mean_mw (FLOAT64), std_mw (FLOAT64)
+# Schema: load_id (INT32), stage_id (INT32), value_mw (FLOAT64)
 #
-# Deterministic load on BOTH buses (both cells must dispatch): B0 45.0 MW,
-# B1 10.0 MW, constant across both stages.
+# Deterministic load series on BOTH buses (both cells must dispatch): load 0 at
+# B0 45.0 MW, load 1 at B1 10.0 MW, constant across both stages.
 
 load_schema = pa.schema(
     [
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("mean_mw", pa.float64(), nullable=False),
-        pa.field("std_mw", pa.float64(), nullable=False),
+        pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
 
 load_table = pa.table(
     {
-        "bus_id": pa.array([0, 0, 1, 1], type=pa.int32()),
+        "load_id": pa.array([0, 0, 1, 1], type=pa.int32()),
         "stage_id": pa.array([0, 1, 0, 1], type=pa.int32()),
-        "mean_mw": pa.array([45.0, 45.0, 10.0, 10.0], type=pa.float64()),
-        "std_mw": pa.array([0.0, 0.0, 0.0, 0.0], type=pa.float64()),
+        "value_mw": pa.array([45.0, 45.0, 10.0, 10.0], type=pa.float64()),
     },
     schema=load_schema,
 )
-write_table(load_table, "scenarios/load_seasonal_stats.parquet")
+write_table(load_table, "system/load_series.parquet")
 
 # ── constraints/hydro_bounds.parquet ───────────────────────────────────────
 #

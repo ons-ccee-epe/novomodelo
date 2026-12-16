@@ -2196,14 +2196,15 @@ fn resolve_stage_data(
     })
 }
 
-/// The buses with a load, ascending: those serving a load with a model and the load
-/// `noise_members`, so a bus only an external scenario gives a load counts too. An id naming no
-/// load is skipped: it is refused before setup.
+/// The buses with a load, ascending: those serving a load with a model or a load-series row and
+/// the load `noise_members`, so a bus only an external scenario gives a load counts too. An id
+/// naming no load is skipped: it is refused before setup.
 fn buses_with_load(system: &System, noise_members: &[EntityId]) -> Vec<EntityId> {
     let mut buses: Vec<EntityId> = system
         .load_models()
         .iter()
         .map(|model| model.load_id)
+        .chain(system.load_series().iter().map(|row| row.load_id))
         .chain(noise_members.iter().copied())
         .filter_map(|id| system.load(id).map(|load| load.bus_id))
         .collect();

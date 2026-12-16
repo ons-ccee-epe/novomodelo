@@ -16,6 +16,7 @@
 //!   explained by the AR model. Downstream crates recover the runtime residual
 //!   std as `std_m3s * residual_std_ratio`.
 //! - [`LoadModel`] — seasonal load statistics per (bus, stage)
+//! - [`LoadSeriesRow`] — deterministic load demand per (load, stage)
 //! - [`CorrelationModel`] — named correlation profiles with entity groups
 //!   and correlation matrices
 //!
@@ -388,6 +389,36 @@ impl LoadModel {
     pub fn is_noise_member(&self, load_scheme: SamplingScheme) -> bool {
         self.std_mw > 0.0 || load_scheme == SamplingScheme::External
     }
+}
+
+/// One row of `system/load_series.parquet`: the deterministic demand of one
+/// load at one stage.
+///
+/// The parser returns rows sorted by `(load_id, stage_id)`.
+///
+/// # Examples
+///
+/// ```
+/// use novomodelo_core::{EntityId, scenario::LoadSeriesRow};
+///
+/// let row = LoadSeriesRow {
+///     load_id: EntityId(5),
+///     stage_id: 0,
+///     value_mw: 320.5,
+/// };
+/// assert_eq!(row.value_mw, 320.5);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct LoadSeriesRow {
+    /// Load this value belongs to.
+    pub load_id: EntityId,
+
+    /// Declared study-stage id this value applies to (not a 0-based index).
+    pub stage_id: i32,
+
+    /// Load demand in MW. Finite.
+    pub value_mw: f64,
 }
 
 /// Per-stage normal noise model parameters for a non-controllable source.

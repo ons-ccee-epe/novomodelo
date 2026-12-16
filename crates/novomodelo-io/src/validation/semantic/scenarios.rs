@@ -16,7 +16,10 @@ use crate::resolution::{PenaltiesEntitySlices, PenaltiesOverrides, resolve_penal
 use crate::scenarios::estimation::estimation_samples;
 use crate::{LoadError, StageIdResolver};
 
-use super::super::{ValidationContext, rules, schema::ParsedData};
+use super::super::{
+    ValidationContext, rules,
+    schema::{LOAD_BLOCK_FACTORS_FILE, ParsedData},
+};
 use super::envelope_tolerance;
 
 // ── Penalty ordering ──────────────────────────────────────────────────────────
@@ -1026,8 +1029,8 @@ impl PrefixWalk {
 
 // ── Load factor consistency ───────────────────────────────────────────────────
 
-/// Validates cross-file consistency between `load_factors.json` and
-/// `load_seasonal_stats.parquet`.
+/// Validates cross-file consistency between `system/load_block_factors.parquet`
+/// and `load_seasonal_stats.parquet`.
 ///
 /// For every `LoadFactorEntry`, each `block_factors[j].block_id` must
 /// match a `Block.index` in the corresponding stage's `blocks` array.
@@ -1060,7 +1063,7 @@ pub(super) fn check_load_factor_consistency(data: &ParsedData, ctx: &mut Validat
                 sorted.sort_unstable();
                 ctx.emit(
                     &rules::SEMANTIC_LOAD_FACTOR_BLOCK_ID,
-                    "scenarios/load_factors.json",
+                    LOAD_BLOCK_FACTORS_FILE,
                     Some(format!("LoadFactorEntry[{i}]")),
                     format!(
                         "LoadFactorEntry[{i}] has block_id {} which is not in the block set \
@@ -2561,7 +2564,7 @@ mod tests {
         );
         // Stage 0 has block index 0 only; block_id=99 is invalid.
         data.load_factors = vec![LoadFactorEntry {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             block_factors: vec![BlockFactor {
                 block_id: 99,
@@ -2582,8 +2585,11 @@ mod tests {
             "expected 1 BusinessRuleViolation, got: {errors:?}"
         );
         assert!(
-            errors[0].file.to_string_lossy().contains("load_factors"),
-            "error should reference load_factors.json"
+            errors[0]
+                .file
+                .to_string_lossy()
+                .contains("load_block_factors"),
+            "error should reference system/load_block_factors.parquet"
         );
         assert!(
             errors[0].message.contains("99"),
@@ -2606,13 +2612,13 @@ mod tests {
             None,
         );
         data.load_seasonal_stats = vec![LoadSeasonalStatsRow {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             mean_mw: 100.0,
             std_mw: 0.0,
         }];
         data.load_factors = vec![LoadFactorEntry {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             block_factors: vec![BlockFactor {
                 block_id: 0,
@@ -4274,7 +4280,7 @@ mod tests {
         ];
         let mut data = external_data(vec![0], vec![], load, vec![]);
         data.load_seasonal_stats = vec![LoadSeasonalStatsRow {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             mean_mw: 50.0,
             std_mw: 0.0,
@@ -4309,7 +4315,7 @@ mod tests {
         ];
         let mut data = external_data(vec![0], vec![], load, vec![]);
         data.load_seasonal_stats = vec![LoadSeasonalStatsRow {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             mean_mw: 999.0,
             std_mw: 0.0,

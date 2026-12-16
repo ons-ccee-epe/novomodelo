@@ -40,7 +40,7 @@ pub fn write_varying_external_deck(case: &Path) {
     );
     write_external_library(
         &scenarios.join("external_load_scenarios.parquet"),
-        "bus_id",
+        "load_id",
         "value_mw",
         &LOAD_MW,
     );

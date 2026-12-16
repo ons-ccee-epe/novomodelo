@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::{
-    Bus, EnergyContract, EntityId, ExternalLoadRow, Hydro, Line, Load, LoadModel,
+    Bus, EnergyContract, EntityId, ExternalLoadRow, Hydro, Line, Load, LoadModel, LoadSeriesRow,
     NonControllableSource, PumpingStation, Stage, Thermal, ValidationError,
 };
 
@@ -284,36 +284,50 @@ fn validate_load_refs(
     }
 }
 
-/// Require every load cited by `load_models` and `external_load_rows` to be declared
-/// in `load_index`, appending one error per distinct undeclared id and per record
-/// type (not per row), in first-occurrence order.
+/// Require every load cited by `load_models`, `load_series` and `external_load_rows` to
+/// be declared in `load_index`, appending one error per distinct undeclared id and per
+/// record type (not per row), in first-occurrence order.
 pub(crate) fn validate_load_model_refs(
     load_models: &[LoadModel],
+    load_series: &[LoadSeriesRow],
     external_load_rows: &[ExternalLoadRow],
     load_index: &HashMap<EntityId, usize>,
     errors: &mut Vec<ValidationError>,
 ) {
-    let mut reported = BTreeSet::new();
-    for model in load_models {
-        if !load_index.contains_key(&model.load_id) && reported.insert(model.load_id) {
-            errors.push(ValidationError::InvalidReference {
-                source_entity_type: "LoadModel",
-                source_id: model.load_id,
-                field_name: "load_id",
-                referenced_id: model.load_id,
-                expected_type: "Load",
-            });
-        }
-    }
+    push_undeclared_load_refs(
+        "LoadModel",
+        load_models.iter().map(|m| m.load_id),
+        load_index,
+        errors,
+    );
+    push_undeclared_load_refs(
+        "LoadSeriesRow",
+        load_series.iter().map(|r| r.load_id),
+        load_index,
+        errors,
+    );
+    push_undeclared_load_refs(
+        "ExternalLoadRow",
+        external_load_rows.iter().map(|r| r.load_id),
+        load_index,
+        errors,
+    );
+}
 
+fn push_undeclared_load_refs(
+    source_entity_type: &'static str,
+    cited: impl Iterator<Item = EntityId>,
+    load_index: &HashMap<EntityId, usize>,
+    errors: &mut Vec<ValidationError>,
+) {
     let mut reported = BTreeSet::new();
-    for row in external_load_rows {
-        if !load_index.contains_key(&row.load_id) && reported.insert(row.load_id) {
+    for load_id in cited {
+        if !load_index.contains_key(&load_id) && reported.insert(load_id) {
             errors.push(ValidationError::InvalidReference {
-                source_entity_type: "ExternalLoadRow",
-                source_id: row.load_id,
+                source_entity_type,
+                source_id: load_id,
                 field_name: "load_id",
-                referenced_id: row.load_id,
+                referenced_id: load_id,
                 expected_type: "Load",
             });
         }

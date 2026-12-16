@@ -1872,14 +1872,6 @@ fn d14_block_factors() {
     let scenarios_dir = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios_dir).expect("create scenarios dir");
 
-    write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 20.0, 0.0), (0, 1, 20.0, 0.0)],
-    );
-
     // Empty inflow stats: D14 has no hydros.
     write_seasonal_stats(
         &scenarios_dir.join("inflow_seasonal_stats.parquet"),
@@ -2019,14 +2011,6 @@ fn d15_non_controllable_source() {
     let scenarios_dir = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios_dir).expect("create scenarios dir");
 
-    write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 80.0, 0.0), (0, 1, 80.0, 0.0)],
-    );
-
     // Empty inflow stats: D15 has no hydros.
     write_seasonal_stats(
         &scenarios_dir.join("inflow_seasonal_stats.parquet"),
@@ -2067,7 +2051,7 @@ fn d15_non_controllable_source() {
 /// curtailed and the thermal never dispatches. `reverse_declaration` lists the
 /// sources in descending `id` order.
 fn d15_zero_curtailment_case(reverse_declaration: bool) -> tempfile::TempDir {
-    use crate::common::parquet_fixtures::write_seasonal_stats;
+    use crate::common::parquet_fixtures::{write_load_series, write_seasonal_stats};
     use arrow::array::{Float64Array, Int32Array};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
@@ -2103,14 +2087,11 @@ fn d15_zero_curtailment_case(reverse_declaration: bool) -> tempfile::TempDir {
         v["non_controllable_sources"] = serde_json::Value::Array(sources);
     });
 
-    let scenarios = case.join("scenarios");
-    write_seasonal_stats(
-        &scenarios.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 40.0, 0.0), (0, 1, 40.0, 0.0)],
+    write_load_series(
+        &case.join("system/load_series.parquet"),
+        &[(0, 0, 40.0), (0, 1, 40.0)],
     );
+    let scenarios = case.join("scenarios");
     write_seasonal_stats(
         &scenarios.join("inflow_seasonal_stats.parquet"),
         "hydro_id",
@@ -2909,14 +2890,6 @@ fn d21_min_outflow_regression() {
     std::fs::create_dir_all(&scenarios_dir).expect("create scenarios dir");
 
     write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 20.0, 0.0), (0, 1, 20.0, 0.0)],
-    );
-
-    write_seasonal_stats(
         &scenarios_dir.join("inflow_seasonal_stats.parquet"),
         "hydro_id",
         "mean_m3s",
@@ -3090,14 +3063,6 @@ fn d22_per_block_min_outflow() {
     std::fs::create_dir_all(&scenarios_dir).expect("create scenarios dir");
 
     write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 20.0, 0.0), (0, 1, 20.0, 0.0)],
-    );
-
-    write_seasonal_stats(
         &scenarios_dir.join("inflow_seasonal_stats.parquet"),
         "hydro_id",
         "mean_m3s",
@@ -3222,14 +3187,6 @@ fn d23_bidirectional_withdrawal() {
 
     let scenarios_dir = case_dir.join("scenarios");
     std::fs::create_dir_all(&scenarios_dir).expect("create scenarios dir");
-
-    write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 80.0, 0.0), (0, 1, 80.0, 0.0)],
-    );
 
     write_seasonal_stats(
         &scenarios_dir.join("inflow_seasonal_stats.parquet"),
@@ -3470,14 +3427,6 @@ fn d24_productivity_override() {
         "mean_m3s",
         "std_m3s",
         &[(0, 0, 40.0, 0.0), (0, 1, 10.0, 0.0)],
-    );
-
-    write_seasonal_stats(
-        &scenarios_dir.join("load_seasonal_stats.parquet"),
-        "bus_id",
-        "mean_mw",
-        "std_mw",
-        &[(0, 0, 80.0, 0.0), (0, 1, 80.0, 0.0)],
     );
 
     let (result, scenario_results, _summary) = run_with_simulation(case_dir);
@@ -13435,6 +13384,10 @@ mod stored_energy_fixture_json {
   ]
 }"#;
 
+    pub(super) const LOADS_JSON: &str = r#"{
+  "loads": [ { "id": 0, "name": "B0", "bus_id": 0 } ]
+}"#;
+
     pub(super) const LINES_JSON: &str = r#"{ "lines": [] }"#;
 }
 
@@ -13455,10 +13408,12 @@ mod security_curve_integrated_productivity_equivalence {
     };
 
     use crate::common::build_setup_for_case;
-    use crate::common::parquet_fixtures::{write_hydro_geometry, write_seasonal_stats};
+    use crate::common::parquet_fixtures::{
+        write_hydro_geometry, write_load_series, write_seasonal_stats,
+    };
 
     use super::stored_energy_fixture_json::{
-        BUSES_JSON, INITIAL_CONDITIONS_JSON, LINES_JSON, PENALTIES_JSON, STAGES_JSON,
+        BUSES_JSON, INITIAL_CONDITIONS_JSON, LINES_JSON, LOADS_JSON, PENALTIES_JSON, STAGES_JSON,
     };
 
     /// `(hydro_id, stage_id, equivalent_productivity_mw_per_m3s,
@@ -13669,6 +13624,7 @@ mod security_curve_integrated_productivity_equivalence {
         )
         .expect("write initial_conditions.json");
         std::fs::write(root.join("system/buses.json"), BUSES_JSON).expect("write buses.json");
+        std::fs::write(root.join("system/loads.json"), LOADS_JSON).expect("write loads.json");
         std::fs::write(root.join("system/lines.json"), LINES_JSON).expect("write lines.json");
         std::fs::write(root.join("system/thermals.json"), THERMALS_JSON)
             .expect("write thermals.json");
@@ -13752,12 +13708,9 @@ mod security_curve_integrated_productivity_equivalence {
                 (1, 1, 0.0, 0.0),
             ],
         );
-        write_seasonal_stats(
-            &root.join("scenarios/load_seasonal_stats.parquet"),
-            "bus_id",
-            "mean_mw",
-            "std_mw",
-            &[(0, 0, 80.0, 0.0), (0, 1, 80.0, 0.0)],
+        write_load_series(
+            &root.join("system/load_series.parquet"),
+            &[(0, 0, 80.0), (0, 1, 80.0)],
         );
 
         tmp
@@ -13945,12 +13898,14 @@ mod stored_energy_columns_determinism {
     use novomodelo_sddp::setup::prepare_stochastic;
     use novomodelo_sddp::{SimulationHydroResult, SimulationScenarioResult};
 
-    use crate::common::parquet_fixtures::{write_hydro_geometry, write_seasonal_stats};
+    use crate::common::parquet_fixtures::{
+        write_hydro_geometry, write_load_series, write_seasonal_stats,
+    };
     use crate::common::permute::permute_case;
     use crate::common::{build_setup_for_case, run_simulation};
 
     use super::stored_energy_fixture_json::{
-        BUSES_JSON, INITIAL_CONDITIONS_JSON, LINES_JSON, PENALTIES_JSON, STAGES_JSON,
+        BUSES_JSON, INITIAL_CONDITIONS_JSON, LINES_JSON, LOADS_JSON, PENALTIES_JSON, STAGES_JSON,
     };
 
     /// Fixed seed for the declaration-order-invariance probe, matching the
@@ -14026,6 +13981,7 @@ mod stored_energy_columns_determinism {
         )
         .expect("write initial_conditions.json");
         std::fs::write(root.join("system/buses.json"), BUSES_JSON).expect("write buses.json");
+        std::fs::write(root.join("system/loads.json"), LOADS_JSON).expect("write loads.json");
         std::fs::write(root.join("system/lines.json"), LINES_JSON).expect("write lines.json");
         std::fs::write(root.join("system/thermals.json"), THERMALS_JSON)
             .expect("write thermals.json");
@@ -14057,12 +14013,9 @@ mod stored_energy_columns_determinism {
                 (1, 1, 10.0, 0.0),
             ],
         );
-        write_seasonal_stats(
-            &root.join("scenarios/load_seasonal_stats.parquet"),
-            "bus_id",
-            "mean_mw",
-            "std_mw",
-            &[(0, 0, 40.0, 0.0), (0, 1, 35.0, 0.0)],
+        write_load_series(
+            &root.join("system/load_series.parquet"),
+            &[(0, 0, 40.0), (0, 1, 35.0)],
         );
 
         tmp

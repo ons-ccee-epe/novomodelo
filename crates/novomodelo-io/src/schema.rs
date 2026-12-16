@@ -25,15 +25,12 @@ use crate::{
     },
     legacy::{initial_conditions::RawInitialConditions, post_study_stages::RawPostStudyStagesFile},
     penalties::RawPenalties,
-    scenarios::{
-        correlation::RawCorrelationFile, load_factors::RawLoadFactorsFile,
-        non_controllable_factors::RawNcsFactorsFile,
-    },
+    scenarios::{correlation::RawCorrelationFile, non_controllable_factors::RawNcsFactorsFile},
     stages::RawStagesFile,
     system::{
         buses::RawBusFile, energy_contracts::RawContractFile, hydros::RawHydroFile,
-        lines::RawLineFile, non_controllable::RawNcsFile, pumping_stations::RawPumpingFile,
-        thermals::RawThermalFile,
+        lines::RawLineFile, loads::RawLoadFile, non_controllable::RawNcsFile,
+        pumping_stations::RawPumpingFile, thermals::RawThermalFile,
     },
 };
 
@@ -91,6 +88,7 @@ pub fn generate_schemas() -> Result<Vec<(String, Value)>, Error> {
             "pumping_stations.schema.json",
             schemars::schema_for!(RawPumpingFile),
         ),
+        ("loads.schema.json", schemars::schema_for!(RawLoadFile)),
         ("stages.schema.json", schemars::schema_for!(RawStagesFile)),
         (
             "boundary_conditions.schema.json",
@@ -100,10 +98,6 @@ pub fn generate_schemas() -> Result<Vec<(String, Value)>, Error> {
         (
             "generic_constraints.schema.json",
             schemars::schema_for!(RawGenericConstraintsFile),
-        ),
-        (
-            "load_factors.schema.json",
-            schemars::schema_for!(RawLoadFactorsFile),
         ),
         (
             "non_controllable_factors.schema.json",
@@ -406,11 +400,11 @@ mod tests {
             "energy_contracts.schema.json",
             "non_controllable_sources.schema.json",
             "pumping_stations.schema.json",
+            "loads.schema.json",
             "stages.schema.json",
             "boundary_conditions.schema.json",
             "penalties.schema.json",
             "generic_constraints.schema.json",
-            "load_factors.schema.json",
             "non_controllable_factors.schema.json",
         ];
 

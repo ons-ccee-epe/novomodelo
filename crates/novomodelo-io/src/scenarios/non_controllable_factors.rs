@@ -1,6 +1,6 @@
 //! Parsing for `scenarios/non_controllable_factors.json` — per-NCS-per-stage
-//! block-level generation scaling factors. Mirrors `load_factors.json`
-//! parsing, keyed by `ncs_id` instead of `bus_id`.
+//! block-level generation scaling factors, sharing [`BlockFactor`] with the
+//! per-load block profile.
 
 use novomodelo_core::EntityId;
 use serde::Deserialize;

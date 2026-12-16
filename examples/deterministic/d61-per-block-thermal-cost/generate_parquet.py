@@ -5,7 +5,7 @@ Run with: uv run --with pyarrow python generate_parquet.py
 
 Produces:
   - scenarios/inflow_seasonal_stats.parquet
-  - scenarios/load_seasonal_stats.parquet
+  - system/load_series.parquet
   - constraints/thermal_bounds.parquet
 
 Case: 1 bus (B0) with a deterministic 100.0 MW load, two thermals -- T-A (id 0,
@@ -89,31 +89,29 @@ inflow_table = pa.table(
 )
 write_table(inflow_table, "scenarios/inflow_seasonal_stats.parquet")
 
-# ── scenarios/load_seasonal_stats.parquet ──────────────────────────────────
+# ── system/load_series.parquet ─────────────────────────────────────────────
 #
-# Schema: bus_id (INT32), stage_id (INT32), mean_mw (FLOAT64), std_mw (FLOAT64)
+# Schema: load_id (INT32), stage_id (INT32), value_mw (FLOAT64)
 #
-# Deterministic (std=0) 100.0 MW load on B0, constant across both stages.
+# Deterministic 100.0 MW series for load 0 (bus B0), constant across both stages.
 
 load_schema = pa.schema(
     [
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("mean_mw", pa.float64(), nullable=False),
-        pa.field("std_mw", pa.float64(), nullable=False),
+        pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
 
 load_table = pa.table(
     {
-        "bus_id": pa.array([0, 0], type=pa.int32()),
+        "load_id": pa.array([0, 0], type=pa.int32()),
         "stage_id": pa.array([0, 1], type=pa.int32()),
-        "mean_mw": pa.array([100.0, 100.0], type=pa.float64()),
-        "std_mw": pa.array([0.0, 0.0], type=pa.float64()),
+        "value_mw": pa.array([100.0, 100.0], type=pa.float64()),
     },
     schema=load_schema,
 )
-write_table(load_table, "scenarios/load_seasonal_stats.parquet")
+write_table(load_table, "system/load_series.parquet")
 
 # ── constraints/thermal_bounds.parquet ─────────────────────────────────────
 #

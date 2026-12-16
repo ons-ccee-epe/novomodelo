@@ -607,18 +607,36 @@ fn test_external_load_scenarios_wired_into_system() {
     use std::sync::Arc;
 
     let dir = TempDir::new().unwrap();
-    helpers::make_minimal_case(&dir);
+    helpers::make_multi_entity_case(&dir);
+    helpers::write_file(
+        dir.path(),
+        "system/loads.json",
+        r#"{ "loads": [{ "id": 1, "name": "LOAD_1", "bus_id": 1 }] }"#,
+    );
+    helpers::write_file(
+        dir.path(),
+        "config.json",
+        r#"{
+        "training": {
+            "selection": {"method": "sampled", "forward_passes": 10},
+            "stopping_rules": [
+                { "type": "iteration_limit", "limit": 100 }
+            ],
+            "scenario_source": { "seed": 42, "load": { "scheme": "external" } }
+        }
+    }"#,
+    );
 
     let mut stage_ids: Vec<i32> = Vec::with_capacity(6);
     let mut scenario_ids: Vec<i32> = Vec::with_capacity(6);
-    let mut bus_ids: Vec<i32> = Vec::with_capacity(6);
+    let mut load_ids: Vec<i32> = Vec::with_capacity(6);
     let mut values: Vec<f64> = Vec::with_capacity(6);
 
     for stage_id in 0_i32..2 {
         for scenario_id in 0_i32..3 {
             stage_ids.push(stage_id);
             scenario_ids.push(scenario_id);
-            bus_ids.push(1);
+            load_ids.push(1);
             values.push(100.0 + f64::from(stage_id) * 50.0 + f64::from(scenario_id) * 10.0);
         }
     }
@@ -626,7 +644,7 @@ fn test_external_load_scenarios_wired_into_system() {
     let schema = Arc::new(Schema::new(vec![
         Field::new("stage_id", DataType::Int32, false),
         Field::new("scenario_id", DataType::Int32, false),
-        Field::new("bus_id", DataType::Int32, false),
+        Field::new("load_id", DataType::Int32, false),
         Field::new("value_mw", DataType::Float64, false),
     ]));
     let batch = RecordBatch::try_new(
@@ -634,7 +652,7 @@ fn test_external_load_scenarios_wired_into_system() {
         vec![
             Arc::new(Int32Array::from(stage_ids)),
             Arc::new(Int32Array::from(scenario_ids)),
-            Arc::new(Int32Array::from(bus_ids)),
+            Arc::new(Int32Array::from(load_ids)),
             Arc::new(Float64Array::from(values)),
         ],
     )
@@ -653,7 +671,7 @@ fn test_external_load_scenarios_wired_into_system() {
     assert_eq!(
         system.external_load_scenarios().len(),
         6,
-        "system.external_load_scenarios() must have 6 rows (2 stages × 3 scenarios × 1 bus)"
+        "system.external_load_scenarios() must have 6 rows (2 stages × 3 scenarios × 1 load)"
     );
     for row in system.external_load_scenarios() {
         assert!(

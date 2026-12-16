@@ -1,0 +1,30 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ons-ccee-epe/novomodelo/refs/heads/main/schemas/loads.schema.json",
+  "loads": [
+    {
+      "id": 0,
+      "name": "SUDESTE",
+      "bus_id": 0
+    },
+    {
+      "id": 1,
+      "name": "SUL",
+      "bus_id": 1
+    },
+    {
+      "id": 2,
+      "name": "NORDESTE",
+      "bus_id": 2
+    },
+    {
+      "id": 3,
+      "name": "NORTE",
+      "bus_id": 3
+    },
+    {
+      "id": 4,
+      "name": "NOFICT1",
+      "bus_id": 4
+    }
+  ]
+}

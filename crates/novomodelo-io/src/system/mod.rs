@@ -10,8 +10,8 @@
 //!
 //! ## Optional files
 //!
-//! Five entity registries are optional: `lines.json`, `thermals.json`,
-//! `non_controllable_sources.json`, `pumping_stations.json`, and
+//! Six entity registries are optional: `lines.json`, `thermals.json`,
+//! `loads.json`, `non_controllable_sources.json`, `pumping_stations.json`, and
 //! `energy_contracts.json`. When the file is absent from the case directory the
 //! corresponding `load_*` wrapper (which accepts `Option<&Path>`) returns
 //! `Ok(Vec::new())` without error.
@@ -20,6 +20,7 @@ pub mod buses;
 pub mod energy_contracts;
 pub mod hydros;
 pub mod lines;
+pub mod loads;
 pub mod non_controllable;
 pub mod pumping_stations;
 pub mod thermals;
@@ -28,12 +29,14 @@ pub use buses::parse_buses;
 pub use energy_contracts::parse_energy_contracts;
 pub use hydros::parse_hydros;
 pub use lines::parse_lines;
+pub use loads::parse_loads;
 pub use non_controllable::parse_non_controllable_sources;
 pub use pumping_stations::parse_pumping_stations;
 pub use thermals::parse_thermals;
 
 use chrono::NaiveDate;
 use novomodelo_core::{
+    Load,
     entities::{EnergyContract, Line, NonControllableSource, PumpingStation, Thermal},
     penalty::GlobalPenaltyDefaults,
 };
@@ -86,6 +89,18 @@ pub fn load_lines(
 pub fn load_thermals(path: Option<&Path>) -> Result<Vec<Thermal>, LoadError> {
     match path {
         Some(p) => thermals::parse_thermals(p),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Load `system/loads.json`, or return an empty vec when absent.
+///
+/// # Errors
+///
+/// Propagates errors from [`parse_loads`] when `path` is `Some`.
+pub fn load_loads(path: Option<&Path>) -> Result<Vec<Load>, LoadError> {
+    match path {
+        Some(p) => loads::parse_loads(p),
         None => Ok(Vec::new()),
     }
 }
@@ -150,6 +165,15 @@ mod tests {
     #[test]
     fn test_load_thermals_none_returns_empty() {
         let result = load_thermals(None).unwrap();
+        assert!(
+            result.is_empty(),
+            "expected empty vec when path is None, got {result:?}"
+        );
+    }
+
+    #[test]
+    fn test_load_loads_none_returns_empty() {
+        let result = load_loads(None).unwrap();
         assert!(
             result.is_empty(),
             "expected empty vec when path is None, got {result:?}"

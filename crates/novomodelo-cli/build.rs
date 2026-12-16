@@ -19,12 +19,13 @@ const TEMPLATE_FILES: &[&str] = &[
     "penalties.json",
     "stages.json",
     "system/buses.json",
+    "system/loads.json",
+    "system/load_series.parquet",
     "system/hydros.json",
     "system/hydro_production_models.json",
     "system/lines.json",
     "system/thermals.json",
     "scenarios/inflow_seasonal_stats.parquet",
-    "scenarios/load_seasonal_stats.parquet",
 ];
 
 fn main() {

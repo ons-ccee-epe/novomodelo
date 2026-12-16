@@ -33,7 +33,8 @@ use novomodelo_core::{
     BlockBoundsCountsSpec, BoundsCountsSpec, BoundsDefaults, BusStagePenalties,
     ContractBlockBounds, ContractBlockOverride, HydroBlockBounds, HydroPenalties, HydroStageBounds,
     LineBlockBounds, LineStagePenalties, NcsStagePenalties, PenaltiesCountsSpec, PenaltiesDefaults,
-    PumpingBlockBounds, ResolvedBlockBounds, ResolvedBounds, ResolvedPenalties, ThermalBlockBounds,
+    PumpingBlockBounds, ResolvedBlockBounds, ResolvedBounds, ResolvedLoadFactors,
+    ResolvedPenalties, ThermalBlockBounds,
 };
 use novomodelo_core::{
     EntityId, HorizonGraph, HydroPastDefluence, InitialConditions, Load, PostStudyStage,
@@ -43,7 +44,7 @@ use novomodelo_core::{
         hydro::{Hydro, HydroGenerationModel},
         thermal::{AnticipatedConfig, Thermal},
     },
-    scenario::{InflowHistoryRow, InflowModel, LoadModel, SamplingScheme},
+    scenario::{InflowHistoryRow, InflowModel, LoadModel, LoadSeriesRow, SamplingScheme},
     temporal::{
         Block, NoiseMethod, PolicyGraphType, ScenarioSourceConfig, SeasonMap, Stage,
         StageLagTransition, StageStateConfig,
@@ -1666,6 +1667,177 @@ fn the_load_buses_add_the_buses_of_the_noise_member_loads_to_those_of_the_load_m
         super::buses_with_load(&system, &[EntityId(7)]),
         [EntityId(1), EntityId(2)]
     );
+}
+
+#[test]
+fn series_load_bus_is_a_load_bus() {
+    let system = SystemBuilder::new()
+        .buses(
+            [1, 2]
+                .into_iter()
+                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
+                .collect(),
+        )
+        .loads(vec![
+            make_load(LoadSpec {
+                id: 1,
+                name: "L1".into(),
+                bus_id: 1,
+            }),
+            make_load(LoadSpec {
+                id: 7,
+                name: "L7".into(),
+                bus_id: 2,
+            }),
+        ])
+        .load_series(vec![series_row(1, 0, 100.0)])
+        .build()
+        .expect("valid system");
+
+    assert!(system.load_models().is_empty());
+    assert_eq!(super::buses_with_load(&system, &[]), [EntityId(1)]);
+}
+
+fn model_row(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
+    LoadModel {
+        load_id: EntityId(load_id),
+        stage_id,
+        mean_mw,
+        std_mw,
+    }
+}
+
+fn series_row(load_id: i32, stage_id: i32, value_mw: f64) -> LoadSeriesRow {
+    LoadSeriesRow {
+        load_id: EntityId(load_id),
+        stage_id,
+        value_mw,
+    }
+}
+
+/// [`minimal_system`] with the loads `1..=n_loads`, each at the bus of its own id, over the given
+/// load declarations and per-block load factors.
+fn system_with_load_declarations(
+    n_loads: i32,
+    load_models: &[LoadModel],
+    load_series: &[LoadSeriesRow],
+    load_factors: &ResolvedLoadFactors,
+) -> System {
+    let base = minimal_system(2);
+    let ids: Vec<i32> = (1..=n_loads).collect();
+    test_support::build_with_resolved_tables(
+        || {
+            let mut buses = base.buses().to_vec();
+            buses.extend((2..=n_loads).map(|id| {
+                let mut bus = base.buses()[0].clone();
+                bus.id = EntityId(id);
+                bus.name = format!("B{id}");
+                bus
+            }));
+            SystemBuilder::new()
+                .buses(buses)
+                .loads(loads_for(&ids))
+                .thermals(base.thermals().to_vec())
+                .hydros(base.hydros().to_vec())
+                .stages(base.stages().to_vec())
+                .inflow_models(base.inflow_models().to_vec())
+                .load_models(load_models.to_vec())
+                .load_series(load_series.to_vec())
+                .resolved_load_factors(load_factors.clone())
+                .policy_graph(base.policy_graph().clone())
+        },
+        |_, _, _| {},
+    )
+}
+
+fn deterministic_load_bits(setup: &StudySetup) -> Vec<Vec<u64>> {
+    setup
+        .inputs
+        .stage_data
+        .stage_templates
+        .deterministic_loads_per_stage
+        .iter()
+        .map(|loads| loads.iter().map(|mw| mw.to_bits()).collect())
+        .collect()
+}
+
+/// A load with fractional means and a non-unit block profile, declared as a zero-deviation model
+/// or as a series, builds the same stage LPs: the same bits of every bus load, and the same
+/// canonical facts, among them the `lp.deterministic_loads` group.
+#[test]
+fn series_load_builds_the_same_lp_as_a_zero_std_model() {
+    let means_mw = [0.1 + 0.2 + 100.0, 123.456_789_012_345_67];
+    let factors = [0.92, 1.08];
+    let mut load_factors = ResolvedLoadFactors::new(1, 2, 1);
+    for (stage, factor) in factors.into_iter().enumerate() {
+        load_factors.set(0, stage, 0, factor);
+    }
+    let as_model: Vec<LoadModel> = (0..)
+        .zip(means_mw)
+        .map(|(stage, mean_mw)| model_row(1, stage, mean_mw, 0.0))
+        .collect();
+    let as_series: Vec<LoadSeriesRow> = (0..)
+        .zip(means_mw)
+        .map(|(stage, mean_mw)| series_row(1, stage, mean_mw))
+        .collect();
+    let model_system = system_with_load_declarations(1, &as_model, &[], &load_factors);
+    let series_system = system_with_load_declarations(1, &[], &as_series, &load_factors);
+    assert!(series_system.load_models().is_empty());
+    assert!(model_system.load_series().is_empty());
+
+    let model_setup = setup_from_system(&model_system);
+    let series_setup = setup_from_system(&series_system);
+
+    let expected: Vec<Vec<u64>> = means_mw
+        .iter()
+        .zip(factors)
+        .map(|(mean_mw, factor)| vec![(mean_mw * factor).to_bits()])
+        .collect();
+    assert_eq!(deterministic_load_bits(&model_setup), expected);
+    assert_eq!(deterministic_load_bits(&series_setup), expected);
+    let facts = test_support::template_fact_groups(&series_setup);
+    assert!(facts.contains_key("lp.deterministic_loads"));
+    assert_eq!(facts, test_support::template_fact_groups(&model_setup));
+    test_support::assert_all_templates_byte_identical(
+        &series_setup.inputs.stage_data.stage_templates.templates,
+        &model_setup.inputs.stage_data.stage_templates.templates,
+        "series vs zero-std model",
+    );
+}
+
+/// Bus 1 serves the noise member D, bus 2 the series-only load C, declared at stage 0 alone.
+#[test]
+fn series_load_stage_without_a_row_or_model_loads_zero() {
+    let load_models = [model_row(1, 0, 100.0, 10.0), model_row(1, 1, 100.0, 10.0)];
+    let system = system_with_load_declarations(
+        2,
+        &load_models,
+        &[series_row(2, 0, 50.5)],
+        &ResolvedLoadFactors::empty(),
+    );
+    let bus_position = |id: i32| {
+        system
+            .buses()
+            .iter()
+            .position(|bus| bus.id == EntityId(id))
+            .expect("a declared bus")
+    };
+    let (d_bus, c_bus) = (bus_position(1), bus_position(2));
+
+    let setup = setup_from_system(&system);
+
+    let loads = &setup
+        .inputs
+        .stage_data
+        .stage_templates
+        .deterministic_loads_per_stage;
+    assert_eq!(
+        loads[0][d_bus], 0.0,
+        "the noise member's row is patched per solve"
+    );
+    assert_eq!(loads[0][c_bus], 50.5);
+    assert_eq!(loads[1][d_bus], 0.0);
+    assert_eq!(loads[1][c_bus], 0.0, "no series row at stage 1");
 }
 
 /// derived: constraint 800 bounds `hydro_generation(3)` below only, so its soft row takes one

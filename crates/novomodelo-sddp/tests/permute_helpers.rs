@@ -64,6 +64,80 @@ fn permute_case_reorders_a_whitelisted_registry_and_seeds_differ() {
     );
 }
 
+/// Every row of `path` rendered as one string per row (all columns joined),
+/// in file order.
+fn parquet_rows(path: &Path) -> Vec<String> {
+    use arrow::util::display::{ArrayFormatter, FormatOptions};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+    let file = std::fs::File::open(path).expect("open parquet");
+    let reader = ParquetRecordBatchReaderBuilder::try_new(file)
+        .expect("parquet builder")
+        .build()
+        .expect("parquet reader");
+    let options = FormatOptions::default();
+    let mut rows = Vec::new();
+    for batch in reader {
+        let batch = batch.expect("record batch");
+        let formatters: Vec<_> = batch
+            .columns()
+            .iter()
+            .map(|col| ArrayFormatter::try_new(col.as_ref(), &options).expect("formatter"))
+            .collect();
+        for row in 0..batch.num_rows() {
+            let cells: Vec<String> = formatters
+                .iter()
+                .map(|f| f.value(row).to_string())
+                .collect();
+            rows.push(cells.join("|"));
+        }
+    }
+    rows
+}
+
+/// The rows of a row-shuffled parquet table must change order, depend on the
+/// seed, and keep the same multiset (no row added, dropped or mutated).
+#[test]
+fn permute_case_shuffles_load_series_rows_and_seeds_differ() {
+    const SERIES: &str = "system/load_series.parquet";
+    let base_dir = fixture_dir();
+    let base_rows = parquet_rows(&base_dir.join(SERIES));
+    assert!(
+        base_rows.len() >= 3,
+        "the fixture's {SERIES} must carry several rows, got {}",
+        base_rows.len()
+    );
+    let mut sorted_base = base_rows.clone();
+    sorted_base.sort();
+
+    let mut distinct_orderings = std::collections::HashSet::new();
+    let mut any_reordered = false;
+
+    for seed in REORDER_PROBE_SEEDS {
+        let permuted = permute_case(&base_dir, seed);
+        let rows = parquet_rows(&permuted.path().join(SERIES));
+
+        let mut sorted = rows.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted_base, sorted,
+            "seed {seed}: row shuffle must not add/drop/mutate rows"
+        );
+
+        any_reordered |= rows != base_rows;
+        distinct_orderings.insert(rows);
+    }
+
+    assert!(
+        any_reordered,
+        "at least one seed in {REORDER_PROBE_SEEDS:?} must reorder the rows of {SERIES}"
+    );
+    assert!(
+        distinct_orderings.len() >= 2,
+        "seeds in {REORDER_PROBE_SEEDS:?} must produce different row orders of {SERIES}"
+    );
+}
+
 #[test]
 fn permute_case_copies_non_whitelisted_files_byte_for_byte_and_skips_output() {
     let base_dir = fixture_dir();

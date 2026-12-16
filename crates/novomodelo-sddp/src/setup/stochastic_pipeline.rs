@@ -177,14 +177,14 @@ pub fn build_ncs_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<Bloc
     entries
 }
 
-/// Load entity factor entries from `System::resolved_load_factors()` for every bus,
+/// Load entity factor entries from `System::resolved_load_factors()` for every load,
 /// never only those with a load model: the load normal's entities are the sampling
 /// scheme's noise members (`System::load_noise_member_ids`).
 fn build_load_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<BlockFactorPair>)> {
     let study_stages: Vec<_> = system.stages().iter().filter(|s| s.id >= 0).collect();
 
-    let mut entries = Vec::with_capacity(system.buses().len() * study_stages.len());
-    for (bus_idx, bus) in system.buses().iter().enumerate() {
+    let mut entries = Vec::with_capacity(system.loads().len() * study_stages.len());
+    for (load_idx, load) in system.loads().iter().enumerate() {
         for (stage_idx, stage) in study_stages.iter().enumerate() {
             #[expect(
                 clippy::cast_possible_truncation,
@@ -198,11 +198,11 @@ fn build_load_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<BlockFa
                 .map(|(block_idx, _)| {
                     let factor = system
                         .resolved_load_factors()
-                        .factor(bus_idx, stage_idx, block_idx);
+                        .factor(load_idx, stage_idx, block_idx);
                     (block_idx as i32, factor)
                 })
                 .collect();
-            entries.push((bus.id, stage.id, block_pairs));
+            entries.push((load.id, stage.id, block_pairs));
         }
     }
     entries
@@ -430,7 +430,7 @@ mod tests {
     use chrono::NaiveDate;
     use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
-        HorizonGraph, HydroPenalties, InitialConditions, SystemBuilder,
+        HorizonGraph, HydroPenalties, InitialConditions, ResolvedLoadFactors, SystemBuilder,
         entities::bus::DeficitSegment,
         scenario::{
             ExternalLoadRow, ExternalScenarioRow, InflowHistoryRow, InflowModel, LoadModel,
@@ -441,7 +441,6 @@ mod tests {
         },
     };
     use novomodelo_io::constraints::ScenarioLayer;
-    use novomodelo_io::scenarios::parse_load_factors;
     use novomodelo_stochastic::par::lag_transition::{
         derive_downstream_par_order, precompute_stage_lag_transitions,
     };
@@ -2191,21 +2190,71 @@ mod tests {
     }
 
     #[test]
-    fn load_factor_entries_reproduce_load_factors_json_on_every_committed_deck() {
+    fn load_factor_entries_follow_the_load_order_not_the_bus_order() {
+        let mut factors = ResolvedLoadFactors::new(2, 1, 2);
+        factors.set(0, 0, 0, 0.5);
+        factors.set(0, 0, 1, 0.25);
+        factors.set(1, 0, 0, 2.0);
+        factors.set(1, 0, 1, 3.0);
+        let buses = [1, 2].map(|id| builders::make_bus(EntityId(id), BusSpec::default()));
+        let loads = [(3, 2), (7, 1)].map(|(id, bus_id)| {
+            make_load(LoadSpec {
+                id,
+                name: format!("L{id}"),
+                bus_id,
+            })
+        });
+        let stage = builders::make_stage(
+            0,
+            StageSpec {
+                blocks: (0..2)
+                    .map(|index| Block {
+                        index,
+                        name: format!("B{index}"),
+                        duration_hours: 372.0,
+                    })
+                    .collect(),
+                ..StageSpec::default()
+            },
+        );
+        let system = crate::test_support::build_with_resolved_tables(
+            || {
+                SystemBuilder::new()
+                    .buses(buses.to_vec())
+                    .loads(loads.to_vec())
+                    .stages(vec![stage.clone()])
+                    .resolved_load_factors(factors.clone())
+            },
+            |_, _, _| {},
+        );
+
+        assert_eq!(
+            build_load_factor_entries(&system),
+            vec![
+                (EntityId(3), 0, vec![(0, 0.5), (1, 0.25)]),
+                (EntityId(7), 0, vec![(0, 2.0), (1, 3.0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn load_factor_entries_reproduce_load_block_factors_on_every_committed_deck() {
         let mut compared = 0_usize;
         let mut saw_non_unit_factor = false;
         let mut failures: Vec<String> = Vec::new();
 
         for deck in committed_decks() {
-            let path = deck.dir.join("scenarios").join("load_factors.json");
+            let path = deck.dir.join("system").join("load_block_factors.parquet");
             if !path.is_file() {
                 continue;
             }
             let system = novomodelo_io::load_case(&deck.dir)
                 .unwrap_or_else(|e| panic!("{}: the case must load: {e}", deck.key));
 
-            let file_entries = parse_load_factors(&path)
-                .unwrap_or_else(|e| panic!("{}: load_factors.json must parse: {e}", deck.key));
+            let file_entries =
+                novomodelo_io::load_load_block_factors(Some(&path)).unwrap_or_else(|e| {
+                    panic!("{}: load_block_factors.parquet must parse: {e}", deck.key)
+                });
             let file_pairs: Vec<Vec<BlockFactorPair>> = file_entries
                 .iter()
                 .map(|e| {
@@ -2218,7 +2267,7 @@ mod tests {
             let from_file: Vec<EntityFactorEntry<'_>> = file_entries
                 .iter()
                 .zip(&file_pairs)
-                .map(|(e, pairs)| (e.bus_id, e.stage_id, pairs.as_slice()))
+                .map(|(e, pairs)| (e.load_id, e.stage_id, pairs.as_slice()))
                 .collect();
 
             let table_entries = build_load_factor_entries(&system);
@@ -2277,7 +2326,7 @@ mod tests {
 
         assert!(
             compared > 0,
-            "no committed deck has scenarios/load_factors.json"
+            "no committed deck has system/load_block_factors.parquet"
         );
         assert!(
             saw_non_unit_factor,
@@ -2285,7 +2334,7 @@ mod tests {
         );
         assert!(
             failures.is_empty(),
-            "the table entries diverge from load_factors.json on {} deck(s):\n{}",
+            "the table entries diverge from load_block_factors.parquet on {} deck(s):\n{}",
             failures.len(),
             failures.join("\n")
         );

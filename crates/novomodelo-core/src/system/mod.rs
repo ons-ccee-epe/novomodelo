@@ -9,10 +9,10 @@ use std::collections::HashMap;
 use crate::{
     Bus, CascadeTopology, CorrelationModel, EnergyContract, EntityId, ExternalLoadRow,
     ExternalNcsRow, ExternalScenarioRow, GenericConstraint, HorizonGraph, Hydro, InflowHistoryRow,
-    InflowModel, InitialConditions, Line, Load, LoadModel, NcsModel, NonControllableSource,
-    PostStudyStages, PumpingStation, ResolvedBounds, ResolvedGenericConstraintBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, SamplingScheme,
-    Stage, Thermal, ValidationError,
+    InflowModel, InitialConditions, Line, Load, LoadModel, LoadSeriesRow, NcsModel,
+    NonControllableSource, PostStudyStages, PumpingStation, ResolvedBounds,
+    ResolvedGenericConstraintBounds, ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors,
+    ResolvedPenalties, SamplingScheme, Stage, Thermal, ValidationError,
 };
 
 mod builder;
@@ -116,8 +116,10 @@ pub struct System {
 
     /// PAR(p) inflow model parameters, one entry per (hydro, stage) pair.
     inflow_models: Vec<InflowModel>,
-    /// Seasonal load statistics, one entry per (bus, stage) pair.
+    /// Seasonal load statistics, one entry per (load, stage) pair.
     load_models: Vec<LoadModel>,
+    /// Deterministic load demand, sorted by `(load_id, stage_id)`.
+    load_series: Vec<LoadSeriesRow>,
     /// NCS availability noise model parameters, one entry per (ncs, stage) pair.
     ncs_models: Vec<NcsModel>,
     /// Correlation model for stochastic inflow/load generation.
@@ -172,6 +174,7 @@ struct SystemRepr {
     resolved_ncs_factors: ResolvedNcsFactors,
     inflow_models: Vec<InflowModel>,
     load_models: Vec<LoadModel>,
+    load_series: Vec<LoadSeriesRow>,
     ncs_models: Vec<NcsModel>,
     correlation: CorrelationModel,
     initial_conditions: InitialConditions,
@@ -215,6 +218,7 @@ impl From<SystemRepr> for System {
             resolved_ncs_factors: repr.resolved_ncs_factors,
             inflow_models: repr.inflow_models,
             load_models: repr.load_models,
+            load_series: repr.load_series,
             ncs_models: repr.ncs_models,
             correlation: repr.correlation,
             initial_conditions: repr.initial_conditions,
@@ -449,11 +453,18 @@ impl System {
         &self.inflow_models
     }
 
-    /// Returns all load models in canonical order (by bus ID, then stage ID),
+    /// Returns all load models in canonical order (by load ID, then stage ID),
     /// checked at construction rather than merely asserted.
     #[must_use]
     pub fn load_models(&self) -> &[LoadModel] {
         &self.load_models
+    }
+
+    /// Returns the deterministic load series in canonical order (by load ID, then
+    /// stage ID), checked at construction rather than merely asserted.
+    #[must_use]
+    pub fn load_series(&self) -> &[LoadSeriesRow] {
+        &self.load_series
     }
 
     /// Canonical load-noise-member load IDs under `scheme` (load ids, not bus ids):
@@ -2119,6 +2130,74 @@ mod tests {
 
     #[cfg(feature = "serde")]
     #[test]
+    fn postcard_roundtrip_preserves_load_series_and_its_neighbouring_tables() {
+        let loads = vec![
+            make_load(LoadSpec {
+                id: 3,
+                name: "load-3".to_string(),
+                bus_id: 1,
+            }),
+            make_load(LoadSpec {
+                id: 5,
+                name: "load-5".to_string(),
+                bus_id: 1,
+            }),
+        ];
+        let load_series = vec![
+            LoadSeriesRow {
+                load_id: EntityId(3),
+                stage_id: 0,
+                value_mw: 120.5,
+            },
+            LoadSeriesRow {
+                load_id: EntityId(3),
+                stage_id: 1,
+                value_mw: 131.25,
+            },
+            LoadSeriesRow {
+                load_id: EntityId(5),
+                stage_id: 0,
+                value_mw: 77.0,
+            },
+        ];
+        let system = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec {
+                id: 1,
+                name: "bus-1".to_string(),
+                ..Default::default()
+            })])
+            .loads(loads)
+            .load_models(vec![LoadModel {
+                load_id: EntityId(5),
+                stage_id: 0,
+                mean_mw: 80.0,
+                std_mw: 8.0,
+            }])
+            .load_series(load_series.clone())
+            .ncs_models(vec![NcsModel {
+                ncs_id: EntityId(1),
+                stage_id: 0,
+                mean: 0.5,
+                std: 0.1,
+            }])
+            .external_load_scenarios(vec![ExternalLoadRow {
+                stage_id: 0,
+                scenario_id: 0,
+                load_id: EntityId(3),
+                value_mw: 110.0,
+            }])
+            .build()
+            .expect("series over declared loads must build");
+
+        let bytes = postcard::to_allocvec(&system).unwrap();
+        let deserialized: System = postcard::from_bytes(&bytes).unwrap();
+
+        assert_eq!(deserialized.load_series(), load_series.as_slice());
+        assert_eq!(system, deserialized);
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
     fn postcard_roundtrip_rebuilds_cascade_topology_bit_equal() {
         let hydro_12 = make_hydro(HydroSpec {
             id: 12,
@@ -2720,6 +2799,18 @@ mod tests {
             .resolved_ncs_factors(resolved_ncs_factors)
             .inflow_models(inflow_models)
             .load_models(load_models)
+            .load_series(vec![
+                LoadSeriesRow {
+                    load_id: EntityId(20),
+                    stage_id: 0,
+                    value_mw: 318.25,
+                },
+                LoadSeriesRow {
+                    load_id: EntityId(21),
+                    stage_id: 1,
+                    value_mw: 205.5,
+                },
+            ])
             .ncs_models(ncs_models)
             .correlation(correlation)
             .initial_conditions(initial_conditions)

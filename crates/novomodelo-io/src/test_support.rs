@@ -114,6 +114,58 @@ pub fn write_parquet_batches(batches: &[RecordBatch]) -> NamedTempFile {
     tmp
 }
 
+/// Write `batch` as a parquet file at `root/relative`, creating its parent
+/// directories, so a parser error names the deck-relative path.
+///
+/// # Panics
+///
+/// If the filesystem refuses to create the directories or write the file.
+#[allow(clippy::expect_used)]
+// Rationale: a failure here means the filesystem refused a create/write —
+// an environment fault, not a fixture condition.
+pub fn write_parquet_at(root: &Path, relative: &str, batch: &RecordBatch) {
+    let full = root.join(relative);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).expect("create parent directories");
+    }
+    let file = fs::File::create(&full).expect("create parquet file");
+    let mut writer = ArrowWriter::try_new(file, batch.schema(), None).expect("ArrowWriter");
+    writer.write(batch).expect("write batch");
+    writer.close().expect("close writer");
+}
+
+/// A `system/load_series.parquet` record batch: `load_id`, `stage_id`,
+/// `value_mw`.
+///
+/// # Panics
+///
+/// If the three slices do not share one length — a defect in the calling
+/// test.
+#[must_use]
+#[allow(clippy::expect_used)]
+// Rationale: the arrays come from the caller's own slices, so a `try_new`
+// failure means they have mismatched lengths — a defect in the calling test.
+pub fn make_load_series_batch(
+    load_ids: &[i32],
+    stage_ids: &[i32],
+    values_mw: &[f64],
+) -> RecordBatch {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("load_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("value_mw", DataType::Float64, false),
+    ]));
+    RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int32Array::from(load_ids.to_vec())),
+            Arc::new(Int32Array::from(stage_ids.to_vec())),
+            Arc::new(Float64Array::from(values_mw.to_vec())),
+        ],
+    )
+    .expect("caller's slices share one length")
+}
+
 // ── Stats-parser fixtures ─────────────────────────────────────────────────────
 
 /// A four-column seasonal-stats record batch: an id column, `stage_id`, a
@@ -842,6 +894,8 @@ pub(crate) fn base_parsed_data(stages: StagesData, buses: Vec<Bus>) -> ParsedDat
         thermals: vec![],
         hydros: vec![],
         lines: vec![],
+        loads: vec![],
+        load_series: vec![],
         non_controllable_sources: vec![],
         pumping_stations: vec![],
         energy_contracts: vec![],

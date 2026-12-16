@@ -16,23 +16,23 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 
 # ── external_load_scenarios.parquet ───────────────────────────────────────────
 #
-# Schema: stage_id (INT32), scenario_id (INT32), bus_id (INT32), value_mw (FLOAT64)
+# Schema: stage_id (INT32), scenario_id (INT32), load_id (INT32), value_mw (FLOAT64)
 #
-# One scenario (scenario_id=0) per stage, bus_id=1, a constant 123.0 MW at
+# One scenario (scenario_id=0) per stage, load_id=1, a constant 123.0 MW at
 # every stage -- sigma=0 by construction. This deck carries no
 # load_seasonal_stats.parquet at all, so the realized load can only come
 # from this external value, never a seasonal mean.
 
 load_stage_ids = [0, 1]
 load_scenario_ids = [0, 0]
-load_bus_ids = [1, 1]
+load_ids = [1, 1]
 load_values_mw = [123.0, 123.0]
 
 load_schema = pa.schema(
     [
         pa.field("stage_id", pa.int32(), nullable=False),
         pa.field("scenario_id", pa.int32(), nullable=False),
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
@@ -41,7 +41,7 @@ load_table = pa.table(
     {
         "stage_id": pa.array(load_stage_ids, type=pa.int32()),
         "scenario_id": pa.array(load_scenario_ids, type=pa.int32()),
-        "bus_id": pa.array(load_bus_ids, type=pa.int32()),
+        "load_id": pa.array(load_ids, type=pa.int32()),
         "value_mw": pa.array(load_values_mw, type=pa.float64()),
     },
     schema=load_schema,

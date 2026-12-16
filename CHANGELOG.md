@@ -9,8 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `novomodelo validate` refuses a load declared twice or a load of
+  `system/loads.json` with no series, model or external data. It warns when a
+  block profile's duration-weighted mean is not 1 or a load model has zero
+  standard deviation.
+
 ### Changed
 
+- **BREAKING:** loads are declared in `system/loads.json` (`id`, `name`,
+  `bus_id`); the deterministic load is `system/load_series.parquet`
+  (`load_id`, `stage_id`, `value_mw`). A case keyed by bus is refused;
+  reconvert it with novomodelo-bridge 0.24.0.
+- **BREAKING:** `scenarios/load_seasonal_stats.parquet` and
+  `scenarios/external_load_scenarios.parquet` are keyed by `load_id`; a
+  `bus_id` column is refused. Reconvert the case.
+- **BREAKING:** the block profile of each load is read from
+  `system/load_block_factors.parquet` (`load_id`, `stage_id`, `block_id`,
+  `factor`); `scenarios/load_factors.json` is refused.
+- **BREAKING:** the `load` ids in `scenarios/correlation.json` and the load
+  order of `scenarios/noise_openings.parquet` now refer to loads (`load_id`),
+  not buses.
 - **BREAKING:** the Python stochastic summary key `n_load_buses` is now
   `n_loads` (same value: the loads in the noise vector).
 

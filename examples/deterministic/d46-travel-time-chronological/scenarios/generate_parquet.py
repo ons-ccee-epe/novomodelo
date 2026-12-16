@@ -6,21 +6,21 @@ Run with: uv tool run --with pyarrow -- python3 generate_parquet.py
 
 Produces:
   - inflow_seasonal_stats.parquet
-  - load_seasonal_stats.parquet
+  - ../system/load_series.parquet
 
-Determinism: std_m3s = 0.0 and std_mw = 0.0 on every row, so each realized
-inflow/load equals its mean exactly (no per-opening noise) and the simulated
-trajectory is bit-reproducible.
+Determinism: std_m3s = 0.0 on every row and the load is a fixed series, so each
+realized inflow/load equals its given value exactly (no per-opening noise) and
+the simulated trajectory is bit-reproducible.
 
 Topology
 ========
 Cascade U (id 0) -> J (id 1): U carries travel_time_hours = 250.0 on its arc to
 J. Stage 0 is 720 h resolved into 3 chronological blocks of 240 h each; stage 1
 is a single 720 h block receiving whatever crosses the boundary. No
-`load_factors.json` is supplied, so every block keeps the default 1.0 factor
-(flat demand per block, no additional shaping). Both hydros have zero natural
-inflow: the exercise is driven by U's 100 hm3 initial storage delayed through
-the in-transit bucket, not by any inflow signal.
+`system/load_block_factors.parquet` is supplied, so every block keeps the
+default 1.0 factor (flat demand per block, no additional shaping). Both hydros
+have zero natural inflow: the exercise is driven by U's 100 hm3 initial storage
+delayed through the in-transit bucket, not by any inflow signal.
 """
 
 import os
@@ -71,37 +71,36 @@ inflow_path = os.path.join(script_dir, "inflow_seasonal_stats.parquet")
 pq.write_table(inflow_table, inflow_path, compression="zstd")
 print(f"wrote {len(inflow_table)} rows -> {inflow_path}")
 
-# ── load_seasonal_stats.parquet ───────────────────────────────────────────────
+# ── ../system/load_series.parquet ─────────────────────────────────────────────
 #
-# Schema: bus_id INT32, stage_id INT32, mean_mw FLOAT64, std_mw FLOAT64
+# Schema: load_id INT32, stage_id INT32, value_mw FLOAT64
 #
-# One bus (id 0); flat 1 MW at every stage (and, absent load_factors.json,
-# every block within a chronological stage); std 0.0 (deterministic).
-load_bus_ids = [0] * N_STAGES
+# One load (id 0, on bus 0); flat 1 MW at every stage (and, absent
+# system/load_block_factors.parquet, every block within a chronological stage).
+load_ids = [0] * N_STAGES
 load_stage_ids = list(range(N_STAGES))
-load_mean_mw = [1.0] * N_STAGES
-load_std_mw = [0.0] * N_STAGES
+load_value_mw = [1.0] * N_STAGES
 
 load_schema = pa.schema(
     [
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("mean_mw", pa.float64(), nullable=False),
-        pa.field("std_mw", pa.float64(), nullable=False),
+        pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
 
 load_table = pa.table(
     {
-        "bus_id": pa.array(load_bus_ids, type=pa.int32()),
+        "load_id": pa.array(load_ids, type=pa.int32()),
         "stage_id": pa.array(load_stage_ids, type=pa.int32()),
-        "mean_mw": pa.array(load_mean_mw, type=pa.float64()),
-        "std_mw": pa.array(load_std_mw, type=pa.float64()),
+        "value_mw": pa.array(load_value_mw, type=pa.float64()),
     },
     schema=load_schema,
 )
 
-load_path = os.path.join(script_dir, "load_seasonal_stats.parquet")
+system_dir = os.path.join(os.path.dirname(script_dir), "system")
+os.makedirs(system_dir, exist_ok=True)
+load_path = os.path.join(system_dir, "load_series.parquet")
 pq.write_table(load_table, load_path, compression="zstd")
 print(f"wrote {len(load_table)} rows -> {load_path}")
 

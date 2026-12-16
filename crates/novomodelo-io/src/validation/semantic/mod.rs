@@ -41,6 +41,7 @@ mod constraints;
 mod correlation;
 mod hydro;
 mod inflow_seeding;
+mod loads;
 mod post_study_calendar;
 mod post_study_format;
 mod pumping;
@@ -123,6 +124,7 @@ pub(crate) fn validate_semantic_stages_penalties_scenarios(
     scenarios::check_external_scheme_has_files(data, ctx);
     scenarios::check_external_library_coherence(data, ctx);
     scenarios::check_load_factor_consistency(data, ctx);
+    loads::check_load_files(data, ctx);
     scenarios::check_estimation_prerequisites(data, ctx);
     scenarios::check_estimation_history_years(data, ctx);
     season::check_season_id_consistency(data, ctx);

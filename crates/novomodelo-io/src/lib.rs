@@ -140,10 +140,11 @@ pub use scenarios::{
     NoiseOpeningRow, assemble_inflow_models, assemble_load_models, load_correlation,
     load_external_inflow_scenarios, load_external_load_scenarios, load_external_ncs_scenarios,
     load_inflow_ar_coefficients, load_inflow_history, load_inflow_seasonal_stats,
-    load_load_factors, load_load_seasonal_stats, load_noise_openings, parse_correlation,
-    parse_external_inflow_scenarios, parse_external_load_scenarios, parse_external_ncs_scenarios,
-    parse_inflow_ar_coefficients, parse_inflow_history, parse_inflow_seasonal_stats,
-    parse_load_factors, parse_load_seasonal_stats,
+    load_load_block_factors, load_load_seasonal_stats, load_load_series, load_noise_openings,
+    parse_correlation, parse_external_inflow_scenarios, parse_external_load_scenarios,
+    parse_external_ncs_scenarios, parse_inflow_ar_coefficients, parse_inflow_history,
+    parse_inflow_seasonal_stats, parse_load_block_factors, parse_load_seasonal_stats,
+    parse_load_series,
 };
 pub use stage_resolve::StageIdResolver;
 pub use stages::{PostStudyCalendarStage, PostStudyCalendars, StagesData, parse_stages};

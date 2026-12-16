@@ -81,6 +81,34 @@ pub fn write_seasonal_stats(
     writer.close().expect("close seasonal stats writer");
 }
 
+/// Writes a `system/load_series.parquet` table: `(load_id, stage_id, value_mw)`.
+pub fn write_load_series(dest: &Path, rows: &[(i32, i32, f64)]) {
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("load_id", DataType::Int32, false),
+        Field::new("stage_id", DataType::Int32, false),
+        Field::new("value_mw", DataType::Float64, false),
+    ]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+            )),
+            Arc::new(Int32Array::from(
+                rows.iter().map(|r| r.1).collect::<Vec<_>>(),
+            )),
+            Arc::new(Float64Array::from(
+                rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+            )),
+        ],
+    )
+    .expect("valid RecordBatch for load series");
+    let file = std::fs::File::create(dest).expect("create load_series.parquet");
+    let mut writer = ArrowWriter::try_new(file, schema, None).expect("ArrowWriter for load series");
+    writer.write(&batch).expect("write load series batch");
+    writer.close().expect("close load series writer");
+}
+
 pub type GenericBoundsRow = (i32, i32, Option<i32>, Option<f64>, Option<f64>);
 
 /// Writes a `generic_constraint_bounds.parquet` table:

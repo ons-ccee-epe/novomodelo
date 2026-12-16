@@ -65,6 +65,12 @@ pub enum InputFile {
     SystemPumpingStationsJson,
     /// `system/energy_contracts.json`.
     SystemEnergyContractsJson,
+    /// `system/loads.json`.
+    SystemLoadsJson,
+    /// `system/load_series.parquet`.
+    SystemLoadSeriesParquet,
+    /// `system/load_block_factors.parquet`.
+    SystemLoadBlockFactorsParquet,
     /// `system/hydro_geometry.parquet`.
     SystemHydroGeometryParquet,
     /// `system/hydro_production_models.json`.
@@ -92,8 +98,6 @@ pub enum InputFile {
     ScenariosExternalNcsScenariosParquet,
     /// `scenarios/load_seasonal_stats.parquet`.
     ScenariosLoadSeasonalStatsParquet,
-    /// `scenarios/load_factors.json`.
-    ScenariosLoadFactorsJson,
     /// `scenarios/correlation.json`.
     ScenariosCorrelationJson,
     /// `scenarios/non_controllable_factors.json`.
@@ -215,6 +219,21 @@ const INPUT_FILES: &[FileEntry] = &[
         required: false,
     },
     FileEntry {
+        key: InputFile::SystemLoadsJson,
+        relative: "system/loads.json",
+        required: false,
+    },
+    FileEntry {
+        key: InputFile::SystemLoadSeriesParquet,
+        relative: "system/load_series.parquet",
+        required: false,
+    },
+    FileEntry {
+        key: InputFile::SystemLoadBlockFactorsParquet,
+        relative: "system/load_block_factors.parquet",
+        required: false,
+    },
+    FileEntry {
         key: InputFile::SystemHydroGeometryParquet,
         relative: "system/hydro_geometry.parquet",
         required: false,
@@ -278,11 +297,6 @@ const INPUT_FILES: &[FileEntry] = &[
     FileEntry {
         key: InputFile::ScenariosLoadSeasonalStatsParquet,
         relative: "scenarios/load_seasonal_stats.parquet",
-        required: false,
-    },
-    FileEntry {
-        key: InputFile::ScenariosLoadFactorsJson,
-        relative: "scenarios/load_factors.json",
         required: false,
     },
     FileEntry {
@@ -458,6 +472,12 @@ const REMOVED_FILES: &[RemovedFile] = &[
         replacement: "scalar parameters are now read from \
             constraints/generic_parameters.json, beside the constraints that \
             reference them by @name. Move the file (its contents are unchanged).",
+    },
+    RemovedFile {
+        relative: "scenarios/load_factors.json",
+        replacement: "the block profile is now declared per load in \
+            system/load_block_factors.parquet (load_id, stage_id, block_id, factor). \
+            Reconvert the case with novomodelo-bridge 0.24.0.",
     },
 ];
 
@@ -916,6 +936,44 @@ mod tests {
         );
     }
 
+    /// The load series is an optional `system/` input: absent it raises
+    /// nothing, present it is flagged in the manifest.
+    #[test]
+    fn test_structural_load_series_is_optional_system_input() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert!(!manifest.present(InputFile::SystemLoadSeriesParquet));
+
+        fs::write(dir.path().join("system/load_series.parquet"), b"").unwrap();
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert!(manifest.present(InputFile::SystemLoadSeriesParquet));
+    }
+
+    /// The block profile is an optional `system/` input: absent it raises
+    /// nothing, present it is flagged in the manifest.
+    #[test]
+    fn test_structural_load_block_factors_is_optional_system_input() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert!(!manifest.present(InputFile::SystemLoadBlockFactorsParquet));
+
+        fs::write(dir.path().join("system/load_block_factors.parquet"), b"").unwrap();
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert!(manifest.present(InputFile::SystemLoadBlockFactorsParquet));
+    }
+
     #[test]
     fn test_structural_multiple_missing_required() {
         let dir = TempDir::new().unwrap();
@@ -1349,6 +1407,42 @@ mod tests {
     }
 
     #[test]
+    fn load_factors_json_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        make_case_with_required(&dir);
+        let scenarios_dir = dir.path().join("scenarios");
+        fs::create_dir_all(&scenarios_dir).unwrap();
+        // Rejected on presence alone: the legacy profile is never opened, so
+        // even unparseable content yields only the removed-file finding.
+        fs::write(scenarios_dir.join("load_factors.json"), b"not json").unwrap();
+
+        let mut ctx = ValidationContext::new();
+        let _manifest = validate_structure(dir.path(), &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        let entry = errors[0];
+        let rule = &rules::STRUCTURAL_REMOVED_FILE_PRESENT;
+        assert_eq!(entry.kind, rule.kind);
+        assert_eq!(entry.severity, rule.severity);
+        assert_eq!(
+            entry.file,
+            std::path::PathBuf::from("scenarios/load_factors.json")
+        );
+        for needle in [
+            "scenarios/load_factors.json is no longer read",
+            "system/load_block_factors.parquet",
+            "novomodelo-bridge 0.24.0",
+        ] {
+            assert!(
+                entry.message.contains(needle),
+                "message should contain {needle:?}, got: {}",
+                entry.message
+            );
+        }
+    }
+
+    #[test]
     fn absent_removed_file_produces_no_finding() {
         let dir = TempDir::new().unwrap();
         make_case_with_required(&dir);
@@ -1375,7 +1469,7 @@ mod tests {
         fs::write(constraints_dir.join("hydro_bounds.parquet"), b"").unwrap();
         let scenarios_dir = dir.path().join("scenarios");
         fs::create_dir_all(&scenarios_dir).unwrap();
-        fs::write(scenarios_dir.join("load_factors.json"), b"{}").unwrap();
+        fs::write(scenarios_dir.join("correlation.json"), b"{}").unwrap();
 
         let mut ctx = ValidationContext::new();
         let manifest = validate_structure(dir.path(), &mut ctx);
@@ -1385,13 +1479,14 @@ mod tests {
         // separate rejection loop, not an INPUT_FILES row.
         assert!(manifest.present(InputFile::ConstraintsLineBoundsParquet));
         assert!(manifest.present(InputFile::ConstraintsHydroBoundsParquet));
-        assert!(manifest.present(InputFile::ScenariosLoadFactorsJson));
+        assert!(manifest.present(InputFile::ScenariosCorrelationJson));
 
         // Every other optional flag stays false — pins that the removed-file
         // loop did not shift the INPUT_FILES / FileManifest ordinal keying.
         assert!(!manifest.present(InputFile::SystemNonControllableSourcesJson));
         assert!(!manifest.present(InputFile::SystemPumpingStationsJson));
         assert!(!manifest.present(InputFile::SystemEnergyContractsJson));
+        assert!(!manifest.present(InputFile::SystemLoadSeriesParquet));
         assert!(!manifest.present(InputFile::SystemHydroGeometryParquet));
         assert!(!manifest.present(InputFile::SystemHydroProductionModelsJson));
         assert!(!manifest.present(InputFile::SystemFphaHyperplanesParquet));
@@ -1406,7 +1501,6 @@ mod tests {
         assert!(!manifest.present(InputFile::ScenariosExternalLoadScenariosParquet));
         assert!(!manifest.present(InputFile::ScenariosExternalNcsScenariosParquet));
         assert!(!manifest.present(InputFile::ScenariosLoadSeasonalStatsParquet));
-        assert!(!manifest.present(InputFile::ScenariosCorrelationJson));
         assert!(!manifest.present(InputFile::ScenariosNonControllableFactorsJson));
         assert!(!manifest.present(InputFile::ScenariosNonControllableStatsParquet));
 

@@ -5,7 +5,7 @@ Run with: uv run --with pyarrow python generate_parquet.py
 
 Produces:
   - scenarios/inflow_seasonal_stats.parquet
-  - scenarios/load_seasonal_stats.parquet
+  - system/load_series.parquet
   - constraints/penalty_overrides_bus_deficit.parquet
 
 Case: d09-multi-deficit (one bus B0 with the entity deficit curve
@@ -35,7 +35,7 @@ segment in MW, h = block hours):
          f(d) = 300 + 500 * d + 5000 * (20 - d),   0 <= d <= 20,
      where 300 = 30 MW * 10 $/MWh is the thermal cost and 500 * d + 5000 * (20 - d)
      is the deficit share.
-  2. Deterministic and stateless: std 0, one opening, no hydro, so each stage
+  2. Deterministic and stateless: a fixed load series, one opening, no hydro, so each stage
      costs h * f(d) whatever the other stage does, and the lower and upper bounds
      are equal at the total below.
   3. Distinct depths: d = 10 (entity curve), 18 (block key) and 0 (stage key) give
@@ -116,31 +116,29 @@ inflow_table = pa.table(
 )
 write_table(inflow_table, "scenarios/inflow_seasonal_stats.parquet")
 
-# ── scenarios/load_seasonal_stats.parquet ──────────────────────────────────
+# ── system/load_series.parquet ─────────────────────────────────────────────
 #
-# Schema: bus_id (INT32), stage_id (INT32), mean_mw (FLOAT64), std_mw (FLOAT64)
+# Schema: load_id (INT32), stage_id (INT32), value_mw (FLOAT64)
 #
-# Deterministic (std=0) 50.0 MW load on B0, constant across both stages.
+# Deterministic 50.0 MW series for load 0 (bus B0), constant across both stages.
 
 load_schema = pa.schema(
     [
-        pa.field("bus_id", pa.int32(), nullable=False),
+        pa.field("load_id", pa.int32(), nullable=False),
         pa.field("stage_id", pa.int32(), nullable=False),
-        pa.field("mean_mw", pa.float64(), nullable=False),
-        pa.field("std_mw", pa.float64(), nullable=False),
+        pa.field("value_mw", pa.float64(), nullable=False),
     ]
 )
 
 load_table = pa.table(
     {
-        "bus_id": pa.array([0, 0], type=pa.int32()),
+        "load_id": pa.array([0, 0], type=pa.int32()),
         "stage_id": pa.array([0, 1], type=pa.int32()),
-        "mean_mw": pa.array([50.0, 50.0], type=pa.float64()),
-        "std_mw": pa.array([0.0, 0.0], type=pa.float64()),
+        "value_mw": pa.array([50.0, 50.0], type=pa.float64()),
     },
     schema=load_schema,
 )
-write_table(load_table, "scenarios/load_seasonal_stats.parquet")
+write_table(load_table, "system/load_series.parquet")
 
 # ── constraints/penalty_overrides_bus_deficit.parquet ──────────────────────
 #

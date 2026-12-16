@@ -13,7 +13,7 @@ use novomodelo_core::{EntityId, GenericConstraint, ScalarExpr};
 
 use super::{
     ValidationContext, rules,
-    schema::{BoundaryFormat, ParsedData},
+    schema::{BoundaryFormat, LOAD_BLOCK_FACTORS_FILE, ParsedData},
 };
 use crate::constraints::scenario::{DataAtom, ScenarioLayer};
 
@@ -34,6 +34,7 @@ pub(crate) fn validate_referential_integrity(data: &ParsedData, ctx: &mut Valida
         hydro: data.hydros.iter().map(|h| h.id.0).collect(),
         thermal: data.thermals.iter().map(|t| t.id.0).collect(),
         line: data.lines.iter().map(|l| l.id.0).collect(),
+        load: data.loads.iter().map(|l| l.id.0).collect(),
         pumping: data.pumping_stations.iter().map(|p| p.id.0).collect(),
         contract: data.energy_contracts.iter().map(|c| c.id.0).collect(),
         ncs: data
@@ -57,14 +58,16 @@ pub(crate) fn validate_referential_integrity(data: &ParsedData, ctx: &mut Valida
     check_line_references(data, ctx, &ids.bus);
     check_hydro_references(data, ctx, &ids.bus, &ids.hydro);
     check_thermal_references(data, ctx, &ids.bus);
+    check_load_references(data, ctx, &ids.bus);
+    check_load_series_references(data, ctx, &ids.load);
     check_ncs_references(data, ctx, &ids.bus, &ids.ncs);
     check_pumping_references(data, ctx, &ids.bus, &ids.hydro);
     check_contract_references(data, ctx, &ids.bus);
     check_extension_references(data, ctx, &ids.hydro);
-    check_scenario_references(data, ctx, &ids.bus, &ids.hydro, &ids.ncs);
+    check_scenario_references(data, ctx, &ids.load, &ids.hydro, &ids.ncs);
     check_bounds_references(data, ctx, &ids);
     check_penalty_override_references(data, ctx, &ids.bus, &ids.hydro, &ids.line, &ids.ncs);
-    check_load_factor_references(data, ctx, &ids.bus);
+    check_load_factor_references(data, ctx, &ids.load);
     check_generic_constraint_expression_references(data, ctx, &ids);
     check_generic_scenario_references(data, ctx, &ids);
     check_generic_constraint_bounds_validity(data, ctx);
@@ -78,6 +81,7 @@ struct LookupSets {
     hydro: HashSet<i32>,
     thermal: HashSet<i32>,
     line: HashSet<i32>,
+    load: HashSet<i32>,
     pumping: HashSet<i32>,
     contract: HashSet<i32>,
     ncs: HashSet<i32>,
@@ -177,20 +181,20 @@ const INFLOW_HISTORY_ROW_HYDRO: DanglingRefDescriptor = DanglingRefDescriptor {
     target_entity: "Hydro",
     field: "hydro_id",
 };
-const LOAD_SEASONAL_STATS_ROW_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
+const LOAD_SEASONAL_STATS_ROW_LOAD: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "scenarios/load_seasonal_stats.parquet",
-    target_entity: "Bus",
-    field: "bus_id",
+    target_entity: "Load",
+    field: "load_id",
 };
 const EXTERNAL_SCENARIO_ROW_HYDRO: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "scenarios/external_inflow_scenarios.parquet",
     target_entity: "Hydro",
     field: "hydro_id",
 };
-const EXTERNAL_LOAD_ROW_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
+const EXTERNAL_LOAD_ROW_LOAD: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "scenarios/external_load_scenarios.parquet",
-    target_entity: "Bus",
-    field: "bus_id",
+    target_entity: "Load",
+    field: "load_id",
 };
 const EXTERNAL_NCS_ROW_NCS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "scenarios/external_ncs_scenarios.parquet",
@@ -272,16 +276,6 @@ const NCS_PENALTY_OVERRIDE_ROW_NCS: DanglingRefDescriptor = DanglingRefDescripto
     target_entity: "NonControllableSource",
     field: "source_id",
 };
-const LOAD_FACTOR_ENTRY_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
-    file: "scenarios/load_factors.json",
-    target_entity: "Bus",
-    field: "bus_id",
-};
-const LOAD_FACTOR_ENTRY_STAGE: DanglingRefDescriptor = DanglingRefDescriptor {
-    file: "scenarios/load_factors.json",
-    target_entity: "Stage",
-    field: "stage_id",
-};
 const NCS_BOUNDS_ROW_NCS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "constraints/ncs_bounds.parquet",
     target_entity: "NonControllableSource",
@@ -332,6 +326,16 @@ const THERMAL_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "system/thermals.json",
     target_entity: "Bus",
     field: "bus_id",
+};
+const LOAD_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "system/loads.json",
+    target_entity: "Bus",
+    field: "bus_id",
+};
+const LOAD_SERIES_ROW_LOAD: DanglingRefDescriptor = DanglingRefDescriptor {
+    file: "system/load_series.parquet",
+    target_entity: "Load",
+    field: "load_id",
 };
 const NCS_BUS: DanglingRefDescriptor = DanglingRefDescriptor {
     file: "system/non_controllable_sources.json",
@@ -445,6 +449,35 @@ fn check_thermal_references(
 
         if !bus_ids.contains(&thermal.bus_id.0) {
             emit_dangling_ref_at(&THERMAL_BUS, &entity_str, thermal.bus_id.0, ctx);
+        }
+    }
+}
+
+/// Load -> bus reference.
+fn check_load_references(data: &ParsedData, ctx: &mut ValidationContext, bus_ids: &HashSet<i32>) {
+    for load in &data.loads {
+        if !bus_ids.contains(&load.bus_id.0) {
+            let entity_str = format!("Load {}", load.id.0);
+            emit_dangling_ref_at(&LOAD_BUS, &entity_str, load.bus_id.0, ctx);
+        }
+    }
+}
+
+/// Load series row -> load reference.
+fn check_load_series_references(
+    data: &ParsedData,
+    ctx: &mut ValidationContext,
+    load_ids: &HashSet<i32>,
+) {
+    for (i, row) in data.load_series.iter().enumerate() {
+        if !load_ids.contains(&row.load_id.0) {
+            emit_dangling_ref(
+                &LOAD_SERIES_ROW_LOAD,
+                "LoadSeriesRow",
+                i,
+                row.load_id.0,
+                ctx,
+            );
         }
     }
 }
@@ -571,7 +604,7 @@ fn check_extension_references(
 fn check_scenario_references(
     data: &ParsedData,
     ctx: &mut ValidationContext,
-    bus_ids: &HashSet<i32>,
+    load_ids: &HashSet<i32>,
     hydro_ids: &HashSet<i32>,
     ncs_ids: &HashSet<i32>,
 ) {
@@ -624,12 +657,12 @@ fn check_scenario_references(
     }
 
     for (i, row) in data.load_seasonal_stats.iter().enumerate() {
-        if !bus_ids.contains(&row.bus_id.0) {
+        if !load_ids.contains(&row.load_id.0) {
             emit_dangling_ref(
-                &LOAD_SEASONAL_STATS_ROW_BUS,
+                &LOAD_SEASONAL_STATS_ROW_LOAD,
                 "LoadSeasonalStatsRow",
                 i,
-                row.bus_id.0,
+                row.load_id.0,
                 ctx,
             );
         }
@@ -641,7 +674,7 @@ fn check_scenario_references(
                 for entity in &group.entities {
                     let (valid, type_label, registry_label) = match entity.entity_type.as_str() {
                         "inflow" => (hydro_ids.contains(&entity.id.0), "inflow", "Hydro"),
-                        "load" => (bus_ids.contains(&entity.id.0), "load", "Bus"),
+                        "load" => (load_ids.contains(&entity.id.0), "load", "Load"),
                         "ncs" => (
                             ncs_ids.contains(&entity.id.0),
                             "ncs",
@@ -687,9 +720,9 @@ fn check_scenario_references(
     }
 
     for (i, row) in data.external_load_scenarios.iter().enumerate() {
-        if !bus_ids.contains(&row.load_id.0) {
+        if !load_ids.contains(&row.load_id.0) {
             emit_dangling_ref(
-                &EXTERNAL_LOAD_ROW_BUS,
+                &EXTERNAL_LOAD_ROW_LOAD,
                 "ExternalLoadRow",
                 i,
                 row.load_id.0,
@@ -954,33 +987,32 @@ fn collect_study_stage_ids(data: &ParsedData) -> HashSet<i32> {
         .collect()
 }
 
-/// `LoadFactorEntry` -> bus and stage references.
+/// `LoadFactorEntry` -> load and stage references, reported against
+/// `system/load_block_factors.parquet`.
 fn check_load_factor_references(
     data: &ParsedData,
     ctx: &mut ValidationContext,
-    bus_ids: &HashSet<i32>,
+    load_ids: &HashSet<i32>,
 ) {
     let study_stage_ids = collect_study_stage_ids(data);
+    let entry_load = DanglingRefDescriptor {
+        file: LOAD_BLOCK_FACTORS_FILE,
+        target_entity: "Load",
+        field: "load_id",
+    };
+    let entry_stage = DanglingRefDescriptor {
+        file: LOAD_BLOCK_FACTORS_FILE,
+        target_entity: "Stage",
+        field: "stage_id",
+    };
 
     for (i, entry) in data.load_factors.iter().enumerate() {
-        if !bus_ids.contains(&entry.bus_id.0) {
-            emit_dangling_ref(
-                &LOAD_FACTOR_ENTRY_BUS,
-                "LoadFactorEntry",
-                i,
-                entry.bus_id.0,
-                ctx,
-            );
+        if !load_ids.contains(&entry.load_id.0) {
+            emit_dangling_ref(&entry_load, "LoadFactorEntry", i, entry.load_id.0, ctx);
         }
 
         if !study_stage_ids.contains(&entry.stage_id) {
-            emit_dangling_ref(
-                &LOAD_FACTOR_ENTRY_STAGE,
-                "LoadFactorEntry",
-                i,
-                entry.stage_id,
-                ctx,
-            );
+            emit_dangling_ref(&entry_stage, "LoadFactorEntry", i, entry.stage_id, ctx);
         }
     }
 }
@@ -1381,6 +1413,9 @@ fn validate_variable_ref_entity(
 )]
 mod tests {
     use super::*;
+    use arrow::array::{Float64Array, Int32Array};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
     use chrono::NaiveDate;
     use novomodelo_core::{
         AnticipatedCommitmentHistory, EntityId, HydroPastDefluence, HydroStorage, PostStudyStages,
@@ -1390,6 +1425,7 @@ mod tests {
         scenario::{CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile},
     };
     use std::collections::BTreeMap;
+    use std::sync::Arc;
     use tempfile::TempDir;
 
     use crate::{
@@ -1402,11 +1438,12 @@ mod tests {
         legacy::post_study_stages::PostStudyFormat,
         scenarios::{
             BlockFactor, InflowSeasonalStatsRow, LoadFactorEntry, LoadSeasonalStatsRow,
-            NcsFactorEntry,
+            NcsFactorEntry, load_block_factors::fixtures::make_load_block_factors_batch,
         },
         test_support::{
-            make_bus_with_deficit, make_data, make_hydro, make_minimal_case, make_pumping_station,
-            make_stages, make_thermal, make_unit_group,
+            make_bus_with_deficit, make_data, make_hydro, make_load_series_batch,
+            make_minimal_case, make_pumping_station, make_stages, make_stats_batch, make_thermal,
+            make_unit_group, write_file, write_parquet_at,
         },
         validation::{
             ErrorKind,
@@ -1414,6 +1451,9 @@ mod tests {
             structural::validate_structure,
         },
     };
+
+    /// `system/loads.json` declaring load 1 on bus 1 of the minimal case.
+    const DECLARED_LOAD_1: &str = r#"{ "loads": [{ "id": 1, "name": "SE", "bus_id": 1 }] }"#;
 
     /// Parse the case directory at `dir` and return `ParsedData`.
     /// Panics if validation fails — all test cases start from valid data.
@@ -1433,6 +1473,26 @@ mod tests {
             ctx.errors()
         );
         data
+    }
+
+    /// One `external_load_scenarios.parquet` row per id, at stage 0, scenario 0.
+    fn make_external_load_batch(load_ids: &[i32]) -> RecordBatch {
+        let n = load_ids.len();
+        RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("stage_id", DataType::Int32, false),
+                Field::new("scenario_id", DataType::Int32, false),
+                Field::new("load_id", DataType::Int32, false),
+                Field::new("value_mw", DataType::Float64, false),
+            ])),
+            vec![
+                Arc::new(Int32Array::from(vec![0; n])),
+                Arc::new(Int32Array::from(vec![0; n])),
+                Arc::new(Int32Array::from(load_ids.to_vec())),
+                Arc::new(Float64Array::from(vec![100.0; n])),
+            ],
+        )
+        .unwrap()
     }
 
     fn make_line(id: i32, source_bus: i32, target_bus: i32) -> Line {
@@ -1927,6 +1987,169 @@ mod tests {
         assert!(inv[0].message.contains("999"));
     }
 
+    /// A declared load on a bus no registry declares is a `referential.1`
+    /// finding against `system/loads.json`.
+    #[test]
+    fn load_on_undeclared_bus_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/loads.json",
+            r#"{ "loads": [{ "id": 4, "name": "SE", "bus_id": 777 }] }"#,
+        );
+        let data = parse_case(&dir);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        let error = errors[0];
+        assert_eq!(error.kind, rules::REFERENTIAL_UNDECLARED_ENTITY.kind);
+        assert_eq!(error.file, std::path::PathBuf::from("system/loads.json"));
+        assert_eq!(error.entity.as_deref(), Some("Load 4"));
+        assert!(error.message.contains("bus_id"), "got: {}", error.message);
+        assert!(error.message.contains("777"), "got: {}", error.message);
+    }
+
+    /// A Parquet profile row whose `load_id` no load declares is a
+    /// `referential.1` finding against `system/load_block_factors.parquet`;
+    /// the declared load's entry raises nothing.
+    #[test]
+    fn load_block_factors_row_on_undeclared_load_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
+        write_parquet_at(
+            dir.path(),
+            "system/load_block_factors.parquet",
+            &make_load_block_factors_batch(&[2, 1], &[0, 0], &[0, 0], &[1.0, 1.0]),
+        );
+        let data = parse_case(&dir);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        let error = errors[0];
+        assert_eq!(error.kind, rules::REFERENTIAL_UNDECLARED_ENTITY.kind);
+        assert_eq!(
+            error.file,
+            std::path::PathBuf::from("system/load_block_factors.parquet")
+        );
+        assert!(error.message.contains("load_id"), "got: {}", error.message);
+        assert!(
+            error.message.contains("non-existent Load 2 "),
+            "got: {}",
+            error.message
+        );
+        assert_eq!(error.entity.as_deref(), Some("LoadFactorEntry[1]"));
+    }
+
+    /// A series row whose `load_id` no load declares is a `referential.1`
+    /// finding against `system/load_series.parquet`; the declared load's row
+    /// raises nothing.
+    #[test]
+    fn load_series_row_on_undeclared_load_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[1, 2], &[0, 0], &[100.0, 50.0]),
+        );
+        let data = parse_case(&dir);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        let error = errors[0];
+        assert_eq!(error.kind, rules::REFERENTIAL_UNDECLARED_ENTITY.kind);
+        assert_eq!(
+            error.file,
+            std::path::PathBuf::from("system/load_series.parquet")
+        );
+        assert!(error.message.contains("load_id"), "got: {}", error.message);
+        assert!(
+            error.message.contains("non-existent Load 2 "),
+            "got: {}",
+            error.message
+        );
+        assert_eq!(error.entity.as_deref(), Some("LoadSeriesRow[1]"));
+    }
+
+    /// Seasonal statistics, external scenarios and a correlation entity that
+    /// name an undeclared load each raise one `referential.1` finding against
+    /// `Load`, in their own file.
+    #[test]
+    fn load_keyed_scenario_references_resolve_against_declared_loads() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
+        write_parquet_at(
+            dir.path(),
+            "scenarios/load_seasonal_stats.parquet",
+            &make_stats_batch(
+                "load_id",
+                "mean_mw",
+                "std_mw",
+                &[2],
+                &[0],
+                &[100.0],
+                &[10.0],
+            ),
+        );
+        write_parquet_at(
+            dir.path(),
+            "scenarios/external_load_scenarios.parquet",
+            &make_external_load_batch(&[2]),
+        );
+        write_file(
+            dir.path(),
+            "scenarios/correlation.json",
+            r#"{
+              "method": "spectral",
+              "profiles": {
+                "default": {
+                  "correlation_groups": [
+                    {
+                      "name": "loads",
+                      "entities": [{ "type": "load", "id": 2 }],
+                      "matrix": [[1.0]]
+                    }
+                  ]
+                }
+              }
+            }"#,
+        );
+        let data = parse_case(&dir);
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 3, "got: {errors:?}");
+        let mut files: Vec<_> = errors.iter().map(|e| e.file.clone()).collect();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                std::path::PathBuf::from("scenarios/correlation.json"),
+                std::path::PathBuf::from("scenarios/external_load_scenarios.parquet"),
+                std::path::PathBuf::from("scenarios/load_seasonal_stats.parquet"),
+            ]
+        );
+        for error in errors {
+            assert_eq!(error.kind, rules::REFERENTIAL_UNDECLARED_ENTITY.kind);
+            assert!(
+                error.message.contains("non-existent Load 2 "),
+                "got: {}",
+                error.message
+            );
+        }
+    }
+
     /// `InflowSeasonalStatsRow` referencing non-existent hydro produces 1 error.
     #[test]
     fn test_inflow_seasonal_stats_invalid_hydro_ref() {
@@ -1953,15 +2176,14 @@ mod tests {
         assert!(inv[0].message.contains("hydro_id"));
     }
 
-    /// `LoadSeasonalStatsRow` referencing non-existent bus produces 1 error.
+    /// `LoadSeasonalStatsRow` referencing non-existent load produces 1 error.
     #[test]
-    fn test_load_seasonal_stats_invalid_bus_ref() {
+    fn test_load_seasonal_stats_invalid_load_ref() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
         let mut data = parse_case(&dir);
-        // bus 777 does not exist
         data.load_seasonal_stats = vec![LoadSeasonalStatsRow {
-            bus_id: EntityId::from(777),
+            load_id: EntityId::from(777),
             stage_id: 0,
             mean_mw: 100.0,
             std_mw: 10.0,
@@ -1976,7 +2198,8 @@ mod tests {
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message.contains("777"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message.contains("Load"));
+        assert!(inv[0].message.contains("load_id"));
     }
 
     /// `CorrelationEntity` with a dangling inflow reference and one with an
@@ -2809,16 +3032,16 @@ mod tests {
         assert!(!ctx.has_errors(), "valid NCS ref should not produce errors");
     }
 
-    /// `LoadFactorEntry` with a non-existent `bus_id` produces 1
-    /// `InvalidReference` error for `scenarios/load_factors.json`.
+    /// `LoadFactorEntry` with a non-existent `load_id` produces 1
+    /// `InvalidReference` error for `system/load_block_factors.parquet`.
     #[test]
-    fn test_load_factors_invalid_bus_ref() {
+    fn test_load_factors_invalid_load_ref() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
         let mut data = parse_case(&dir);
-        // bus 999 does not exist
         data.load_factors = vec![LoadFactorEntry {
-            bus_id: EntityId::from(999),
+            load_id: EntityId::from(999),
             stage_id: 0,
             block_factors: vec![BlockFactor {
                 block_id: 0,
@@ -2835,7 +3058,11 @@ mod tests {
             .collect();
         assert_eq!(inv.len(), 1);
         assert!(inv[0].message.contains("999"));
-        assert!(inv[0].message.contains("bus_id"));
+        assert!(inv[0].message.contains("load_id"));
+        assert_eq!(
+            inv[0].file,
+            std::path::PathBuf::from(LOAD_BLOCK_FACTORS_FILE)
+        );
         assert!(
             inv[0]
                 .entity
@@ -2846,15 +3073,15 @@ mod tests {
     }
 
     /// `LoadFactorEntry` with a non-existent `stage_id` produces 1
-    /// `InvalidReference` error for `scenarios/load_factors.json`.
+    /// `InvalidReference` error for `system/load_block_factors.parquet`.
     #[test]
     fn test_load_factors_invalid_stage_ref() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
         let mut data = parse_case(&dir);
-        // stage 999 does not exist; bus 1 does exist (added by make_minimal_case)
         data.load_factors = vec![LoadFactorEntry {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 999,
             block_factors: vec![BlockFactor {
                 block_id: 0,
@@ -2881,16 +3108,16 @@ mod tests {
         );
     }
 
-    /// `LoadFactorEntry` with valid `bus_id` and `stage_id` produces no
+    /// `LoadFactorEntry` with valid `load_id` and `stage_id` produces no
     /// `InvalidReference` errors from the load-factors rules.
     #[test]
     fn test_load_factors_valid_refs_no_error() {
         let dir = TempDir::new().unwrap();
         make_minimal_case(&dir);
+        write_file(dir.path(), "system/loads.json", DECLARED_LOAD_1);
         let mut data = parse_case(&dir);
-        // bus 1 and stage 0 both exist in the minimal case
         data.load_factors = vec![LoadFactorEntry {
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             stage_id: 0,
             block_factors: vec![BlockFactor {
                 block_id: 0,

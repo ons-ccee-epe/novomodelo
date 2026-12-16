@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 
-use novomodelo_core::{Bus, NonControllableSource, ResolvedLoadFactors, ResolvedNcsFactors, Stage};
+use novomodelo_core::{
+    Load, NonControllableSource, ResolvedLoadFactors, ResolvedNcsFactors, Stage,
+};
 
 use crate::StageIdResolver;
 use crate::scenarios::{BlockFactor, LoadFactorEntry, NcsFactorEntry};
@@ -40,11 +42,11 @@ struct LoadFactors;
 
 impl FactorKind for LoadFactors {
     type Entry = LoadFactorEntry;
-    type Entity = Bus;
+    type Entity = Load;
     type Table = ResolvedLoadFactors;
 
     fn entry_entity_id(entry: &Self::Entry) -> i32 {
-        entry.bus_id.0
+        entry.load_id.0
     }
 
     fn entry_stage_id(entry: &Self::Entry) -> i32 {
@@ -173,7 +175,7 @@ fn resolve_factors<K: FactorKind>(
 
 /// Build a resolved load factor table from parsed entries.
 ///
-/// `buses` and `stages` must each be in the order
+/// `loads` and `stages` must each be in the order
 /// [`SystemBuilder::build`](novomodelo_core::SystemBuilder::build) establishes;
 /// slice position becomes the entity index. The stage axis spans study
 /// stages only (`id >= 0`); the block axis is sized to the largest
@@ -181,10 +183,10 @@ fn resolve_factors<K: FactorKind>(
 #[must_use]
 pub fn resolve_load_factors(
     entries: &[LoadFactorEntry],
-    buses: &[Bus],
+    loads: &[Load],
     stages: &[Stage],
 ) -> ResolvedLoadFactors {
-    resolve_factors::<LoadFactors>(entries, buses, stages)
+    resolve_factors::<LoadFactors>(entries, loads, stages)
 }
 
 /// Build a resolved NCS factor table from parsed entries.
@@ -209,7 +211,7 @@ pub fn resolve_ncs_factors(
 #[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod tests {
     use super::*;
-    use crate::test_support::{make_bus_with_deficit, make_ncs};
+    use crate::test_support::make_ncs;
     use novomodelo_core::EntityId;
     use novomodelo_core::temporal::Block;
 
@@ -225,17 +227,17 @@ mod tests {
     }
 
     impl FactorFixtures for LoadFactors {
-        fn make_entity(id: i32) -> Bus {
-            let mut bus = make_bus_with_deficit(id, 0.0);
-            bus.name = format!("B{id}");
-            bus.deficit_segments = Vec::new();
-            bus.excess_cost = 0.0;
-            bus
+        fn make_entity(id: i32) -> Load {
+            Load {
+                id: EntityId(id),
+                name: format!("L{id}"),
+                bus_id: EntityId(id),
+            }
         }
 
         fn make_entry(id: i32, stage_id: i32, factors: &[(i32, f64)]) -> LoadFactorEntry {
             LoadFactorEntry {
-                bus_id: EntityId(id),
+                load_id: EntityId(id),
                 stage_id,
                 block_factors: factors
                     .iter()
@@ -363,6 +365,34 @@ mod tests {
     #[test]
     fn test_load_pre_study_stages_excluded() {
         scenario_pre_study_stages_excluded::<LoadFactors>(0.9);
+    }
+
+    #[test]
+    fn load_profile_is_indexed_by_load_position_not_bus_position() {
+        let loads = vec![
+            Load {
+                id: EntityId(3),
+                name: "L3".to_string(),
+                bus_id: EntityId(20),
+            },
+            Load {
+                id: EntityId(7),
+                name: "L7".to_string(),
+                bus_id: EntityId(10),
+            },
+        ];
+        let stages = vec![make_stage(0, 2)];
+        let entries = vec![
+            LoadFactors::make_entry(7, 0, &[(0, 0.5), (1, 0.6)]),
+            LoadFactors::make_entry(3, 0, &[(0, 1.25), (1, 1.5)]),
+        ];
+
+        let table = resolve_load_factors(&entries, &loads, &stages);
+
+        assert_eq!(table.factor(0, 0, 0), 1.25);
+        assert_eq!(table.factor(0, 0, 1), 1.5);
+        assert_eq!(table.factor(1, 0, 0), 0.5);
+        assert_eq!(table.factor(1, 0, 1), 0.6);
     }
 
     #[test]

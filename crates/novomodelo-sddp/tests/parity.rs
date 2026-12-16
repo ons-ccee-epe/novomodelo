@@ -2947,13 +2947,27 @@ mod scenario_constraint_invariance {
             .join("../../examples/deterministic/d02-single-hydro");
         let case = copy_case_with_stage_field(&d02, "num_openings", &json!(4));
 
-        let load_stats = case.path().join("scenarios/load_seasonal_stats.parquet");
-        let rows: Vec<_> = novomodelo_io::parse_load_seasonal_stats(&load_stats)
-            .expect("d02 load stats must parse")
+        let load_series = case.path().join("system/load_series.parquet");
+        let rows: Vec<_> = novomodelo_io::parse_load_series(&load_series)
+            .expect("d02 load series must parse")
             .into_iter()
-            .map(|row| (row.bus_id.0, row.stage_id, row.mean_mw, 0.2 * row.mean_mw))
+            .map(|row| {
+                (
+                    row.load_id.0,
+                    row.stage_id,
+                    row.value_mw,
+                    0.2 * row.value_mw,
+                )
+            })
             .collect();
-        write_seasonal_stats(&load_stats, "bus_id", "mean_mw", "std_mw", &rows);
+        std::fs::remove_file(&load_series).expect("remove the d02 load series");
+        write_seasonal_stats(
+            &case.path().join("scenarios/load_seasonal_stats.parquet"),
+            "load_id",
+            "mean_mw",
+            "std_mw",
+            &rows,
+        );
         let mean = rows[0].2;
         (case, mean)
     }

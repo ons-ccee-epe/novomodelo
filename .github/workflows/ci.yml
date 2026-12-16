@@ -336,6 +336,7 @@ jobs:
           python3 -m pip install --quiet pytest pyarrow
           python3 -m pytest -q -p no:cacheprovider scripts/rebrand
           python3 -m pytest -q -p no:cacheprovider scripts/ci/test_differential_compare.py
+          python3 -m pytest -q -p no:cacheprovider scripts/test_migrate_load_entity.py
       - name: Advisory — code-quality hotspot report
         # ADVISORY: always exits 0. Prints a ranked "where to act first" table
         # (churn x size x suppression density x in-body banners) to the job log.

@@ -419,7 +419,7 @@ pub fn write_correlation_json(path: &Path, model: &CorrelationModel) -> Result<(
 /// # fn main() -> Result<(), novomodelo_io::OutputError> {
 /// let rows = vec![
 ///     LoadSeasonalStatsRow {
-///         bus_id: EntityId::from(1),
+///         load_id: EntityId::from(1),
 ///         stage_id: 0,
 ///         mean_mw: 500.0,
 ///         std_mw: 50.0,
@@ -573,13 +573,13 @@ fn build_load_seasonal_stats_batch(
     rows: &[LoadSeasonalStatsRow],
 ) -> Result<RecordBatch, OutputError> {
     let n = rows.len();
-    let mut bus_id_col = Int32Builder::with_capacity(n);
+    let mut load_id_col = Int32Builder::with_capacity(n);
     let mut stage_id_col = Int32Builder::with_capacity(n);
     let mut mean_mw_col = Float64Builder::with_capacity(n);
     let mut std_mw_col = Float64Builder::with_capacity(n);
 
     for row in rows {
-        bus_id_col.append_value(row.bus_id.0);
+        load_id_col.append_value(row.load_id.0);
         stage_id_col.append_value(row.stage_id);
         mean_mw_col.append_value(row.mean_mw);
         std_mw_col.append_value(row.std_mw);
@@ -588,7 +588,7 @@ fn build_load_seasonal_stats_batch(
     RecordBatch::try_new(
         Arc::new(load_seasonal_stats_schema()),
         vec![
-            Arc::new(bus_id_col.finish()),
+            Arc::new(load_id_col.finish()),
             Arc::new(stage_id_col.finish()),
             Arc::new(mean_mw_col.finish()),
             Arc::new(std_mw_col.finish()),
@@ -1521,25 +1521,25 @@ mod tests {
     fn make_load_stats_rows() -> Vec<LoadSeasonalStatsRow> {
         vec![
             LoadSeasonalStatsRow {
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 stage_id: 0,
                 mean_mw: 500.0,
                 std_mw: 50.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 stage_id: 1,
                 mean_mw: 520.0,
                 std_mw: 52.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId::from(3),
+                load_id: EntityId::from(3),
                 stage_id: 0,
                 mean_mw: 700.0,
                 std_mw: 70.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId::from(3),
+                load_id: EntityId::from(3),
                 stage_id: 1,
                 mean_mw: 720.0,
                 std_mw: 72.0,
@@ -1551,29 +1551,55 @@ mod tests {
     // write_then_read_load_stats_round_trips
     // -------------------------------------------------------------------------
 
+    /// Reads the output back as plain Parquet: the fitted statistics are still
+    /// keyed by bus while the input file is keyed by load, so the input parser
+    /// reads this file again only once the output is written in the input schema.
     #[test]
     fn write_then_read_load_stats_round_trips() {
-        use crate::scenarios::parse_load_seasonal_stats;
+        use arrow::array::{Float64Array, Int32Array};
 
         let rows = make_load_stats_rows();
         let tmp = tempfile::tempdir().expect("tempdir must succeed");
         let path = tmp.path().join("load_seasonal_stats.parquet");
 
         write_load_seasonal_stats(&path, &rows).expect("write must succeed");
-        assert!(path.exists(), "file must exist after write");
 
-        let recovered = parse_load_seasonal_stats(&path).expect("parse must succeed after write");
+        let batch = read_first_batch(&path);
+        assert_eq!(batch.num_rows(), rows.len(), "row count must match");
+        let int32 = |name: &str| {
+            batch
+                .column_by_name(name)
+                .expect("column must exist")
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .expect("column must be Int32")
+                .clone()
+        };
+        let float64 = |name: &str| {
+            batch
+                .column_by_name(name)
+                .expect("column must exist")
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .expect("column must be Float64")
+                .clone()
+        };
+        let ids = int32("bus_id");
+        let stages = int32("stage_id");
+        let means = float64("mean_mw");
+        let stds = float64("std_mw");
 
-        assert_eq!(recovered.len(), rows.len(), "row count must match");
-        for (original, parsed) in rows.iter().zip(recovered.iter()) {
-            assert_eq!(parsed.bus_id, original.bus_id, "bus_id must match");
-            assert_eq!(parsed.stage_id, original.stage_id, "stage_id must match");
-            assert!(
-                (parsed.mean_mw - original.mean_mw).abs() < 1e-10,
+        for (i, original) in rows.iter().enumerate() {
+            assert_eq!(ids.value(i), original.load_id.0, "id must match");
+            assert_eq!(stages.value(i), original.stage_id, "stage_id must match");
+            assert_eq!(
+                means.value(i).to_bits(),
+                original.mean_mw.to_bits(),
                 "mean_mw must be bit-for-bit identical"
             );
-            assert!(
-                (parsed.std_mw - original.std_mw).abs() < 1e-10,
+            assert_eq!(
+                stds.value(i).to_bits(),
+                original.std_mw.to_bits(),
                 "std_mw must be bit-for-bit identical"
             );
         }

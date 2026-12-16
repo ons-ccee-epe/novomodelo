@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use novomodelo_core::{
-    EntityId, GenericConstraint, PostStudyStages, ScalarParameter,
+    EntityId, GenericConstraint, Load, LoadSeriesRow, PostStudyStages, ScalarParameter,
     entities::{Bus, EnergyContract, Hydro, Line, NonControllableSource, PumpingStation, Thermal},
     initial_conditions::InitialConditions,
     penalty::GlobalPenaltyDefaults,
@@ -57,12 +57,13 @@ use crate::{
         LoadSeasonalStatsRow, NcsFactorEntry, load_correlation, load_external_inflow_scenarios,
         load_external_load_scenarios, load_external_ncs_scenarios, load_inflow_annual_component,
         load_inflow_ar_coefficients, load_inflow_history, load_inflow_seasonal_stats,
-        load_load_factors, load_load_seasonal_stats, load_ncs_stats, load_non_controllable_factors,
+        load_load_block_factors, load_load_seasonal_stats, load_load_series, load_ncs_stats,
+        load_non_controllable_factors,
     },
     stages::{StagesData, parse_stages},
     system::{
-        load_energy_contracts, load_lines, load_non_controllable_sources, load_pumping_stations,
-        load_thermals, parse_buses, parse_hydros,
+        load_energy_contracts, load_lines, load_loads, load_non_controllable_sources,
+        load_pumping_stations, load_thermals, parse_buses, parse_hydros,
     },
     validation::{
         ValidationContext, rules,
@@ -130,6 +131,10 @@ impl BoundaryFormat {
     }
 }
 
+/// Deck-relative path of the per-load block profile; findings on
+/// [`ParsedData::load_factors`] name it.
+pub(crate) const LOAD_BLOCK_FACTORS_FILE: &str = "system/load_block_factors.parquet";
+
 /// All parsed file outputs produced by Layer 2 schema validation.
 ///
 /// One field per input file (the field doc names the file), plus side tables recorded while
@@ -157,6 +162,10 @@ pub(crate) struct ParsedData {
     pub(crate) hydros: Vec<Hydro>,
     /// `system/lines.json`.
     pub(crate) lines: Vec<Line>,
+    /// `system/loads.json`.
+    pub(crate) loads: Vec<Load>,
+    /// `system/load_series.parquet`, sorted by `(load_id, stage_id)`.
+    pub(crate) load_series: Vec<LoadSeriesRow>,
 
     /// `system/non_controllable_sources.json`.
     pub(crate) non_controllable_sources: Vec<NonControllableSource>,
@@ -194,7 +203,7 @@ pub(crate) struct ParsedData {
     pub(crate) external_ncs_scenarios: Vec<ExternalNcsRow>,
     /// `scenarios/load_seasonal_stats.parquet`.
     pub(crate) load_seasonal_stats: Vec<LoadSeasonalStatsRow>,
-    /// `scenarios/load_factors.json`.
+    /// `system/load_block_factors.parquet`.
     pub(crate) load_factors: Vec<LoadFactorEntry>,
     /// `scenarios/correlation.json`. `None` when absent.
     pub(crate) correlation: Option<CorrelationModel>,
@@ -410,6 +419,22 @@ pub(crate) fn validate_schema(
         _ => (initial_conditions, post_study_stages),
     };
 
+    let loads = optional_or_error(
+        manifest.present(InputFile::SystemLoadsJson),
+        || load_loads(Some(&case_root.join("system/loads.json"))),
+        Vec::new,
+        "system/loads.json",
+        ctx,
+    );
+
+    let load_series = optional_or_error(
+        manifest.present(InputFile::SystemLoadSeriesParquet),
+        || load_load_series(Some(&case_root.join("system/load_series.parquet"))),
+        Vec::new,
+        "system/load_series.parquet",
+        ctx,
+    );
+
     let thermals = optional_or_error(
         manifest.present(InputFile::SystemThermalsJson),
         || load_thermals(Some(&case_root.join("system/thermals.json"))),
@@ -579,10 +604,10 @@ pub(crate) fn validate_schema(
     );
 
     let load_factors = optional_or_error(
-        manifest.present(InputFile::ScenariosLoadFactorsJson),
-        || load_load_factors(Some(&case_root.join("scenarios/load_factors.json"))),
+        manifest.present(InputFile::SystemLoadBlockFactorsParquet),
+        || load_load_block_factors(Some(&case_root.join(LOAD_BLOCK_FACTORS_FILE))),
         Vec::new,
-        "scenarios/load_factors.json",
+        LOAD_BLOCK_FACTORS_FILE,
         ctx,
     );
 
@@ -809,6 +834,8 @@ pub(crate) fn validate_schema(
         thermals,
         hydros,
         lines,
+        loads,
+        load_series,
         non_controllable_sources,
         pumping_stations,
         energy_contracts,
@@ -937,8 +964,14 @@ fn sentinel_penalties() -> GlobalPenaltyDefaults {
 )]
 mod tests {
     use super::*;
-    use crate::test_support::{make_minimal_case, write_file};
-    use crate::validation::{ErrorKind, ValidationContext, structural::validate_structure};
+    use crate::scenarios::load_block_factors::fixtures::make_load_block_factors_batch;
+    use crate::test_support::{
+        make_load_series_batch, make_minimal_case, make_stats_batch, write_file, write_parquet_at,
+    };
+    use crate::validation::{
+        ErrorKind, ValidationContext, referential::validate_referential_integrity, rules,
+        structural::validate_structure,
+    };
     use std::fs;
     use tempfile::TempDir;
 
@@ -1101,6 +1134,174 @@ mod tests {
         assert!(
             data.unwrap().correlation.is_none(),
             "correlation should be None when file absent"
+        );
+    }
+
+    /// An absent `system/load_series.parquet` leaves `load_series` empty; a
+    /// present one lands in `ParsedData` sorted by `(load_id, stage_id)`.
+    #[test]
+    fn test_load_series_is_read_sorted_when_present_and_empty_when_absent() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let data = validate_schema(dir.path(), &manifest, &mut ctx)
+            .expect("validate_schema should return Some(ParsedData)");
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        assert!(data.load_series.is_empty());
+
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[2, 1, 1], &[0, 1, 0], &[20.0, 11.0, 10.0]),
+        );
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let data = validate_schema(dir.path(), &manifest, &mut ctx)
+            .expect("validate_schema should return Some(ParsedData)");
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        let keys: Vec<(i32, i32)> = data
+            .load_series
+            .iter()
+            .map(|row| (row.load_id.0, row.stage_id))
+            .collect();
+        assert_eq!(keys, vec![(1, 0), (1, 1), (2, 0)]);
+    }
+
+    /// A non-finite `value_mw` is a schema error against the series file.
+    #[test]
+    fn test_load_series_non_finite_value_is_schema_error() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[1], &[0], &[f64::NAN]),
+        );
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let _ = validate_schema(dir.path(), &manifest, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        assert_eq!(errors[0].kind, ErrorKind::SchemaViolation);
+        assert_eq!(
+            errors[0].file,
+            std::path::PathBuf::from("system/load_series.parquet")
+        );
+        assert!(
+            errors[0].message.contains("value_mw"),
+            "got: {}",
+            errors[0].message
+        );
+    }
+
+    /// A deck with load statistics and no `system/loads.json` declares no load,
+    /// so its statistics row is refused as a reference to an undeclared load.
+    #[test]
+    fn undeclared_loads_are_refused() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_parquet_at(
+            dir.path(),
+            "scenarios/load_seasonal_stats.parquet",
+            &make_stats_batch(
+                "load_id",
+                "mean_mw",
+                "std_mw",
+                &[1],
+                &[0],
+                &[100.0],
+                &[10.0],
+            ),
+        );
+
+        let data = parse_deck(&dir);
+        assert!(data.loads.is_empty(), "got: {:?}", data.loads);
+
+        let mut ctx = ValidationContext::new();
+        validate_referential_integrity(&data, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        assert_eq!(errors[0].kind, rules::REFERENTIAL_UNDECLARED_ENTITY.kind);
+        assert_eq!(
+            errors[0].file,
+            Path::new("scenarios/load_seasonal_stats.parquet")
+        );
+        assert!(
+            errors[0].message.contains("non-existent Load 1 "),
+            "got: {}",
+            errors[0].message
+        );
+    }
+
+    /// Run structural + schema validation on `dir` and return the parsed data.
+    fn parse_deck(dir: &TempDir) -> ParsedData {
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let data = validate_schema(dir.path(), &manifest, &mut ctx)
+            .expect("validate_schema should return Some(ParsedData)");
+        assert!(!ctx.has_errors(), "got: {:?}", ctx.errors());
+        data
+    }
+
+    /// The Parquet profile lands in `ParsedData.load_factors` grouped per
+    /// `(load_id, stage_id)` with blocks sorted.
+    #[test]
+    fn load_factors_source_parquet_lands_in_parsed_data() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_parquet_at(
+            dir.path(),
+            LOAD_BLOCK_FACTORS_FILE,
+            &make_load_block_factors_batch(&[1, 1, 1], &[0, 0, 1], &[1, 0, 0], &[1.1, 0.9, 1.0]),
+        );
+
+        let data = parse_deck(&dir);
+
+        let keys: Vec<(i32, i32)> = data
+            .load_factors
+            .iter()
+            .map(|e| (e.load_id.0, e.stage_id))
+            .collect();
+        assert_eq!(keys, vec![(1, 0), (1, 1)]);
+        let blocks: Vec<Vec<(i32, f64)>> = data
+            .load_factors
+            .iter()
+            .map(|e| {
+                e.block_factors
+                    .iter()
+                    .map(|bf| (bf.block_id, bf.factor))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(blocks, vec![vec![(0, 0.9), (1, 1.1)], vec![(0, 1.0)]]);
+    }
+
+    /// A non-finite profile factor is a schema error against the Parquet file.
+    #[test]
+    fn load_factors_source_parquet_non_finite_factor_is_schema_error() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_parquet_at(
+            dir.path(),
+            "system/load_block_factors.parquet",
+            &make_load_block_factors_batch(&[1], &[0], &[0], &[f64::NAN]),
+        );
+
+        let mut ctx = ValidationContext::new();
+        let manifest = validate_structure(dir.path(), &mut ctx);
+        let _ = validate_schema(dir.path(), &manifest, &mut ctx);
+
+        let errors = ctx.errors();
+        assert_eq!(errors.len(), 1, "got: {errors:?}");
+        assert_eq!(errors[0].kind, ErrorKind::SchemaViolation);
+        assert_eq!(
+            errors[0].file,
+            std::path::PathBuf::from("system/load_block_factors.parquet")
         );
     }
 

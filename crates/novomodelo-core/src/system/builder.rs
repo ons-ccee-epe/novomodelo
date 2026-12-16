@@ -12,10 +12,10 @@ use super::validate::{
 use crate::{
     Bus, CascadeTopology, CorrelationModel, EnergyContract, EntityId, ExternalLoadRow,
     ExternalNcsRow, ExternalScenarioRow, GenericConstraint, HorizonGraph, Hydro, InflowHistoryRow,
-    InflowModel, InitialConditions, Line, Load, LoadModel, NcsModel, NonControllableSource,
-    PostStudyStages, PumpingStation, ResolvedBounds, ResolvedGenericConstraintBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, Stage, Thermal,
-    ValidationError,
+    InflowModel, InitialConditions, Line, Load, LoadModel, LoadSeriesRow, NcsModel,
+    NonControllableSource, PostStudyStages, PumpingStation, ResolvedBounds,
+    ResolvedGenericConstraintBounds, ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors,
+    ResolvedPenalties, Stage, Thermal, ValidationError,
 };
 
 /// Builder for constructing a validated, immutable [`System`].
@@ -64,6 +64,7 @@ pub struct SystemBuilder {
     resolved_ncs_factors: ResolvedNcsFactors,
     inflow_models: Vec<InflowModel>,
     load_models: Vec<LoadModel>,
+    load_series: Vec<LoadSeriesRow>,
     ncs_models: Vec<NcsModel>,
     correlation: CorrelationModel,
     initial_conditions: InitialConditions,
@@ -104,6 +105,7 @@ impl SystemBuilder {
             resolved_ncs_factors: ResolvedNcsFactors::empty(),
             inflow_models: Vec::new(),
             load_models: Vec::new(),
+            load_series: Vec::new(),
             ncs_models: Vec::new(),
             correlation: CorrelationModel::default(),
             initial_conditions: InitialConditions::default(),
@@ -249,6 +251,13 @@ impl SystemBuilder {
         self
     }
 
+    /// Set the deterministic load series, sorted by `(load_id, stage_id)`.
+    #[must_use]
+    pub fn load_series(mut self, load_series: Vec<LoadSeriesRow>) -> Self {
+        self.load_series = load_series;
+        self
+    }
+
     /// Set the NCS availability noise model collection.
     #[must_use]
     pub fn ncs_models(mut self, ncs_models: Vec<NcsModel>) -> Self {
@@ -335,8 +344,10 @@ impl SystemBuilder {
     /// - The hydro cascade graph contains a cycle.
     /// - Any hydro filling configuration is invalid (non-positive inflow or missing
     ///   `entry_stage_id`).
-    /// - Any of `inflow_models`, `load_models`, `ncs_models` is not in its documented
-    ///   canonical order.
+    /// - Any of `inflow_models`, `load_models`, `load_series`, `ncs_models` is not in its
+    ///   documented canonical order.
+    /// - Any `load_models`, `load_series` or `external_load_scenarios` row cites an
+    ///   undeclared load.
     // Rationale: sort, duplicate/cross-ref/cycle checks, and `System` assembly share
     // one `errors` accumulator and the intermediate index maps; splitting them would
     // thread those through every call and lose the fail-fast-on-duplicates short-circuit.
@@ -416,6 +427,12 @@ impl SystemBuilder {
             &mut errors,
         );
         check_canonical_order(
+            &self.load_series,
+            |r| (r.load_id.0, r.stage_id),
+            "load_series",
+            &mut errors,
+        );
+        check_canonical_order(
             &self.ncs_models,
             |m| (m.ncs_id.0, m.stage_id),
             "ncs_models",
@@ -451,6 +468,7 @@ impl SystemBuilder {
         );
         validate_load_model_refs(
             &self.load_models,
+            &self.load_series,
             &self.external_load_scenarios,
             &load_index,
             &mut errors,
@@ -511,6 +529,7 @@ impl SystemBuilder {
             resolved_ncs_factors: self.resolved_ncs_factors,
             inflow_models: self.inflow_models,
             load_models: self.load_models,
+            load_series: self.load_series,
             ncs_models: self.ncs_models,
             correlation: self.correlation,
             initial_conditions: self.initial_conditions,
@@ -886,6 +905,70 @@ mod tests {
             .expect("references to a declared load must build");
 
         assert_eq!(system.load_models().len(), 1);
+    }
+
+    fn series_row(load_id: i32, stage_id: i32) -> LoadSeriesRow {
+        LoadSeriesRow {
+            load_id: EntityId(load_id),
+            stage_id,
+            value_mw: 100.0,
+        }
+    }
+
+    #[test]
+    fn load_series_out_of_order_is_refused_naming_the_table() {
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(1, 0), load(2, 0)])
+            .load_series(vec![series_row(1, 0), series_row(2, 0), series_row(1, 1)])
+            .build()
+            .expect_err("a load series out of (load_id, stage_id) order must be refused");
+
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [ValidationError::UnsortedModelTable {
+                    table: "load_series",
+                    position: 2,
+                }]
+            ),
+            "expected a single UnsortedModelTable(load_series, 2), got {errors:?}"
+        );
+    }
+
+    #[test]
+    fn load_series_citing_undeclared_load_yields_one_error_per_id() {
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(1, 0)])
+            .load_series(vec![series_row(1, 0), series_row(9, 0), series_row(9, 1)])
+            .build()
+            .expect_err("a load series citing an undeclared load must be refused");
+
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(matches!(
+            errors[0],
+            ValidationError::InvalidReference {
+                source_entity_type: "LoadSeriesRow",
+                source_id: EntityId(9),
+                field_name: "load_id",
+                referenced_id: EntityId(9),
+                expected_type: "Load",
+            }
+        ));
+    }
+
+    #[test]
+    fn load_series_citing_declared_loads_builds_and_is_preserved() {
+        let rows = vec![series_row(1, 0), series_row(1, 1), series_row(2, 0)];
+        let system = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(1, 0), load(2, 0)])
+            .load_series(rows.clone())
+            .build()
+            .expect("a sorted series over declared loads must build");
+
+        assert_eq!(system.load_series(), rows.as_slice());
     }
 
     fn stage_with_index(id: i32, index: usize) -> Stage {

@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "RawLoad": {
+      "additionalProperties": false,
+      "description": "A single load entry.",
+      "properties": {
+        "bus_id": {
+          "description": "Bus at which this load is served.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "id": {
+          "description": "Load identifier. Must be unique within the file.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "name": {
+          "description": "Human-readable load name. Must not be empty.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "bus_id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Root object of `loads.json`.",
+  "properties": {
+    "$schema": {
+      "description": "`$schema` field — informational, not validated.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "loads": {
+      "description": "Array of load entries.",
+      "items": {
+        "$ref": "#/$defs/RawLoad"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "loads"
+  ],
+  "title": "RawLoadFile",
+  "type": "object"
+}

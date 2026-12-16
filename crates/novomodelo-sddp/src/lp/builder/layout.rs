@@ -1384,8 +1384,9 @@ impl StageGeometry {
 }
 
 /// The load served at each bus at each block of the stage (MW, bus-major and block-minor):
-/// `mean_mw · block_factor` (the per-block load scaling from `load_factors.json`) for a bus whose
-/// load is deterministic; `0` for a load-noise member, whose load each solve patches.
+/// `mean_mw · block_factor` (the per-block profile of the load, indexed by its position in
+/// `ctx.loads`) for a bus whose load is deterministic; `0` for a load-noise member, whose load
+/// each solve patches.
 fn deterministic_loads(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -1393,23 +1394,28 @@ fn deterministic_loads(
     n_blks: usize,
 ) -> Vec<f64> {
     let mut loads = Vec::with_capacity(ctx.buses.len() * n_blks);
-    for (b_idx, bus) in ctx.buses.iter().enumerate() {
-        let mean_mw = ctx
+    for bus in ctx.buses {
+        let served = ctx
             .loads
             .iter()
-            .find(|load| load.bus_id == bus.id)
-            .and_then(|load| {
-                ctx.load_models
+            .enumerate()
+            .find(|(_, load)| load.bus_id == bus.id)
+            .map(|(load_idx, load)| {
+                let mean_mw = ctx
+                    .load_models
                     .iter()
                     .find(|lm| lm.load_id == load.id && lm.stage_id == stage.id)
-            })
-            .map_or(0.0, |lm| lm.mean_mw);
+                    .map_or(0.0, |lm| lm.mean_mw);
+                (load_idx, mean_mw)
+            });
         loads.extend((0..n_blks).map(|blk| {
-            mean_mw
-                * ctx
-                    .resolved
-                    .resolved_load_factors
-                    .factor(b_idx, stage_idx, blk)
+            served.map_or(0.0, |(load_idx, mean_mw)| {
+                mean_mw
+                    * ctx
+                        .resolved
+                        .resolved_load_factors
+                        .factor(load_idx, stage_idx, blk)
+            })
         }));
     }
     loads
@@ -2617,7 +2623,7 @@ mod collapse_stage_level_tests {
 #[cfg(test)]
 mod deterministic_loads_tests {
     use novomodelo_core::test_support::{LoadSpec, make_load};
-    use novomodelo_core::{EntityId, LoadModel};
+    use novomodelo_core::{EntityId, LoadModel, ResolvedLoadFactors};
 
     use super::deterministic_loads;
     use crate::test_support::builders::{self, BusSpec, StageSpec};
@@ -2648,6 +2654,47 @@ mod deterministic_loads_tests {
         let stage = builders::make_stage(0, StageSpec::default());
 
         assert_eq!(deterministic_loads(&ctx, &stage, 0, 1), [0.0, 300.0, 0.0]);
+    }
+
+    #[test]
+    fn a_bus_takes_the_profile_of_the_load_at_its_position_not_of_its_own_position() {
+        let mut resolved_load_factors = ResolvedLoadFactors::new(2, 1, 2);
+        resolved_load_factors.set(0, 0, 0, 0.5);
+        resolved_load_factors.set(0, 0, 1, 0.25);
+        resolved_load_factors.set(1, 0, 0, 2.0);
+        resolved_load_factors.set(1, 0, 1, 3.0);
+        let mut fixture = CtxFixture {
+            buses: [1, 2]
+                .into_iter()
+                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
+                .collect(),
+            load_models: [(3, 100.0), (7, 200.0)]
+                .into_iter()
+                .map(|(load_id, mean_mw)| LoadModel {
+                    load_id: EntityId(load_id),
+                    stage_id: 0,
+                    mean_mw,
+                    std_mw: 0.0,
+                })
+                .collect(),
+            resolved_load_factors,
+            ..CtxFixture::default()
+        };
+        let loads = [(3, 2), (7, 1)].map(|(id, bus_id)| {
+            make_load(LoadSpec {
+                id,
+                name: format!("L{id}"),
+                bus_id,
+            })
+        });
+        let mut ctx = fixture.ctx();
+        ctx.loads = &loads;
+        let stage = builders::make_stage(0, StageSpec::default());
+
+        assert_eq!(
+            deterministic_loads(&ctx, &stage, 0, 2),
+            [200.0 * 2.0, 200.0 * 3.0, 100.0 * 0.5, 100.0 * 0.25]
+        );
     }
 }
 

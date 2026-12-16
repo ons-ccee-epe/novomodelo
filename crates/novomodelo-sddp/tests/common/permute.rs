@@ -5,7 +5,7 @@
 //!
 //! [`permute_case`] copies a golden-case directory into a fresh [`TempDir`],
 //! shuffling every JSON array classified below as shuffle-safe, and the rows of
-//! [`BOUNDS_FILE`], with a seeded Fisher-Yates permutation and
+//! every [`ROW_SHUFFLED_PARQUET`] table, with a seeded Fisher-Yates permutation and
 //! leaving every other byte in the tree untouched. The classification is an
 //! explicit `(case-relative path, top-level keys)` map — never
 //! auto-discovery — because a case directory
@@ -19,29 +19,33 @@
 //!
 //! ## Coverage bound
 //!
-//! This primitive permutes JSON registry arrays and the rows of
-//! [`BOUNDS_FILE`] only. The row order of the other input parquet
-//! tables (`fpha_hyperplanes.parquet`, seasonal-stats tables) is NOT exercised
-//! by this axis.
+//! This primitive permutes JSON registry arrays and the rows of the parquet
+//! tables listed in [`ROW_SHUFFLED_PARQUET`] (generic-constraint bounds and the
+//! four load tables: series, block factors, seasonal stats, external
+//! scenarios) only. The row order of every other input parquet table — the
+//! FPHA hyperplanes (`fpha_hyperplanes.parquet`, whose reader keeps file
+//! order) and the inflow tables (inflow seasonal stats, AR coefficients,
+//! external inflow scenarios) among them — is NOT exercised by this axis.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
-use novomodelo_io::parse_generic_constraint_bounds;
+use arrow::array::UInt32Array;
+use arrow::compute::{concat_batches, take_record_batch};
+use parquet::arrow::ArrowWriter;
+use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use tempfile::TempDir;
-
-use super::parquet_fixtures::{GenericBoundsRow, write_generic_constraint_bounds};
 
 /// `(case-relative path, top-level keys)` entries whose JSON array order
 /// carries no meaning: each resolves through an id-keyed lookup downstream —
 /// `novomodelo_io::stages::convert_stages` folds `pre_study_stages` into `stages`
 /// then `sort_by_key(|s| s.id)`; `novomodelo_io::legacy::initial_conditions::convert`
 /// sorts every field by `hydro_id`/`thermal_id`; `System::hydros`/`thermals`
-/// canonicalize by `(operational_start_date, id)`; `resolve_load_factors`
-/// writes into a dense table keyed by `(bus_id, stage_id, block_id)`;
+/// canonicalize by `(operational_start_date, id)`;
+/// `novomodelo_io::system::loads::parse_loads` sorts `loads` by `id`;
 /// `novomodelo_io::constraints::generic::convert` sorts `constraints` by `gc.id`
 /// (their `if()` selectors are numbered in file order, and
 /// `scenario_constraint_invariance` in `tests/parity.rs` proves those ids reach
@@ -77,6 +81,7 @@ const SHUFFLE_WHITELIST: &[(&str, &[&str])] = &[
         ],
     ),
     ("system/buses.json", &["buses"]),
+    ("system/loads.json", &["loads"]),
     ("system/hydros.json", &["hydros"]),
     ("system/thermals.json", &["thermals"]),
     ("system/lines.json", &["lines"]),
@@ -89,7 +94,6 @@ const SHUFFLE_WHITELIST: &[(&str, &[&str])] = &[
         &["non_controllable_sources"],
     ),
     ("system/energy_contracts.json", &["contracts"]),
-    ("scenarios/load_factors.json", &["load_factors"]),
     (
         "constraints/generic_constraints.json",
         &["constraints", "expressions"],
@@ -106,10 +110,21 @@ const SHUFFLE_WHITELIST: &[(&str, &[&str])] = &[
     ("boundary_conditions.json", &["hydros", "thermals"]),
 ];
 
-/// The parquet table whose rows are rewritten in a seeded order:
-/// [`parse_generic_constraint_bounds`] sorts them by
-/// `(constraint_id, stage_id, block_id)`.
-const BOUNDS_FILE: &str = "constraints/generic_constraint_bounds.parquet";
+/// Case-relative parquet tables whose rows are rewritten in a seeded order.
+/// Each is safe because its reader sorts the rows by key before use:
+/// `constraints::generic_bounds` sorts the generic-constraint bounds by
+/// `(constraint_id, stage_id, block_id)`; `scenarios::load_series` and
+/// `scenarios::load_block_factors` sort the load series and block profile by
+/// their `load_id`-led key; `scenarios::load_stats` sorts the load seasonal
+/// stats by `(load_id, stage_id)`; `scenarios::external` sorts the external
+/// load scenarios by `(stage_id, scenario_id, load_id)`.
+const ROW_SHUFFLED_PARQUET: &[&str] = &[
+    "constraints/generic_constraint_bounds.parquet",
+    "system/load_series.parquet",
+    "system/load_block_factors.parquet",
+    "scenarios/load_seasonal_stats.parquet",
+    "scenarios/external_load_scenarios.parquet",
+];
 
 /// `(case-relative path, top-level keys)` entries whose JSON array order
 /// reaches the LP or an output file, so this axis must never shuffle them.
@@ -120,7 +135,7 @@ const KEEP_ORDERED: &[(&str, &[&str])] = &[
 ];
 
 /// Copy `base_dir` into a fresh [`TempDir`], shuffling every classified array
-/// and the rows of [`BOUNDS_FILE`] with an RNG seeded from `seed`.
+/// and the rows of every [`ROW_SHUFFLED_PARQUET`] table with an RNG seeded from `seed`.
 ///
 /// # Panics
 /// Panics on any I/O or JSON-parse failure, or if a `*.json` file contains a
@@ -193,8 +208,8 @@ fn copy_dir_permuted(case_root: &Path, src_dir: &Path, dst_dir: &Path, rng: &mut
 
         if src_path.extension().and_then(OsStr::to_str) == Some("json") {
             permute_json_file(case_root, &src_path, &dst_path, rng);
-        } else if relative_key(case_root, &src_path) == BOUNDS_FILE {
-            permute_bounds_rows(&src_path, &dst_path, rng);
+        } else if ROW_SHUFFLED_PARQUET.contains(&relative_key(case_root, &src_path).as_str()) {
+            permute_parquet_rows(&src_path, &dst_path, rng);
         } else {
             std::fs::copy(&src_path, &dst_path).unwrap_or_else(|e| {
                 panic!("copy {} -> {}: {e}", src_path.display(), dst_path.display())
@@ -252,20 +267,38 @@ fn permute_json_file(case_root: &Path, src_path: &Path, dst_path: &Path, rng: &m
     }
 }
 
-fn permute_bounds_rows(src_path: &Path, dst_path: &Path, rng: &mut StdRng) {
-    let mut rows: Vec<GenericBoundsRow> = parse_generic_constraint_bounds(src_path)
-        .unwrap_or_else(|e| panic!("parse {}: {e}", src_path.display()))
-        .into_iter()
-        .map(|row| {
-            (
-                row.constraint_id,
-                row.stage_id,
-                row.block_id,
-                row.bound_lower,
-                row.bound_upper,
-            )
-        })
-        .collect();
-    rows.shuffle(rng);
-    write_generic_constraint_bounds(dst_path, &rows);
+/// Read every record batch of `src_path`, apply one seeded permutation to the
+/// concatenated rows, and write them to `dst_path` under the same schema.
+fn permute_parquet_rows(src_path: &Path, dst_path: &Path, rng: &mut StdRng) {
+    let file = std::fs::File::open(src_path)
+        .unwrap_or_else(|e| panic!("open {}: {e}", src_path.display()));
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file)
+        .unwrap_or_else(|e| panic!("parquet metadata {}: {e}", src_path.display()));
+    let schema = std::sync::Arc::clone(builder.schema());
+    let reader = builder
+        .build()
+        .unwrap_or_else(|e| panic!("parquet reader {}: {e}", src_path.display()));
+    let batches = reader
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap_or_else(|e| panic!("read {}: {e}", src_path.display()));
+    let all_rows = concat_batches(&schema, &batches)
+        .unwrap_or_else(|e| panic!("concat {}: {e}", src_path.display()));
+
+    let num_rows = u32::try_from(all_rows.num_rows())
+        .unwrap_or_else(|e| panic!("{} row count exceeds u32: {e}", src_path.display()));
+    let mut order: Vec<u32> = (0..num_rows).collect();
+    order.shuffle(rng);
+    let shuffled = take_record_batch(&all_rows, &UInt32Array::from(order))
+        .unwrap_or_else(|e| panic!("take {}: {e}", src_path.display()));
+
+    let out = std::fs::File::create(dst_path)
+        .unwrap_or_else(|e| panic!("create {}: {e}", dst_path.display()));
+    let mut writer = ArrowWriter::try_new(out, schema, None)
+        .unwrap_or_else(|e| panic!("parquet writer {}: {e}", dst_path.display()));
+    writer
+        .write(&shuffled)
+        .unwrap_or_else(|e| panic!("write {}: {e}", dst_path.display()));
+    writer
+        .close()
+        .unwrap_or_else(|e| panic!("close {}: {e}", dst_path.display()));
 }

@@ -16,7 +16,7 @@ use crate::{
         resolve_hydro_unit_group_bounds, resolve_load_factors, resolve_ncs_bounds,
         resolve_ncs_factors, resolve_penalties,
     },
-    scenarios::assembly::{assemble_inflow_models, assemble_load_models, synthesize_bus_loads},
+    scenarios::assembly::{assemble_inflow_models, assemble_load_models},
     scenarios::residual_derivation::{populate_derived_residual_ratios, resolve_stage_seasons},
     stages::normalize_out_edge_probabilities,
     validation::{
@@ -163,7 +163,7 @@ pub(crate) fn run_pipeline_with_artifacts(
     );
 
     let resolved_load_factors =
-        resolve_load_factors(&data.load_factors, &data.buses, &data.stages.stages);
+        resolve_load_factors(&data.load_factors, &data.loads, &data.stages.stages);
 
     let resolved_ncs_bounds = resolve_ncs_bounds(
         &data.ncs_bounds,
@@ -190,7 +190,6 @@ pub(crate) fn run_pipeline_with_artifacts(
     );
     populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
     let load_models = assemble_load_models(data.load_seasonal_stats);
-    let loads = synthesize_bus_loads(&data.buses, &load_models, &data.external_load_scenarios);
 
     // Without tailrace curves the fit collapses to the constant entity tailrace,
     // which zeroes γ_S and emits sub-ULP LP coefficients.
@@ -216,7 +215,7 @@ pub(crate) fn run_pipeline_with_artifacts(
 
     let system = SystemBuilder::new()
         .buses(data.buses)
-        .loads(loads)
+        .loads(data.loads)
         .lines(data.lines)
         .hydros(data.hydros)
         .thermals(data.thermals)
@@ -233,6 +232,7 @@ pub(crate) fn run_pipeline_with_artifacts(
         .resolved_ncs_factors(resolved_ncs_factors)
         .inflow_models(inflow_models)
         .load_models(load_models)
+        .load_series(data.load_series)
         .ncs_models(data.ncs_models)
         .correlation(data.correlation.unwrap_or_default())
         .initial_conditions(data.initial_conditions)
@@ -272,24 +272,149 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
+    use novomodelo_core::{EntityId, Load, LoadSeriesRow};
+    use tempfile::TempDir;
+
     use crate::load_case;
+    use crate::scenarios::load_block_factors::fixtures::make_load_block_factors_batch;
+    use crate::test_support::{
+        make_load_series_batch, make_minimal_case, write_file, write_parquet_at,
+    };
 
     #[test]
-    fn external_only_bus_load_gets_a_synthesized_load_entity() {
+    fn declared_loads_file_supplies_the_system_loads() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/loads.json",
+            r#"{ "loads": [
+              { "id": 7, "name": "Industrial", "bus_id": 1 },
+              { "id": 3, "name": "Residential", "bus_id": 1 }
+            ] }"#,
+        );
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[7, 3], &[0, 0], &[42.5, 18.25]),
+        );
+        let system = load_case(dir.path()).unwrap();
+
+        assert_eq!(
+            system.loads(),
+            &[
+                Load {
+                    id: EntityId(3),
+                    name: "Residential".to_string(),
+                    bus_id: EntityId(1),
+                },
+                Load {
+                    id: EntityId(7),
+                    name: "Industrial".to_string(),
+                    bus_id: EntityId(1),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn load_series_file_supplies_the_system_load_series() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/loads.json",
+            r#"{ "loads": [
+              { "id": 7, "name": "Industrial", "bus_id": 1 },
+              { "id": 3, "name": "Residential", "bus_id": 1 }
+            ] }"#,
+        );
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[7, 3], &[0, 0], &[42.5, 18.25]),
+        );
+        let system = load_case(dir.path()).unwrap();
+
+        assert_eq!(
+            system.load_series(),
+            &[
+                LoadSeriesRow {
+                    load_id: EntityId(3),
+                    stage_id: 0,
+                    value_mw: 18.25,
+                },
+                LoadSeriesRow {
+                    load_id: EntityId(7),
+                    stage_id: 0,
+                    value_mw: 42.5,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn load_factor_table_follows_the_canonical_load_order_not_the_bus_order() {
+        let dir = TempDir::new().unwrap();
+        make_minimal_case(&dir);
+        write_file(
+            dir.path(),
+            "system/buses.json",
+            r#"{ "buses": [
+              { "id": 1, "name": "BUS_1", "operational_start_date": "2024-01-01" },
+              { "id": 2, "name": "BUS_2", "operational_start_date": "2024-01-01" }
+            ] }"#,
+        );
+        write_file(
+            dir.path(),
+            "system/loads.json",
+            r#"{ "loads": [
+              { "id": 7, "name": "Industrial", "bus_id": 1 },
+              { "id": 3, "name": "Residential", "bus_id": 2 }
+            ] }"#,
+        );
+        write_parquet_at(
+            dir.path(),
+            "system/load_series.parquet",
+            &make_load_series_batch(&[7, 3], &[0, 0], &[42.5, 18.25]),
+        );
+        write_parquet_at(
+            dir.path(),
+            "system/load_block_factors.parquet",
+            &make_load_block_factors_batch(&[7, 3], &[0, 0], &[0, 0], &[0.5, 1.25]),
+        );
+        let system = load_case(dir.path()).unwrap();
+
+        let load_ids: Vec<i32> = system.loads().iter().map(|l| l.id.0).collect();
+        assert_eq!(load_ids, [3, 7]);
+        let factors = system.resolved_load_factors();
+        assert!((factors.factor(0, 0, 0) - 1.25).abs() < f64::EPSILON);
+        assert!((factors.factor(1, 0, 0) - 0.5).abs() < f64::EPSILON);
+    }
+
+    /// The load that only the external scenarios carry is the one the deck
+    /// declares in `system/loads.json`, at the bus that shares its id.
+    #[test]
+    fn external_only_load_is_declared_in_loads_json() {
         let deck = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/deterministic/d56-external-authoritative");
         let system = load_case(&deck).unwrap();
 
-        let external_buses: BTreeSet<i32> = system
+        let external_loads: BTreeSet<i32> = system
             .external_load_scenarios()
             .iter()
             .map(|row| row.load_id.0)
             .collect();
 
         assert!(system.load_models().is_empty());
-        assert!(!external_buses.is_empty());
-        assert_eq!(system.loads().len(), external_buses.len());
-        let load_ids: BTreeSet<i32> = system.loads().iter().map(|l| l.id.0).collect();
-        assert_eq!(load_ids, external_buses);
+        assert_eq!(external_loads, BTreeSet::from([1]));
+        assert_eq!(
+            system.loads(),
+            [Load {
+                id: EntityId(1),
+                name: "B1".to_string(),
+                bus_id: EntityId(1),
+            }]
+        );
     }
 }

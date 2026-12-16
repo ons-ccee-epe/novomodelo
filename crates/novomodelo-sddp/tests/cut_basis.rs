@@ -3799,7 +3799,7 @@ mod group_state_invariance {
     fn rebuild_with_hydro0_groups(system: &System, groups: Vec<HydroUnitGroup>) -> System {
         let mut hydros = system.hydros().to_vec();
         hydros[0].unit_groups = groups;
-        SystemBuilder::new()
+        let rebuilt = SystemBuilder::new()
             .buses(system.buses().to_vec())
             .loads(system.loads().to_vec())
             .lines(system.lines().to_vec())
@@ -3818,6 +3818,7 @@ mod group_state_invariance {
             .resolved_ncs_factors(system.resolved_ncs_factors().clone())
             .inflow_models(system.inflow_models().to_vec())
             .load_models(system.load_models().to_vec())
+            .load_series(system.load_series().to_vec())
             .ncs_models(system.ncs_models().to_vec())
             .correlation(system.correlation().clone())
             .initial_conditions(system.initial_conditions().clone())
@@ -3827,7 +3828,13 @@ mod group_state_invariance {
             .external_load_scenarios(system.external_load_scenarios().to_vec())
             .external_ncs_scenarios(system.external_ncs_scenarios().to_vec())
             .build()
-            .expect("mutated d51 system must still build")
+            .expect("mutated d51 system must still build");
+        assert_eq!(
+            rebuilt.load_series(),
+            system.load_series(),
+            "the rebuilt d51 system must keep the load series"
+        );
+        rebuilt
     }
 
     /// One group mirroring H0's own declared envelope onto `bus_id`: every

@@ -61,6 +61,22 @@ static DTOY1_FILES: &[TemplateFile] = &[
         description: "Electrical bus definitions with deficit cost segments",
     },
     TemplateFile {
+        relative_path: "system/loads.json",
+        content: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/templates/1dtoy/system/loads.json"
+        )),
+        description: "Electrical load definitions, each attached to a bus",
+    },
+    TemplateFile {
+        relative_path: "system/load_series.parquet",
+        content: include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/templates/1dtoy/system/load_series.parquet"
+        )),
+        description: "Deterministic load value per load and stage",
+    },
+    TemplateFile {
         relative_path: "system/hydros.json",
         content: include_bytes!(concat!(
             env!("OUT_DIR"),
@@ -99,14 +115,6 @@ static DTOY1_FILES: &[TemplateFile] = &[
             "/templates/1dtoy/scenarios/inflow_seasonal_stats.parquet"
         )),
         description: "Seasonal PAR(p) statistics for hydro inflow scenario generation (mean, std, lag correlations)",
-    },
-    TemplateFile {
-        relative_path: "scenarios/load_seasonal_stats.parquet",
-        content: include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/templates/1dtoy/scenarios/load_seasonal_stats.parquet"
-        )),
-        description: "Seasonal PAR(p) statistics for electrical load scenario generation (mean, std, lag correlations)",
     },
 ];
 
@@ -155,7 +163,7 @@ mod tests {
     #[test]
     fn test_1dtoy_template_has_files() {
         let template = find_template("1dtoy").unwrap();
-        assert_eq!(template.files.len(), 11);
+        assert_eq!(template.files.len(), 12);
     }
 
     #[test]

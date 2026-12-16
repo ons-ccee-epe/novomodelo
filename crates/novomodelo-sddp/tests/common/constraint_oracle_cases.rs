@@ -27,6 +27,7 @@ const GENERIC_FILE: &str = "constraints/generic_constraints.json";
 const GENERIC_BOUNDS_FILE: &str = "constraints/generic_constraint_bounds.parquet";
 const PARAMETERS_FILE: &str = "constraints/generic_parameters.json";
 const LOAD_STATS_FILE: &str = "scenarios/load_seasonal_stats.parquet";
+const LOAD_SERIES_FILE: &str = "system/load_series.parquet";
 
 pub struct OracleCase {
     pub name: &'static str,
@@ -480,17 +481,31 @@ fn copy_deck(name: &str) -> TempDir {
     case
 }
 
-/// `name` with 4 openings per stage and every load drawn with a deviation of 20% of its mean, and
-/// the mean of its first load-stats row.
+/// `name` with 4 openings per stage and every load of its series drawn with a deviation of 20% of
+/// its value, and the mean of its first load-stats row.
 fn drawn_load_case(name: &str) -> (TempDir, f64) {
     let case = copy_case_with_stage_field(&deck(name), "num_openings", &json!(4));
-    let load_stats = case.path().join(LOAD_STATS_FILE);
-    let rows: Vec<_> = novomodelo_io::parse_load_seasonal_stats(&load_stats)
-        .expect("the load stats must parse")
+    let load_series = case.path().join(LOAD_SERIES_FILE);
+    let rows: Vec<_> = novomodelo_io::parse_load_series(&load_series)
+        .expect("the load series must parse")
         .into_iter()
-        .map(|row| (row.bus_id.0, row.stage_id, row.mean_mw, 0.2 * row.mean_mw))
+        .map(|row| {
+            (
+                row.load_id.0,
+                row.stage_id,
+                row.value_mw,
+                0.2 * row.value_mw,
+            )
+        })
         .collect();
-    write_seasonal_stats(&load_stats, "bus_id", "mean_mw", "std_mw", &rows);
+    std::fs::remove_file(&load_series).expect("remove the load series");
+    write_seasonal_stats(
+        &case.path().join(LOAD_STATS_FILE),
+        "load_id",
+        "mean_mw",
+        "std_mw",
+        &rows,
+    );
     let mean = rows[0].2;
     (case, mean)
 }
@@ -521,13 +536,17 @@ fn stage_blocks(case: &Path) -> Vec<(i32, usize)> {
 }
 
 fn probes(case: &Path) -> Vec<Vec<Vec<f64>>> {
-    let stats = novomodelo_io::parse_load_seasonal_stats(&case.join(LOAD_STATS_FILE))
-        .expect("the load stats must parse");
+    let load_stats = case.join(LOAD_STATS_FILE);
+    let stats = if load_stats.exists() {
+        novomodelo_io::parse_load_seasonal_stats(&load_stats).expect("the load stats must parse")
+    } else {
+        Vec::new()
+    };
     let stages = stage_blocks(case);
     let members: BTreeSet<i32> = stats
         .iter()
         .filter(|row| row.std_mw > 0.0)
-        .map(|row| row.bus_id.0)
+        .map(|row| row.load_id.0)
         .collect();
     if members.is_empty() {
         return vec![vec![Vec::new(); stages.len()]];
@@ -535,7 +554,7 @@ fn probes(case: &Path) -> Vec<Vec<Vec<f64>>> {
     let mean = |bus_id: i32, stage_id: i32| {
         stats
             .iter()
-            .find(|row| row.bus_id.0 == bus_id && row.stage_id == stage_id)
+            .find(|row| row.load_id.0 == bus_id && row.stage_id == stage_id)
             .unwrap_or_else(|| panic!("bus {bus_id} has no load stats at stage {stage_id}"))
             .mean_mw
     };

@@ -8,18 +8,16 @@
 //!   `Vec<InflowModel>`.
 //! - [`assemble_load_models`] — maps [`LoadSeasonalStatsRow`] 1:1 to
 //!   `Vec<LoadModel>`.
-//! - [`synthesize_bus_loads`] — derives one [`Load`] per bus that carries load
-//!   data, for decks still in the bus-keyed load format.
 //!
 //! Both inputs are assumed to be pre-sorted by the individual parsers
 //! The assembly step preserves that sort order in its output.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use novomodelo_core::{
-    Bus, EntityId, Load,
-    scenario::{AnnualComponent, ExternalLoadRow, InflowModel, LoadModel},
+    EntityId,
+    scenario::{AnnualComponent, InflowModel, LoadModel},
 };
 
 use crate::LoadError;
@@ -194,7 +192,7 @@ where
 /// Assemble `Vec<LoadModel>` by mapping [`LoadSeasonalStatsRow`] 1:1 to [`LoadModel`].
 ///
 /// This is a direct field mapping with no join logic. The input is expected to be
-/// pre-sorted by `(bus_id, stage_id)` ascending (as produced by the parser).
+/// pre-sorted by `(load_id, stage_id)` ascending (as produced by the parser).
 /// That order is preserved in the output.
 ///
 /// # Examples
@@ -205,9 +203,9 @@ where
 /// use novomodelo_io::scenarios::assembly::assemble_load_models;
 ///
 /// let stats = vec![
-///     LoadSeasonalStatsRow { bus_id: EntityId(1), stage_id: 0, mean_mw: 300.0, std_mw: 30.0 },
-///     LoadSeasonalStatsRow { bus_id: EntityId(1), stage_id: 1, mean_mw: 280.0, std_mw: 28.0 },
-///     LoadSeasonalStatsRow { bus_id: EntityId(2), stage_id: 0, mean_mw: 500.0, std_mw: 50.0 },
+///     LoadSeasonalStatsRow { load_id: EntityId(1), stage_id: 0, mean_mw: 300.0, std_mw: 30.0 },
+///     LoadSeasonalStatsRow { load_id: EntityId(1), stage_id: 1, mean_mw: 280.0, std_mw: 28.0 },
+///     LoadSeasonalStatsRow { load_id: EntityId(2), stage_id: 0, mean_mw: 500.0, std_mw: 50.0 },
 /// ];
 /// let models = assemble_load_models(stats);
 /// assert_eq!(models.len(), 3);
@@ -219,44 +217,10 @@ pub fn assemble_load_models(stats: Vec<LoadSeasonalStatsRow>) -> Vec<LoadModel> 
     stats
         .into_iter()
         .map(|row| LoadModel {
-            load_id: row.bus_id,
+            load_id: row.load_id,
             stage_id: row.stage_id,
             mean_mw: row.mean_mw,
             std_mw: row.std_mw,
-        })
-        .collect()
-}
-
-/// Temporary: removed when the legacy bus-keyed load format is rejected.
-///
-/// Synthesizes one [`Load`] per bus that carries load data in the bus-keyed
-/// format: every id present in `load_models` or in `external` yields
-/// `Load { id: b, name: <bus name>, bus_id: b }`. Ids are deduplicated and the
-/// result is sorted by ascending id. A bus with no stochastic or external load
-/// data (for instance one that only appears in the load factors) gets no load.
-///
-/// Every id is expected to name a bus in `buses`: referential validation has
-/// already rejected unknown ids, so an id without a matching bus is skipped
-/// rather than re-reported here.
-#[must_use]
-pub fn synthesize_bus_loads(
-    buses: &[Bus],
-    load_models: &[LoadModel],
-    external: &[ExternalLoadRow],
-) -> Vec<Load> {
-    let ids: BTreeSet<i32> = load_models
-        .iter()
-        .map(|m| m.load_id.0)
-        .chain(external.iter().map(|r| r.load_id.0))
-        .collect();
-    let bus_by_id: HashMap<i32, &Bus> = buses.iter().map(|b| (b.id.0, b)).collect();
-    ids.into_iter()
-        .filter_map(|id| {
-            bus_by_id.get(&id).map(|bus| Load {
-                id: EntityId(id),
-                name: bus.name.clone(),
-                bus_id: EntityId(id),
-            })
         })
         .collect()
 }
@@ -424,25 +388,25 @@ mod tests {
     fn test_assemble_load_models_four_rows() {
         let stats = vec![
             LoadSeasonalStatsRow {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: 0,
                 mean_mw: 300.0,
                 std_mw: 30.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: 1,
                 mean_mw: 280.0,
                 std_mw: 28.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId(2),
+                load_id: EntityId(2),
                 stage_id: 0,
                 mean_mw: 500.0,
                 std_mw: 50.0,
             },
             LoadSeasonalStatsRow {
-                bus_id: EntityId(2),
+                load_id: EntityId(2),
                 stage_id: 1,
                 mean_mw: 450.0,
                 std_mw: 45.0,
@@ -477,66 +441,6 @@ mod tests {
     fn test_assemble_load_models_empty() {
         let models = assemble_load_models(vec![]);
         assert!(models.is_empty());
-    }
-
-    fn bus(id: i32, name: &str) -> Bus {
-        Bus {
-            id: EntityId(id),
-            name: name.to_string(),
-            operational_start_date: chrono::NaiveDate::from_ymd_opt(2020, 1, 1).unwrap(),
-            deficit_segments: Vec::new(),
-            excess_cost: 0.0,
-        }
-    }
-
-    #[test]
-    fn test_synthesize_bus_loads_unions_models_and_external_by_bus() {
-        let buses = vec![bus(0, "North"), bus(1, "South")];
-        let load_models = vec![
-            LoadModel {
-                load_id: EntityId(1),
-                stage_id: 0,
-                mean_mw: 300.0,
-                std_mw: 30.0,
-            },
-            LoadModel {
-                load_id: EntityId(1),
-                stage_id: 1,
-                mean_mw: 280.0,
-                std_mw: 28.0,
-            },
-        ];
-        let external = vec![
-            ExternalLoadRow {
-                stage_id: 0,
-                scenario_id: 0,
-                load_id: EntityId(0),
-                value_mw: 100.0,
-            },
-            ExternalLoadRow {
-                stage_id: 1,
-                scenario_id: 0,
-                load_id: EntityId(0),
-                value_mw: 110.0,
-            },
-        ];
-
-        let loads = synthesize_bus_loads(&buses, &load_models, &external);
-
-        let ids: Vec<EntityId> = loads.iter().map(|l| l.id).collect();
-        assert_eq!(ids, vec![EntityId(0), EntityId(1)]);
-        for load in &loads {
-            assert_eq!(load.bus_id, load.id);
-        }
-        assert_eq!(loads[0].name, "North");
-        assert_eq!(loads[1].name, "South");
-    }
-
-    #[test]
-    fn test_synthesize_bus_loads_skips_buses_without_load_data() {
-        let buses = vec![bus(0, "North"), bus(1, "South")];
-        let loads = synthesize_bus_loads(&buses, &[], &[]);
-        assert!(loads.is_empty());
     }
 
     #[test]

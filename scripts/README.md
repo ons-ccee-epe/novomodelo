@@ -28,6 +28,13 @@ Helper scripts for Novomodelo, grouped by role.
 - **`measure_run_wallclock.py`** — reporting tool (not a CI gate): compares
   training and simulation wall-clock of two `novomodelo` binaries on given
   cases.
+- **`migrate_load_entity.py`** — maintenance tool (not a CI gate): converts the
+  committed decks from the per-bus load format to the per-load one, in place
+  (`system/loads.json`, `system/load_series.parquet`,
+  `system/load_block_factors.parquet`, and `load_id` in place of `bus_id` in the
+  model and external files). Needs `pyarrow`; idempotent on a converted deck.
+  User decks are converted by the bridge. `test_migrate_load_entity.py` covers
+  it.
 
 ## `ci/` — quality gates
 

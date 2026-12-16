@@ -77,30 +77,6 @@ pub(crate) fn validate_dimensional_consistency(data: &ParsedData, ctx: &mut Vali
         }
     }
 
-    if !data.load_seasonal_stats.is_empty() {
-        let load_pairs: HashSet<(i32, i32)> = data
-            .load_seasonal_stats
-            .iter()
-            .map(|row| (row.bus_id.0, row.stage_id))
-            .collect();
-
-        for bus in &data.buses {
-            for &stage_id in &study_stage_ids {
-                if !load_pairs.contains(&(bus.id.0, stage_id)) {
-                    ctx.emit(
-                        &rules::DIMENSIONAL_LOAD_STATS_COVERAGE,
-                        "scenarios/load_seasonal_stats.parquet",
-                        Some(format!("Bus {}", bus.id.0)),
-                        format!(
-                            "Bus {} missing load seasonal stats for stage {}",
-                            bus.id.0, stage_id
-                        ),
-                    );
-                }
-            }
-        }
-    }
-
     if let Some(correlation) = &data.correlation {
         for (profile_name, profile) in &correlation.profiles {
             for group in &profile.groups {
@@ -253,7 +229,7 @@ mod tests {
 
     use crate::{
         extensions::{FphaHyperplaneRow, HydroGeometryRow},
-        scenarios::{InflowSeasonalStatsRow, LoadSeasonalStatsRow},
+        scenarios::InflowSeasonalStatsRow,
         test_support::make_bus_with_deficit,
         validation::{ErrorKind, ValidationContext},
     };
@@ -307,15 +283,6 @@ mod tests {
             stage_id,
             mean_m3s: 100.0,
             std_m3s: 10.0,
-        }
-    }
-
-    fn load_stats_row(bus_id: i32, stage_id: i32) -> LoadSeasonalStatsRow {
-        LoadSeasonalStatsRow {
-            bus_id: EntityId(bus_id),
-            stage_id,
-            mean_mw: 500.0,
-            std_mw: 50.0,
         }
     }
 
@@ -542,8 +509,8 @@ mod tests {
 
     // ── Empty optional data — no false positives ──────────────────────────────
 
-    /// Given ParsedData with empty inflow_seasonal_stats, empty
-    /// load_seasonal_stats, and empty fpha_hyperplanes, no DimensionMismatch
+    /// Given ParsedData with empty inflow_seasonal_stats and empty
+    /// fpha_hyperplanes, no DimensionMismatch
     /// errors are produced.
     #[test]
     fn test_empty_optional_data_no_false_positives() {
@@ -825,44 +792,6 @@ mod tests {
         );
     }
 
-    // ── Load stats coverage missing ───────────────────────────────────────────
-
-    /// Given a bus that has no load stats for one stage, exactly 1 error is
-    /// produced.
-    #[test]
-    fn test_load_stats_missing_for_one_stage() {
-        let mut data = crate::test_support::base_parsed_data(stages(), vec![]);
-        data.buses = vec![make_bus(1), make_bus(2)];
-
-        data.load_seasonal_stats = vec![
-            load_stats_row(1, 0),
-            load_stats_row(1, 1),
-            load_stats_row(2, 0), // stage 1 missing for bus 2
-        ];
-
-        let mut ctx = ValidationContext::new();
-        validate_dimensional_consistency(&data, &mut ctx);
-
-        let errors = ctx.errors();
-        assert_eq!(
-            errors.len(),
-            1,
-            "expected 1 error for missing load stats, got: {:?}",
-            errors
-        );
-        assert_eq!(errors[0].kind, ErrorKind::DimensionMismatch);
-        assert!(
-            errors[0].message.contains("Bus 2"),
-            "error should mention 'Bus 2', got: {}",
-            errors[0].message
-        );
-        assert!(
-            errors[0].message.contains("stage 1"),
-            "error should mention 'stage 1', got: {}",
-            errors[0].message
-        );
-    }
-
     // ── Correlation schedule references non-existent profile ──────────────────
 
     /// A schedule entry referencing a profile name that does not exist in
@@ -939,7 +868,7 @@ mod tests {
         );
     }
 
-    // ── All 7 rules checked independently ────────────────────────────────────
+    // ── Rules checked independently ────────────────────────────────────
 
     /// Errors in one rule do not suppress checking of subsequent rules.
     #[test]
@@ -955,9 +884,14 @@ mod tests {
         )];
         data.inflow_seasonal_stats = vec![inflow_stats_row(1, 0)]; // missing stage 1
 
-        // Trigger `DIMENSIONAL_LOAD_STATS_COVERAGE`: bus 1 missing stage 1.
-        data.buses = vec![make_bus(1)];
-        data.load_seasonal_stats = vec![load_stats_row(1, 0)]; // missing stage 1
+        // Trigger `DIMENSIONAL_CORRELATION_PROFILE`: the schedule names no profile.
+        data.correlation = Some(make_correlation_model(
+            vec![],
+            vec![CorrelationScheduleEntry {
+                stage_id: 0,
+                profile_name: "nonexistent_profile".to_string(),
+            }],
+        ));
 
         let mut ctx = ValidationContext::new();
         validate_dimensional_consistency(&data, &mut ctx);
@@ -965,7 +899,7 @@ mod tests {
         let errors = ctx.errors();
         assert!(
             errors.len() >= 2,
-            "expected at least 2 errors (inflow and load coverage), got {}: {:?}",
+            "expected at least 2 errors (inflow coverage and correlation profile), got {}: {:?}",
             errors.len(),
             errors
         );

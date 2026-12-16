@@ -16,7 +16,8 @@ pub mod estimation;
 pub mod external;
 pub mod inflow_history;
 pub mod inflow_stats;
-pub mod load_factors;
+pub mod load_block_factors;
+pub mod load_series;
 pub mod load_stats;
 pub mod noise_openings;
 pub mod non_controllable_factors;
@@ -37,7 +38,8 @@ pub use external::{
 };
 pub use inflow_history::{InflowHistoryRow, parse_inflow_history};
 pub use inflow_stats::{InflowSeasonalStatsRow, parse_inflow_seasonal_stats};
-pub use load_factors::{BlockFactor, LoadFactorEntry, parse_load_factors};
+pub use load_block_factors::{BlockFactor, LoadFactorEntry, parse_load_block_factors};
+pub use load_series::parse_load_series;
 pub use load_stats::{LoadSeasonalStatsRow, parse_load_seasonal_stats};
 pub use noise_openings::{
     NoiseOpeningRow, assemble_opening_tree, parse_noise_openings, validate_noise_openings,
@@ -46,7 +48,7 @@ pub use non_controllable_factors::{NcsFactorEntry, parse_non_controllable_factor
 pub use non_controllable_stats::parse_ncs_stats;
 pub use residual_derivation::{populate_derived_residual_ratios, resolve_stage_seasons};
 
-use novomodelo_core::scenario::{CorrelationModel, NcsModel};
+use novomodelo_core::scenario::{CorrelationModel, LoadSeriesRow, NcsModel};
 
 use crate::LoadError;
 use std::path::Path;
@@ -119,15 +121,27 @@ pub fn load_load_seasonal_stats(
     }
 }
 
-/// Load `scenarios/load_factors.json`, returning an empty `Vec` when absent.
+/// Load `system/load_series.parquet`, returning an empty `Vec` when absent.
 ///
 /// # Errors
 ///
 /// Propagates [`LoadError`] from the parser when `path` is `Some`.
-pub fn load_load_factors(path: Option<&Path>) -> Result<Vec<LoadFactorEntry>, LoadError> {
+pub fn load_load_series(path: Option<&Path>) -> Result<Vec<LoadSeriesRow>, LoadError> {
     match path {
         None => Ok(Vec::new()),
-        Some(p) => parse_load_factors(p),
+        Some(p) => parse_load_series(p),
+    }
+}
+
+/// Load `system/load_block_factors.parquet`, returning an empty `Vec` when absent.
+///
+/// # Errors
+///
+/// Propagates [`LoadError`] from the parser when `path` is `Some`.
+pub fn load_load_block_factors(path: Option<&Path>) -> Result<Vec<LoadFactorEntry>, LoadError> {
+    match path {
+        None => Ok(Vec::new()),
+        Some(p) => parse_load_block_factors(p),
     }
 }
 
@@ -262,8 +276,14 @@ mod tests {
     }
 
     #[test]
-    fn test_load_load_factors_none_returns_empty() {
-        let result = load_load_factors(None).unwrap();
+    fn test_load_load_series_none_returns_empty() {
+        let result = load_load_series(None).unwrap();
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn test_load_load_block_factors_none_returns_empty() {
+        let result = load_load_block_factors(None).unwrap();
         assert!(result.is_empty());
     }
 

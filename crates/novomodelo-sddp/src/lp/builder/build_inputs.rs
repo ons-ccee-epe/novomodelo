@@ -48,7 +48,10 @@ pub(crate) struct LpBuildInputs<'a> {
     /// stage_id) → V_target` \[hm³\].
     pub(crate) filling_v_target: BTreeMap<(usize, i32), f64>,
     /// Declared load-balance models for buses outside the stochastic
-    /// load-noise membership.
+    /// load-noise membership: the load models of those loads, then the rows of
+    /// the load series as zero-deviation models. The series rows are synthesized
+    /// here only, never in the `System`, the io layer or the postcard wire format;
+    /// a load in both the series and the load models is refused by the io layer.
     pub(crate) deterministic_load_models: Vec<LoadModel>,
     /// Bus-slice positions of the stochastic load-noise-member buses.
     pub(crate) load_bus_indices: Vec<usize>,

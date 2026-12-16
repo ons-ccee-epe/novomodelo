@@ -23,7 +23,7 @@
 //! | ------------- | ------ | -------- | -------------------------------- |
 //! | `stage_id`    | INT32  | Yes      | Stage ID                         |
 //! | `scenario_id` | INT32  | Yes      | Scenario index (0-based)         |
-//! | `bus_id`      | INT32  | Yes      | Bus ID                           |
+//! | `load_id`     | INT32  | Yes      | Load ID                          |
 //! | `value_mw`    | DOUBLE | Yes      | Load value in MW                 |
 //!
 //! ### `external_ncs_scenarios.parquet`
@@ -173,8 +173,11 @@ pub fn parse_external_inflow_scenarios(path: &Path) -> Result<Vec<ExternalScenar
 }
 
 static EXTERNAL_LOAD_SCENARIOS_COLUMNS: ParquetColumns = ParquetColumns {
-    known: &["stage_id", "scenario_id", "bus_id", "value_mw"],
-    retired: &[],
+    known: &["stage_id", "scenario_id", "load_id", "value_mw"],
+    retired: &[(
+        "bus_id",
+        "the load is now keyed by load_id. Reconvert the case with novomodelo-bridge 0.24.0.",
+    )],
 };
 
 /// Parse `scenarios/external_load_scenarios.parquet` and return a sorted row table.
@@ -210,7 +213,7 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
 
         let stage_id_col = batch.required_int32("stage_id")?;
         let scenario_id_col = batch.required_int32("scenario_id")?;
-        let bus_id_col = batch.required_int32("bus_id")?;
+        let load_id_col = batch.required_int32("load_id")?;
         let value_mw_col = batch.required_float64("value_mw")?;
 
         let n = batch.num_rows();
@@ -222,7 +225,7 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
 
             let stage_id = stage_id_col.value(i);
             let scenario_id = scenario_id_col.value(i);
-            let bus_id = EntityId::from(bus_id_col.value(i));
+            let load_id = EntityId::from(load_id_col.value(i));
             let value_mw = value_mw_col.value(i);
 
             if stage_id < 0 {
@@ -252,7 +255,7 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
             rows.push(ExternalLoadRow {
                 stage_id,
                 scenario_id,
-                load_id: bus_id,
+                load_id,
                 value_mw,
             });
         }
@@ -274,7 +277,7 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
             path: path.to_path_buf(),
             field: "external_load_scenarios".to_string(),
             message: format!(
-                "duplicate row: stage_id={}, scenario_id={}, bus_id={}",
+                "duplicate row: stage_id={}, scenario_id={}, load_id={}",
                 window[0].stage_id, window[0].scenario_id, window[0].load_id.0,
             ),
         });
@@ -405,7 +408,7 @@ pub fn parse_external_ncs_scenarios(path: &Path) -> Result<Vec<ExternalNcsRow>, 
 mod tests {
     use super::*;
     use crate::test_support::write_parquet;
-    use arrow::array::{Float64Array, Int32Array};
+    use arrow::array::{ArrayRef, Float64Array, Int32Array};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
     use std::sync::Arc;
@@ -441,7 +444,7 @@ mod tests {
         Arc::new(Schema::new(vec![
             Field::new("stage_id", DataType::Int32, false),
             Field::new("scenario_id", DataType::Int32, false),
-            Field::new("bus_id", DataType::Int32, false),
+            Field::new("load_id", DataType::Int32, false),
             Field::new("value_mw", DataType::Float64, false),
         ]))
     }
@@ -449,7 +452,7 @@ mod tests {
     fn make_load_batch(
         stage_ids: &[i32],
         scenario_ids: &[i32],
-        bus_ids: &[i32],
+        load_ids: &[i32],
         values: &[f64],
     ) -> RecordBatch {
         RecordBatch::try_new(
@@ -457,11 +460,31 @@ mod tests {
             vec![
                 Arc::new(Int32Array::from(stage_ids.to_vec())),
                 Arc::new(Int32Array::from(scenario_ids.to_vec())),
-                Arc::new(Int32Array::from(bus_ids.to_vec())),
+                Arc::new(Int32Array::from(load_ids.to_vec())),
                 Arc::new(Float64Array::from(values.to_vec())),
             ],
         )
         .expect("valid batch")
+    }
+
+    fn parse_load_with_id_columns(id_columns: &[&str]) -> Result<Vec<ExternalLoadRow>, LoadError> {
+        let mut fields = vec![
+            Field::new("stage_id", DataType::Int32, false),
+            Field::new("scenario_id", DataType::Int32, false),
+        ];
+        let mut columns: Vec<ArrayRef> = vec![
+            Arc::new(Int32Array::from(vec![0, 0])),
+            Arc::new(Int32Array::from(vec![0, 0])),
+        ];
+        for name in id_columns {
+            fields.push(Field::new(*name, DataType::Int32, false));
+            columns.push(Arc::new(Int32Array::from(vec![3, 1])));
+        }
+        fields.push(Field::new("value_mw", DataType::Float64, false));
+        columns.push(Arc::new(Float64Array::from(vec![500.0, 300.0])));
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let tmp = write_parquet(&batch);
+        parse_external_load_scenarios(tmp.path())
     }
 
     fn ncs_schema() -> Arc<Schema> {
@@ -603,7 +626,7 @@ mod tests {
         let batch = make_load_batch(
             &[0, 1, 0, 1], // stage_id
             &[1, 0, 0, 1], // scenario_id
-            &[3, 2, 1, 2], // bus_id
+            &[3, 2, 1, 2], // load_id
             &[500.0, 400.0, 300.0, 450.0],
         );
         let tmp = write_parquet(&batch);
@@ -628,28 +651,38 @@ mod tests {
         assert!((rows[0].value_mw - 300.0).abs() < 1e-10);
     }
 
-    #[test]
-    fn test_parse_external_load_missing_bus_id_column() {
-        let schema_no_bus = Arc::new(Schema::new(vec![
-            Field::new("stage_id", DataType::Int32, false),
-            Field::new("scenario_id", DataType::Int32, false),
-            Field::new("value_mw", DataType::Float64, false),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema_no_bus,
-            vec![
-                Arc::new(Int32Array::from(vec![0_i32])),
-                Arc::new(Int32Array::from(vec![0_i32])),
-                Arc::new(Float64Array::from(vec![100.0_f64])),
-            ],
-        )
-        .unwrap();
-        let tmp = write_parquet(&batch);
-        let err = parse_external_load_scenarios(tmp.path()).unwrap_err();
-
-        match &err {
+    fn assert_bus_id_refused(result: Result<Vec<ExternalLoadRow>, LoadError>) {
+        match result.unwrap_err() {
             LoadError::SchemaError { field, message, .. } => {
-                assert!(field.contains("bus_id"), "field: {field}");
+                assert_eq!(field, "bus_id");
+                assert!(
+                    message.contains("column \"bus_id\" is no longer read"),
+                    "message: {message}"
+                );
+                assert!(
+                    message.contains("novomodelo-bridge 0.24.0"),
+                    "message: {message}"
+                );
+            }
+            other => panic!("expected SchemaError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_parse_external_load_bus_id_column_refused_with_reconversion_instruction() {
+        assert_bus_id_refused(parse_load_with_id_columns(&["bus_id"]));
+    }
+
+    #[test]
+    fn test_parse_external_load_bus_id_beside_load_id_refused() {
+        assert_bus_id_refused(parse_load_with_id_columns(&["load_id", "bus_id"]));
+    }
+
+    #[test]
+    fn test_parse_external_load_missing_load_id_column() {
+        match parse_load_with_id_columns(&[]).unwrap_err() {
+            LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(field, "load_id");
                 assert!(
                     message.contains("missing required column"),
                     "message: {message}"
