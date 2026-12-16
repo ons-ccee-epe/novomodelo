@@ -90,9 +90,7 @@ def _key_off_mismatches(
             mismatches.extend(json_mismatches(off_doc, on_doc, rel, sides=_SIDES))
             compared["json"] += 1
         elif rel.endswith(".parquet"):
-            off_table, on_table = (
-                pq.read_table(p).replace_schema_metadata() for p in (off_path, on_path)
-            )
+            off_table, on_table = (pq.read_table(p) for p in (off_path, on_path))
             mismatches.extend(
                 f"{rel}: {line}"
                 for line in parquet_mismatches(
