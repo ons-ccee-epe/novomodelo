@@ -8,8 +8,9 @@ use crate::SddpError;
 /// Where a solve finds the load of a bus.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum LoadSource {
-    /// The realized load of noise member `member`.
-    Noise { member: usize },
+    /// The summed load of the bus at position `slot` of
+    /// [`LoadBuses::patched_buses`](super::LoadBuses::patched_buses).
+    Patched { slot: usize },
     /// The deterministic load of the bus at `bus_pos` of the stage's buses.
     Balance { bus_pos: usize },
 }
@@ -67,9 +68,9 @@ pub(crate) struct RowBoundScratch {
 
 /// The scenario load of one solve's stage.
 pub(crate) struct StageLoads<'a> {
-    /// The realized load of each noise member, member-major and block-minor; empty without load
-    /// noise.
-    pub(crate) noise: &'a [f64],
+    /// The summed load of each bus of [`LoadBuses::patched_buses`](super::LoadBuses::patched_buses),
+    /// bus-major and block-minor; empty without load noise.
+    pub(crate) patched: &'a [f64],
     /// The stage's [`StageTemplates::deterministic_loads_per_stage`](crate::lp::builder::StageTemplates::deterministic_loads_per_stage).
     pub(crate) deterministic: &'a [f64],
     pub(crate) n_blks: usize,
@@ -193,7 +194,7 @@ impl RowBoundScratch {
 impl StageLoads<'_> {
     fn load(&self, source: LoadSource, blk: usize) -> f64 {
         match source {
-            LoadSource::Noise { member } => self.noise[member * self.n_blks + blk],
+            LoadSource::Patched { slot } => self.patched[slot * self.n_blks + blk],
             LoadSource::Balance { bus_pos } => self.deterministic[bus_pos * self.n_blks + blk],
         }
     }

@@ -60,15 +60,22 @@ use novomodelo_io::config::{
 };
 use novomodelo_stochastic::{
     ClassSchemes, DerivedInflowSeeds, OpeningTreeInputs, build_stochastic_context,
+    effective_load_moments,
 };
 
 fn loads_for(ids: &[i32]) -> Vec<Load> {
-    ids.iter()
-        .map(|&id| {
+    let on_own_bus: Vec<(i32, i32)> = ids.iter().map(|&id| (id, id)).collect();
+    loads_on_buses(&on_own_bus)
+}
+
+fn loads_on_buses(loads: &[(i32, i32)]) -> Vec<Load> {
+    loads
+        .iter()
+        .map(|&(id, bus_id)| {
             make_load(LoadSpec {
                 id,
                 name: format!("B{id}"),
-                bus_id: id,
+                bus_id,
             })
         })
         .collect()
@@ -598,11 +605,41 @@ fn system_with_generic_constraints_and_load(
     branching_factor: usize,
     (mean_mw, std_mw): (f64, f64),
 ) -> System {
+    let base = minimal_system_with_policy_graph(2, HorizonGraph::default(), 10.0);
+    let load_models = base
+        .load_models()
+        .iter()
+        .map(|model| LoadModel {
+            load_id: model.load_id,
+            stage_id: model.stage_id,
+            mean_mw,
+            std_mw,
+        })
+        .collect();
+    system_with_generic_constraints_over_loads(
+        &base,
+        constraints,
+        branching_factor,
+        base.loads().to_vec(),
+        load_models,
+        Vec::new(),
+    )
+}
+
+/// [`system_with_generic_constraints`] over `base`, with `loads`, `load_models` and `load_series`
+/// as its loads, load models and load series.
+fn system_with_generic_constraints_over_loads(
+    base: &System,
+    constraints: Vec<novomodelo_core::GenericConstraint>,
+    branching_factor: usize,
+    loads: Vec<Load>,
+    load_models: Vec<LoadModel>,
+    load_series: Vec<LoadSeriesRow>,
+) -> System {
     use std::collections::HashMap;
 
     use novomodelo_core::ResolvedGenericConstraintBounds;
 
-    let base = minimal_system_with_policy_graph(2, HorizonGraph::default(), 10.0);
     let mut ids: Vec<i32> = constraints
         .iter()
         .map(|constraint| constraint.id.0)
@@ -615,22 +652,13 @@ fn system_with_generic_constraints_and_load(
     }
     SystemBuilder::new()
         .buses(base.buses().to_vec())
-        .loads(base.loads().to_vec())
+        .loads(loads)
         .thermals(base.thermals().to_vec())
         .hydros(base.hydros().to_vec())
         .stages(stages)
         .inflow_models(base.inflow_models().to_vec())
-        .load_models(
-            base.load_models()
-                .iter()
-                .map(|model| LoadModel {
-                    load_id: model.load_id,
-                    stage_id: model.stage_id,
-                    mean_mw,
-                    std_mw,
-                })
-                .collect(),
-        )
+        .load_models(load_models)
+        .load_series(load_series)
         .bounds(base.bounds().clone())
         .penalties(base.penalties().clone())
         .policy_graph(base.policy_graph().clone())
@@ -761,6 +789,53 @@ fn the_stage_context_lends_the_generic_row_owner() {
             .iter()
             .all(|geometry| geometry.per_solve_rows.is_empty())
     );
+}
+
+/// derived: load 1 is the noise member of bus 1 and load 2 a series load of bus 1, so bus 1 is
+/// patched with the sum of both and a read of `bus_load_value(1)` takes that bus at slot 0 of the
+/// patched buses.
+#[test]
+fn a_bus_load_read_of_a_mixed_bus_reads_the_bus_sum() {
+    use novomodelo_core::{GenericConstraint, ScalarExpr};
+    use novomodelo_io::constraints::scenario::DataAtom;
+
+    use crate::policy::resolved_generic_coefficients::LoadSource;
+
+    let base = minimal_system_with_policy_graph(2, HorizonGraph::default(), 10.0);
+    let mut loads = base.loads().to_vec();
+    loads.extend(loads_on_buses(&[(2, 1)]));
+    let system = system_with_generic_constraints_over_loads(
+        &base,
+        vec![GenericConstraint {
+            bound_upper: Some(ScalarExpr::param(EntityId(1000))),
+            ..hydro_3_floor()
+        }],
+        1,
+        loads,
+        base.load_models().to_vec(),
+        vec![series_row(2, 0, 40.0), series_row(2, 1, 40.0)],
+    );
+    let layer = ScenarioLayer {
+        data_atoms: vec![(
+            EntityId(1000),
+            DataAtom::BusLoadValue {
+                bus_id: EntityId(1),
+                block_id: None,
+            },
+        )],
+        ..ScenarioLayer::default()
+    };
+
+    let setup = setup_over_generic_system(&system, layer, &minimal_config(1, 10));
+
+    let stage_data = &setup.inputs.stage_data;
+    assert_eq!(stage_data.stage_templates.load_bus_terms.n_buses(), 1);
+    assert_eq!(stage_data.stage_templates.load_bus_terms.terms(0).len(), 2);
+    let tables = stage_data.resolved_generic_coefficients.per_solve_tables();
+    assert_eq!(tables.load_buses.len(), 1);
+    let (bus, source) = tables.load_buses[0];
+    assert_eq!(bus, EntityId(1));
+    assert!(matches!(source, LoadSource::Patched { slot: 0 }));
 }
 
 /// derived: bus 1 loads a deterministic 5775 MW, which its load-balance row holds scaled by
@@ -1664,7 +1739,11 @@ fn the_load_buses_add_the_buses_of_the_noise_member_loads_to_those_of_the_load_m
         .expect("valid system");
 
     assert_eq!(
-        super::buses_with_load(&system, &[EntityId(7)]),
+        super::buses_with_load(
+            &system,
+            &effective_load_moments(&system, SamplingScheme::InSample),
+            &[EntityId(7)]
+        ),
         [EntityId(1), EntityId(2)]
     );
 }
@@ -1695,7 +1774,14 @@ fn series_load_bus_is_a_load_bus() {
         .expect("valid system");
 
     assert!(system.load_models().is_empty());
-    assert_eq!(super::buses_with_load(&system, &[]), [EntityId(1)]);
+    assert_eq!(
+        super::buses_with_load(
+            &system,
+            &effective_load_moments(&system, SamplingScheme::InSample),
+            &[]
+        ),
+        [EntityId(1)]
+    );
 }
 
 fn model_row(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
@@ -1723,12 +1809,24 @@ fn system_with_load_declarations(
     load_series: &[LoadSeriesRow],
     load_factors: &ResolvedLoadFactors,
 ) -> System {
+    let loads: Vec<(i32, i32)> = (1..=n_loads).map(|id| (id, id)).collect();
+    system_with_loads_on_buses(&loads, n_loads, load_models, load_series, load_factors)
+}
+
+/// [`minimal_system`] over the buses `1..=n_buses` with the loads `(id, bus_id)`, over the given
+/// load declarations and per-block load factors.
+fn system_with_loads_on_buses(
+    loads: &[(i32, i32)],
+    n_buses: i32,
+    load_models: &[LoadModel],
+    load_series: &[LoadSeriesRow],
+    load_factors: &ResolvedLoadFactors,
+) -> System {
     let base = minimal_system(2);
-    let ids: Vec<i32> = (1..=n_loads).collect();
     test_support::build_with_resolved_tables(
         || {
             let mut buses = base.buses().to_vec();
-            buses.extend((2..=n_loads).map(|id| {
+            buses.extend((2..=n_buses).map(|id| {
                 let mut bus = base.buses()[0].clone();
                 bus.id = EntityId(id);
                 bus.name = format!("B{id}");
@@ -1736,7 +1834,7 @@ fn system_with_load_declarations(
             }));
             SystemBuilder::new()
                 .buses(buses)
-                .loads(loads_for(&ids))
+                .loads(loads_on_buses(loads))
                 .thermals(base.thermals().to_vec())
                 .hydros(base.hydros().to_vec())
                 .stages(base.stages().to_vec())
@@ -1803,6 +1901,40 @@ fn series_load_builds_the_same_lp_as_a_zero_std_model() {
         &model_setup.inputs.stage_data.stage_templates.templates,
         "series vs zero-std model",
     );
+}
+
+/// derived: loads 1 and 2 are series loads of 0.1 and 0.2 MW on bus 1 and load 3 is the noise
+/// member of bus 2, so the template holds the sum `0.1 + 0.2`, which is not 0.3, at bus 1 in both
+/// stages.
+#[test]
+fn two_loads_on_one_bus_build_a_setup() {
+    let series = [
+        series_row(1, 0, 0.1),
+        series_row(1, 1, 0.1),
+        series_row(2, 0, 0.2),
+        series_row(2, 1, 0.2),
+    ];
+    let load_models = [model_row(3, 0, 100.0, 10.0), model_row(3, 1, 100.0, 10.0)];
+    let system = system_with_loads_on_buses(
+        &[(1, 1), (2, 1), (3, 2)],
+        2,
+        &load_models,
+        &series,
+        &ResolvedLoadFactors::empty(),
+    );
+    let bus_1 = system
+        .buses()
+        .iter()
+        .position(|bus| bus.id == EntityId(1))
+        .expect("a declared bus");
+
+    let setup = setup_from_system(&system);
+
+    let sum = 0.1_f64 + 0.2;
+    assert_ne!(sum, 0.3);
+    for loads in deterministic_load_bits(&setup) {
+        assert_eq!(loads[bus_1], sum.to_bits());
+    }
 }
 
 /// Bus 1 serves the noise member D, bus 2 the series-only load C, declared at stage 0 alone.
@@ -9795,55 +9927,6 @@ fn insample_classes_without_external_nodes_are_admitted() {
         (Some(SamplingScheme::InSample), 0),
     )
     .expect("a generated-only graph admits in-sample classes");
-}
-
-// ---------------------------------------------------------------------------
-// reject_multiple_loads_per_bus: the one-load-per-bus guard
-// ---------------------------------------------------------------------------
-
-fn system_with_loads(loads: &[(i32, i32)]) -> System {
-    SystemBuilder::new()
-        .buses(
-            (0..2)
-                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
-                .collect(),
-        )
-        .loads(
-            loads
-                .iter()
-                .map(|&(id, bus_id)| {
-                    make_load(LoadSpec {
-                        id,
-                        name: format!("L{id}"),
-                        bus_id,
-                    })
-                })
-                .collect(),
-        )
-        .build()
-        .expect("valid system")
-}
-
-/// Two loads on one bus are a named `Validation` rejection carrying the bus id,
-/// the load count and the load ids in ascending order.
-#[test]
-fn two_loads_on_one_bus_are_rejected_naming_bus_and_loads() {
-    let system = system_with_loads(&[(1, 0), (2, 0)]);
-
-    match super::reject_multiple_loads_per_bus(&system) {
-        Err(SddpError::Validation(msg)) => assert!(
-            msg.contains("bus 0 has 2 loads (1, 2)"),
-            "names the bus and its loads: {msg}"
-        ),
-        other => panic!("expected a multiple-loads Validation error, got {other:?}"),
-    }
-}
-
-#[test]
-fn one_load_per_bus_is_admitted() {
-    let system = system_with_loads(&[(1, 0), (2, 1)]);
-
-    super::reject_multiple_loads_per_bus(&system).expect("one load per bus is admitted");
 }
 
 // ---------------------------------------------------------------------------

@@ -626,6 +626,16 @@ mod tests {
         }
     }"#;
 
+    const TRAINING_MODEL_SIMULATION_EXTERNAL_CONFIG_JSON: &str = r#"{
+        "training": {
+            "selection": {"method": "sampled", "forward_passes": 10},
+            "stopping_rules": [{ "type": "iteration_limit", "limit": 100 }]
+        },
+        "simulation": {
+            "scenario_source": { "seed": 42, "load": { "scheme": "external" } }
+        }
+    }"#;
+
     fn deck() -> TempDir {
         let dir = TempDir::new().expect("tempdir");
         make_minimal_case(&dir);
@@ -1138,9 +1148,11 @@ mod tests {
         use std::path::Path;
 
         use super::{
-            SERIES, STATS, assert_single, deck, external_deck, full_external, run_all,
-            write_external, write_series, write_stats, write_stats_with_std,
+            SERIES, STATS, TRAINING_MODEL_SIMULATION_EXTERNAL_CONFIG_JSON, assert_single, deck,
+            external_deck, full_external, run_all, write_external, write_series, write_stats,
+            write_stats_with_std,
         };
+        use crate::test_support::write_file;
         use crate::validation::rules::{
             SEMANTIC_LOAD_MODEL_UNUSED, SEMANTIC_LOAD_MODEL_ZERO_DEVIATION,
         };
@@ -1188,6 +1200,39 @@ mod tests {
                 STATS,
                 &["load 1 ", "external load scheme"],
             );
+        }
+
+        #[test]
+        fn a_zero_deviation_model_in_the_external_file_does_not_point_at_the_series() {
+            let dir = external_deck();
+            write_stats_with_std(&dir, &[(1, 0, 10.0), (1, 1, 10.0)], &[0.0, 0.0]);
+            let mut rows = full_external(1, 10.0);
+            rows.extend(full_external(2, 10.0));
+            write_external(&dir, &rows);
+            let ctx = run_all(dir.path());
+            assert!(ctx.errors().is_empty(), "{:#?}", ctx.errors());
+            assert_single(
+                &ctx.warnings(),
+                &SEMANTIC_LOAD_MODEL_UNUSED,
+                STATS,
+                &["load 1 ", "external load scheme"],
+            );
+        }
+
+        #[test]
+        fn a_zero_deviation_model_read_by_training_and_in_the_external_file_does_not_warn() {
+            let dir = deck();
+            write_file(
+                dir.path(),
+                "config.json",
+                TRAINING_MODEL_SIMULATION_EXTERNAL_CONFIG_JSON,
+            );
+            write_stats_with_std(&dir, &[(1, 0, 10.0), (1, 1, 10.0)], &[0.0, 0.0]);
+            write_series(&dir, &[(2, 0, 10.0), (2, 1, 10.0)]);
+            write_external(&dir, &full_external(1, 10.0));
+            let ctx = run_all(dir.path());
+            assert!(ctx.errors().is_empty(), "{:#?}", ctx.errors());
+            assert!(ctx.warnings().is_empty(), "{:#?}", ctx.warnings());
         }
 
         #[test]

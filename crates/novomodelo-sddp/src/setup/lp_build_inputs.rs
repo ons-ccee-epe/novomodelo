@@ -2,12 +2,14 @@
 //! [`resolve_lp_build_inputs`] is the single derivation of every
 //! [`LpBuildInputs`] field.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
-use novomodelo_core::scenario::LoadModel;
 use novomodelo_core::{EntityId, Hydro, ResolvedBounds, System, TailraceFlowInfluence};
 #[cfg(any(test, feature = "test-support"))]
-use novomodelo_core::{Stage, StageId};
+use novomodelo_core::{SamplingScheme, Stage, StageId};
+use novomodelo_stochastic::EffectiveLoadMoments;
+#[cfg(any(test, feature = "test-support"))]
+use novomodelo_stochastic::effective_load_moments;
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_stochastic::normal::precompute::PrecomputedNormal;
 #[cfg(any(test, feature = "test-support"))]
@@ -21,7 +23,9 @@ use crate::hydro_models::EvaporationModelSet;
 use crate::hydro_models::{ProductionModelSet, ResolvedProductionModel};
 #[cfg(any(test, feature = "test-support"))]
 use crate::inflow_method::InflowNonNegativityMethod;
-use crate::lp::builder::{LpBuildInputs, ResolvedTailraceLateral, has_filling_target};
+use crate::lp::builder::{
+    LoadBusTerms, LpBuildInputs, ResolvedTailraceLateral, has_filling_target,
+};
 #[cfg(any(test, feature = "test-support"))]
 use crate::lp::builder::{StageTemplates, build_stage_templates};
 #[cfg(any(test, feature = "test-support"))]
@@ -86,74 +90,48 @@ fn resolve_filling_v_target(system: &System) -> BTreeMap<(usize, i32), f64> {
     )
 }
 
-/// Declared load-balance rows for buses outside `load_ids`: the load models of
-/// the loads that are not noise members, then the rows of the load series as
-/// zero-deviation models, in series order. A member bus has no row here: its
-/// template row is `0` and every solve patches it through `StageSolvePrep`'s
-/// load patch.
-///
-/// The series rows are synthesized into this resolved view only, never in the
-/// `System`, the io layer or the postcard wire format, which keep the series as
-/// its own table. A load declared in both the series and the load models, or a
-/// noise member in the series, is refused by the io layer; here it fails a
-/// debug assertion.
-fn resolve_deterministic_load_models(system: &System, load_ids: &[EntityId]) -> Vec<LoadModel> {
-    let member_ids: HashSet<EntityId> = load_ids.iter().copied().collect();
-    let mut models: Vec<LoadModel> = system
-        .load_models()
-        .iter()
-        .filter(|lm| !member_ids.contains(&lm.load_id))
-        .cloned()
-        .collect();
-    models.extend(system.load_series().iter().map(|row| LoadModel {
-        load_id: row.load_id,
-        stage_id: row.stage_id,
-        mean_mw: row.value_mw,
-        std_mw: 0.0,
-    }));
-    debug_assert_eq!(
-        first_repeated_load_stage(&models),
-        None,
-        "a load is declared twice for one stage in the load models and the load series (load id, stage id)"
-    );
-    debug_assert_eq!(
-        system
-            .load_series()
-            .iter()
-            .map(|row| row.load_id)
-            .find(|id| member_ids.contains(id)),
-        None,
-        "a load noise member is declared in the load series"
-    );
-    models
-}
-
-fn first_repeated_load_stage(models: &[LoadModel]) -> Option<(EntityId, i32)> {
-    let mut seen = HashSet::with_capacity(models.len());
-    models
-        .iter()
-        .map(|lm| (lm.load_id, lm.stage_id))
-        .find(|key| !seen.insert(*key))
-}
-
-/// The bus-slice position of the bus each of `load_ids` is served at, in
-/// `load_ids`' own (`EntityId`-sorted) order.
-fn resolve_load_bus_indices(
+/// [`LoadBusTerms::build`] over `system`'s loads and the noise members
+/// `load_ids`: the bus-slice positions of the buses serving a member, and the
+/// CSR aligned with them.
+fn resolve_load_bus_terms(
     system: &System,
     positions: &EntityPositions,
     load_ids: &[EntityId],
-) -> Vec<usize> {
-    load_ids
+    load_centers: &EffectiveLoadMoments,
+) -> (Vec<usize>, LoadBusTerms) {
+    let loads = system.loads();
+    let load_bus_positions: Vec<usize> = loads
+        .iter()
+        .map(|load| {
+            let Some(bus) = positions.bus(load.bus_id) else {
+                unreachable!("load {} names no declared bus", load.id)
+            };
+            bus
+        })
+        .collect();
+    let noise_member_loads: Vec<usize> = load_ids
         .iter()
         .filter_map(|id| {
-            let load = system.load(*id);
+            let position = loads.binary_search_by_key(id, |load| load.id).ok();
             debug_assert!(
-                load.is_some(),
+                position.is_some(),
                 "load noise member {id} names no declared load"
             );
-            positions.bus(load?.bus_id)
+            position
         })
-        .collect()
+        .collect();
+    let stage_block_counts: Vec<usize> = system
+        .stages()
+        .iter()
+        .filter(|s| s.id >= 0)
+        .map(|s| s.blocks.len())
+        .collect();
+    LoadBusTerms::build(
+        &load_bus_positions,
+        &noise_member_loads,
+        load_centers,
+        &stage_block_counts,
+    )
 }
 
 /// Target hydro ID → system indices of hydros diverting to it, in
@@ -234,12 +212,15 @@ fn resolve_hydro_productivities_per_stage(
 /// consumes already-resolved input instead of re-deriving it per stage.
 /// `load_ids` is the stochastic owner's load-noise membership list (the
 /// caller's single authority — this function resolves no membership of its
-/// own). `study_dims`/`time_value`/`hydro_cell_index`/`resolved_parameters`/
-/// `resolved_generic_coefficients` are borrowed through unchanged, from the
-/// same `resolve_stage_data` step that built them.
+/// own) and `load_centers` its effective load centers under the same load
+/// scheme; both pass through unchanged. `study_dims`/`time_value`/
+/// `hydro_cell_index`/`resolved_parameters`/`resolved_generic_coefficients` are
+/// borrowed through unchanged, from the same `resolve_stage_data` step that
+/// built them.
 pub(crate) fn resolve_lp_build_inputs<'a>(
     system: &System,
     load_ids: &[EntityId],
+    load_centers: EffectiveLoadMoments,
     production_models: &ProductionModelSet,
     study_dims: &'a StudyDimensions,
     time_value: &'a TimeValue,
@@ -249,11 +230,15 @@ pub(crate) fn resolve_lp_build_inputs<'a>(
 ) -> LpBuildInputs<'a> {
     let n_study = system.stages().iter().filter(|s| s.id >= 0).count();
     let positions = EntityPositions::build(system);
+    let (load_bus_indices, load_bus_terms) =
+        resolve_load_bus_terms(system, &positions, load_ids, &load_centers);
     LpBuildInputs {
-        load_bus_indices: resolve_load_bus_indices(system, &positions, load_ids),
         positions,
         filling_v_target: resolve_filling_v_target(system),
-        deterministic_load_models: resolve_deterministic_load_models(system, load_ids),
+        load_centers,
+        load_noise_members: load_ids.to_vec(),
+        load_bus_indices,
+        load_bus_terms,
         diversion_upstream: resolve_diversion_upstream(system.hydros()),
         tailrace_lateral: resolve_tailrace_lateral(system.hydros()),
         hydro_productivities_per_stage: resolve_hydro_productivities_per_stage(
@@ -273,7 +258,7 @@ pub(crate) fn resolve_lp_build_inputs<'a>(
 /// context to resolve it from directly ([`build_stage_templates_resolving_layout`]).
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn resolve_in_sample_load_ids(system: &System) -> Vec<EntityId> {
-    system.load_noise_member_ids(novomodelo_core::scenario::SamplingScheme::InSample)
+    system.load_noise_member_ids(SamplingScheme::InSample)
 }
 
 /// Test/integration-only convenience wrapper over [`build_stage_templates`]:
@@ -338,6 +323,7 @@ pub fn build_stage_templates_resolving_layout(
     let inputs = resolve_lp_build_inputs(
         system,
         &resolve_in_sample_load_ids(system),
+        effective_load_moments(system, SamplingScheme::InSample),
         production_models,
         &study_dims,
         &time_value,
@@ -386,16 +372,16 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::entities::hydro::HydroPenalties;
-    use novomodelo_core::scenario::{LoadModel, LoadSeriesRow, SamplingScheme};
     use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
-        EntityId, ExternalLoadRow, FillingConfig, Hydro, HydroStorage, InitialConditions,
-        ResolvedBounds, System, SystemBuilder, TailraceFlow, TailraceFlowInfluence,
+        EntityId, FillingConfig, Hydro, HydroStorage, InitialConditions, ResolvedBounds,
+        SystemBuilder, TailraceFlow, TailraceFlowInfluence,
     };
+    use novomodelo_stochastic::EffectiveLoadMoments;
 
     use super::{
-        build_filling_v_target, resolve_deterministic_load_models, resolve_filling_v_target,
-        resolve_load_bus_indices, resolve_tailrace_lateral,
+        build_filling_v_target, resolve_filling_v_target, resolve_load_bus_terms,
+        resolve_tailrace_lateral,
     };
     use crate::block_clock::{BlockClock, M3S_TO_HM3};
     use crate::lp::builder::ResolvedTailraceLateral;
@@ -736,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn a_load_resolves_to_the_position_of_its_bus_not_of_its_own_id() {
+    fn load_bus_terms_put_a_load_at_the_bus_it_is_served_at() {
         let system = SystemBuilder::new()
             .buses(
                 [1, 2, 5]
@@ -753,177 +739,16 @@ mod tests {
             .expect("valid system");
         let positions = EntityPositions::build(&system);
 
-        let indices = resolve_load_bus_indices(&system, &positions, &[EntityId(5)]);
+        let (indices, terms) = resolve_load_bus_terms(
+            &system,
+            &positions,
+            &[EntityId(5)],
+            &EffectiveLoadMoments::default(),
+        );
 
         assert_eq!(indices, [positions.bus(EntityId(2)).unwrap()]);
         assert_ne!(indices, [positions.bus(EntityId(5)).unwrap()]);
-    }
-
-    fn model(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
-        LoadModel {
-            load_id: EntityId(load_id),
-            stage_id,
-            mean_mw,
-            std_mw,
-        }
-    }
-
-    fn series_row(load_id: i32, stage_id: i32, value_mw: f64) -> LoadSeriesRow {
-        LoadSeriesRow {
-            load_id: EntityId(load_id),
-            stage_id,
-            value_mw,
-        }
-    }
-
-    /// Loads `1..=n_loads`, each at the bus of its own id, over the given declarations.
-    fn system_with_loads(
-        n_loads: i32,
-        load_models: Vec<LoadModel>,
-        load_series: Vec<LoadSeriesRow>,
-        external_loads: Vec<ExternalLoadRow>,
-    ) -> System {
-        SystemBuilder::new()
-            .buses(
-                (1..=n_loads)
-                    .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
-                    .collect(),
-            )
-            .loads(
-                (1..=n_loads)
-                    .map(|id| {
-                        make_load(LoadSpec {
-                            id,
-                            name: format!("L{id}"),
-                            bus_id: id,
-                        })
-                    })
-                    .collect(),
-            )
-            .load_models(load_models)
-            .load_series(load_series)
-            .external_load_scenarios(external_loads)
-            .build()
-            .expect("valid system")
-    }
-
-    /// Values whose f64 bits a recomputation would change.
-    const FRACTIONAL_MW: [f64; 5] = [0.1 + 0.2, 123.456_789_012_345_67, 1e-9 + 1.0, 7.77, 55.5];
-
-    #[test]
-    fn deterministic_load_models_chain_the_series_after_the_models() {
-        let [a0, a1, b0, b1, c0] = FRACTIONAL_MW;
-        let system = system_with_loads(
-            4,
-            vec![
-                model(2, 0, b0, 0.0),
-                model(2, 1, b1, 0.0),
-                model(4, 0, 66.6, 6.0),
-                model(4, 1, 66.6, 6.0),
-            ],
-            vec![
-                series_row(1, 0, a0),
-                series_row(1, 1, a1),
-                series_row(3, 0, c0),
-            ],
-            Vec::new(),
-        );
-        let members = system.load_noise_member_ids(SamplingScheme::InSample);
-        assert_eq!(members, [EntityId(4)]);
-
-        let resolved = resolve_deterministic_load_models(&system, &members);
-
-        let keys: Vec<(i32, i32)> = resolved
-            .iter()
-            .map(|lm| (lm.load_id.0, lm.stage_id))
-            .collect();
-        assert_eq!(
-            keys,
-            [(2, 0), (2, 1), (1, 0), (1, 1), (3, 0)],
-            "B's models, then the series rows of A and C: no D, no C at stage 1"
-        );
-        assert_eq!(resolved[..2], system.load_models()[..2]);
-        for (row, expected) in resolved[2..].iter().zip([a0, a1, c0]) {
-            assert_eq!(row.mean_mw.to_bits(), expected.to_bits(), "{row:?}");
-            assert_eq!(row.std_mw.to_bits(), 0.0_f64.to_bits(), "{row:?}");
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "declared twice for one stage")]
-    fn deterministic_load_models_panic_on_a_load_in_series_and_model() {
-        let system = system_with_loads(
-            1,
-            vec![model(1, 0, 10.0, 0.0)],
-            vec![series_row(1, 0, 10.0)],
-            Vec::new(),
-        );
-
-        resolve_deterministic_load_models(&system, &[]);
-    }
-
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "noise member is declared in the load series")]
-    fn deterministic_load_models_panic_on_a_series_noise_member() {
-        let system = system_with_loads(1, Vec::new(), vec![series_row(1, 0, 10.0)], Vec::new());
-
-        resolve_deterministic_load_models(&system, &[EntityId(1)]);
-    }
-
-    /// A zero-deviation load with an external scenario is an `External` noise member only:
-    /// training (`InSample`) resolves its rows from the model, with or without a series load.
-    #[test]
-    fn deterministic_load_models_keep_the_external_load_on_the_model_path() {
-        let [l0, l1, s0, s1, _] = FRACTIONAL_MW;
-        let external_loads = || {
-            (0..2)
-                .map(|scenario_id| ExternalLoadRow {
-                    stage_id: 0,
-                    scenario_id,
-                    load_id: EntityId(1),
-                    value_mw: 100.0 + 50.0 * f64::from(scenario_id),
-                })
-                .collect()
-        };
-        for with_series in [false, true] {
-            let series = if with_series {
-                vec![series_row(2, 0, s0), series_row(2, 1, s1)]
-            } else {
-                Vec::new()
-            };
-            let system = system_with_loads(
-                2,
-                vec![model(1, 0, l0, 0.0), model(1, 1, l1, 0.0)],
-                series,
-                external_loads(),
-            );
-
-            let training = system.load_noise_member_ids(SamplingScheme::InSample);
-            assert!(training.is_empty(), "with_series = {with_series}");
-            assert_eq!(
-                system.load_noise_member_ids(SamplingScheme::External),
-                [EntityId(1)],
-                "with_series = {with_series}"
-            );
-            let resolved = resolve_deterministic_load_models(&system, &training);
-
-            assert_eq!(
-                resolved[..2],
-                *system.load_models(),
-                "L comes from its model"
-            );
-            let series_means: Vec<u64> = resolved[2..]
-                .iter()
-                .map(|lm| lm.mean_mw.to_bits())
-                .collect();
-            let expected: Vec<u64> = if with_series {
-                vec![s0.to_bits(), s1.to_bits()]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(series_means, expected, "with_series = {with_series}");
-        }
+        assert_eq!(terms.n_buses(), 1);
+        assert_eq!(terms.n_members(), 1);
     }
 }

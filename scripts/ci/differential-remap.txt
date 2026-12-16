@@ -32,3 +32,7 @@
 # is a finding whatever the entries say, and so is a whole deck present in one
 # side only. An add that covers nothing is reported as unused and fails nothing.
 # An add is declared once.
+
+rename-group stochastic.load_buses stochastic.load_patched_buses
+add facts stochastic.load_bus_terms
+add facts stochastic.load_bus_fixed_centers

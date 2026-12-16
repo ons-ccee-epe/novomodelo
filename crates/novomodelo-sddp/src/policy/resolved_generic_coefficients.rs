@@ -23,8 +23,10 @@ use crate::generic_constraint_echo::render_variable;
 use crate::lp::builder::{GenericConstraintRowEntry, PerSolveRow};
 use crate::policy::resolved_parameters::ResolvedParameters;
 
-use per_solve::{BusLoadRead, LoadSource};
-pub(crate) use per_solve::{NonFiniteRowBound, PerSolveTables, RowBoundScratch, StageLoads};
+use per_solve::BusLoadRead;
+pub(crate) use per_solve::{
+    LoadSource, NonFiniteRowBound, PerSolveTables, RowBoundScratch, StageLoads,
+};
 
 /// One resolved number per study stage, or per block of every study stage when
 /// `block_varying` (then indexed through the owner's `block_offsets`).
@@ -115,17 +117,16 @@ pub(crate) struct ScenarioSources<'a> {
     pub(crate) loads: LoadBuses<'a>,
 }
 
-/// The buses with a load, the loads whose value a solve draws, the load served at each bus, and
-/// the buses of the system.
+/// The buses with a load, the buses a solve patches with their summed load, and the buses of the
+/// system.
 #[derive(Debug, Default)]
 pub(crate) struct LoadBuses<'a> {
     /// Ascending: a load read of any other bus is
     /// [`ResolvedGenericCoefficientsError::UnknownLoadBus`].
     pub(crate) buses_with_load: &'a [EntityId],
-    /// Ascending load ids: the load noise members, in the order a solve's realized loads follow.
-    pub(crate) noise_members: &'a [EntityId],
-    /// `(bus, load)`, ascending by bus: the load served at each bus.
-    pub(crate) bus_loads: &'a [(EntityId, EntityId)],
+    /// The buses serving a load noise member, in the order of the first member each one serves:
+    /// the order a solve's summed bus loads follow.
+    pub(crate) patched_buses: &'a [EntityId],
     /// In system order, the bus positions of the stage LP.
     pub(crate) bus_ids: &'a [EntityId],
 }
@@ -404,10 +405,8 @@ impl ResolvedGenericCoefficients {
             "the scenario layer is binary-searched"
         );
         debug_assert!(
-            sources.loads.buses_with_load.is_sorted_by(|a, b| a < b)
-                && sources.loads.noise_members.is_sorted_by(|a, b| a < b)
-                && sources.loads.bus_loads.is_sorted_by(|a, b| a.0 <= b.0),
-            "the load buses, the noise members and the bus loads are binary-searched"
+            sources.loads.buses_with_load.is_sorted_by(|a, b| a < b),
+            "the load buses are binary-searched"
         );
         let mut block_offsets = Vec::with_capacity(stage_block_counts.len() + 1);
         let mut n_cells = 0;
@@ -927,25 +926,18 @@ fn per_solve_tables(
     let load_buses = bus_readers
         .into_iter()
         .map(|(bus, reader)| {
-            let noise_member = loads
-                .bus_loads
-                .binary_search_by_key(&bus, |&(bus_id, _)| bus_id)
-                .ok()
-                .and_then(|at| {
+            loads
+                .patched_buses
+                .iter()
+                .position(|&id| id == bus)
+                .map(|slot| LoadSource::Patched { slot })
+                .or_else(|| {
                     loads
-                        .noise_members
-                        .binary_search(&loads.bus_loads[at].1)
-                        .ok()
-                });
-            let source = match noise_member {
-                Some(member) => Some(LoadSource::Noise { member }),
-                None => loads
-                    .bus_ids
-                    .iter()
-                    .position(|&id| id == bus)
-                    .map(|bus_pos| LoadSource::Balance { bus_pos }),
-            };
-            source
+                        .bus_ids
+                        .iter()
+                        .position(|&id| id == bus)
+                        .map(|bus_pos| LoadSource::Balance { bus_pos })
+                })
                 .map(|source| (bus, source))
                 .ok_or_else(|| unknown_load_bus(&constraints[reader], bus))
         })
@@ -1748,7 +1740,7 @@ mod tests {
 
     const LOAD: i32 = 940;
 
-    /// Bus 1, the one noise member, whose load parameter [`LOAD`] stands for.
+    /// Bus 1, the one patched bus, whose load parameter [`LOAD`] stands for.
     fn bus_1_load() -> ScenarioLayer {
         ScenarioLayer {
             data_atoms: vec![(
@@ -1763,14 +1755,12 @@ mod tests {
     }
 
     const BUS_1: [EntityId; 1] = [EntityId(1)];
-    const BUS_1_LOAD_1: [(EntityId, EntityId); 1] = [(EntityId(1), EntityId(1))];
 
-    /// Bus 1 with a load drawn as noise member 0.
+    /// Bus 1 patched with its summed load at slot 0.
     fn bus_1_noise() -> LoadBuses<'static> {
         LoadBuses {
             buses_with_load: &BUS_1,
-            noise_members: &BUS_1,
-            bus_loads: &BUS_1_LOAD_1,
+            patched_buses: &BUS_1,
             bus_ids: &BUS_1,
         }
     }
@@ -1812,17 +1802,17 @@ mod tests {
     }
 
     /// The bounds and activation of `rows` of stage 0 of `rgc`, one block per row, under the
-    /// realized loads `noise` of bus 1.
+    /// summed loads `patched` of bus 1.
     fn evaluate(
         rgc: &ResolvedGenericCoefficients,
         rows: &[PerSolveRow],
-        noise: &[f64],
+        patched: &[f64],
         scratch: &mut RowBoundScratch,
     ) -> Vec<(f64, f64, bool)> {
         let loads = StageLoads {
-            noise,
+            patched,
             deterministic: &[],
-            n_blks: noise.len(),
+            n_blks: patched.len(),
         };
         rgc.evaluate_bounds(0, rows, &probe_entries(), &loads, scratch)
             .unwrap();
@@ -1861,7 +1851,7 @@ mod tests {
         let rows = [per_solve_row((None, None))];
         let entries = probe_entries();
         let loads = StageLoads {
-            noise: &[120.0],
+            patched: &[120.0],
             deterministic: &[],
             n_blks: 1,
         };
@@ -2136,17 +2126,15 @@ mod tests {
         assert!(!gated(939));
     }
 
-    /// derived: bus 2 has no load, bus 3 has one that neither the noise nor the system holds, and
-    /// the second study stage has one block, so block 1 is out of range there; constraint 600,
-    /// first in system order, reaches each atom through selector 950.
+    /// derived: bus 2 has no load, bus 3 has one that neither the patched buses nor the system
+    /// hold, and the second study stage has one block, so block 1 is out of range there;
+    /// constraint 600, first in system order, reaches each atom through selector 950.
     #[test]
     fn a_load_value_of_a_bus_without_load_or_of_a_missing_block_is_rejected() {
         let buses_with_load = [EntityId(1), EntityId(3)];
-        let bus_loads = [(EntityId(1), EntityId(1)), (EntityId(3), EntityId(3))];
         let loads = || LoadBuses {
             buses_with_load: &buses_with_load,
-            noise_members: &BUS_1,
-            bus_loads: &bus_loads,
+            patched_buses: &BUS_1,
             bus_ids: &BUS_1,
         };
         let reject = |atom: DataAtom| {
@@ -2305,18 +2293,14 @@ mod tests {
     const BUS_3_LOAD: i32 = 943;
     const BUS_2: [EntityId; 1] = [EntityId(2)];
     const BUSES_2_AND_3: [EntityId; 2] = [EntityId(2), EntityId(3)];
-    const BUSES_2_AND_3_LOADS: [(EntityId, EntityId); 2] =
-        [(EntityId(2), EntityId(2)), (EntityId(3), EntityId(3))];
-    const LOAD_5: [EntityId; 1] = [EntityId(5)];
-    const BUS_2_LOAD_5: [(EntityId, EntityId); 1] = [(EntityId(2), EntityId(5))];
+    const BUSES_3_AND_2: [EntityId; 2] = [EntityId(3), EntityId(2)];
 
-    /// Bus 2, noise member 0, and bus 3, at position 1 of the system, whose load its
-    /// load-balance rows hold.
+    /// Bus 2, patched with its summed load at slot 0, and bus 3, at position 1 of the system,
+    /// whose load its load-balance rows hold.
     fn buses_2_and_3() -> LoadBuses<'static> {
         LoadBuses {
             buses_with_load: &BUSES_2_AND_3,
-            noise_members: &BUS_2,
-            bus_loads: &BUSES_2_AND_3_LOADS,
+            patched_buses: &BUS_2,
             bus_ids: &BUSES_2_AND_3,
         }
     }
@@ -2385,10 +2369,10 @@ mod tests {
         (entries, rows)
     }
 
-    /// derived: load 5 is served at bus 2 and is noise member 0, so the load of bus 2 is the
-    /// realized load of member 0, here 77, and not that of a bus numbered like the load.
+    /// derived: the patched buses are 3 then 2, so bus 2 is slot 1 and its load is the second
+    /// summed load, here 77, and not the first, 55, which is bus 3's.
     #[test]
-    fn the_load_of_a_bus_resolves_through_the_load_served_at_it() {
+    fn a_patched_bus_resolves_to_its_slot_in_the_patched_order() {
         let mut c = probe();
         c.bound_upper = Some(param(BUS_2_LOAD));
         let rgc = build_with_loads(
@@ -2397,10 +2381,9 @@ mod tests {
             &table(vec![], &[]),
             &[1],
             LoadBuses {
-                buses_with_load: &BUS_2,
-                noise_members: &LOAD_5,
-                bus_loads: &BUS_2_LOAD_5,
-                bus_ids: &BUS_2,
+                buses_with_load: &BUSES_2_AND_3,
+                patched_buses: &BUSES_3_AND_2,
+                bus_ids: &BUSES_2_AND_3,
             },
         )
         .unwrap();
@@ -2409,15 +2392,25 @@ mod tests {
         assert_eq!(tables.load_buses.len(), 1);
         let (bus, source) = tables.load_buses[0];
         assert_eq!(bus, EntityId(2));
-        assert!(matches!(source, LoadSource::Noise { member: 0 }));
+        assert!(matches!(source, LoadSource::Patched { slot: 1 }));
         let mut scratch = RowBoundScratch::new(tables, 1);
-        assert_eq!(
-            evaluate(&rgc, &[per_solve_row((None, None))], &[77.0], &mut scratch),
-            [(f64::NEG_INFINITY, 77.0, true)]
-        );
+        let loads = StageLoads {
+            patched: &[55.0, 77.0],
+            deterministic: &[],
+            n_blks: 1,
+        };
+        rgc.evaluate_bounds(
+            0,
+            &[per_solve_row((None, None))],
+            &probe_entries(),
+            &loads,
+            &mut scratch,
+        )
+        .unwrap();
+        assert_eq!(scratch.upper()[0], 77.0);
     }
 
-    /// derived: bus 2 is noise member 0, realized at 80 and 90, and bus 3 holds the deterministic
+    /// derived: bus 2 is the patched bus, summed at 80 and 90, and bus 3 holds the deterministic
     /// loads 40 and 50; so `100 - 0.5·load(2)` is 60 and 55,
     /// `0.05·(load(2) + load(3))` is `0.05·(80 + 40)` and `0.05·(90 + 50)`, and the fixed lower
     /// bound 10 holds at both blocks.
@@ -2440,7 +2433,7 @@ mod tests {
         .unwrap();
         let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
-            noise: &[80.0, 90.0],
+            patched: &[80.0, 90.0],
             deterministic: &[0.0, 0.0, 40.0, 50.0],
             n_blks: 2,
         };
@@ -2478,9 +2471,9 @@ mod tests {
         let (entries, rows) = rows_of(&constraints, 2);
         let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
 
-        for (noise, upper) in [([80.0, 90.0], [55.0, 48.0]), ([20.0, 30.0], [85.0, 78.0])] {
+        for (patched, upper) in [([80.0, 90.0], [55.0, 48.0]), ([20.0, 30.0], [85.0, 78.0])] {
             let loads = StageLoads {
-                noise: &noise,
+                patched: &patched,
                 deterministic: &[],
                 n_blks: 2,
             };
@@ -2526,7 +2519,7 @@ mod tests {
         .unwrap();
         let (entries, rows) = rows_of(&constraints, 2);
         let loads = StageLoads {
-            noise: &[50.0, 70.0],
+            patched: &[50.0, 70.0],
             deterministic: &[0.0, 0.0, 30.0, 50.0],
             n_blks: 2,
         };
@@ -2545,8 +2538,8 @@ mod tests {
         }
     }
 
-    /// The bounds and activation of `rows` of stage 0 of `rgc`, one block, under the load
-    /// `bus_2` of bus 2, realized as noise member 0, and the deterministic load `bus_3` of bus 3.
+    /// The bounds and activation of `rows` of stage 0 of `rgc`, one block, under the summed load
+    /// `bus_2` of bus 2, patched at slot 0, and the deterministic load `bus_3` of bus 3.
     fn evaluate_buses_2_and_3(
         rgc: &ResolvedGenericCoefficients,
         rows: &[PerSolveRow],
@@ -2554,7 +2547,7 @@ mod tests {
         scratch: &mut RowBoundScratch,
     ) -> Vec<(f64, f64, bool)> {
         let loads = StageLoads {
-            noise: &[bus_2],
+            patched: &[bus_2],
             deterministic: &[0.0, bus_3],
             n_blks: 1,
         };
@@ -2619,7 +2612,7 @@ mod tests {
         assert_eq!(sum, [8.0, 10.0]);
     }
 
-    /// derived: bus 2, noise member 0, realizes the load 0, so `100 / bus_load_value(2)` is
+    /// derived: bus 2, the patched bus, sums to the load 0, so `100 / bus_load_value(2)` is
     /// `+inf` as a bound and as a side of `active_when`, and the selector whose condition reads
     /// it is `NaN`. A guard read before the quotient skips it: the gate
     /// `bus_load_value(2) > 0 & 100 / bus_load_value(2) >= 1` fails and the selector
@@ -2645,7 +2638,7 @@ mod tests {
             let entries = probe_entries();
             let mut scratch = RowBoundScratch::new(rgc.per_solve_tables(), rows.len());
             let loads = StageLoads {
-                noise: &[bus_2],
+                patched: &[bus_2],
                 deterministic: &[0.0, 30.0],
                 n_blks: 1,
             };
@@ -2801,7 +2794,7 @@ mod tests {
                 build_with_loads(constraints, &layer, &piso(), &[2], buses_2_and_3()).unwrap();
             let (entries, rows) = rows_of(constraints, 2);
             let loads = StageLoads {
-                noise: &[50.0, 70.0],
+                patched: &[50.0, 70.0],
                 deterministic: &[0.0, 0.0, 30.0, 50.0],
                 n_blks: 2,
             };

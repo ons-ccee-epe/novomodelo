@@ -4,10 +4,11 @@ use std::ops::Range;
 use novomodelo_core::commissioning::Phase;
 use novomodelo_core::{
     BlockMode, Bus, CascadeTopology, ConstraintExpression, ContractType, EnergyContract, EntityId,
-    GenericConstraint, Hydro, Line, Load, LoadModel, NonControllableSource, PumpingStation,
-    ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedLoadFactors, ResolvedNcsBounds,
-    ResolvedNcsFactors, ResolvedPenalties, SlackConfig, Stage, Thermal, VariableRef,
+    GenericConstraint, Hydro, Line, Load, NonControllableSource, PumpingStation, ResolvedBounds,
+    ResolvedGenericConstraintBounds, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties,
+    SlackConfig, Stage, Thermal, VariableRef,
 };
+use novomodelo_stochastic::EffectiveLoadMoments;
 
 use crate::bucket_topology::TransitBucketTopology;
 use crate::hydro_models::{
@@ -45,8 +46,6 @@ pub(crate) struct ResolvedTables<'a> {
     pub(crate) penalties: &'a ResolvedPenalties,
     /// `(constraint_idx, stage_id)` → active bound entries.
     pub(crate) resolved_generic_bounds: &'a ResolvedGenericConstraintBounds,
-    /// Per-block load scaling factors.
-    pub(crate) resolved_load_factors: &'a ResolvedLoadFactors,
     /// Per-stage NCS available generation bounds.
     pub(crate) resolved_ncs_bounds: &'a ResolvedNcsBounds,
     /// Per-block NCS generation scaling factors.
@@ -66,7 +65,10 @@ pub(crate) struct TemplateBuildCtx<'a> {
     pub(crate) lines: &'a [Line],
     pub(crate) buses: &'a [Bus],
     pub(crate) loads: &'a [Load],
-    pub(crate) load_models: &'a [LoadModel],
+    /// The effective load center of every `(load, study stage, block)`.
+    pub(crate) load_centers: &'a EffectiveLoadMoments,
+    /// The load-noise membership, ascending.
+    pub(crate) load_noise_members: &'a [EntityId],
     pub(crate) cascade: &'a CascadeTopology,
     /// Study-scope partition of each hydro plant's unit groups into `bus_id`
     /// cells (built once — never cloned or rebuilt per stage).
@@ -1383,39 +1385,29 @@ impl StageGeometry {
     }
 }
 
-/// The load served at each bus at each block of the stage (MW, bus-major and block-minor):
-/// `mean_mw · block_factor` (the per-block profile of the load, indexed by its position in
-/// `ctx.loads`) for a bus whose load is deterministic; `0` for a load-noise member, whose load
-/// each solve patches.
-fn deterministic_loads(
-    ctx: &TemplateBuildCtx<'_>,
-    stage: &Stage,
-    stage_idx: usize,
-    n_blks: usize,
-) -> Vec<f64> {
+/// The load served at each bus at each block of the stage (MW, bus-major and block-minor): the
+/// sum of the effective centers of the loads at the bus, folded left in `load_id` order from the
+/// first load's center, or `0` for a bus without a load. A bus serving a load-noise member is `0`:
+/// each solve patches the sum of its loads.
+fn deterministic_loads(ctx: &TemplateBuildCtx<'_>, stage_idx: usize, n_blks: usize) -> Vec<f64> {
     let mut loads = Vec::with_capacity(ctx.buses.len() * n_blks);
     for bus in ctx.buses {
-        let served = ctx
-            .loads
-            .iter()
-            .enumerate()
-            .find(|(_, load)| load.bus_id == bus.id)
-            .map(|(load_idx, load)| {
-                let mean_mw = ctx
-                    .load_models
-                    .iter()
-                    .find(|lm| lm.load_id == load.id && lm.stage_id == stage.id)
-                    .map_or(0.0, |lm| lm.mean_mw);
-                (load_idx, mean_mw)
-            });
+        let served = || {
+            ctx.loads
+                .iter()
+                .enumerate()
+                .filter(|(_, load)| load.bus_id == bus.id)
+        };
+        let has_noise_member =
+            served().any(|(_, load)| ctx.load_noise_members.binary_search(&load.id).is_ok());
         loads.extend((0..n_blks).map(|blk| {
-            served.map_or(0.0, |(load_idx, mean_mw)| {
-                mean_mw
-                    * ctx
-                        .resolved
-                        .resolved_load_factors
-                        .factor(load_idx, stage_idx, blk)
-            })
+            if has_noise_member {
+                return 0.0;
+            }
+            served()
+                .map(|(load_idx, _)| ctx.load_centers.center(load_idx, stage_idx, blk))
+                .reduce(|acc, center| acc + center)
+                .unwrap_or(0.0)
         }));
     }
     loads
@@ -1591,7 +1583,7 @@ impl<'a> StageLayout<'a> {
             fpha_cell_local_start,
             n_evap_slots,
             effective_withdrawal_m3s,
-            deterministic_loads: deterministic_loads(ctx, stage, stage_idx, n_blks),
+            deterministic_loads: deterministic_loads(ctx, stage_idx, n_blks),
             generic_constraint_rows: generic.generic_constraint_rows,
         }
     }
@@ -2622,38 +2614,85 @@ mod collapse_stage_level_tests {
 
 #[cfg(test)]
 mod deterministic_loads_tests {
+    use novomodelo_core::scenario::{LoadModel, LoadSeriesRow, SamplingScheme};
     use novomodelo_core::test_support::{LoadSpec, make_load};
-    use novomodelo_core::{EntityId, LoadModel, ResolvedLoadFactors};
+    use novomodelo_core::{Block, EntityId, ResolvedLoadFactors, System, SystemBuilder};
+    use novomodelo_stochastic::effective_load_moments;
 
     use super::deterministic_loads;
     use crate::test_support::builders::{self, BusSpec, StageSpec};
     use crate::test_support::ctx_fixture::CtxFixture;
 
+    /// A one-stage system over `bus_ids` and `(load id, bus id)` loads, the stage with `n_blks` blocks.
+    fn builder(n_blks: usize, bus_ids: &[i32], loads: &[(i32, i32)]) -> SystemBuilder {
+        let blocks = (0..n_blks)
+            .map(|index| Block {
+                index,
+                name: format!("B{index}"),
+                duration_hours: 372.0,
+            })
+            .collect();
+        SystemBuilder::new()
+            .buses(
+                bus_ids
+                    .iter()
+                    .map(|&id| builders::make_bus(EntityId(id), BusSpec::default()))
+                    .collect(),
+            )
+            .loads(
+                loads
+                    .iter()
+                    .map(|&(id, bus_id)| {
+                        make_load(LoadSpec {
+                            id,
+                            name: format!("L{id}"),
+                            bus_id,
+                        })
+                    })
+                    .collect(),
+            )
+            .stages(vec![builders::make_stage(
+                0,
+                StageSpec {
+                    blocks,
+                    ..StageSpec::default()
+                },
+            )])
+    }
+
+    fn series_row(load_id: i32, value_mw: f64) -> LoadSeriesRow {
+        LoadSeriesRow {
+            load_id: EntityId(load_id),
+            stage_id: 0,
+            value_mw,
+        }
+    }
+
+    fn deterministic_loads_of(system: &System, n_blks: usize) -> Vec<f64> {
+        let mut fixture = CtxFixture {
+            buses: system.buses().to_vec(),
+            load_centers: effective_load_moments(system, SamplingScheme::InSample),
+            load_noise_members: system.load_noise_member_ids(SamplingScheme::InSample),
+            ..CtxFixture::default()
+        };
+        let mut ctx = fixture.ctx();
+        ctx.loads = system.loads();
+        deterministic_loads(&ctx, 0, n_blks)
+    }
+
     #[test]
     fn a_bus_takes_the_model_of_the_load_served_at_it_not_of_its_own_id() {
-        let mut fixture = CtxFixture {
-            buses: [1, 2, 5]
-                .into_iter()
-                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
-                .collect(),
-            load_models: vec![LoadModel {
+        let system = builder(1, &[1, 2, 5], &[(5, 2)])
+            .load_models(vec![LoadModel {
                 load_id: EntityId(5),
                 stage_id: 0,
                 mean_mw: 300.0,
                 std_mw: 0.0,
-            }],
-            ..CtxFixture::default()
-        };
-        let loads = [make_load(LoadSpec {
-            id: 5,
-            name: "L5".into(),
-            bus_id: 2,
-        })];
-        let mut ctx = fixture.ctx();
-        ctx.loads = &loads;
-        let stage = builders::make_stage(0, StageSpec::default());
+            }])
+            .build()
+            .expect("valid system");
 
-        assert_eq!(deterministic_loads(&ctx, &stage, 0, 1), [0.0, 300.0, 0.0]);
+        assert_eq!(deterministic_loads_of(&system, 1), [0.0, 300.0, 0.0]);
     }
 
     #[test]
@@ -2663,38 +2702,82 @@ mod deterministic_loads_tests {
         resolved_load_factors.set(0, 0, 1, 0.25);
         resolved_load_factors.set(1, 0, 0, 2.0);
         resolved_load_factors.set(1, 0, 1, 3.0);
-        let mut fixture = CtxFixture {
-            buses: [1, 2]
-                .into_iter()
-                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
-                .collect(),
-            load_models: [(3, 100.0), (7, 200.0)]
-                .into_iter()
-                .map(|(load_id, mean_mw)| LoadModel {
-                    load_id: EntityId(load_id),
-                    stage_id: 0,
-                    mean_mw,
-                    std_mw: 0.0,
-                })
-                .collect(),
-            resolved_load_factors,
-            ..CtxFixture::default()
-        };
-        let loads = [(3, 2), (7, 1)].map(|(id, bus_id)| {
-            make_load(LoadSpec {
-                id,
-                name: format!("L{id}"),
-                bus_id,
-            })
-        });
-        let mut ctx = fixture.ctx();
-        ctx.loads = &loads;
-        let stage = builders::make_stage(0, StageSpec::default());
+        let system = builder(2, &[1, 2], &[(3, 2), (7, 1)])
+            .load_models(
+                [(3, 100.0), (7, 200.0)]
+                    .into_iter()
+                    .map(|(load_id, mean_mw)| LoadModel {
+                        load_id: EntityId(load_id),
+                        stage_id: 0,
+                        mean_mw,
+                        std_mw: 0.0,
+                    })
+                    .collect(),
+            )
+            .resolved_load_factors(resolved_load_factors)
+            .build()
+            .expect("valid system");
 
         assert_eq!(
-            deterministic_loads(&ctx, &stage, 0, 2),
+            deterministic_loads_of(&system, 2),
             [200.0 * 2.0, 200.0 * 3.0, 100.0 * 0.5, 100.0 * 0.25]
         );
+    }
+
+    #[test]
+    fn a_bus_folds_its_deterministic_loads_in_load_id_order() {
+        let [c0, c1, c2] = [1.0_f64, 1e-16, 1e-16];
+        let in_load_id_order = (c0 + c1) + c2;
+        assert_eq!(in_load_id_order.to_bits(), 1.0_f64.to_bits());
+        assert_ne!(in_load_id_order.to_bits(), (c0 + (c1 + c2)).to_bits());
+        let system = builder(1, &[2], &[(4, 2), (6, 2), (9, 2)])
+            .load_series(vec![
+                series_row(4, c0),
+                series_row(6, c1),
+                series_row(9, c2),
+            ])
+            .build()
+            .expect("valid system");
+
+        let loads = deterministic_loads_of(&system, 1);
+
+        assert_eq!(loads[0].to_bits(), in_load_id_order.to_bits());
+    }
+
+    #[test]
+    fn a_bus_with_a_noise_member_starts_at_zero() {
+        let system = builder(1, &[1], &[(3, 1), (8, 1)])
+            .load_series(vec![series_row(3, 10.0)])
+            .load_models(vec![LoadModel {
+                load_id: EntityId(8),
+                stage_id: 0,
+                mean_mw: 50.0,
+                std_mw: 5.0,
+            }])
+            .build()
+            .expect("valid system");
+        assert_eq!(
+            system.load_noise_member_ids(SamplingScheme::InSample),
+            [EntityId(8)]
+        );
+
+        let loads = deterministic_loads_of(&system, 1);
+
+        assert_eq!(loads[0].to_bits(), 0);
+    }
+
+    #[test]
+    fn a_bus_without_a_load_is_zero() {
+        let system = builder(2, &[1, 2], &[(1, 1)])
+            .load_series(vec![series_row(1, 10.0)])
+            .build()
+            .expect("valid system");
+
+        let loads = deterministic_loads_of(&system, 2);
+
+        assert_eq!(loads[0].to_bits(), 10.0_f64.to_bits());
+        assert_eq!(loads[2].to_bits(), 0);
+        assert_eq!(loads[3].to_bits(), 0);
     }
 }
 
@@ -2741,7 +2824,6 @@ mod per_solve_row_tests {
             constraint(6, None),
         ];
         let bus_1 = [EntityId(1)];
-        let bus_1_load_1 = [(EntityId(1), EntityId(1))];
         let owner = ResolvedGenericCoefficients::build_with_scenario(
             &constraints,
             &ScenarioSources {
@@ -2759,8 +2841,7 @@ mod per_solve_row_tests {
                 group_bounds: &ResolvedHydroUnitGroupBounds::default(),
                 loads: LoadBuses {
                     buses_with_load: &bus_1,
-                    noise_members: &bus_1,
-                    bus_loads: &bus_1_load_1,
+                    patched_buses: &bus_1,
                     bus_ids: &bus_1,
                 },
             },

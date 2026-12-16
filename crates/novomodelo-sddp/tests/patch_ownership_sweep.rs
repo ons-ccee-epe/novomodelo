@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::Path;
 
-use novomodelo_core::{BlockMode, EntityId};
+use novomodelo_core::{BlockMode, EntityId, System};
 use novomodelo_io::config::{InflowNonNegativityMethod as CfgInflowMethod, StoppingRuleConfig};
 use novomodelo_sddp::indexer::{BlockIdx, BusSys, HydroSys, NcsSys};
 use novomodelo_sddp::lp::StageGeometry;
@@ -38,11 +38,11 @@ use novomodelo_solver::{ActiveSolver, StageTemplate};
 use common::in_code_studies::{
     ChronologicalNoiseSpec, NEGATIVE_DRAW_INFLOW_MEAN_M3S, chronological_noise_study,
     fpha_lateral_lag_study, mixed_lead_anticipated_study, negative_draw_par1_spec,
-    stochastic_parallel_study,
+    shared_bus_load_study, stochastic_parallel_study,
 };
 use common::{
     StubComm, build_setup_in_code, build_setup_in_code_with_models, fresh_setup_with,
-    stored_trial_states,
+    fresh_system_and_setup_with, stored_trial_states,
 };
 
 #[test]
@@ -237,6 +237,22 @@ fn check_ncs(
     }
 }
 
+/// Position in `system.buses()` of the bus each load of `system` is served at.
+fn load_bus_positions(system: &System) -> BTreeMap<EntityId, usize> {
+    system
+        .loads()
+        .iter()
+        .map(|load| {
+            let bus = system
+                .buses()
+                .iter()
+                .position(|bus| bus.id == load.bus_id)
+                .expect("a load must name a declared bus");
+            (load.id, bus)
+        })
+        .collect()
+}
+
 /// Sweep every node position and every raw-noise dimension of `setup`,
 /// appending any cross-entity patch to `violations` and crediting each
 /// nonvacuous `(deck, node, dimension)` triple to `vacuity`.
@@ -244,6 +260,7 @@ fn sweep_setup(
     deck_key: &str,
     setup: &StudySetup,
     ncs_dense_col: &[usize],
+    load_bus_pos: &BTreeMap<EntityId, usize>,
     violations: &mut Vec<String>,
     vacuity: &mut BTreeMap<(&'static str, &'static str), usize>,
 ) {
@@ -308,8 +325,7 @@ fn sweep_setup(
                 );
             } else if dims.load_range().contains(&dim) {
                 *vacuity.entry((mode_tag, "load")).or_insert(0) += 1;
-                let bus_pos = setup.inputs.stage_data.stage_templates.load_bus_indices
-                    [dim - dims.load_range().start];
+                let bus_pos = load_bus_pos[&setup.inputs.stochastic.entity_order()[dim]];
                 check_load(deck_key, pos, dim, bus_pos, geom, &changed, violations);
             } else {
                 *vacuity.entry((mode_tag, "ncs")).or_insert(0) += 1;
@@ -330,6 +346,10 @@ fn sweep_setup(
 /// the layout assigns to that dimension's entity. Ownership is defined by
 /// row/column families (the coupled rows of `check_inflow`, `load_chunk`,
 /// `ncs_chunk`), never by the patch buffers themselves.
+// Rationale: one study per block, each with its own setup and system-derived
+// maps; helper fns would only move the declared list of swept studies away
+// from the single place that names them.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn every_noise_dimension_patches_only_its_own_entity() {
     let slow_tests_enabled = cfg!(feature = "slow-tests");
@@ -341,9 +361,16 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         if !slow_tests_enabled && SLOW_DECKS.contains(&deck.key.as_str()) {
             continue;
         }
-        let setup = fresh_setup_with(&deck.dir, |_| {});
+        let (system, setup) = fresh_system_and_setup_with(&deck.dir, |_| {});
         swept.push(deck.key.clone());
-        sweep_setup(&deck.key, &setup, &[], &mut violations, &mut vacuity);
+        sweep_setup(
+            &deck.key,
+            &setup,
+            &[],
+            &load_bus_positions(&system),
+            &mut violations,
+            &mut vacuity,
+        );
     }
 
     let (stochastic_system, stochastic_config) = stochastic_parallel_study();
@@ -352,6 +379,7 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         .iter()
         .map(|n| n.id)
         .collect();
+    let stochastic_load_buses = load_bus_positions(&stochastic_system);
     let stochastic_setup = build_setup_in_code(stochastic_system, &stochastic_config);
     let ncs_dense_col = ncs_dense_col_map(&system_ncs_ids, &stochastic_setup);
     let label = "in-code/stochastic-parallel";
@@ -360,12 +388,14 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         label,
         &stochastic_setup,
         &ncs_dense_col,
+        &stochastic_load_buses,
         &mut violations,
         &mut vacuity,
     );
 
     let (chronological_system, chronological_config) =
         chronological_noise_study(&ChronologicalNoiseSpec::default());
+    let chronological_load_buses = load_bus_positions(&chronological_system);
     let chronological_setup = build_setup_in_code(chronological_system, &chronological_config);
     let label = "in-code/chronological-noise";
     swept.push(label.to_string());
@@ -373,21 +403,31 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         label,
         &chronological_setup,
         &[],
+        &chronological_load_buses,
         &mut violations,
         &mut vacuity,
     );
 
     let (mixed_lead_system, mixed_lead_config) = mixed_lead_anticipated_study(false);
+    let mixed_lead_load_buses = load_bus_positions(&mixed_lead_system);
     let mixed_lead_setup = build_setup_in_code(mixed_lead_system, &mixed_lead_config);
     let label = "in-code/mixed-lead-anticipated";
     swept.push(label.to_string());
-    sweep_setup(label, &mixed_lead_setup, &[], &mut violations, &mut vacuity);
+    sweep_setup(
+        label,
+        &mixed_lead_setup,
+        &[],
+        &mixed_lead_load_buses,
+        &mut violations,
+        &mut vacuity,
+    );
 
     let (chronological_pumping_system, chronological_pumping_config) =
         chronological_noise_study(&ChronologicalNoiseSpec {
             pumping_station: true,
             ..ChronologicalNoiseSpec::default()
         });
+    let chronological_pumping_load_buses = load_bus_positions(&chronological_pumping_system);
     let chronological_pumping_setup =
         build_setup_in_code(chronological_pumping_system, &chronological_pumping_config);
     let label = "in-code/chronological-pumping";
@@ -396,12 +436,14 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         label,
         &chronological_pumping_setup,
         &[],
+        &chronological_pumping_load_buses,
         &mut violations,
         &mut vacuity,
     );
 
     let (fpha_lateral_system, fpha_lateral_config, fpha_lateral_hydro_models) =
         fpha_lateral_lag_study();
+    let fpha_lateral_load_buses = load_bus_positions(&fpha_lateral_system);
     let fpha_lateral_setup = build_setup_in_code_with_models(
         fpha_lateral_system,
         &fpha_lateral_config,
@@ -413,6 +455,7 @@ fn every_noise_dimension_patches_only_its_own_entity() {
         label,
         &fpha_lateral_setup,
         &[],
+        &fpha_lateral_load_buses,
         &mut violations,
         &mut vacuity,
     );
@@ -445,10 +488,38 @@ fn every_noise_dimension_patches_only_its_own_entity() {
             inflow_mean_m3s: NEGATIVE_DRAW_INFLOW_MEAN_M3S,
             ..ChronologicalNoiseSpec::default()
         });
+        let load_buses = load_bus_positions(&system);
         let setup = build_setup_in_code(system, &config);
         swept.push(label.to_string());
-        sweep_setup(label, &setup, &[], &mut violations, &mut vacuity);
+        sweep_setup(
+            label,
+            &setup,
+            &[],
+            &load_buses,
+            &mut violations,
+            &mut vacuity,
+        );
     }
+
+    let (shared_bus_system, shared_bus_config) = shared_bus_load_study(false, 2);
+    let shared_bus_ncs_ids: Vec<EntityId> = shared_bus_system
+        .non_controllable_sources()
+        .iter()
+        .map(|n| n.id)
+        .collect();
+    let shared_bus_load_buses = load_bus_positions(&shared_bus_system);
+    let shared_bus_setup = build_setup_in_code(shared_bus_system, &shared_bus_config);
+    let shared_bus_ncs_dense_col = ncs_dense_col_map(&shared_bus_ncs_ids, &shared_bus_setup);
+    let label = "in-code/shared-bus-loads";
+    swept.push(label.to_string());
+    sweep_setup(
+        label,
+        &shared_bus_setup,
+        &shared_bus_ncs_dense_col,
+        &shared_bus_load_buses,
+        &mut violations,
+        &mut vacuity,
+    );
 
     eprintln!("swept labels: {swept:?}");
     eprintln!("patch-ownership vacuity counts, (block_mode, family) -> nonvacuous triples:");

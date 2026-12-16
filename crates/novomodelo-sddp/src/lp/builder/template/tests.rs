@@ -19,6 +19,7 @@ use novomodelo_core::{
     Stage, StageStateConfig, SystemBuilder, Thermal, ThermalBlockBounds, WaterBucketStages,
 };
 use novomodelo_stochastic::PrecomputedNormal;
+use novomodelo_stochastic::effective_load_moments;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::post_study_calendar_stages;
 use novomodelo_stochastic::test_support::WarnRecorder;
@@ -205,6 +206,7 @@ fn resolve_lp_build_inputs_load_bus_indices_honors_threaded_scheme() {
     let external = crate::test_support::resolve_lp_build_inputs(
         &system,
         &system.load_noise_member_ids(SamplingScheme::External),
+        effective_load_moments(&system, SamplingScheme::External),
         &production_models,
         &study_dims,
         &time_value,
@@ -217,6 +219,7 @@ fn resolve_lp_build_inputs_load_bus_indices_honors_threaded_scheme() {
     let in_sample = crate::test_support::resolve_lp_build_inputs(
         &system,
         &system.load_noise_member_ids(SamplingScheme::InSample),
+        effective_load_moments(&system, SamplingScheme::InSample),
         &production_models,
         &study_dims,
         &time_value,
@@ -350,6 +353,7 @@ fn build_template_build_ctx_pumping_stations_id_sorted_and_pos_mapped() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -410,6 +414,7 @@ fn build_template_build_ctx_n_pumping_matches_slice_and_bounds() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -489,6 +494,7 @@ fn build_stage_templates_records_the_layout_pumping_flow_range_per_stage() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -689,6 +695,7 @@ fn geometry_ncs_family_matches_the_stage_layout() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -916,6 +923,7 @@ fn build_template_build_ctx_contracts_counted_and_pos_mapped() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -990,6 +998,7 @@ fn stage_layout_geometry_populates_contract_ranges() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -1048,6 +1057,7 @@ fn stage_layout_geometry_empty_contracts_are_pumping_end_anchored() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -1169,6 +1179,7 @@ fn build_template_build_ctx_contract_count_divergence_panics() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -1245,6 +1256,7 @@ fn build_template_build_ctx_populates_anticipated_metadata() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -1328,6 +1340,7 @@ fn build_template_build_ctx_zero_anticipated_when_none() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -1660,6 +1673,7 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
     let inputs_a = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims_a,
         &time_value,
@@ -1753,6 +1767,7 @@ fn lp_template_invariant_under_anticipated_index_permutation() {
     let inputs_b = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims_b,
         &time_value,
@@ -2010,6 +2025,7 @@ fn built_stage_templates_carry_the_one_step_discount_on_theta() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2104,6 +2120,7 @@ fn theta_discount_lands_on_the_state_theta_column_with_anticipated_thermals() {
         let inputs = crate::test_support::resolve_lp_build_inputs(
             &system,
             &[],
+            effective_load_moments(&system, SamplingScheme::InSample),
             &hydro_result.production,
             &study_dims,
             &time_value,
@@ -2195,6 +2212,7 @@ fn delivery_stage_ids_equals_study_stage_ids_with_no_post_study() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2243,6 +2261,7 @@ fn delivery_stage_ids_continue_the_horizon_with_synthetic_ids() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2299,6 +2318,7 @@ fn delivery_vectors_read_the_post_study_element_at_its_delivery_index() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2350,6 +2370,7 @@ fn delivery_cumulative_discount_matches_recomputed_extended_horizon() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2504,6 +2525,7 @@ fn build_post_study_resolved_for(
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -2818,6 +2840,7 @@ fn build_active_violations_layout_and_template() -> (StageLayout<'static>, Stage
     let inputs = Box::leak(Box::new(crate::test_support::resolve_lp_build_inputs(
         system,
         &[],
+        effective_load_moments(system, SamplingScheme::InSample),
         production,
         study_dims,
         time_value,
@@ -3269,6 +3292,7 @@ fn block_template(block_mode: BlockMode, n_blks: usize) -> StageTemplate {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &production,
         &study_dims,
         &time_value,
@@ -3366,6 +3390,7 @@ fn block_layout_and_template(
     let inputs = Box::leak(Box::new(crate::test_support::resolve_lp_build_inputs(
         system,
         &[],
+        effective_load_moments(system, SamplingScheme::InSample),
         production,
         study_dims,
         time_value,
@@ -3888,6 +3913,7 @@ fn stage_geometry_rerouted_ranges_match_layout_source_at_every_stage() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -4358,6 +4384,7 @@ fn filling_block_layout_and_template(
     let inputs = Box::leak(Box::new(crate::test_support::resolve_lp_build_inputs(
         system,
         &[],
+        effective_load_moments(system, SamplingScheme::InSample),
         production,
         study_dims,
         time_value,
@@ -4641,6 +4668,7 @@ fn template_anticipated_resolution_matches_setup_lead_time() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -4729,6 +4757,7 @@ fn template_leadstages_byte_identical_to_setup_and_fallback() {
     let inputs = crate::test_support::resolve_lp_build_inputs(
         &system,
         &[],
+        effective_load_moments(&system, SamplingScheme::InSample),
         &hydro_result.production,
         &study_dims,
         &time_value,
@@ -4797,6 +4826,7 @@ fn build_stage_templates_never_emits_k0_advisory_itself() {
         let inputs = crate::test_support::resolve_lp_build_inputs(
             &system,
             &[],
+            effective_load_moments(&system, SamplingScheme::InSample),
             &hydro_result.production,
             &study_dims,
             &time_value,

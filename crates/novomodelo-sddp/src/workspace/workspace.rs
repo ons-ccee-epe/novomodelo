@@ -880,6 +880,10 @@ pub struct ScratchBuffers {
     /// is always `hydro_count`.
     pub(crate) last_inflow_slack_col_start: usize,
     pub(crate) load_rhs_buf: Vec<f64>,
+    /// The load-balance right-hand side of each corrected bus, bus-major: its loads summed in
+    /// load order, the member values from `load_rhs_buf` plus the deterministic centers tabled
+    /// in `LoadBusTerms`. `load_rhs_buf` keeps the per-member values.
+    pub(crate) bus_load_rhs_buf: Vec<f64>,
     pub(crate) row_lower_buf: Vec<f64>,
     pub(crate) unscaled_primal: Vec<f64>,
     pub(crate) unscaled_dual: Vec<f64>,
@@ -1032,8 +1036,9 @@ impl ScratchBuffers {
         let hydro_count = training_ctx.state.hydro_count;
         let max_par_order = training_ctx.state.max_par_order;
         let downstream_par_order = training_ctx.study_dims.downstream_par_order;
-        let load_row_capacity = stage_ctx.load_bus_indices.len()
-            * StageGeometry::max_blocks(stage_ctx.geometry_per_stage);
+        let max_blocks = StageGeometry::max_blocks(stage_ctx.geometry_per_stage);
+        let load_member_capacity = stage_ctx.load_bus_terms.n_members() * max_blocks;
+        let load_row_capacity = stage_ctx.load_bus_indices.len() * max_blocks;
         let WorkspaceSizing {
             initial_pool_capacity,
             max_local_fwd,
@@ -1070,7 +1075,8 @@ impl ScratchBuffers {
             inflow_slack_col_lower_scaled_buf: Vec::with_capacity(hydro_count),
             inflow_slack_col_upper_scaled_buf: Vec::with_capacity(hydro_count),
             last_inflow_slack_col_start: usize::MAX,
-            load_rhs_buf: Vec::with_capacity(load_row_capacity),
+            load_rhs_buf: Vec::with_capacity(load_member_capacity),
+            bus_load_rhs_buf: Vec::with_capacity(load_row_capacity),
             row_lower_buf: Vec::new(),
             unscaled_primal: Vec::new(),
             unscaled_dual: Vec::new(),
@@ -1548,6 +1554,7 @@ impl ScratchBuffers {
             inflow_slack_col_upper_scaled_buf: Vec::with_capacity(hydro_count),
             last_inflow_slack_col_start: usize::MAX,
             load_rhs_buf: Vec::new(),
+            bus_load_rhs_buf: Vec::new(),
             row_lower_buf: Vec::new(),
             unscaled_primal: Vec::new(),
             unscaled_dual: Vec::new(),
@@ -1579,6 +1586,7 @@ mod tests {
     };
     use crate::context::StageContext;
     use crate::lead_time::AnticipatedResolution;
+    use crate::lp::builder::LoadBusTerms;
     use crate::lp::indexer::StateSpace;
     use crate::policy::resolved_generic_coefficients::NO_GENERIC_ROWS;
     use crate::solve::partition;
@@ -1636,6 +1644,7 @@ mod tests {
     /// A [`StageContext`] over empty slices, for pool-sizing tests that never
     /// exercise load buses or geometry.
     fn empty_stage_ctx() -> StageContext<'static> {
+        static NO_LOAD_BUS_TERMS: LoadBusTerms = LoadBusTerms::EMPTY;
         StageContext {
             templates: &[],
             state_boxes: &[],
@@ -1643,6 +1652,7 @@ mod tests {
             inflow_coupling: &[],
             cost_scale_factor: 1.0,
             load_bus_indices: &[],
+            load_bus_terms: &NO_LOAD_BUS_TERMS,
             ncs_stochastic_dense_col: &[],
             ncs_stochastic_windows: &[],
             anticipated_windows: &[],

@@ -192,11 +192,12 @@ pub(crate) struct ScenarioIds<'a> {
 
 /// Rebuild the stage `row_lower` slice into `scratch_buf` in original (unscaled)
 /// units. An empty `row_scale` means no prescaling, so template rows are copied
-/// without per-element division.
+/// without per-element division. `bus_load_rhs_buf` is the sum per corrected bus,
+/// bus-major.
 fn build_row_lower_unscaled<'a>(
     template_row_lower: &[f64],
     row_scale: &[f64],
-    load_rhs_buf: &[f64],
+    bus_load_rhs_buf: &[f64],
     scratch_buf: &'a mut Vec<f64>,
     load_rows: BlockRowFamily,
     n_blks: usize,
@@ -218,13 +219,13 @@ fn build_row_lower_unscaled<'a>(
         }
     }
 
-    // load_rhs_buf is already in unscaled MW.
-    if !load_bus_indices.is_empty() && !load_rhs_buf.is_empty() {
+    // bus_load_rhs_buf is already in unscaled MW.
+    if !load_bus_indices.is_empty() && !bus_load_rhs_buf.is_empty() {
         let mut rhs_idx = 0;
         for &bus_pos in load_bus_indices {
             for blk in 0..n_blks {
                 scratch_buf[load_rows.row(bus_pos, BlockIdx::new(blk), n_blks)] =
-                    load_rhs_buf[rhs_idx];
+                    bus_load_rhs_buf[rhs_idx];
                 rhs_idx += 1;
             }
         }
@@ -567,7 +568,7 @@ pub(crate) fn extract_sim_stage_result(
 ) -> (f64, SimulationStageResult) {
     let ScratchBuffers {
         row_lower_buf,
-        load_rhs_buf,
+        bus_load_rhs_buf,
         ncs_col_upper_buf,
         ncs_col_upper_extract_buf,
         unscaled_primal,
@@ -598,7 +599,7 @@ pub(crate) fn extract_sim_stage_result(
     let row_lower_ref = build_row_lower_unscaled(
         &ctx.template(t).row_lower,
         &ctx.template(t).row_scale,
-        load_rhs_buf,
+        bus_load_rhs_buf,
         row_lower_buf,
         load_rows,
         load_n_blks,

@@ -51,8 +51,8 @@ use novomodelo_io::{
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::par::{DownstreamLagAccum, PrimaryLagAccum};
 use novomodelo_stochastic::{
-    ClassSchemes, OpeningTreeInputs, StochasticContext, build_stochastic_context,
-    evaluate_par_conditional_mean_batch,
+    ClassSchemes, EffectiveLoadMoments, OpeningTreeInputs, StochasticContext,
+    build_stochastic_context, evaluate_par_conditional_mean_batch,
 };
 
 use crate::BoundaryStateRequirements;
@@ -73,8 +73,8 @@ use crate::lead_time::{AnticipatedResolution, DeliveryAxis, LeadTime};
 use crate::lower_bound::{LbEvalScratch, LbEvalScratchBundle, evaluate_lower_bound};
 use crate::lp::builder::inflow_coupling::InflowCouplingSink;
 use crate::lp::builder::{
-    GenericConstraintRowEntry, InflowCoupling, PatchBuffer, StageGeometry, StageLayout,
-    StageTemplates, StateBox, digest_fact_groups,
+    GenericConstraintRowEntry, InflowCoupling, LoadBusTerms, PatchBuffer, StageGeometry,
+    StageLayout, StageTemplates, StateBox, digest_fact_groups,
 };
 use crate::lp::indexer::{
     AnticipatedPlants, BlockRowFamily, ChainRuleSlots, ClosingCoefficients, CutStateProjection,
@@ -948,6 +948,7 @@ pub struct StageContextFixture<'a> {
     entry_free_inflow_coupling: Vec<InflowCoupling>,
     cost_scale_factor: f64,
     load_bus_indices: &'a [usize],
+    load_bus_terms: LoadBusTerms,
     ncs_stochastic_dense_col: &'a [usize],
     ncs_stochastic_windows: &'a [(Option<i32>, Option<i32>)],
     ncs_max_gen: &'a [f64],
@@ -988,6 +989,7 @@ impl<'a> StageContextFixture<'a> {
             entry_free_inflow_coupling: Vec::new(),
             cost_scale_factor: 1_000_000.0,
             load_bus_indices: &[],
+            load_bus_terms: LoadBusTerms::EMPTY,
             ncs_stochastic_dense_col: &[],
             ncs_stochastic_windows: &[],
             ncs_max_gen: &[],
@@ -1005,8 +1007,9 @@ impl<'a> StageContextFixture<'a> {
     }
 
     /// [`Self::new`], reading `templates`, `geometry_per_stage`,
-    /// `inflow_coupling_per_stage`, `load_bus_indices`, `deterministic_loads_per_stage`,
-    /// `generic_constraint_row_entries` and `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
+    /// `inflow_coupling_per_stage`, `load_bus_indices`, `load_bus_terms`,
+    /// `deterministic_loads_per_stage`, `generic_constraint_row_entries` and
+    /// `cost_scale_factor` from `stage_templates` — the same fields [`StudySetup::stage_ctx`]
     /// reads from it.
     ///
     /// # Panics
@@ -1023,6 +1026,7 @@ impl<'a> StageContextFixture<'a> {
         );
         fixture.inflow_coupling = &stage_templates.inflow_coupling_per_stage;
         fixture.load_bus_indices = &stage_templates.load_bus_indices;
+        fixture.load_bus_terms = stage_templates.load_bus_terms.clone();
         fixture
             .deterministic_loads
             .clone_from(&stage_templates.deterministic_loads_per_stage);
@@ -1050,10 +1054,30 @@ impl<'a> StageContextFixture<'a> {
         self
     }
 
-    /// Sets [`StageContext::load_bus_indices`].
+    /// Sets [`StageContext::load_bus_indices`] to `v` and [`StageContext::load_bus_terms`]
+    /// to one noise-member load per bus: load `m` on bus `v[m]`.
     #[must_use]
     pub fn load_bus_indices(mut self, v: &'a [usize]) -> Self {
+        let members: Vec<usize> = (0..v.len()).collect();
+        let stage_block_counts: Vec<usize> =
+            self.geometry_per_stage.iter().map(|g| g.n_blks).collect();
+        let (_, terms) = LoadBusTerms::build(
+            v,
+            &members,
+            &EffectiveLoadMoments::default(),
+            &stage_block_counts,
+        );
         self.load_bus_indices = v;
+        self.load_bus_terms = terms;
+        self
+    }
+
+    /// Sets [`StageContext::load_bus_indices`] and [`StageContext::load_bus_terms`] to a
+    /// CSR as [`LoadBusTerms::build`] returns it.
+    #[must_use]
+    pub fn load_bus_terms(mut self, indices: &'a [usize], terms: LoadBusTerms) -> Self {
+        self.load_bus_indices = indices;
+        self.load_bus_terms = terms;
         self
     }
 
@@ -1142,6 +1166,7 @@ impl<'a> StageContextFixture<'a> {
             },
             cost_scale_factor: self.cost_scale_factor,
             load_bus_indices: self.load_bus_indices,
+            load_bus_terms: &self.load_bus_terms,
             ncs_stochastic_dense_col: self.ncs_stochastic_dense_col,
             ncs_stochastic_windows: self.ncs_stochastic_windows,
             anticipated_windows: self.anticipated_windows,

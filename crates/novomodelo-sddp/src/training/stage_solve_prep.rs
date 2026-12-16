@@ -312,7 +312,7 @@ impl StageSolvePrep {
         );
         let geometry = &ctx.geometry_per_stage[stage.0];
         let loads = StageLoads {
-            noise: &scratch.load_rhs_buf,
+            patched: &scratch.bus_load_rhs_buf,
             deterministic: &ctx.deterministic_loads[stage.0],
             n_blks: geometry.n_blks,
         };
@@ -455,11 +455,17 @@ impl StageSolvePrep {
         );
 
         if !ctx.load_bus_indices.is_empty() {
+            ctx.load_bus_terms.fold_stage(
+                stage.0,
+                load_blocks,
+                &scratch.load_rhs_buf,
+                &mut scratch.bus_load_rhs_buf,
+            );
             let grid = BlockGrid::new(load_blocks, training_ctx.study_dims.max_deficit_segments);
             patch_buf.fill_load_patches(
                 ctx.geometry_per_stage[stage.0].load_balance,
                 grid,
-                &scratch.load_rhs_buf,
+                &scratch.bus_load_rhs_buf,
                 ctx.load_bus_indices,
                 &ctx.template(stage).row_scale,
             );

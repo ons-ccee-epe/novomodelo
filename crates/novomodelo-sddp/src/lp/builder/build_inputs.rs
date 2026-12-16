@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use novomodelo_core::EntityId;
-use novomodelo_core::scenario::LoadModel;
+use novomodelo_stochastic::EffectiveLoadMoments;
 
+use super::LoadBusTerms;
 use crate::indexer::{EntityPositions, HydroCellIndex, HydroSys, StudyDimensions};
 use crate::policy::resolved_generic_coefficients::ResolvedGenericCoefficients;
 use crate::resolved_parameters::ResolvedParameters;
@@ -47,14 +48,18 @@ pub(crate) struct LpBuildInputs<'a> {
     /// Per-stage minimum target-storage trajectory, keyed `(hydro_idx,
     /// stage_id) → V_target` \[hm³\].
     pub(crate) filling_v_target: BTreeMap<(usize, i32), f64>,
-    /// Declared load-balance models for buses outside the stochastic
-    /// load-noise membership: the load models of those loads, then the rows of
-    /// the load series as zero-deviation models. The series rows are synthesized
-    /// here only, never in the `System`, the io layer or the postcard wire format;
-    /// a load in both the series and the load models is refused by the io layer.
-    pub(crate) deterministic_load_models: Vec<LoadModel>,
-    /// Bus-slice positions of the stochastic load-noise-member buses.
+    /// The effective load center of every `(load, study stage, block)`, under
+    /// the training run's load scheme: the single source of a load's MW in the
+    /// template's load-balance rows, for the loads outside `load_noise_members`.
+    pub(crate) load_centers: EffectiveLoadMoments,
+    /// The load-noise membership, ascending. A bus serving a member has no
+    /// template load: every solve patches it.
+    pub(crate) load_noise_members: Vec<EntityId>,
+    /// Bus-slice positions of the buses serving a noise member, in the order of
+    /// the first member each serves.
     pub(crate) load_bus_indices: Vec<usize>,
+    /// The loads of each bus in `load_bus_indices`, row for row.
+    pub(crate) load_bus_terms: LoadBusTerms,
     /// Target hydro ID → system indices of hydros diverting to it.
     pub(crate) diversion_upstream: HashMap<EntityId, Vec<usize>>,
     /// Per-hydro tailrace-flow terms, one record per hydro in system order.

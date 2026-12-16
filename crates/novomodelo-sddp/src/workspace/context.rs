@@ -13,7 +13,9 @@ use crate::{
     dcs::DcsConfig,
     horizon_mode::HorizonMode,
     inflow_method::InflowNonNegativityMethod,
-    lp::builder::{GenericConstraintRowEntry, InflowCoupling, StageGeometry, StateBox},
+    lp::builder::{
+        GenericConstraintRowEntry, InflowCoupling, LoadBusTerms, StageGeometry, StateBox,
+    },
     lp::indexer::{CutStateProjection, StateSpace, StudyDimensions},
     policy::resolved_generic_coefficients::ResolvedGenericCoefficients,
     setup::node_graph::{NodeGraph, NodePos, StageIdx},
@@ -45,6 +47,8 @@ pub struct StageContext<'a> {
     pub cost_scale_factor: f64,
     /// Bus indices for stochastic load mapping.
     pub load_bus_indices: &'a [usize],
+    /// The loads of each bus in [`Self::load_bus_indices`], in the same order.
+    pub load_bus_terms: &'a LoadBusTerms,
     /// Stage-invariant stochastic-slot → dense NCS column index map, id-sorted in
     /// `StochasticContext::ncs_entity_ids` order — the order `transform_ncs_noise`
     /// emits its bound buffers. Length equals `n_stochastic_ncs`.

@@ -15,7 +15,10 @@ use super::inflow_coupling::{InflowCoupling, InflowCouplingSink};
 #[cfg(any(test, feature = "test-support"))]
 use super::layout::RowFamily;
 use super::layout::{ResolvedTables, StageGeometry, StageLayout, TemplateBuildCtx};
-use super::{GenericConstraintRowEntry, LpBuildInputs, StateBox, columns, entries, rows, scaling};
+use super::{
+    GenericConstraintRowEntry, LoadBusTerms, LpBuildInputs, StateBox, columns, entries, rows,
+    scaling,
+};
 use crate::lp::indexer::StateSpace;
 
 pub(crate) mod canonical;
@@ -46,10 +49,12 @@ pub struct StageTemplates {
     /// coefficient was divided by this at template build time; cost-domain
     /// reporting boundaries multiply back by it.
     pub cost_scale_factor: f64,
-    /// Position in the `buses` slice for each stochastic load bus, sorted by
-    /// [`novomodelo_core::EntityId`] for declaration-order invariance. Bus `i`'s
-    /// load-balance base row is [`StageGeometry::load_balance_row`].
+    /// Position in the `buses` slice of each bus patched with load noise, one per
+    /// row of `load_bus_terms`, in the order of the first member each serves. Bus
+    /// `i`'s load-balance base row is [`StageGeometry::load_balance_row`].
     pub load_bus_indices: Vec<usize>,
+    /// The loads of each bus in `load_bus_indices`, row for row.
+    pub load_bus_terms: LoadBusTerms,
     /// Per-stage metadata for the constraint rows at stage `s`: one
     /// [`GenericConstraintRowEntry`] per active generic `(constraint, block)`
     /// pair.
@@ -98,6 +103,7 @@ impl StageTemplates {
             block_hours_per_stage: Vec::new(),
             cost_scale_factor,
             load_bus_indices: Vec::new(),
+            load_bus_terms: LoadBusTerms::EMPTY,
             generic_constraint_row_entries: Vec::new(),
             geometry_per_stage: Vec::new(),
             inflow_coupling_per_stage: Vec::new(),
@@ -107,7 +113,7 @@ impl StageTemplates {
         }
     }
 
-    /// Number of loads in the noise vector.
+    /// Number of buses patched with load noise (CSR rows).
     #[inline]
     #[must_use]
     pub fn n_loads(&self) -> usize {
@@ -438,6 +444,7 @@ pub(crate) fn build_stage_templates(
     Ok(assemble_stage_templates_output(
         stage_outputs,
         inputs.load_bus_indices,
+        inputs.load_bus_terms,
         inputs.diversion_upstream,
         inputs.hydro_productivities_per_stage,
         &study_stages,
@@ -461,14 +468,14 @@ fn build_template_build_ctx<'a>(
         lines: system.lines(),
         buses: system.buses(),
         loads: system.loads(),
-        load_models: &inputs.deterministic_load_models,
+        load_centers: &inputs.load_centers,
+        load_noise_members: &inputs.load_noise_members,
         cascade: system.cascade(),
         hydro_cell_index: inputs.hydro_cell_index,
         resolved: ResolvedTables {
             bounds: system.bounds(),
             penalties: system.penalties(),
             resolved_generic_bounds: system.resolved_generic_bounds(),
-            resolved_load_factors: system.resolved_load_factors(),
             resolved_ncs_bounds: system.resolved_ncs_bounds(),
             resolved_ncs_factors: system.resolved_ncs_factors(),
             resolved_parameters: inputs.resolved_parameters,
@@ -498,11 +505,12 @@ fn build_template_build_ctx<'a>(
 }
 
 /// Transpose the per-stage `Vec<StageBuildOutput>` into the parallel per-stage
-/// `Vec`s of [`StageTemplates`], moving in the resolved load-bus indices,
-/// diversion map, and hydro productivities.
+/// `Vec`s of [`StageTemplates`], moving in the resolved load-bus indices and
+/// terms, diversion map, and hydro productivities.
 fn assemble_stage_templates_output(
     stage_outputs: Vec<StageBuildOutput>,
     load_bus_indices: Vec<usize>,
+    load_bus_terms: LoadBusTerms,
     diversion_upstream: HashMap<EntityId, Vec<usize>>,
     hydro_productivities_per_stage: Vec<Vec<f64>>,
     study_stages: &[&Stage],
@@ -538,6 +546,7 @@ fn assemble_stage_templates_output(
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,
+        load_bus_terms,
         generic_constraint_row_entries,
         geometry_per_stage,
         inflow_coupling_per_stage,

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use novomodelo_core::entities::hydro::HydroPenalties;
 use novomodelo_core::scenario::{
     CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowModel,
-    LoadModel, NcsModel, SamplingScheme,
+    LoadModel, LoadSeriesRow, NcsModel, SamplingScheme,
 };
 use novomodelo_core::temporal::{Block, Stage, StageStateConfig};
 use novomodelo_core::test_support::{LoadSpec, make_load};
@@ -17,7 +17,8 @@ use novomodelo_solver::{
 };
 use novomodelo_stochastic::context::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
 use novomodelo_stochastic::{
-    StochasticContext, evaluate_par_conditional_mean_batch, evaluate_par_noise_term_batch,
+    EffectiveLoadMoments, StochasticContext, effective_load_moments,
+    evaluate_par_conditional_mean_batch, evaluate_par_noise_term_batch,
 };
 
 use super::{
@@ -35,7 +36,7 @@ use crate::{
     horizon_mode::HorizonMode,
     inflow_method::InflowNonNegativityMethod,
     lead_time::AnticipatedResolution,
-    lp::builder::{InflowCoupling, PatchBuffer, StageGeometry, StateBox},
+    lp::builder::{InflowCoupling, LoadBusTerms, PatchBuffer, StageGeometry, StateBox},
     lp::indexer::{
         BlockGrid, BlockRowFamily, ClosingCoefficients, CutStateProjection, LagPointRule,
         StateSpace, StudyDimensions,
@@ -62,12 +63,21 @@ use crate::{
 /// vacuously. `load` additionally declares a stochastic load-bus noise model on the
 /// same bus, when present.
 fn make_stochastic_context(load: Option<LoadModel>) -> StochasticContext {
-    stochastic_context(load, true)
+    stochastic_context(load.into_iter().collect(), true)
+}
+
+/// [`make_stochastic_context`] with two loads on that same bus, both load-noise members.
+fn make_two_load_stochastic_context(first: LoadModel, second: LoadModel) -> StochasticContext {
+    assert!(
+        first.std_mw > 0.0 && second.std_mw > 0.0,
+        "a load model without spread is not a noise member"
+    );
+    stochastic_context(vec![first, second], true)
 }
 
 /// [`make_stochastic_context`], or with `with_par` false, the same system with no stage and no
 /// inflow model, so `par().n_stages()` is 0.
-fn stochastic_context(load: Option<LoadModel>, with_par: bool) -> StochasticContext {
+fn stochastic_context(loads: Vec<LoadModel>, with_par: bool) -> StochasticContext {
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
 
     let bus = builders::make_bus(
@@ -145,14 +155,21 @@ fn stochastic_context(load: Option<LoadModel>, with_par: bool) -> StochasticCont
         .stages(if with_par { vec![stage] } else { Vec::new() })
         .inflow_models(if with_par { vec![inflow] } else { Vec::new() })
         .correlation(correlation);
-    if let Some(load_model) = load {
+    if !loads.is_empty() {
         builder = builder
-            .loads(vec![make_load(LoadSpec {
-                id: load_model.load_id.0,
-                name: "B0".to_string(),
-                bus_id: load_model.load_id.0,
-            })])
-            .load_models(vec![load_model]);
+            .loads(
+                loads
+                    .iter()
+                    .map(|model| {
+                        make_load(LoadSpec {
+                            id: model.load_id.0,
+                            name: format!("L{}", model.load_id.0),
+                            bus_id: 0,
+                        })
+                    })
+                    .collect(),
+            )
+            .load_models(loads);
     }
     let system = builder.build().unwrap();
 
@@ -780,6 +797,137 @@ fn the_prep_patches_the_load_row_and_shifts_the_coupled_row_from_the_raw_noise()
         (lower[1], upper[1]),
         (109.0, 109.0),
         "the coupled row is shifted by the realized inflow"
+    );
+}
+
+/// The effective centers of one deterministic load with `value_mw` at the one stage and block.
+fn fixed_load_center(value_mw: f64) -> EffectiveLoadMoments {
+    use crate::test_support::builders::{self, BusSpec, StageSpec};
+
+    let system = SystemBuilder::new()
+        .buses(vec![builders::make_bus(EntityId(0), BusSpec::default())])
+        .loads(vec![make_load(LoadSpec {
+            id: 0,
+            name: "L0".to_string(),
+            bus_id: 0,
+        })])
+        .stages(vec![builders::make_stage(
+            0,
+            StageSpec {
+                season_id: Some(0),
+                blocks: vec![Block {
+                    index: 0,
+                    name: "S".to_string(),
+                    duration_hours: 744.0,
+                }],
+                ..StageSpec::default()
+            },
+        )])
+        .load_series(vec![LoadSeriesRow {
+            load_id: EntityId(0),
+            stage_id: 0,
+            value_mw,
+        }])
+        .build()
+        .unwrap();
+    effective_load_moments(&system, SamplingScheme::InSample)
+}
+
+/// A bus of three loads, the first deterministic and the other two noise members, is
+/// patched with the sum of the three in load order, scaled once, while `load_rhs_buf` keeps
+/// the per-member values.
+#[test]
+fn patch_load_rows_write_the_full_sum_of_a_mixed_bus() {
+    let state = state_layout(1, 0);
+    let stochastic = make_two_load_stochastic_context(
+        LoadModel {
+            load_id: EntityId(0),
+            stage_id: 0,
+            mean_mw: 0.1,
+            std_mw: 0.01,
+        },
+        LoadModel {
+            load_id: EntityId(1),
+            stage_id: 0,
+            mean_mw: 0.2,
+            std_mw: 0.03,
+        },
+    );
+    let row_scale = 0.3_f64;
+    let templates = vec![StageTemplate {
+        row_scale: vec![1.0, row_scale],
+        ..single_hydro_load_template()
+    }];
+    let state_boxes = vec![unbounded_state_box(state.n_state)];
+    let geometry_per_stage = vec![geometry_with_load_balance(1, 1, 1)];
+    // The terms name loads by position in the bus's own system; the noise context
+    // only supplies the two member draws.
+    let (load_bus_indices, load_bus_terms) =
+        LoadBusTerms::build(&[0, 0, 0], &[1, 2], &fixed_load_center(1.0), &[1]);
+    assert_eq!(load_bus_indices, [0_usize]);
+    let fixture = StageContextFixture::new(&templates, &state_boxes, &geometry_per_stage)
+        .without_inflow_entries(1)
+        .load_bus_terms(&load_bus_indices, load_bus_terms);
+    let ctx = fixture.ctx();
+    let prep = PrepContext::new(&state, &stochastic);
+    let study_dims = study_dims();
+    let training_ctx = prep.ctx(
+        &state,
+        &stochastic,
+        &study_dims,
+        &InflowNonNegativityMethod::None,
+        &[],
+    );
+
+    // [hydro eta | member etas].
+    let raw_noise = [0.3_f64, 0.4, -0.7];
+    let mut members = Vec::new();
+    transform_load_noise(&raw_noise, &stochastic, StageIdx(0), 1, &mut members);
+    let [v1, v2] = members[..] else {
+        panic!("two noise members give two values, got {members:?}");
+    };
+    let expected = ((1.0_f64 + v1) + v2) * row_scale;
+    assert_ne!(
+        expected.to_bits(),
+        ((1.0_f64 + (v1 + v2)) * row_scale).to_bits(),
+        "the draws must make the sum depend on its association"
+    );
+
+    let mut scratch = ScratchBuffers::new(&training_ctx, &ctx, minimal_sizing());
+    let capacities = (
+        scratch.load_rhs_buf.capacity(),
+        scratch.bus_load_rhs_buf.capacity(),
+    );
+    let mut solver = RecordingSolver::default();
+    let mut patch_buf = PatchBuffer::new(
+        &state,
+        ctx.load_bus_indices,
+        ctx.geometry_per_stage,
+        ctx.inflow_coupling,
+    );
+    prepare_without_cut_rows(
+        &mut solver,
+        &mut patch_buf,
+        &mut scratch,
+        &ctx,
+        &training_ctx,
+        &[42.0],
+        &raw_noise,
+    );
+
+    assert_eq!(solver.row_bounds_calls.len(), 1);
+    let (indices, lower, upper) = &solver.row_bounds_calls[0];
+    assert_eq!(indices, &[1_usize]);
+    assert_eq!(bits(lower), bits(&[expected]));
+    assert_eq!(bits(upper), bits(&[expected]));
+    assert_eq!(bits(&scratch.load_rhs_buf), bits(&[v1, v2]));
+    assert_eq!(
+        capacities,
+        (
+            scratch.load_rhs_buf.capacity(),
+            scratch.bus_load_rhs_buf.capacity()
+        ),
+        "the load buffers are sized for the members and the buses, so no solve grows them"
     );
 }
 
@@ -1564,7 +1712,8 @@ fn open_folded_stage_noise_matches_on_the_fly_bit_for_bit() {
 
 #[test]
 fn open_folded_stage_noise_without_a_par_model_matches_on_the_fly() {
-    let case = CompactCase::with_stochastic(stochastic_context(None, false), &STAGE_NOISE_CUTS);
+    let case =
+        CompactCase::with_stochastic(stochastic_context(Vec::new(), false), &STAGE_NOISE_CUTS);
     assert_eq!(case.stochastic.par().n_stages(), 0);
 
     assert_stage_noise_matches_on_the_fly(
@@ -1647,7 +1796,7 @@ fn one_pin_serves_every_opening_after_it() {
 #[test]
 fn without_a_par_model_p_w_and_the_realized_inflow_are_positive_zero() {
     let case = CompactCase::with_stochastic(
-        stochastic_context(None, false),
+        stochastic_context(Vec::new(), false),
         &[(1.0, [4.0, 2.0, 3.0]), (-3.0, [0.5, -3.0, 1.0])],
     );
     assert_eq!(case.stochastic.par().n_stages(), 0);

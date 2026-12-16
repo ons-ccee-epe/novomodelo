@@ -13,6 +13,9 @@
 //! `chronological_noise_study`'s `pumping_station` field adds a pumping
 //! station whose source hydro sits at a nonzero canonical position, a
 //! combination no committed deck combines.
+//! `shared_bus_load_study` puts a series load and two modelled loads on one
+//! bus, a combination no committed deck carries; it backs `tests/load_bus_sum.rs`,
+//! `tests/load_bus_sum_no_alloc.rs` and the patch-ownership sweep.
 //! `discounted_delivery_oracle_study` backs `discounted_delivery_closed_form_lb`
 //! in `tests/anticipated_core.rs`.
 //! `fpha_lag_study` combines FPHA, PAR(2) lags, linearized evaporation, a soft
@@ -20,12 +23,15 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{NaiveDate, TimeDelta};
 use novomodelo_core::Load;
 use novomodelo_core::entities::hydro::{HydroGenerationModel, HydroPenalties};
-use novomodelo_core::scenario::{InflowHistoryRow, InflowModel, LoadModel, NcsModel};
+use novomodelo_core::scenario::{
+    CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowHistoryRow,
+    InflowModel, LoadModel, LoadSeriesRow, NcsModel,
+};
 use novomodelo_core::temporal::{
     Block, BlockMode, NoiseMethod, PolicyGraphType, ScenarioSourceConfig, SeasonCycleType,
     SeasonDefinition, SeasonMap, Stage, StageRiskConfig, StageStateConfig,
@@ -1115,6 +1121,220 @@ fn build_stochastic_parallel_system() -> novomodelo_core::System {
 #[must_use]
 pub fn stochastic_parallel_study() -> (novomodelo_core::System, Config) {
     (build_stochastic_parallel_system(), build_config())
+}
+
+/// Fixed demand (MW) of load 1 in [`shared_bus_load_study`], at every stage.
+pub const SHARED_BUS_FIXED_LOAD_MW: f64 = 30.0;
+
+/// Stages of [`shared_bus_load_study`]: the stage-1 pool is then non-terminal and receives cuts.
+const SHARED_BUS_N_STAGES: usize = 3;
+
+// Rationale: the entity/bounds/penalties construction is one sequential
+// fixture; splitting it into helper fns would fragment the declared shape
+// across call sites with no reuse benefit.
+#[allow(clippy::too_many_lines)]
+fn build_shared_bus_load_system(correlated: bool, openings: usize) -> novomodelo_core::System {
+    let bus = make_bus(
+        STOCHASTIC_BUS_ID,
+        BusSpec {
+            name: "B1".to_string(),
+            operational_start_date: stage_date(0),
+            deficit_segments: vec![DeficitSegment {
+                depth_mw: None,
+                cost_per_mwh: 500.0,
+            }],
+            excess_cost: 0.0,
+        },
+    );
+
+    let hydro = make_hydro(
+        STOCHASTIC_HYDRO_ID,
+        HydroSpec {
+            name: "H1".to_string(),
+            operational_start_date: stage_date(0),
+            bus_id: STOCHASTIC_BUS_ID,
+            min_storage_hm3: 0.0,
+            max_storage_hm3: 200.0,
+            min_turbined_m3s: 0.0,
+            max_turbined_m3s: 100.0,
+            min_generation_mw: 0.0,
+            max_generation_mw: 250.0,
+            generation_model: HydroGenerationModel::ConstantProductivity,
+            penalties: hydro_penalties(),
+            ..Default::default()
+        },
+    );
+
+    let ncs = make_ncs(
+        STOCHASTIC_NCS_ID,
+        NcsSpec {
+            name: "NCS0".to_string(),
+            bus_id: STOCHASTIC_BUS_ID,
+            max_generation_mw: 30.0,
+            ..NcsSpec::default()
+        },
+    );
+
+    let blocks = vec![
+        Block {
+            index: 0,
+            name: "BLK0".to_string(),
+            duration_hours: 300.0,
+        },
+        Block {
+            index: 1,
+            name: "BLK1".to_string(),
+            duration_hours: 444.0,
+        },
+    ];
+
+    let stages: Vec<Stage> = (0..SHARED_BUS_N_STAGES)
+        .map(|i| {
+            make_stage(
+                i,
+                StageSpec {
+                    start_date: stage_date(i),
+                    end_date: stage_date(i + 1),
+                    season_id: None,
+                    blocks: blocks.clone(),
+                    block_mode: BlockMode::Parallel,
+                    state_config: StageStateConfig {
+                        storage: true,
+                        inflow_lags: false,
+                    },
+                    risk_config: StageRiskConfig::Expectation,
+                    scenario_config: ScenarioSourceConfig {
+                        branching_factor: openings,
+                        noise_method: NoiseMethod::Saa,
+                    },
+                },
+            )
+        })
+        .collect();
+
+    let inflow_models: Vec<InflowModel> = (0..SHARED_BUS_N_STAGES)
+        .map(|i| InflowModel {
+            hydro_id: STOCHASTIC_HYDRO_ID,
+            stage_id: i as i32,
+            mean_m3s: 80.0,
+            std_m3s: 20.0,
+            ar_coefficients: vec![],
+            residual_std_ratio: 1.0,
+            annual: None,
+        })
+        .collect();
+
+    let load_series: Vec<LoadSeriesRow> = (0..SHARED_BUS_N_STAGES)
+        .map(|i| LoadSeriesRow {
+            load_id: EntityId(1),
+            stage_id: i as i32,
+            value_mw: SHARED_BUS_FIXED_LOAD_MW,
+        })
+        .collect();
+
+    let load_models: Vec<LoadModel> = [(2, 100.0, 10.0), (3, 50.0, 40.0)]
+        .into_iter()
+        .flat_map(|(load_id, mean_mw, std_mw)| {
+            (0..SHARED_BUS_N_STAGES).map(move |i| LoadModel {
+                load_id: EntityId(load_id),
+                stage_id: i as i32,
+                mean_mw,
+                std_mw,
+            })
+        })
+        .collect();
+
+    let ncs_models: Vec<NcsModel> = (0..SHARED_BUS_N_STAGES)
+        .map(|i| NcsModel {
+            ncs_id: STOCHASTIC_NCS_ID,
+            stage_id: i as i32,
+            mean: 0.5,
+            std: 0.2,
+        })
+        .collect();
+
+    let initial_conditions = InitialConditions {
+        storage: vec![HydroStorage {
+            hydro_id: STOCHASTIC_HYDRO_ID,
+            value_hm3: 100.0,
+        }],
+        filling_storage: vec![],
+        past_anticipated_commitments: vec![],
+        recent_observations: vec![],
+        past_defluences: vec![],
+    };
+
+    let loads: Vec<Load> = [1, 2, 3]
+        .map(|id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("L{id}"),
+                bus_id: STOCHASTIC_BUS_ID.0,
+            })
+        })
+        .to_vec();
+
+    let profiles = if correlated {
+        BTreeMap::from([(
+            "default".to_string(),
+            CorrelationProfile {
+                groups: vec![CorrelationGroup {
+                    name: "loads".to_string(),
+                    entities: [2, 3]
+                        .map(|id| CorrelationEntity {
+                            entity_type: "load".to_string(),
+                            id: EntityId(id),
+                        })
+                        .to_vec(),
+                    matrix: vec![vec![1.0, 0.8], vec![0.8, 1.0]],
+                }],
+            },
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    let correlation = CorrelationModel {
+        method: "spectral".to_string(),
+        profiles,
+        schedule: vec![],
+    };
+
+    let policy_graph = finite_horizon_graph(0.0);
+
+    novomodelo_sddp::test_support::build_with_resolved_tables(
+        || {
+            SystemBuilder::new()
+                .buses(vec![bus.clone()])
+                .loads(loads.clone())
+                .hydros(vec![hydro.clone()])
+                .non_controllable_sources(vec![ncs.clone()])
+                .stages(stages.clone())
+                .inflow_models(inflow_models.clone())
+                .load_series(load_series.clone())
+                .load_models(load_models.clone())
+                .ncs_models(ncs_models.clone())
+                .correlation(correlation.clone())
+                .initial_conditions(initial_conditions.clone())
+                .policy_graph(policy_graph.clone())
+        },
+        |_, _, _| {},
+    )
+}
+
+/// [`stochastic_parallel_study`]'s shape over `SHARED_BUS_N_STAGES` stages, with
+/// three loads on its one bus: load 1 declared by a series
+/// ([`SHARED_BUS_FIXED_LOAD_MW`]), loads 2 and 3 by a model (mean 100 and 50 MW,
+/// standard deviation 10 and 40 MW). `correlated` ties the draws of loads 2 and 3
+/// with a 0.8 correlation; `openings` is the branching factor of every stage.
+#[must_use]
+pub fn shared_bus_load_study(
+    correlated: bool,
+    openings: usize,
+) -> (novomodelo_core::System, Config) {
+    (
+        build_shared_bus_load_system(correlated, openings),
+        build_config(),
+    )
 }
 
 /// Block durations (h) of the chronological-noise study's two blocks.

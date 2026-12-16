@@ -49,6 +49,7 @@ mod generic_constraints;
 mod hydro_state;
 pub(crate) mod inflow_coupling;
 mod layout;
+mod load_bus_terms;
 mod patch;
 mod rows;
 mod scaling;
@@ -65,6 +66,7 @@ pub use inflow_coupling::InflowCoupling;
 #[cfg(any(test, feature = "test-support"))]
 pub use layout::RowFamily;
 pub use layout::StageGeometry;
+pub use load_bus_terms::{LoadBusTerms, LoadTerm, LoadTermSource, first_member_bus_order};
 pub use patch::PatchBuffer;
 pub use state_box::StateBox;
 pub use template::StageTemplates;

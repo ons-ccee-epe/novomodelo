@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use novomodelo_core::{
-    Bus, CascadeTopology, EnergyContract, EntityId, GenericConstraint, Hydro, Line, LoadModel,
+    Bus, CascadeTopology, EnergyContract, EntityId, GenericConstraint, Hydro, Line,
     NonControllableSource, PumpingStation, ResolvedBounds, ResolvedGenericConstraintBounds,
-    ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, StageId,
-    Thermal,
+    ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, StageId, Thermal,
 };
+use novomodelo_stochastic::EffectiveLoadMoments;
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 
 use crate::InflowNonNegativityMethod;
@@ -38,13 +38,13 @@ pub(crate) struct CtxFixture {
     pub(crate) thermals: Vec<Thermal>,
     pub(crate) lines: Vec<Line>,
     pub(crate) buses: Vec<Bus>,
-    pub(crate) load_models: Vec<LoadModel>,
+    pub(crate) load_centers: EffectiveLoadMoments,
+    pub(crate) load_noise_members: Vec<EntityId>,
     pub(crate) cascade: CascadeTopology,
     pub(crate) hydro_cell_index: HydroCellIndex,
     pub(crate) bounds: ResolvedBounds,
     pub(crate) penalties: ResolvedPenalties,
     pub(crate) resolved_generic_bounds: ResolvedGenericConstraintBounds,
-    pub(crate) resolved_load_factors: ResolvedLoadFactors,
     pub(crate) resolved_ncs_bounds: ResolvedNcsBounds,
     pub(crate) resolved_ncs_factors: ResolvedNcsFactors,
     pub(crate) resolved_parameters: ResolvedParameters,
@@ -105,13 +105,13 @@ impl Default for CtxFixture {
             thermals: Vec::new(),
             lines: Vec::new(),
             buses: Vec::new(),
-            load_models: Vec::new(),
+            load_centers: EffectiveLoadMoments::default(),
+            load_noise_members: Vec::new(),
             cascade: CascadeTopology::build(&[]),
             hydro_cell_index: HydroCellIndex::build(&[]),
             bounds: ResolvedBounds::empty(),
             penalties: ResolvedPenalties::empty(),
             resolved_generic_bounds: ResolvedGenericConstraintBounds::empty(),
-            resolved_load_factors: ResolvedLoadFactors::empty(),
             resolved_ncs_bounds: ResolvedNcsBounds::empty(),
             resolved_ncs_factors: ResolvedNcsFactors::empty(),
             resolved_parameters: ResolvedParameters::default(),
@@ -229,14 +229,14 @@ impl CtxFixture {
             lines: &self.lines,
             buses: &self.buses,
             loads: &[],
-            load_models: &self.load_models,
+            load_centers: &self.load_centers,
+            load_noise_members: &self.load_noise_members,
             cascade: &self.cascade,
             hydro_cell_index: &self.hydro_cell_index,
             resolved: ResolvedTables {
                 bounds: &self.bounds,
                 penalties: &self.penalties,
                 resolved_generic_bounds: &self.resolved_generic_bounds,
-                resolved_load_factors: &self.resolved_load_factors,
                 resolved_ncs_bounds: &self.resolved_ncs_bounds,
                 resolved_ncs_factors: &self.resolved_ncs_factors,
                 resolved_parameters: &self.resolved_parameters,

@@ -27,6 +27,7 @@ mod fnv1a;
 
 pub mod context;
 pub mod correlation;
+pub mod load_moments;
 pub mod noise;
 pub mod normal;
 pub mod par;
@@ -45,6 +46,7 @@ pub use context::{
 pub use correlation::{DecomposedCorrelation, EntityClass, GroupFactor, SpectralFactor};
 pub use error::StochasticError;
 pub use fnv1a::{FNV1A_OFFSET, fnv1a_fold};
+pub use load_moments::{EffectiveLoadMoments, effective_load_moments};
 pub use noise::quantile::norm_quantile;
 pub use noise::rng::rng_from_seed;
 pub use noise::seed::{derive_forward_seed, derive_opening_seed, derive_stage_seed};

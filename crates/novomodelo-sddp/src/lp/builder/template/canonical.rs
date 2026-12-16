@@ -9,7 +9,7 @@ use novomodelo_solver::StageTemplate;
 use novomodelo_stochastic::{FNV1A_OFFSET, fnv1a_fold};
 
 use crate::lp::builder::layout::PerSolveRow;
-use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry, StateBox};
+use crate::lp::builder::{GenericConstraintRowEntry, LoadTermSource, StageGeometry, StateBox};
 use crate::lp::indexer::{
     BlockRowFamily, EvaporationIndices, HydroSys, StateSpace, StorageBoundaryGrid,
 };
@@ -382,6 +382,7 @@ pub(crate) fn encode_stage_templates_facts(
         block_hours_per_stage,
         cost_scale_factor,
         load_bus_indices,
+        load_bus_terms,
         generic_constraint_row_entries,
         geometry_per_stage,
         inflow_coupling_per_stage,
@@ -447,9 +448,34 @@ pub(crate) fn encode_stage_templates_facts(
         put_f64_slice(coupling_buf, coupling.touched_row_upper());
     }
 
-    let buf = group(groups, "stochastic.load_buses");
+    let buf = group(groups, "stochastic.load_patched_buses");
     put_usize(buf, load_bus_indices.len());
     put_usize_slice(buf, load_bus_indices);
+
+    let buf = group(groups, "stochastic.load_bus_terms");
+    for bus_slot in 0..load_bus_terms.n_buses() {
+        let terms = load_bus_terms.terms(bus_slot);
+        put_usize(buf, terms.len());
+        for term in terms {
+            put_usize(buf, term.load);
+            match term.source {
+                LoadTermSource::Noise { member } => {
+                    put_usize(buf, 0);
+                    put_usize(buf, member);
+                }
+                LoadTermSource::Fixed { slot } => {
+                    put_usize(buf, 1);
+                    put_usize(buf, slot);
+                }
+            }
+        }
+    }
+
+    let buf = group(groups, "stochastic.load_bus_fixed_centers");
+    for stage in 0..load_bus_terms.n_stages() {
+        put_usize(buf, stage);
+        put_f64_slice(buf, load_bus_terms.fixed_centers(stage));
+    }
 
     let buf = group(groups, "lp.deterministic_loads");
     for (stage, loads) in deterministic_loads_per_stage.iter().enumerate() {
@@ -639,7 +665,7 @@ mod tests {
         "lp.values",
     ];
 
-    const INTERNAL_GROUPS: [&str; 18] = [
+    const INTERNAL_GROUPS: [&str; 20] = [
         "layout.geometry",
         "layout.ncs_cols",
         "layout.pumping_cols",
@@ -651,7 +677,9 @@ mod tests {
         "reporting.generic_constraint_row_entries",
         "reporting.hydro_productivities_per_stage",
         "state_boxes",
-        "stochastic.load_buses",
+        "stochastic.load_bus_fixed_centers",
+        "stochastic.load_bus_terms",
+        "stochastic.load_patched_buses",
         "time_value.cumulative_discount_factors",
         "time_value.delivery_cumulative_discount_factors",
         "time_value.delivery_stage_ids",
@@ -768,6 +796,16 @@ mod tests {
         let mut groups_b = FactGroups::new();
         encode_stage_templates_facts(&b, &state_layout(0, 0), &mut groups_b);
         assert_eq!(groups_a, groups_b);
+    }
+
+    #[test]
+    fn an_empty_csr_beside_stages_digests_no_fixed_centers() {
+        let mut templates = StageTemplates::empty(1.0);
+        templates.templates = vec![StageTemplate::empty(); 2];
+        let mut groups = FactGroups::new();
+        encode_stage_templates_facts(&templates, &state_layout(0, 0), &mut groups);
+        assert!(groups["stochastic.load_bus_terms"].is_empty());
+        assert!(groups["stochastic.load_bus_fixed_centers"].is_empty());
     }
 
     #[test]

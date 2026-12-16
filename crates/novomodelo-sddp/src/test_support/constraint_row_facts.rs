@@ -141,13 +141,14 @@ enum Column {
     },
 }
 
-/// The facts of `setup`'s row family. `probes[p][stage_idx]` is the realized load of probe `p`
-/// at study stage `stage_idx`: member-major and block-minor over the load-noise buses.
+/// The facts of `setup`'s row family. `probes[p][stage_idx]` is the summed load of each patched bus
+/// of probe `p` at study stage `stage_idx`: bus-major and block-minor, in the order of
+/// [`StageTemplates::load_bus_indices`](crate::StageTemplates::load_bus_indices).
 ///
 /// # Panics
 ///
 /// Naming the stage, when a probe has no load vector for the stage or its vector does not hold one
-/// value per load-noise bus and block, when the template read is scaled, when a family row has an
+/// value per patched bus and block, when the template read is scaled, when a family row has an
 /// entry on a column that is neither outside the family nor the row's own slack, or when a slack
 /// column has no entry in its row.
 #[must_use]
@@ -335,16 +336,16 @@ fn stage_facts(
         .iter()
         .enumerate()
         .map(|(p, probe)| {
-            let noise = probe.get(stage_idx).unwrap_or_else(|| {
+            let patched = probe.get(stage_idx).unwrap_or_else(|| {
                 panic!(
                     "stage {stage_id}: probe {p} has no load vector for it, only {} stage vectors",
                     probe.len()
                 )
             });
             assert_eq!(
-                noise.len(),
+                patched.len(),
                 n_loads,
-                "stage {stage_id}: probe {p} needs one load per load-noise bus and block"
+                "stage {stage_id}: probe {p} needs one load per patched bus and block"
             );
             generic
                 .evaluate_bounds(
@@ -352,7 +353,7 @@ fn stage_facts(
                     &geometry.per_solve_rows,
                     entries,
                     &StageLoads {
-                        noise,
+                        patched,
                         deterministic: &stage_data.stage_templates.deterministic_loads_per_stage
                             [stage_idx],
                         n_blks,
@@ -374,7 +375,7 @@ fn stage_facts(
                 .collect();
             rows.sort_by_key(|row| (row.constraint_id, row.block_id));
             ProbeFacts {
-                loads: noise.iter().copied().map(fact).collect(),
+                loads: patched.iter().copied().map(fact).collect(),
                 rows,
             }
         })

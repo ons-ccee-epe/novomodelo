@@ -425,7 +425,7 @@ impl StochasticContext {
 /// documented as a declared domain id, "not a 0-based index" — every
 /// External-row consumer below resolves through this map, never casts
 /// `stage_id as usize` directly.
-fn stage_id_to_index(study_stages: &[Stage]) -> HashMap<i32, usize> {
+pub(crate) fn stage_id_to_index(study_stages: &[Stage]) -> HashMap<i32, usize> {
     study_stages
         .iter()
         .enumerate()
@@ -463,7 +463,7 @@ where
 /// standardization side derives from the same rows, so the
 /// standardize/reconstruct round trip holds — both sides must keep deriving
 /// from the same rows.
-fn external_derived_load_models<R, FR>(
+pub(crate) fn external_derived_load_models<R, FR>(
     external_rows: &[R],
     entity_ids: &[EntityId],
     study_stages: &[Stage],
