@@ -31,6 +31,7 @@ mod inflow_lag_audit {
     use novomodelo_core::entities::bus::DeficitSegment;
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{Block, Stage, StageStateConfig};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         EntityId, HydroPenalties, HydroStorage, InitialConditions, SystemBuilder,
     };
@@ -148,7 +149,7 @@ mod inflow_lag_audit {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -167,6 +168,11 @@ mod inflow_lag_audit {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: BUS_ID.0,
+                        name: "B1".to_string(),
+                        bus_id: BUS_ID.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
@@ -274,6 +280,7 @@ mod prefilling_audit {
     use novomodelo_core::entities::bus::DeficitSegment;
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{Block, Stage};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         EntityId, HydroPenalties, HydroStorage, InitialConditions, SystemBuilder,
     };
@@ -386,7 +393,7 @@ mod prefilling_audit {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: 50.0,
                 std_mw: 0.0,
@@ -405,6 +412,11 @@ mod prefilling_audit {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: BUS_ID.0,
+                        name: "B1".to_string(),
+                        bus_id: BUS_ID.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())

@@ -24,7 +24,21 @@
 mod common;
 
 use chrono::{NaiveDate, TimeDelta};
+use novomodelo_core::Load;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+
+fn loads_for(ids: &[i32]) -> Vec<Load> {
+    ids.iter()
+        .map(|&id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("B{id}"),
+                bus_id: id,
+            })
+        })
+        .collect()
+}
 
 /// One windowed commitment per value, tiling stage `i`'s
 /// `[anchor + i*days_per_stage, anchor + (i+1)*days_per_stage)` span for `i`
@@ -82,6 +96,7 @@ mod anticipated_5stage_k2_smoke {
     //! `anticipated_core.rs`; this defends multi-stage state propagation, the K=2
     //! commitment-hold carry, and basis-cache capture.
 
+    use super::loads_for;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -264,7 +279,7 @@ mod anticipated_5stage_k2_smoke {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -291,6 +306,7 @@ mod anticipated_5stage_k2_smoke {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -458,6 +474,7 @@ mod anticipated_two_plants_smoke {
     //! states of stage 0 and stage 1, a genuine forward-to-forward hold
     //! advancement.
 
+    use super::loads_for;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -663,7 +680,7 @@ mod anticipated_two_plants_smoke {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -696,6 +713,7 @@ mod anticipated_two_plants_smoke {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![
                         thermal_ant_k2.clone(),
                         thermal_backup.clone(),
@@ -871,6 +889,7 @@ mod anticipated_simulation_ring_buffer {
     //!
     //! not the seeded `past_anticipated_commitments` a broken ring would surface.
 
+    use super::loads_for;
     use novomodelo_io::config::{SimulationSelection, TrainingSelection};
     use std::sync::mpsc;
 
@@ -1064,7 +1083,7 @@ mod anticipated_simulation_ring_buffer {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -1091,6 +1110,7 @@ mod anticipated_simulation_ring_buffer {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -1374,6 +1394,7 @@ mod anticipated_generic_constraint_e2e {
     //! `anticipated_decision(N)`: one pins that a binding cap raises the lower bound,
     //! one that the validator rejects the reference on a non-anticipated thermal.
 
+    use super::loads_for;
     use novomodelo_io::config::TrainingSelection;
     use std::path::Path;
 
@@ -1516,7 +1537,7 @@ mod anticipated_generic_constraint_e2e {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: LOAD_MW,
                 std_mw: 0.0,
@@ -1540,6 +1561,7 @@ mod anticipated_generic_constraint_e2e {
             || {
                 let mut builder = SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -2291,6 +2313,7 @@ mod anticipated_commitment_at_cap {
     //! exercises no canonicalization, so an at-cap-only suite stays green while
     //! studies whose commitments drift abort on a false infeasibility.
 
+    use super::loads_for;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -2468,7 +2491,7 @@ mod anticipated_commitment_at_cap {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 80.0,
                 std_mw: 0.0,
@@ -2498,6 +2521,7 @@ mod anticipated_commitment_at_cap {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -2601,6 +2625,7 @@ mod faithful_resolution {
     //! only, read off the built setup through the two public terminal
     //! accessors with no training and no solve.
 
+    use super::loads_for;
     use chrono::NaiveDate;
     use novomodelo_core::entities::bus::DeficitSegment;
     use novomodelo_core::entities::thermal::AnticipatedConfig;
@@ -2746,7 +2771,7 @@ mod faithful_resolution {
     fn load_models() -> Vec<novomodelo_core::scenario::LoadModel> {
         (0..N_STUDY_STAGES)
             .map(|i| novomodelo_core::scenario::LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -2797,6 +2822,7 @@ mod faithful_resolution {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![anticipated_thermal()])
                     .stages(study_stages())
                     .load_models(load_models())

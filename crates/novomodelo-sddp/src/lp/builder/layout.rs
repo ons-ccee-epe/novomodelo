@@ -4,7 +4,7 @@ use std::ops::Range;
 use novomodelo_core::commissioning::Phase;
 use novomodelo_core::{
     BlockMode, Bus, CascadeTopology, ConstraintExpression, ContractType, EnergyContract, EntityId,
-    GenericConstraint, Hydro, Line, LoadModel, NonControllableSource, PumpingStation,
+    GenericConstraint, Hydro, Line, Load, LoadModel, NonControllableSource, PumpingStation,
     ResolvedBounds, ResolvedGenericConstraintBounds, ResolvedLoadFactors, ResolvedNcsBounds,
     ResolvedNcsFactors, ResolvedPenalties, SlackConfig, Stage, Thermal, VariableRef,
 };
@@ -65,6 +65,7 @@ pub(crate) struct TemplateBuildCtx<'a> {
     pub(crate) thermals: &'a [Thermal],
     pub(crate) lines: &'a [Line],
     pub(crate) buses: &'a [Bus],
+    pub(crate) loads: &'a [Load],
     pub(crate) load_models: &'a [LoadModel],
     pub(crate) cascade: &'a CascadeTopology,
     /// Study-scope partition of each hydro plant's unit groups into `bus_id`
@@ -1382,9 +1383,9 @@ impl StageGeometry {
     }
 }
 
-/// The load of each bus at each block of the stage (MW, bus-major and block-minor): `mean_mw ·
-/// block_factor` (the per-block load scaling from `load_factors.json`) for a bus whose load is
-/// deterministic; `0` for a load-noise member, whose load each solve patches.
+/// The load served at each bus at each block of the stage (MW, bus-major and block-minor):
+/// `mean_mw · block_factor` (the per-block load scaling from `load_factors.json`) for a bus whose
+/// load is deterministic; `0` for a load-noise member, whose load each solve patches.
 fn deterministic_loads(
     ctx: &TemplateBuildCtx<'_>,
     stage: &Stage,
@@ -1394,9 +1395,14 @@ fn deterministic_loads(
     let mut loads = Vec::with_capacity(ctx.buses.len() * n_blks);
     for (b_idx, bus) in ctx.buses.iter().enumerate() {
         let mean_mw = ctx
-            .load_models
+            .loads
             .iter()
-            .find(|lm| lm.bus_id == bus.id && lm.stage_id == stage.id)
+            .find(|load| load.bus_id == bus.id)
+            .and_then(|load| {
+                ctx.load_models
+                    .iter()
+                    .find(|lm| lm.load_id == load.id && lm.stage_id == stage.id)
+            })
             .map_or(0.0, |lm| lm.mean_mw);
         loads.extend((0..n_blks).map(|blk| {
             mean_mw
@@ -2609,6 +2615,43 @@ mod collapse_stage_level_tests {
 }
 
 #[cfg(test)]
+mod deterministic_loads_tests {
+    use novomodelo_core::test_support::{LoadSpec, make_load};
+    use novomodelo_core::{EntityId, LoadModel};
+
+    use super::deterministic_loads;
+    use crate::test_support::builders::{self, BusSpec, StageSpec};
+    use crate::test_support::ctx_fixture::CtxFixture;
+
+    #[test]
+    fn a_bus_takes_the_model_of_the_load_served_at_it_not_of_its_own_id() {
+        let mut fixture = CtxFixture {
+            buses: [1, 2, 5]
+                .into_iter()
+                .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
+                .collect(),
+            load_models: vec![LoadModel {
+                load_id: EntityId(5),
+                stage_id: 0,
+                mean_mw: 300.0,
+                std_mw: 0.0,
+            }],
+            ..CtxFixture::default()
+        };
+        let loads = [make_load(LoadSpec {
+            id: 5,
+            name: "L5".into(),
+            bus_id: 2,
+        })];
+        let mut ctx = fixture.ctx();
+        ctx.loads = &loads;
+        let stage = builders::make_stage(0, StageSpec::default());
+
+        assert_eq!(deterministic_loads(&ctx, &stage, 0, 1), [0.0, 300.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
 mod per_solve_row_tests {
     use std::collections::HashMap;
 
@@ -2651,6 +2694,7 @@ mod per_solve_row_tests {
             constraint(6, None),
         ];
         let bus_1 = [EntityId(1)];
+        let bus_1_load_1 = [(EntityId(1), EntityId(1))];
         let owner = ResolvedGenericCoefficients::build_with_scenario(
             &constraints,
             &ScenarioSources {
@@ -2669,6 +2713,7 @@ mod per_solve_row_tests {
                 loads: LoadBuses {
                     buses_with_load: &bus_1,
                     noise_members: &bus_1,
+                    bus_loads: &bus_1_load_1,
                     bus_ids: &bus_1,
                 },
             },

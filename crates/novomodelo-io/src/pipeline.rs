@@ -16,7 +16,7 @@ use crate::{
         resolve_hydro_unit_group_bounds, resolve_load_factors, resolve_ncs_bounds,
         resolve_ncs_factors, resolve_penalties,
     },
-    scenarios::assembly::{assemble_inflow_models, assemble_load_models},
+    scenarios::assembly::{assemble_inflow_models, assemble_load_models, synthesize_bus_loads},
     scenarios::residual_derivation::{populate_derived_residual_ratios, resolve_stage_seasons},
     stages::normalize_out_edge_probabilities,
     validation::{
@@ -190,6 +190,7 @@ pub(crate) fn run_pipeline_with_artifacts(
     );
     populate_derived_residual_ratios(&mut inflow_models, &stage_to_season, n_seasons)?;
     let load_models = assemble_load_models(data.load_seasonal_stats);
+    let loads = synthesize_bus_loads(&data.buses, &load_models, &data.external_load_scenarios);
 
     // Without tailrace curves the fit collapses to the constant entity tailrace,
     // which zeroes γ_S and emits sub-ULP LP coefficients.
@@ -215,6 +216,7 @@ pub(crate) fn run_pipeline_with_artifacts(
 
     let system = SystemBuilder::new()
         .buses(data.buses)
+        .loads(loads)
         .lines(data.lines)
         .hydros(data.hydros)
         .thermals(data.thermals)
@@ -262,4 +264,32 @@ fn sort_into_canonical_order<T>(
     id: impl Fn(&T) -> i32,
 ) {
     entities.sort_by_key(|e| (date(e), id(e)));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use crate::load_case;
+
+    #[test]
+    fn external_only_bus_load_gets_a_synthesized_load_entity() {
+        let deck = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/deterministic/d56-external-authoritative");
+        let system = load_case(&deck).unwrap();
+
+        let external_buses: BTreeSet<i32> = system
+            .external_load_scenarios()
+            .iter()
+            .map(|row| row.load_id.0)
+            .collect();
+
+        assert!(system.load_models().is_empty());
+        assert!(!external_buses.is_empty());
+        assert_eq!(system.loads().len(), external_buses.len());
+        let load_ids: BTreeSet<i32> = system.loads().iter().map(|l| l.id.0).collect();
+        assert_eq!(load_ids, external_buses);
+    }
 }

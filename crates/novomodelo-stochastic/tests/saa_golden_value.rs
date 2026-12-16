@@ -48,7 +48,7 @@ fn saa_golden_value_regression() {
 
     let dims = ClassDimensions {
         n_hydros: 2,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let stage_noise = unmatched_stage_noise(42, &stage, 0, 3, dims, None, &corr).unwrap();

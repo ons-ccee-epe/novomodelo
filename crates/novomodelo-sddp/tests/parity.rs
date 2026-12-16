@@ -2088,6 +2088,7 @@ mod water_travel_time_no_arc_byte_identity {
     //!   `StateSpace` and its full train+simulate parity hash, reusing
     //!   [`common::parity_hash::run_golden_case`](super::common::parity_hash::run_golden_case)
     //!   against the EXISTING committed baseline — no new baseline is written.
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_io::constraints::ScenarioLayer;
 
     use novomodelo_io::config::TrainingSelection;
@@ -2206,7 +2207,7 @@ mod water_travel_time_no_arc_byte_identity {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(2),
+                load_id: EntityId(2),
                 stage_id: i32::try_from(i).expect("stage index fits i32"),
                 mean_mw: 120.0,
                 std_mw: 0.0,
@@ -2228,6 +2229,11 @@ mod water_travel_time_no_arc_byte_identity {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 2,
+                        name: "B1".to_string(),
+                        bus_id: 2,
+                    })])
                     .thermals(vec![make_thermal(
                         EntityId(3),
                         ThermalSpec {

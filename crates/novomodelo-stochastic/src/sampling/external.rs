@@ -591,8 +591,8 @@ pub fn standardize_external_load(
         bus_ids,
         load_models,
         stages,
-        |model| (model.bus_id, model.stage_id, model.mean_mw, model.std_mw),
-        |row| (row.bus_id, row.stage_id, row.scenario_id, row.value_mw),
+        |model| (model.load_id, model.stage_id, model.mean_mw, model.std_mw),
+        |row| (row.load_id, row.stage_id, row.scenario_id, row.value_mw),
     );
 }
 
@@ -1430,7 +1430,7 @@ mod tests {
         let bus_ids = vec![bus_id];
 
         let load_models = vec![LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             mean_mw: 200.0,
             std_mw: 40.0,
@@ -1440,7 +1440,7 @@ mod tests {
         let rows = vec![ExternalLoadRow {
             stage_id: 0,
             scenario_id: 0,
-            bus_id,
+            load_id: bus_id,
             value_mw: 240.0,
         }];
         let stages = vec![make_stage(0, 0, 0)];
@@ -1460,13 +1460,13 @@ mod tests {
         let bus_ids = vec![bus_id];
         let load_models = vec![
             LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 0,
                 mean_mw: 0.0,
                 std_mw: 1.0,
             },
             LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 1,
                 mean_mw: 0.0,
                 std_mw: 1.0,
@@ -1478,13 +1478,13 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 5.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 2,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 99.0,
             },
         ];
@@ -1543,7 +1543,7 @@ mod tests {
         let bus_ids = vec![bus_id];
 
         let load_models = vec![LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             mean_mw: 0.5,
             std_mw: 0.0,
@@ -1553,7 +1553,7 @@ mod tests {
         let rows = vec![ExternalLoadRow {
             stage_id: 0,
             scenario_id: 0,
-            bus_id,
+            load_id: bus_id,
             value_mw: 0.5,
         }];
         let stages = vec![make_stage(0, 0, 0)];
@@ -1603,25 +1603,25 @@ mod tests {
 
         let load_models = vec![
             LoadModel {
-                bus_id: bus_a,
+                load_id: bus_a,
                 stage_id: 0,
                 mean_mw: 100.0,
                 std_mw: 10.0,
             },
             LoadModel {
-                bus_id: bus_a,
+                load_id: bus_a,
                 stage_id: 1,
                 mean_mw: 200.0,
                 std_mw: 20.0,
             },
             LoadModel {
-                bus_id: bus_b,
+                load_id: bus_b,
                 stage_id: 0,
                 mean_mw: 300.0,
                 std_mw: 30.0,
             },
             LoadModel {
-                bus_id: bus_b,
+                load_id: bus_b,
                 stage_id: 1,
                 mean_mw: 400.0,
                 std_mw: 40.0,
@@ -1633,25 +1633,25 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: bus_a,
+                load_id: bus_a,
                 value_mw: 115.0, // (115-100)/10 = 1.5
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: bus_b,
+                load_id: bus_b,
                 value_mw: 360.0, // (360-300)/30 = 2.0
             },
             ExternalLoadRow {
                 stage_id: 1,
                 scenario_id: 0,
-                bus_id: bus_a,
+                load_id: bus_a,
                 value_mw: 250.0, // (250-200)/20 = 2.5
             },
             ExternalLoadRow {
                 stage_id: 1,
                 scenario_id: 0,
-                bus_id: bus_b,
+                load_id: bus_b,
                 value_mw: 520.0, // (520-400)/40 = 3.0
             },
         ];
@@ -2814,25 +2814,25 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 42.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 42.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 2,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 42.0,
             },
         ];
         let moments =
             derive_external_sample_moments(&rows, &bus_ids, 1, |row: &ExternalLoadRow| {
-                (row.bus_id, row.stage_id, row.scenario_id, row.value_mw)
+                (row.load_id, row.stage_id, row.scenario_id, row.value_mw)
             });
         let (mean, std) = moments[0];
         assert_eq!(
@@ -2855,19 +2855,19 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 10.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 20.0,
             },
         ];
         let moments =
             derive_external_sample_moments(&rows, &bus_ids, 1, |row: &ExternalLoadRow| {
-                (row.bus_id, row.stage_id, row.scenario_id, row.value_mw)
+                (row.load_id, row.stage_id, row.scenario_id, row.value_mw)
             });
         let (mean, std) = moments[0];
         assert!(std > 0.0, "distinct values must yield sigma > 0, got {std}");
@@ -2884,12 +2884,12 @@ mod tests {
         let rows = vec![ExternalLoadRow {
             stage_id: 0,
             scenario_id: 0,
-            bus_id: bus_a,
+            load_id: bus_a,
             value_mw: 7.0,
         }];
         let moments =
             derive_external_sample_moments(&rows, &bus_ids, 1, |row: &ExternalLoadRow| {
-                (row.bus_id, row.stage_id, row.scenario_id, row.value_mw)
+                (row.load_id, row.stage_id, row.scenario_id, row.value_mw)
             });
         assert_eq!(moments[0], (7.0, 0.0), "entity with rows keeps its moments");
         assert_eq!(
@@ -2927,14 +2927,14 @@ mod tests {
                         rows.push(ExternalLoadRow {
                             stage_id: i32::try_from(stage_idx).unwrap(),
                             scenario_id: i32::try_from(scenario_id).unwrap(),
-                            bus_id: bus_ids[entity_idx],
+                            load_id: bus_ids[entity_idx],
                             value_mw: value,
                         });
                     }
                 }
 
                 let row_fields = |row: &ExternalLoadRow| {
-                    (row.bus_id, row.stage_id, row.scenario_id, row.value_mw)
+                    (row.load_id, row.stage_id, row.scenario_id, row.value_mw)
                 };
 
                 let baseline = derive_external_sample_moments(&rows, &bus_ids, n_stages, row_fields);

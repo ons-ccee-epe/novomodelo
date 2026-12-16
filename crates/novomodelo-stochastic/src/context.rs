@@ -68,8 +68,8 @@ pub use crate::tree::opening_tree::OpeningTree;
 pub struct NoiseEntityOrder {
     /// Hydro IDs, in `System::hydros` canonical order.
     pub hydro_ids: Vec<EntityId>,
-    /// Buses carrying load noise (`std_mw > 0`), ID-sorted and deduplicated.
-    pub load_bus_ids: Vec<EntityId>,
+    /// Loads carrying load noise (`std_mw > 0`), ID-sorted and deduplicated.
+    pub load_ids: Vec<EntityId>,
     /// NCS IDs, ID-sorted and deduplicated.
     pub ncs_entity_ids: Vec<EntityId>,
 }
@@ -81,7 +81,7 @@ impl NoiseEntityOrder {
     pub fn class_dimensions(&self) -> ClassDimensions {
         ClassDimensions {
             n_hydros: self.hydro_ids.len(),
-            n_load_buses: self.load_bus_ids.len(),
+            n_loads: self.load_ids.len(),
             n_ncs: self.ncs_entity_ids.len(),
         }
     }
@@ -93,13 +93,13 @@ impl NoiseEntityOrder {
         self.class_dimensions().total()
     }
 
-    /// The three blocks concatenated as `hydro_ids ++ load_bus_ids ++ ncs_entity_ids`.
+    /// The three blocks concatenated as `hydro_ids ++ load_ids ++ ncs_entity_ids`.
     #[must_use]
     pub fn entity_order(&self) -> Vec<EntityId> {
         self.hydro_ids
             .iter()
             .copied()
-            .chain(self.load_bus_ids.iter().copied())
+            .chain(self.load_ids.iter().copied())
             .chain(self.ncs_entity_ids.iter().copied())
             .collect()
     }
@@ -115,7 +115,7 @@ impl NoiseEntityOrder {
 /// after the transform, and dropping it would shift the canonical entity order.
 ///
 /// Load and NCS membership both route through `System`'s own authority
-/// ([`System::load_noise_member_bus_ids`], [`System::ncs_noise_member_ids`]) —
+/// ([`System::load_noise_member_ids`], [`System::ncs_noise_member_ids`]) —
 /// the single owner every LP/noise-vector site (this function, the external
 /// library builders, the LP template builder) calls rather than re-deriving
 /// membership. Every caller must pass the SAME resolved `schemes` (the
@@ -129,7 +129,7 @@ pub fn noise_entity_order(system: &System, schemes: &ClassSchemes) -> NoiseEntit
 
     NoiseEntityOrder {
         hydro_ids: system.hydros().iter().map(|h| h.id).collect(),
-        load_bus_ids: system.load_noise_member_bus_ids(load_scheme),
+        load_ids: system.load_noise_member_ids(load_scheme),
         ncs_entity_ids: system.ncs_noise_member_ids(ncs_scheme),
     }
 }
@@ -267,7 +267,7 @@ pub fn noise_entity_order(system: &System, schemes: &ClassSchemes) -> NoiseEntit
 /// assert_eq!(ctx.dim(), 2);
 /// assert_eq!(ctx.n_stages(), 3);
 /// assert_eq!(ctx.base_seed(), 42);
-/// assert_eq!(ctx.n_load_buses(), 0);
+/// assert_eq!(ctx.n_loads(), 0);
 /// assert_eq!(ctx.forward_seed(), None);
 /// ```
 #[derive(Debug)]
@@ -358,11 +358,11 @@ impl StochasticContext {
         self.class_dimensions.total()
     }
 
-    /// Returns the number of stochastic load buses in the noise dimension.
+    /// Returns the number of loads in the noise vector.
     #[must_use]
     #[inline]
-    pub fn n_load_buses(&self) -> usize {
-        self.class_dimensions.n_load_buses
+    pub fn n_loads(&self) -> usize {
+        self.class_dimensions.n_loads
     }
 
     /// Returns the precomputed normal noise LP parameters for stochastic load buses.
@@ -382,7 +382,7 @@ impl StochasticContext {
     }
 
     /// Returns the canonical entity ID ordering for the noise dimension
-    /// (`hydro_ids ++ load_bus_ids ++ ncs_entity_ids`).
+    /// (`hydro_ids ++ load_ids ++ ncs_entity_ids`).
     #[must_use]
     pub fn entity_order(&self) -> &[EntityId] {
         &self.entity_order
@@ -486,7 +486,7 @@ where
         for (entity_idx, &bus_id) in entity_ids.iter().enumerate() {
             let (mean, std) = moments[stage_idx * n_entities + entity_idx];
             models.push(LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: stage.id,
                 mean_mw: mean,
                 std_mw: std,
@@ -628,7 +628,7 @@ pub fn build_inflow_par(
 ///
 /// Stage filtering keeps only study stages (non-negative `stage.id`). Load-bus
 /// and NCS IDs are sorted by [`EntityId`] for declaration-order invariance, and
-/// the noise dimension is laid out as `hydro_ids ++ load_bus_ids ++ ncs_ids`.
+/// the noise dimension is laid out as `hydro_ids ++ load_ids ++ ncs_ids`.
 ///
 /// `base_seed` is supplied explicitly: converting `ScenarioSource.seed:
 /// Option<i64>` to `u64` (including the `None`-means-OS-entropy case) is an
@@ -686,7 +686,7 @@ pub fn build_stochastic_context(
     let entity_order = noise_order.entity_order();
     let NoiseEntityOrder {
         hydro_ids,
-        load_bus_ids,
+        load_ids,
         ncs_entity_ids,
     } = noise_order;
 
@@ -748,16 +748,16 @@ pub fn build_stochastic_context(
     let normal_lp = if schemes.load == Some(SamplingScheme::External) {
         let external_models = external_derived_load_models(
             system.external_load_scenarios(),
-            &load_bus_ids,
+            &load_ids,
             &study_stages,
             &stage_index,
-            |row: &ExternalLoadRow| (row.bus_id, row.stage_id, row.scenario_id, row.value_mw),
+            |row: &ExternalLoadRow| (row.load_id, row.stage_id, row.scenario_id, row.value_mw),
         );
         PrecomputedNormal::build(
             &external_models,
             load_factors,
             &study_stages,
-            &load_bus_ids,
+            &load_ids,
             max_blocks,
         )?
     } else {
@@ -765,7 +765,7 @@ pub fn build_stochastic_context(
             system.load_models(),
             load_factors,
             &study_stages,
-            &load_bus_ids,
+            &load_ids,
             max_blocks,
         )?
     };
@@ -788,7 +788,7 @@ pub fn build_stochastic_context(
                 .ncs_models()
                 .iter()
                 .map(|m| LoadModel {
-                    bus_id: m.ncs_id,
+                    load_id: m.ncs_id,
                     stage_id: m.stage_id,
                     mean_mw: m.mean,
                     std_mw: m.std,
@@ -823,12 +823,12 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        EntityId, SystemBuilder,
+        EntityId, Load, SystemBuilder,
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile,
             ExternalLoadRow, ExternalScenarioRow, InflowModel, LoadModel, NcsModel, SamplingScheme,
         },
-        test_support::InflowModelSpec,
+        test_support::{InflowModelSpec, LoadSpec, make_load},
     };
 
     use super::{
@@ -1284,16 +1284,28 @@ mod tests {
         );
     }
 
-    fn make_load_model(bus_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
+    fn make_load_model(load_id: i32, stage_id: i32, mean_mw: f64, std_mw: f64) -> LoadModel {
         LoadModel {
-            bus_id: EntityId(bus_id),
+            load_id: EntityId(load_id),
             stage_id,
             mean_mw,
             std_mw,
         }
     }
 
-    /// System with hydros + load buses produces correct dim and `n_load_buses`.
+    fn loads_for(ids: &[i32]) -> Vec<Load> {
+        ids.iter()
+            .map(|&id| {
+                make_load(LoadSpec {
+                    id,
+                    name: format!("Bus{id}"),
+                    bus_id: id,
+                })
+            })
+            .collect()
+    }
+
+    /// System with hydros + load buses produces correct dim and `n_loads`.
     #[test]
     fn context_with_load_buses_has_expanded_dim() {
         let hydros = vec![sized_hydro(1), sized_hydro(2)];
@@ -1314,6 +1326,7 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[10]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)
@@ -1340,9 +1353,9 @@ mod tests {
         assert_eq!(
             ctx.dim(),
             3,
-            "dim must equal n_hydros + n_load_buses + n_ncs = 2 + 1 + 0"
+            "dim must equal n_hydros + n_loads + n_ncs = 2 + 1 + 0"
         );
-        assert_eq!(ctx.n_load_buses(), 1, "one load bus with std_mw > 0");
+        assert_eq!(ctx.n_loads(), 1, "one load bus with std_mw > 0");
     }
 
     /// A reader that sizes the noise vector without the NCS block leaves the
@@ -1351,6 +1364,7 @@ mod tests {
     fn noise_entity_order_counts_every_ncs_including_zero_std() {
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[0, 10]))
             .hydros(vec![sized_hydro(2), sized_hydro(1)])
             .stages(vec![saa_stage(0, 0, 3)])
             .inflow_models(vec![
@@ -1410,6 +1424,7 @@ mod tests {
     fn noise_entity_order_load_membership_is_external_additive() {
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[0, 10]))
             .hydros(vec![sized_hydro(1)])
             .stages(vec![saa_stage(0, 0, 3)])
             .inflow_models(vec![make_inflow_model(1, 0, 30.0, vec![])])
@@ -1430,7 +1445,7 @@ mod tests {
             },
         );
         assert_eq!(
-            default_order.load_bus_ids,
+            default_order.load_ids,
             vec![EntityId(10)],
             "without an External load scheme, membership stays std_mw > 0 only"
         );
@@ -1444,14 +1459,14 @@ mod tests {
             },
         );
         assert_eq!(
-            external_order.load_bus_ids,
+            external_order.load_ids,
             vec![EntityId(0), EntityId(10)],
             "load_scheme == External admits the std_mw == 0.0 bus alongside the \
              stochastic one"
         );
     }
 
-    /// A system with hydros only produces `dim` = `n_hydros` and `n_load_buses` = 0.
+    /// A system with hydros only produces `dim` = `n_hydros` and `n_loads` = 0.
     #[test]
     fn context_without_load_has_hydro_only_dim() {
         let hydros = vec![sized_hydro(1), sized_hydro(2)];
@@ -1491,9 +1506,9 @@ mod tests {
 
         assert_eq!(ctx.dim(), 2, "dim must equal n_hydros when no load buses");
         assert_eq!(
-            ctx.n_load_buses(),
+            ctx.n_loads(),
             0,
-            "n_load_buses must be 0 when no load models present"
+            "n_loads must be 0 when no load models present"
         );
     }
 
@@ -1514,6 +1529,7 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[10]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)
@@ -1538,7 +1554,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            ctx.n_load_buses(),
+            ctx.n_loads(),
             0,
             "deterministic load bus (std_mw == 0.0) must not enter noise dim"
         );
@@ -1549,7 +1565,7 @@ mod tests {
         );
     }
 
-    /// Opening tree noise slices have length = `n_hydros` + `n_load_buses`.
+    /// Opening tree noise slices have length = `n_hydros` + `n_loads`.
     #[test]
     fn opening_tree_noise_length_matches_expanded_dim() {
         let hydros = vec![sized_hydro(1), sized_hydro(2)];
@@ -1567,6 +1583,7 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[10]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)
@@ -1618,6 +1635,7 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[10]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)
@@ -1641,7 +1659,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_loads(), 1);
         let nlp = ctx.normal();
         assert_eq!(nlp.n_stages(), 3);
         assert_eq!(nlp.n_entities(), 1, "one stochastic load bus");
@@ -1801,10 +1819,10 @@ mod tests {
             3,
             "par_lp must still reflect system study stages"
         );
-        assert_eq!(ctx.n_load_buses(), 0, "no load buses in this system");
+        assert_eq!(ctx.n_loads(), 0, "no load buses in this system");
     }
 
-    /// `entity_order()` returns the canonical `hydro_ids` ++ `load_bus_ids` order.
+    /// `entity_order()` returns the canonical `hydro_ids` ++ `load_ids` order.
     #[test]
     fn test_entity_order_accessor() {
         let hydros = vec![sized_hydro(1), sized_hydro(2)];
@@ -1825,6 +1843,7 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(5)])
+            .loads(loads_for(&[5]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)
@@ -1851,7 +1870,7 @@ mod tests {
         assert_eq!(
             ctx.entity_order(),
             &[EntityId(1), EntityId(2), EntityId(5)],
-            "entity_order must be hydro_ids ++ load_bus_ids"
+            "entity_order must be hydro_ids ++ load_ids"
         );
     }
 
@@ -2198,25 +2217,26 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 2,
                 scenario_id: 0,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 123.0,
             },
             ExternalLoadRow {
                 stage_id: 5,
                 scenario_id: 0,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 456.0,
             },
             ExternalLoadRow {
                 stage_id: 5,
                 scenario_id: 1,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 456.0,
             },
         ];
 
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0), deficit_bus(10)])
+            .loads(loads_for(&[10]))
             .hydros(hydros)
             .stages(stages)
             .inflow_models(inflow_models)

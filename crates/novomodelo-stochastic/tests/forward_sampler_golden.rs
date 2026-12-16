@@ -220,7 +220,7 @@ fn wide_correlation_group_opening_tree_golden() {
     let entity_order: Vec<EntityId> = entity_ids.iter().copied().map(EntityId).collect();
     let dims = ClassDimensions {
         n_hydros: 70,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let corr = DecomposedCorrelation::build(

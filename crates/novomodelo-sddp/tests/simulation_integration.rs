@@ -24,6 +24,7 @@ use std::sync::mpsc;
 
 use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     DeficitSegment, EntityId, SystemBuilder, TrainingEvent,
     entities::bus::Bus,
@@ -1112,7 +1113,7 @@ fn make_min_outflow_system() -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -1125,6 +1126,11 @@ fn make_min_outflow_system() -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(vec![make_load(LoadSpec {
+                    id: 0,
+                    name: "B0".to_string(),
+                    bus_id: 0,
+                })])
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use crate::{
     Bus, CascadeTopology, CorrelationModel, EnergyContract, EntityId, ExternalLoadRow,
     ExternalNcsRow, ExternalScenarioRow, GenericConstraint, HorizonGraph, Hydro, InflowHistoryRow,
-    InflowModel, InitialConditions, Line, LoadModel, NcsModel, NonControllableSource,
+    InflowModel, InitialConditions, Line, Load, LoadModel, NcsModel, NonControllableSource,
     PostStudyStages, PumpingStation, ResolvedBounds, ResolvedGenericConstraintBounds,
     ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, SamplingScheme,
     Stage, Thermal, ValidationError,
@@ -66,6 +66,7 @@ pub struct System {
     pumping_stations: Vec<PumpingStation>,
     contracts: Vec<EnergyContract>,
     non_controllable_sources: Vec<NonControllableSource>,
+    loads: Vec<Load>,
 
     // Not serialized — see the content-determined wire-order note on `System`'s
     // struct doc. `serde(from = "SystemRepr")` above is `Deserialize`'s sole entry
@@ -85,6 +86,8 @@ pub struct System {
     contract_index: HashMap<EntityId, usize>,
     #[cfg_attr(feature = "serde", serde(skip))]
     non_controllable_source_index: HashMap<EntityId, usize>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    load_index: HashMap<EntityId, usize>,
 
     /// Resolved hydro cascade graph.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -129,7 +132,7 @@ pub struct System {
     inflow_history: Vec<InflowHistoryRow>,
     /// Raw external inflow scenario rows, sorted by `(stage_id, scenario_id, hydro_id)` ascending.
     external_scenarios: Vec<ExternalScenarioRow>,
-    /// Raw external load scenario rows, sorted by `(stage_id, scenario_id, bus_id)` ascending.
+    /// Raw external load scenario rows, sorted by `(stage_id, scenario_id, load_id)` ascending.
     external_load_scenarios: Vec<ExternalLoadRow>,
     /// Raw external NCS scenario rows, sorted by `(stage_id, scenario_id, ncs_id)` ascending.
     external_ncs_scenarios: Vec<ExternalNcsRow>,
@@ -158,6 +161,7 @@ struct SystemRepr {
     pumping_stations: Vec<PumpingStation>,
     contracts: Vec<EnergyContract>,
     non_controllable_sources: Vec<NonControllableSource>,
+    loads: Vec<Load>,
     stages: Vec<Stage>,
     policy_graph: HorizonGraph,
     penalties: ResolvedPenalties,
@@ -190,6 +194,7 @@ impl From<SystemRepr> for System {
             pumping_stations: repr.pumping_stations,
             contracts: repr.contracts,
             non_controllable_sources: repr.non_controllable_sources,
+            loads: repr.loads,
             bus_index: HashMap::new(),
             line_index: HashMap::new(),
             hydro_index: HashMap::new(),
@@ -197,6 +202,7 @@ impl From<SystemRepr> for System {
             pumping_station_index: HashMap::new(),
             contract_index: HashMap::new(),
             non_controllable_source_index: HashMap::new(),
+            load_index: HashMap::new(),
             cascade: CascadeTopology::default(),
             stages: repr.stages,
             policy_graph: repr.policy_graph,
@@ -265,6 +271,12 @@ impl System {
     #[must_use]
     pub fn non_controllable_sources(&self) -> &[NonControllableSource] {
         &self.non_controllable_sources
+    }
+
+    /// Returns all loads in canonical ID order.
+    #[must_use]
+    pub fn loads(&self) -> &[Load] {
+        &self.loads
     }
 
     /// Returns the number of buses in the system.
@@ -355,6 +367,12 @@ impl System {
             .map(|&i| &self.non_controllable_sources[i])
     }
 
+    /// Returns the load with the given ID, or `None` if not found.
+    #[must_use]
+    pub fn load(&self, id: EntityId) -> Option<&Load> {
+        self.load_index.get(&id).map(|&i| &self.loads[i])
+    }
+
     /// Returns a reference to the hydro cascade topology.
     #[must_use]
     pub fn cascade(&self) -> &CascadeTopology {
@@ -438,22 +456,23 @@ impl System {
         &self.load_models
     }
 
-    /// Canonical load-noise-member bus IDs under `scheme`: [`LoadModel::is_noise_member`]
-    /// over `load_models()`, unioned with `external_load_scenarios()`'s own buses under
-    /// [`SamplingScheme::External`] — a bus with no `load_seasonal_stats` row is still a
-    /// noise member there. Sorted and deduplicated by [`EntityId`] for declaration-order
-    /// invariance. The single owner of this membership: every site deciding which buses
-    /// carry load noise calls this rather than re-deriving it.
+    /// Canonical load-noise-member load IDs under `scheme` (load ids, not bus ids):
+    /// [`LoadModel::is_noise_member`] over `load_models()`, unioned with
+    /// `external_load_scenarios()`'s own loads under [`SamplingScheme::External`] — a load
+    /// with no `load_seasonal_stats` row is still a noise member there. Sorted by `load_id`
+    /// and deduplicated for declaration-order invariance. The single owner of this
+    /// membership: every site deciding which loads carry load noise calls this rather than
+    /// re-deriving it.
     #[must_use]
-    pub fn load_noise_member_bus_ids(&self, scheme: SamplingScheme) -> Vec<EntityId> {
+    pub fn load_noise_member_ids(&self, scheme: SamplingScheme) -> Vec<EntityId> {
         let mut ids: Vec<EntityId> = self
             .load_models
             .iter()
             .filter(|m| m.is_noise_member(scheme))
-            .map(|m| m.bus_id)
+            .map(|m| m.load_id)
             .collect();
         if scheme == SamplingScheme::External {
-            ids.extend(self.external_load_scenarios.iter().map(|r| r.bus_id));
+            ids.extend(self.external_load_scenarios.iter().map(|r| r.load_id));
         }
         ids.sort_unstable_by_key(|id| id.0);
         ids.dedup();
@@ -520,7 +539,7 @@ impl System {
         &self.external_scenarios
     }
 
-    /// Returns the raw external load scenario rows, sorted by `(stage_id, scenario_id, bus_id)`.
+    /// Returns the raw external load scenario rows, sorted by `(stage_id, scenario_id, load_id)`.
     ///
     /// Returns an empty slice when no external load scenario file was present at case-load time.
     #[must_use]
@@ -607,6 +626,7 @@ impl System {
         self.pumping_station_index = build_index(&self.pumping_stations);
         self.contract_index = build_index(&self.contracts);
         self.non_controllable_source_index = build_index(&self.non_controllable_sources);
+        self.load_index = build_index(&self.loads);
         self.stage_index = build_stage_index(&self.stages);
         self.cascade = CascadeTopology::build(&self.hydros);
     }
@@ -625,6 +645,8 @@ mod tests {
         make_bus, make_contract, make_hydro, make_line, make_ncs, make_pumping_station, make_stage,
         make_thermal,
     };
+    #[cfg(feature = "serde")]
+    use crate::test_support::{LoadSpec, make_load};
     use chrono::NaiveDate;
 
     #[test]
@@ -2520,13 +2542,13 @@ mod tests {
 
         let load_models = vec![
             LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(20),
                 stage_id: 0,
                 mean_mw: 320.5,
                 std_mw: 45.0,
             },
             LoadModel {
-                bus_id: EntityId(2),
+                load_id: EntityId(21),
                 stage_id: 1,
                 mean_mw: 210.0,
                 std_mw: 30.0,
@@ -2653,7 +2675,7 @@ mod tests {
         let external_load_scenarios = vec![ExternalLoadRow {
             stage_id: 0,
             scenario_id: 2,
-            bus_id: EntityId(1),
+            load_id: EntityId(20),
             value_mw: 150.0,
         }];
 
@@ -2664,6 +2686,21 @@ mod tests {
             value: 0.85,
         }];
 
+        // Two loads sharing bus 2, declared out of id order, with distinct
+        // non-trivial ids and names so a misplaced `loads` field cannot decode cleanly.
+        let loads = vec![
+            make_load(LoadSpec {
+                id: 21,
+                name: "load-south".to_string(),
+                bus_id: 2,
+            }),
+            make_load(LoadSpec {
+                id: 20,
+                name: "load-southeast".to_string(),
+                bus_id: 2,
+            }),
+        ];
+
         let system = SystemBuilder::new()
             .buses(vec![bus1, bus2])
             .lines(vec![line1])
@@ -2672,6 +2709,7 @@ mod tests {
             .pumping_stations(vec![pump1])
             .contracts(vec![contract1])
             .non_controllable_sources(vec![ncs1])
+            .loads(loads)
             .stages(vec![stage0, stage1])
             .policy_graph(policy_graph)
             .penalties(penalties)
@@ -2706,6 +2744,18 @@ mod tests {
 
         // Failure means SystemRepr drifted from System: field order or field set.
         assert_eq!(system, deserialized);
+
+        assert_eq!(deserialized.loads().len(), 2);
+        let load = deserialized
+            .load(EntityId(21))
+            .expect("load index must be rebuilt on deserialize");
+        assert_eq!(load.name, "load-south");
+        assert_eq!(load.bus_id, EntityId(2));
+        assert_eq!(
+            deserialized.load(EntityId(20)).map(|l| l.bus_id),
+            Some(EntityId(2))
+        );
+        assert!(deserialized.load(EntityId(99)).is_none());
     }
 
     // ---- inflow_history and external_scenarios field tests ------------------

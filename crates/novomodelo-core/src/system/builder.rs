@@ -7,12 +7,12 @@ use chrono::NaiveDate;
 use super::System;
 use super::validate::{
     CrossRefEntities, HasId, build_index, build_stage_index, check_duplicate_ids,
-    validate_cross_references, validate_filling_configs,
+    validate_cross_references, validate_filling_configs, validate_load_model_refs,
 };
 use crate::{
     Bus, CascadeTopology, CorrelationModel, EnergyContract, EntityId, ExternalLoadRow,
     ExternalNcsRow, ExternalScenarioRow, GenericConstraint, HorizonGraph, Hydro, InflowHistoryRow,
-    InflowModel, InitialConditions, Line, LoadModel, NcsModel, NonControllableSource,
+    InflowModel, InitialConditions, Line, Load, LoadModel, NcsModel, NonControllableSource,
     PostStudyStages, PumpingStation, ResolvedBounds, ResolvedGenericConstraintBounds,
     ResolvedLoadFactors, ResolvedNcsBounds, ResolvedNcsFactors, ResolvedPenalties, Stage, Thermal,
     ValidationError,
@@ -53,6 +53,7 @@ pub struct SystemBuilder {
     pumping_stations: Vec<PumpingStation>,
     contracts: Vec<EnergyContract>,
     non_controllable_sources: Vec<NonControllableSource>,
+    loads: Vec<Load>,
     stages: Vec<Stage>,
     policy_graph: HorizonGraph,
     penalties: ResolvedPenalties,
@@ -92,6 +93,7 @@ impl SystemBuilder {
             pumping_stations: Vec::new(),
             contracts: Vec::new(),
             non_controllable_sources: Vec::new(),
+            loads: Vec::new(),
             stages: Vec::new(),
             policy_graph: HorizonGraph::default(),
             penalties: ResolvedPenalties::empty(),
@@ -160,6 +162,15 @@ impl SystemBuilder {
     #[must_use]
     pub fn non_controllable_sources(mut self, sources: Vec<NonControllableSource>) -> Self {
         self.non_controllable_sources = sources;
+        self
+    }
+
+    /// Set the load collection.
+    ///
+    /// Loads are sorted by `id` in [`build`](Self::build) to canonical order.
+    #[must_use]
+    pub fn loads(mut self, loads: Vec<Load>) -> Self {
+        self.loads = loads;
         self
     }
 
@@ -285,7 +296,7 @@ impl SystemBuilder {
     }
 
     /// Set the raw external load scenario rows; rows must be sorted by
-    /// `(stage_id, scenario_id, bus_id)` ascending.
+    /// `(stage_id, scenario_id, load_id)` ascending.
     #[must_use]
     pub fn external_load_scenarios(mut self, rows: Vec<ExternalLoadRow>) -> Self {
         self.external_load_scenarios = rows;
@@ -361,6 +372,7 @@ impl SystemBuilder {
             |n| n.operational_start_date,
             |n| n.id.0,
         );
+        self.loads.sort_by_key(|l| l.id.0);
         self.stages.sort_by_key(|s| s.id);
         for (idx, stage) in self.stages.iter_mut().enumerate() {
             stage.index = idx;
@@ -389,6 +401,7 @@ impl SystemBuilder {
             HasId::entity_id,
             &mut errors,
         );
+        check_duplicate_ids(&self.loads, "Load", HasId::entity_id, &mut errors);
         check_duplicate_ids(&self.stages, "Stage", |s| EntityId(s.id), &mut errors);
         check_canonical_order(
             &self.inflow_models,
@@ -398,7 +411,7 @@ impl SystemBuilder {
         );
         check_canonical_order(
             &self.load_models,
-            |m| (m.bus_id.0, m.stage_id),
+            |m| (m.load_id.0, m.stage_id),
             "load_models",
             &mut errors,
         );
@@ -420,6 +433,7 @@ impl SystemBuilder {
         let pumping_station_index = build_index(&self.pumping_stations);
         let contract_index = build_index(&self.contracts);
         let non_controllable_source_index = build_index(&self.non_controllable_sources);
+        let load_index = build_index(&self.loads);
 
         validate_cross_references(
             &CrossRefEntities {
@@ -429,9 +443,16 @@ impl SystemBuilder {
                 pumping_stations: &self.pumping_stations,
                 contracts: &self.contracts,
                 non_controllable_sources: &self.non_controllable_sources,
+                loads: &self.loads,
             },
             &bus_index,
             &hydro_index,
+            &mut errors,
+        );
+        validate_load_model_refs(
+            &self.load_models,
+            &self.external_load_scenarios,
+            &load_index,
             &mut errors,
         );
 
@@ -469,6 +490,7 @@ impl SystemBuilder {
             pumping_stations: self.pumping_stations,
             contracts: self.contracts,
             non_controllable_sources: self.non_controllable_sources,
+            loads: self.loads,
             bus_index,
             line_index,
             hydro_index,
@@ -476,6 +498,7 @@ impl SystemBuilder {
             pumping_station_index,
             contract_index,
             non_controllable_source_index,
+            load_index,
             cascade,
             stages: self.stages,
             policy_graph: self.policy_graph,
@@ -532,7 +555,8 @@ pub(crate) fn check_canonical_order<T, K: Ord>(
 mod tests {
     use super::*;
     use crate::test_support::{
-        BusSpec, HydroSpec, MirrorUnitGroup, ThermalSpec, date, make_bus, make_hydro, make_thermal,
+        BusSpec, HydroSpec, LoadSpec, MirrorUnitGroup, ThermalSpec, date, make_bus, make_hydro,
+        make_load, make_thermal,
     };
     use crate::{
         Block, BlockMode, DeficitSegment, HydroPenalties, NoiseMethod, ScenarioSourceConfig,
@@ -736,6 +760,134 @@ mod tests {
         ));
     }
 
+    fn load(id: i32, bus_id: i32) -> Load {
+        make_load(LoadSpec {
+            id,
+            name: format!("load-{id}"),
+            bus_id,
+        })
+    }
+
+    #[test]
+    fn build_sorts_loads_by_id_and_indexes_them() {
+        let system = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(2, 0), load(1, 0)])
+            .build()
+            .expect("loads on an existing bus must build");
+
+        let ids: Vec<i32> = system.loads().iter().map(|l| l.id.0).collect();
+        assert_eq!(ids, [1, 2]);
+        assert_eq!(system.load(EntityId(2)), Some(&load(2, 0)));
+        assert!(system.load(EntityId(3)).is_none());
+    }
+
+    #[test]
+    fn duplicate_load_ids_are_refused() {
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(1, 0), load(1, 0)])
+            .build()
+            .expect_err("a repeated load id must be refused");
+
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            ValidationError::DuplicateId {
+                entity_type: "Load",
+                id: EntityId(1)
+            }
+        ));
+    }
+
+    #[test]
+    fn load_on_missing_bus_is_refused() {
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(1, 0), load(2, 99)])
+            .build()
+            .expect_err("a load on an undeclared bus must be refused");
+
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            ValidationError::InvalidReference {
+                source_entity_type: "Load",
+                source_id: EntityId(2),
+                field_name: "bus_id",
+                referenced_id: EntityId(99),
+                expected_type: "Bus",
+            }
+        ));
+    }
+
+    #[test]
+    fn load_model_citing_undeclared_load_is_refused() {
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .load_models(vec![load_model(7, 0)])
+            .build()
+            .expect_err("a load model citing an undeclared load must be refused");
+
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            ValidationError::InvalidReference {
+                source_entity_type: "LoadModel",
+                source_id: EntityId(7),
+                field_name: "load_id",
+                referenced_id: EntityId(7),
+                expected_type: "Load",
+            }
+        ));
+    }
+
+    #[test]
+    fn external_rows_citing_undeclared_load_yield_one_error_per_id() {
+        let row = |scenario_id| ExternalLoadRow {
+            stage_id: 0,
+            scenario_id,
+            load_id: EntityId(9),
+            value_mw: 10.0,
+        };
+
+        let errors = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .external_load_scenarios(vec![row(0), row(1), row(2)])
+            .build()
+            .expect_err("external rows citing an undeclared load must be refused");
+
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0],
+            ValidationError::InvalidReference {
+                source_entity_type: "ExternalLoadRow",
+                source_id: EntityId(9),
+                field_name: "load_id",
+                referenced_id: EntityId(9),
+                expected_type: "Load",
+            }
+        ));
+    }
+
+    #[test]
+    fn load_model_and_external_rows_citing_declared_load_build() {
+        let system = SystemBuilder::new()
+            .buses(vec![make_bus(BusSpec::default())])
+            .loads(vec![load(7, 0)])
+            .load_models(vec![load_model(7, 0)])
+            .external_load_scenarios(vec![ExternalLoadRow {
+                stage_id: 0,
+                scenario_id: 0,
+                load_id: EntityId(7),
+                value_mw: 10.0,
+            }])
+            .build()
+            .expect("references to a declared load must build");
+
+        assert_eq!(system.load_models().len(), 1);
+    }
+
     fn stage_with_index(id: i32, index: usize) -> Stage {
         Stage {
             index,
@@ -796,13 +948,25 @@ mod tests {
         }
     }
 
-    fn load_model(bus_id: i32, stage_id: i32) -> LoadModel {
+    fn load_model(load_id: i32, stage_id: i32) -> LoadModel {
         LoadModel {
-            bus_id: EntityId(bus_id),
+            load_id: EntityId(load_id),
             stage_id,
             mean_mw: 50.0,
             std_mw: 5.0,
         }
+    }
+
+    fn loads_for(ids: &[i32]) -> Vec<Load> {
+        ids.iter()
+            .map(|&id| {
+                make_load(LoadSpec {
+                    id,
+                    name: format!("L{id}"),
+                    bus_id: id,
+                })
+            })
+            .collect()
     }
 
     fn ncs_model(ncs_id: i32, stage_id: i32) -> NcsModel {
@@ -840,6 +1004,17 @@ mod tests {
     #[test]
     fn build_reports_unsorted_load_and_ncs_tables_together() {
         let result = SystemBuilder::new()
+            .buses(
+                (1..=2)
+                    .map(|id| {
+                        make_bus(BusSpec {
+                            id,
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
+            )
+            .loads(loads_for(&[1, 2]))
             .load_models(vec![load_model(2, 0), load_model(1, 0)])
             .ncs_models(vec![ncs_model(2, 0), ncs_model(1, 0)])
             .build();
@@ -884,6 +1059,17 @@ mod tests {
                 inflow_model(1, 1),
                 inflow_model(2, 0),
             ])
+            .buses(
+                (1..=2)
+                    .map(|id| {
+                        make_bus(BusSpec {
+                            id,
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
+            )
+            .loads(loads_for(&[1, 2]))
             .load_models(vec![load_model(1, 0), load_model(2, 0), load_model(2, 1)])
             .ncs_models(vec![ncs_model(1, 0), ncs_model(1, 1), ncs_model(2, 0)])
             .build()

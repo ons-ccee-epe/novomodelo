@@ -588,7 +588,7 @@ mod tests {
             &entity_order,
             novomodelo_stochastic::ClassDimensions {
                 n_hydros: 1,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -601,7 +601,7 @@ mod tests {
             &entity_order,
             novomodelo_stochastic::ClassDimensions {
                 n_hydros: 1,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
             &OpeningTreeGenerationInputs::default(),
@@ -2284,7 +2284,7 @@ mod tests {
             &entity_order,
             novomodelo_stochastic::ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -2297,7 +2297,7 @@ mod tests {
             &entity_order,
             novomodelo_stochastic::ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
             &OpeningTreeGenerationInputs::default(),

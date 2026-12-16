@@ -320,7 +320,7 @@ mod tests {
         assemble_external_opening_noise(
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 2,
             },
             [Some(&inflow), Some(&load), Some(&ncs)],
@@ -350,7 +350,7 @@ mod tests {
         assemble_external_opening_noise(
             ClassDimensions {
                 n_hydros: 3,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
             [Some(&inflow), None, None],
@@ -371,7 +371,7 @@ mod tests {
         let err = assemble_external_opening_noise(
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
             [None, None, None],

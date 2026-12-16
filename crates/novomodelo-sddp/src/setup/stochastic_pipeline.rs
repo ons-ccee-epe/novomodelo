@@ -179,7 +179,7 @@ pub fn build_ncs_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<Bloc
 
 /// Load entity factor entries from `System::resolved_load_factors()` for every bus,
 /// never only those with a load model: the load normal's entities are the sampling
-/// scheme's noise members (`System::load_noise_member_bus_ids`).
+/// scheme's noise members (`System::load_noise_member_ids`).
 fn build_load_factor_entries(system: &System) -> Vec<(EntityId, i32, Vec<BlockFactorPair>)> {
     let study_stages: Vec<_> = system.stages().iter().filter(|s| s.id >= 0).collect();
 
@@ -302,7 +302,7 @@ fn compute_external_scenario_counts(
     let load_counts = class_scenario_counts(
         training_source.load_scheme,
         system.external_load_scenarios().iter().map(|r| r.stage_id),
-        noise_order.load_bus_ids.len(),
+        noise_order.load_ids.len(),
         n_stages,
         &resolver,
     );
@@ -428,6 +428,7 @@ mod tests {
     use crate::test_support::decks::committed_decks;
     use crate::test_support::ymd;
     use chrono::NaiveDate;
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         HorizonGraph, HydroPenalties, InitialConditions, SystemBuilder,
         entities::bus::DeficitSegment,
@@ -566,7 +567,7 @@ mod tests {
         let load_models: Vec<LoadModel> = stages
             .iter()
             .map(|s| LoadModel {
-                bus_id: RING_BUS_ID,
+                load_id: RING_BUS_ID,
                 stage_id: s.id,
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -614,6 +615,11 @@ mod tests {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: RING_BUS_ID.0,
+                        name: bus.name.clone(),
+                        bus_id: RING_BUS_ID.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.to_vec())
                     .inflow_models(inflow_models.clone())
@@ -1466,7 +1472,7 @@ mod tests {
 
         let load_models: Vec<LoadModel> = (0..12_i32)
             .map(|stage_id| LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id,
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -1514,6 +1520,11 @@ mod tests {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: bus_id.0,
+                        name: bus.name.clone(),
+                        bus_id: bus_id.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
@@ -1758,7 +1769,7 @@ mod tests {
         let load_models: Vec<LoadModel> = stage_ids
             .iter()
             .map(|&stage_id| LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id,
                 mean_mw: 100.0,
                 std_mw: 10.0,
@@ -1780,7 +1791,7 @@ mod tests {
                 external_load_scenarios.push(ExternalLoadRow {
                     stage_id,
                     scenario_id: i32::try_from(s).unwrap(),
-                    bus_id,
+                    load_id: bus_id,
                     value_mw: 1.0,
                 });
             }
@@ -1827,6 +1838,11 @@ mod tests {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: bus_id.0,
+                        name: bus.name.clone(),
+                        bus_id: bus_id.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())

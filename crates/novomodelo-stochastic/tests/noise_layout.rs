@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{EntityId, LoadModel, NcsModel, SamplingScheme, SystemBuilder};
 use novomodelo_stochastic::{
     ClassSchemes, OpeningTreeInputs, build_stochastic_context, noise_entity_order,
@@ -35,12 +36,18 @@ fn build_system(with_load: bool) -> novomodelo_core::System {
             std: 0.1,
         }]);
     if with_load {
-        builder = builder.load_models(vec![LoadModel {
-            bus_id: EntityId(0),
-            stage_id: 0,
-            mean_mw: 100.0,
-            std_mw: 10.0,
-        }]);
+        builder = builder
+            .loads(vec![make_load(LoadSpec {
+                id: 0,
+                name: "Bus0".to_string(),
+                bus_id: 0,
+            })])
+            .load_models(vec![LoadModel {
+                load_id: EntityId(0),
+                stage_id: 0,
+                mean_mw: 100.0,
+                std_mw: 10.0,
+            }]);
     }
     builder.build().unwrap()
 }
@@ -60,7 +67,7 @@ fn every_class_present_layout_matches_entity_order() {
     let order = noise_entity_order(&system, &schemes);
     assert_eq!(order.hydro_ids.len(), 2, "class precondition: 2 hydros");
     assert_eq!(
-        order.load_bus_ids.len(),
+        order.load_ids.len(),
         1,
         "class precondition: 1 stochastic load bus"
     );
@@ -78,10 +85,10 @@ fn every_class_present_layout_matches_entity_order() {
     .unwrap();
 
     let (hydro, rest) = ctx.entity_order().split_at(ctx.n_hydros());
-    let (load, ncs) = rest.split_at(ctx.n_load_buses());
+    let (load, ncs) = rest.split_at(ctx.n_loads());
 
     assert_eq!(hydro, order.hydro_ids.as_slice());
-    assert_eq!(load, order.load_bus_ids.as_slice());
+    assert_eq!(load, order.load_ids.as_slice());
     assert_eq!(ncs, order.ncs_entity_ids.as_slice());
     assert_eq!(ncs, ctx.ncs_entity_ids());
     assert_eq!(ncs.len(), ctx.n_stochastic_ncs());
@@ -89,7 +96,7 @@ fn every_class_present_layout_matches_entity_order() {
 
     let dims = ctx.class_dimensions();
     assert_eq!(&ctx.entity_order()[dims.hydro_range()], hydro);
-    assert_eq!(&ctx.entity_order()[dims.load_bus_range()], load);
+    assert_eq!(&ctx.entity_order()[dims.load_range()], load);
     assert_eq!(&ctx.entity_order()[dims.ncs_range()], ncs);
     assert_eq!(dims.total(), ctx.dim());
 }
@@ -101,7 +108,7 @@ fn empty_load_class_layout_matches_entity_order() {
     let order = noise_entity_order(&system, &schemes);
     assert_eq!(order.hydro_ids.len(), 2, "class precondition: 2 hydros");
     assert_eq!(
-        order.load_bus_ids.len(),
+        order.load_ids.len(),
         0,
         "class precondition: empty load class"
     );
@@ -119,10 +126,10 @@ fn empty_load_class_layout_matches_entity_order() {
     .unwrap();
 
     let (hydro, rest) = ctx.entity_order().split_at(ctx.n_hydros());
-    let (load, ncs) = rest.split_at(ctx.n_load_buses());
+    let (load, ncs) = rest.split_at(ctx.n_loads());
 
     assert_eq!(hydro, order.hydro_ids.as_slice());
-    assert_eq!(load, order.load_bus_ids.as_slice());
+    assert_eq!(load, order.load_ids.as_slice());
     assert!(load.is_empty());
     assert_eq!(ncs, order.ncs_entity_ids.as_slice());
     assert_eq!(ncs, ctx.ncs_entity_ids());
@@ -131,7 +138,7 @@ fn empty_load_class_layout_matches_entity_order() {
 
     let dims = ctx.class_dimensions();
     assert_eq!(&ctx.entity_order()[dims.hydro_range()], hydro);
-    assert_eq!(&ctx.entity_order()[dims.load_bus_range()], load);
+    assert_eq!(&ctx.entity_order()[dims.load_range()], load);
     assert_eq!(&ctx.entity_order()[dims.ncs_range()], ncs);
     assert_eq!(dims.total(), ctx.dim());
 }

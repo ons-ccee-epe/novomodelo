@@ -22,6 +22,8 @@
 // seam from `common::builders` — a no-op today, not dead code.
 #![allow(clippy::needless_update)]
 
+use novomodelo_core::Load;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     AnticipatedConfig, BoundsCountsSpec, BoundsDefaults, Bus, BusStagePenalties,
     ContractBlockBounds, DeficitSegment, EntityId, HydroBlockBounds, HydroPenalties,
@@ -52,6 +54,18 @@ use common::builders::{
     BusSpec, HydroSpec, PumpingSpec, StageSpec, ThermalSpec, make_bus, make_hydro,
     make_pumping_station, make_stage, make_thermal,
 };
+
+fn loads_for(ids: &[i32]) -> Vec<Load> {
+    ids.iter()
+        .map(|&id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("B{id}"),
+                bus_id: id,
+            })
+        })
+        .collect()
+}
 
 /// LP objective cost scale factor. Matches `novomodelo_sddp::setup::params::DEFAULT_COST_SCALE_FACTOR`.
 const COST_SCALE_FACTOR: f64 = 1_000_000.0;
@@ -162,7 +176,7 @@ fn one_bus_system(n_stages: usize) -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -227,6 +241,7 @@ fn one_bus_system(n_stages: usize) -> novomodelo_core::System {
 
     SystemBuilder::new()
         .buses(vec![bus])
+        .loads(loads_for(&[1]))
         .stages(stages)
         .load_models(load_models)
         .bounds(bounds)
@@ -352,7 +367,7 @@ fn one_hydro_system(n_stages: usize, lag_order: usize) -> novomodelo_core::Syste
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -363,6 +378,7 @@ fn one_hydro_system(n_stages: usize, lag_order: usize) -> novomodelo_core::Syste
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -498,7 +514,7 @@ fn fpha_system_with_turbined_cost(
     }];
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 200.0,
         std_mw: 0.0,
@@ -508,6 +524,7 @@ fn fpha_system_with_turbined_cost(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -675,13 +692,13 @@ fn two_bus_system_with_stochastic_load(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|s| LoadModel {
-            bus_id: EntityId(10),
+            load_id: EntityId(10),
             stage_id: s as i32,
             mean_mw: 80.0,
             std_mw: 0.0, // B1: no noise
         })
         .chain((0..n_stages).map(|s| LoadModel {
-            bus_id: EntityId(20),
+            load_id: EntityId(20),
             stage_id: s as i32,
             mean_mw: 120.0,
             std_mw: 15.0, // B2: stochastic
@@ -692,6 +709,18 @@ fn two_bus_system_with_stochastic_load(
         || {
             let mut builder = SystemBuilder::new()
                 .buses(vec![bus1.clone(), bus2.clone()])
+                .loads(vec![
+                    make_load(LoadSpec {
+                        id: 10,
+                        name: "B1".to_string(),
+                        bus_id: 10,
+                    }),
+                    make_load(LoadSpec {
+                        id: 20,
+                        name: "B2".to_string(),
+                        bus_id: 20,
+                    }),
+                ])
                 .stages(stages.clone())
                 .load_models(load_models.clone());
             if !hydros.is_empty() {
@@ -853,7 +882,7 @@ fn one_fpha_hydro_system_with_block_bounds(
     }];
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 200.0,
         std_mw: 0.0,
@@ -863,6 +892,7 @@ fn one_fpha_hydro_system_with_block_bounds(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -1103,7 +1133,7 @@ fn four_hydro_mixed_system_with(
         .collect();
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 400.0,
         std_mw: 0.0,
@@ -1113,6 +1143,7 @@ fn four_hydro_mixed_system_with(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(hydros.clone())
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -1398,7 +1429,7 @@ fn evap_hydro_system_with_violation_cost(
     }];
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1408,6 +1439,7 @@ fn evap_hydro_system_with_violation_cost(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -1471,7 +1503,7 @@ fn deficit_test_system(
         .iter()
         .flat_map(|b| {
             (0..n_stages).map(move |stage| LoadModel {
-                bus_id: b.id,
+                load_id: b.id,
                 stage_id: stage as i32,
                 mean_mw: 0.0,
                 std_mw: 0.0,
@@ -1518,6 +1550,18 @@ fn deficit_test_system(
         || {
             SystemBuilder::new()
                 .buses(buses.clone())
+                .loads(
+                    buses
+                        .iter()
+                        .map(|b| {
+                            make_load(LoadSpec {
+                                id: b.id.0,
+                                name: b.name.clone(),
+                                bus_id: b.id.0,
+                            })
+                        })
+                        .collect(),
+                )
                 .stages(stages.clone())
                 .load_models(load_models.clone())
                 .generic_constraints(generic_constraints.clone())
@@ -1654,7 +1698,7 @@ fn one_hydro_system_with_withdrawal(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -1665,6 +1709,7 @@ fn one_hydro_system_with_withdrawal(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -1734,7 +1779,7 @@ fn one_bus_system_n_blks(n_blks: usize) -> novomodelo_core::System {
     );
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1744,6 +1789,7 @@ fn one_bus_system_n_blks(n_blks: usize) -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
         },
@@ -1875,7 +1921,7 @@ fn one_bus_system_n_blks_with_generic(
     );
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1885,6 +1931,7 @@ fn one_bus_system_n_blks_with_generic(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
                 .generic_constraints(constraints.clone())
@@ -1987,7 +2034,7 @@ fn one_bus_one_thermal_system(
     );
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1997,6 +2044,7 @@ fn one_bus_one_thermal_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .thermals(vec![thermal.clone()])
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
@@ -2140,7 +2188,7 @@ fn one_hydro_active_violations(n_stages: usize) -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -2151,6 +2199,7 @@ fn one_hydro_active_violations(n_stages: usize) -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())
@@ -2238,7 +2287,7 @@ fn two_hydro_par_system(
     )];
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -2248,6 +2297,7 @@ fn two_hydro_par_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![
                     make_hydro(
                         EntityId(2),
@@ -2456,7 +2506,7 @@ fn one_anticipated_thermal_system(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -2467,6 +2517,7 @@ fn one_anticipated_thermal_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .thermals(vec![thermal.clone()])
                 .stages(stages.clone())
                 .load_models(load_models.clone())
@@ -2594,7 +2645,7 @@ fn two_thermal_one_anticipated_system(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -2605,6 +2656,7 @@ fn two_thermal_one_anticipated_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .thermals(vec![thermal_ant.clone(), thermal_non.clone()])
                 .stages(stages.clone())
                 .load_models(load_models.clone())
@@ -2724,7 +2776,7 @@ fn two_anticipated_thermal_system(n_stages: usize) -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -2735,6 +2787,7 @@ fn two_anticipated_thermal_system(n_stages: usize) -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .thermals(vec![thermal_0.clone(), thermal_1.clone()])
                 .stages(stages.clone())
                 .load_models(load_models.clone())
@@ -2885,7 +2938,7 @@ fn one_hydro_one_ant_system(n_stages: usize) -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -2896,6 +2949,7 @@ fn one_hydro_one_ant_system(n_stages: usize) -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .thermals(vec![thermal.clone()])
                 .stages(stages.clone())
@@ -3109,7 +3163,7 @@ fn build_hydro_one_ant_system(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -3129,6 +3183,7 @@ fn build_hydro_one_ant_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .thermals(vec![thermal.clone()])
                 .stages(stages.clone())
@@ -3304,7 +3359,7 @@ fn build_k0_baseline_system() -> novomodelo_core::System {
 
     let load_models: Vec<LoadModel> = (0_i32..4)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -3315,6 +3370,7 @@ fn build_k0_baseline_system() -> novomodelo_core::System {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .thermals(vec![thermal.clone()])
                 .stages(stages.clone())

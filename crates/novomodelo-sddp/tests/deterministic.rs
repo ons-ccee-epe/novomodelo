@@ -25,7 +25,9 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::mpsc;
 
+use novomodelo_core::Load;
 use novomodelo_core::scenario::ScenarioSource;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{BlockMode, EntityId};
 use novomodelo_io::{
     FphaHyperplaneRow, HydroBoundsRow, PolicyCutRecord, STAGE_CUTS_PRICED_STATE_DATE_SENTINEL,
@@ -49,6 +51,18 @@ use common::{
     D03_EXPECTED_COST, StubComm, build_setup_for_case, d51_with_dead_bus1_group, edit_json,
     fresh_setup_with, fresh_system_and_setup_with,
 };
+
+fn loads_for(ids: &[i32]) -> Vec<Load> {
+    ids.iter()
+        .map(|&id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("B{id}"),
+                bus_id: id,
+            })
+        })
+        .collect()
+}
 
 /// Train a case (`StubComm`, `ActiveSolver`, seed 42, 1 thread) and return the
 /// setup, the canonicalized system, the training result, and the live solver.
@@ -8300,6 +8314,7 @@ mod chronological_telescoping {
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
         StageStateConfig,
     };
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroGenerationModel, HydroPenalties, HydroStorage,
         InitialConditions, SystemBuilder,
@@ -8443,7 +8458,7 @@ mod chronological_telescoping {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(2),
+                load_id: EntityId(2),
                 stage_id: i32::try_from(i).expect("stage index fits i32"),
                 mean_mw: 120.0,
                 std_mw: 0.0,
@@ -8465,6 +8480,11 @@ mod chronological_telescoping {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 2,
+                        name: "B1".to_string(),
+                        bus_id: 2,
+                    })])
                     .thermals(vec![super::common::builders::make_thermal(
                         EntityId(3),
                         super::common::builders::ThermalSpec {
@@ -8970,6 +8990,7 @@ mod chronological_telescoping {
 /// `train_and_checkpoint` deliberately does not cover, since its fixture
 /// declares no season map and always round-trips the absent descriptor.
 mod season_descriptor_checkpoint_round_trip {
+    use super::loads_for;
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
@@ -9144,7 +9165,7 @@ mod season_descriptor_checkpoint_round_trip {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i32::try_from(i).expect("stage index fits i32"),
                 mean_mw: 50.0,
                 std_mw: 0.0,
@@ -9172,6 +9193,7 @@ mod season_descriptor_checkpoint_round_trip {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID]))
                     .hydros(vec![
                         make_fitted_hydro(HYDRO_A_ID, "H1"),
                         make_fitted_hydro(HYDRO_B_ID, "H2"),
@@ -9296,6 +9318,7 @@ mod season_descriptor_checkpoint_round_trip {
 /// own gate must agree end to end, never merely on an in-memory
 /// `SeasonManifest` the test builds itself.
 mod boundary_season_gate_round_trip {
+    use super::loads_for;
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
@@ -9462,7 +9485,7 @@ mod boundary_season_gate_round_trip {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i32::try_from(i).expect("stage index fits i32"),
                 mean_mw: 50.0,
                 std_mw: 0.0,
@@ -9484,6 +9507,7 @@ mod boundary_season_gate_round_trip {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID]))
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
@@ -9601,6 +9625,7 @@ mod boundary_season_gate_round_trip {
 /// actually parses, not merely on the in-memory manifest
 /// `build_stage_entity_manifest` produces.
 mod transit_arrival_interval_checkpoint_round_trip {
+    use super::loads_for;
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
@@ -9740,7 +9765,7 @@ mod transit_arrival_interval_checkpoint_round_trip {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i32::try_from(i).expect("stage index fits i32"),
                 mean_mw: 50.0,
                 std_mw: 0.0,
@@ -9786,6 +9811,7 @@ mod transit_arrival_interval_checkpoint_round_trip {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID]))
                     .hydros(vec![
                         make_cascade_hydro(HYDRO_A_ID, "H1", Some(EntityId(HYDRO_B_ID))),
                         make_cascade_hydro(HYDRO_B_ID, "H2", None),
@@ -9923,6 +9949,7 @@ mod transit_arrival_interval_checkpoint_round_trip {
 mod chronological_attribution {
     use novomodelo_core::scenario::{InflowModel, LoadModel};
     use novomodelo_core::temporal::{Block, BlockMode, Stage};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroGenerationModel, HydroPenalties, HydroStorage,
         InitialConditions, SystemBuilder,
@@ -10086,7 +10113,7 @@ mod chronological_attribution {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|stage_id| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i32::try_from(stage_id).expect("stage index fits i32"),
                 mean_mw: 1.0,
                 std_mw: 0.0,
@@ -10118,6 +10145,11 @@ mod chronological_attribution {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: BUS_ID,
+                        name: "B0".to_string(),
+                        bus_id: BUS_ID,
+                    })])
                     .thermals(vec![make_thermal(
                         EntityId(THERMAL_ID),
                         ThermalSpec {
@@ -11620,6 +11652,7 @@ mod heterogeneous_visit_bound_resume {
 mod enumerated_external {
     #![allow(clippy::cast_possible_wrap)]
 
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use std::collections::BTreeMap;
     use std::sync::mpsc;
 
@@ -11741,7 +11774,7 @@ mod enumerated_external {
         // the only noise class is the external inflow.
         let load_models: Vec<_> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: i as i32,
                 mean_mw: DEMAND_MW,
                 std_mw: 0.0,
@@ -11802,6 +11835,11 @@ mod enumerated_external {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: bus_id.0,
+                        name: "B".to_string(),
+                        bus_id: bus_id.0,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
@@ -13112,6 +13150,7 @@ mod enumerated_cvar_gap {
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
         StageStateConfig,
     };
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroStorage, InitialConditions, System, SystemBuilder,
     };
@@ -13215,7 +13254,7 @@ mod enumerated_cvar_gap {
             .collect();
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i32::try_from(i).unwrap_or(0),
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -13226,6 +13265,11 @@ mod enumerated_cvar_gap {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: BUS_ID,
+                        name: format!("L{BUS_ID}"),
+                        bus_id: BUS_ID,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())

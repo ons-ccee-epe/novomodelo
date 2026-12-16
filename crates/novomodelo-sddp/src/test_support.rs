@@ -22,6 +22,7 @@ use novomodelo_core::scenario::{CorrelationModel, InflowModel, LoadModel, Sampli
 use novomodelo_core::temporal::{
     Node as PolicyNode, PolicyGraphType, StageLagTransition, Transition,
 };
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     AnticipatedConfig, Block, BoundsCountsSpec, BoundsDefaults, Bus, ContractBlockBounds,
     DeficitSegment, EntityId, HorizonGraph, Hydro, HydroBlockBounds, HydroGenerationModel,
@@ -2941,7 +2942,7 @@ fn fan_or_chain_system_builder(
     )]
     let load_models: Vec<_> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: i as i32,
             mean_mw: 80.0,
             std_mw: load_std,
@@ -2974,6 +2975,11 @@ fn fan_or_chain_system_builder(
 
     SystemBuilder::new()
         .buses(vec![fan_or_chain_bus(None)])
+        .loads(vec![make_load(LoadSpec {
+            id: bus_id.0,
+            name: "B".to_string(),
+            bus_id: bus_id.0,
+        })])
         .hydros(vec![hydro])
         .stages(stages)
         .inflow_models(inflow_models)
@@ -4249,7 +4255,7 @@ fn build_external_distinct_fan_setup(
     let mut load_rows = vec![ExternalLoadRow {
         stage_id: 0,
         scenario_id: 0,
-        bus_id,
+        load_id: bus_id,
         value_mw: EXTERNAL_FAN_LOAD_MW,
     }];
     for (col, &value_m3s) in EXTERNAL_FAN_INFLOWS.iter().take(k).enumerate() {
@@ -4262,7 +4268,7 @@ fn build_external_distinct_fan_setup(
         load_rows.push(ExternalLoadRow {
             stage_id: 1,
             scenario_id: col as i32,
-            bus_id,
+            load_id: bus_id,
             value_mw: EXTERNAL_FAN_LOAD_MW,
         });
     }
@@ -4362,7 +4368,7 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
         load_rows.push(ExternalLoadRow {
             stage_id: 0,
             scenario_id: col as i32,
-            bus_id,
+            load_id: bus_id,
             value_mw: EXTERNAL_FAN_LOAD_MW,
         });
     }
@@ -4376,7 +4382,7 @@ pub fn external_root_fan_setup(k: usize, max_iterations: u32) -> StudySetup {
         load_rows.push(ExternalLoadRow {
             stage_id: 1,
             scenario_id: col as i32,
-            bus_id,
+            load_id: bus_id,
             value_mw: EXTERNAL_FAN_LOAD_MW,
         });
     }

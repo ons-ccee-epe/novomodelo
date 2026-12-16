@@ -163,10 +163,10 @@ pub(crate) fn build_external_inflow_library(
 
 /// Build and validate an [`ExternalScenarioLibrary`] for load.
 ///
-/// Canonical bus ID list from [`System::load_noise_member_bus_ids`] — the
+/// Canonical load ID list from [`System::load_noise_member_ids`] — the
 /// single membership authority `noise_entity_order` and
 /// [`resolve_lp_build_inputs`](super::lp_build_inputs::resolve_lp_build_inputs)
-/// also route through, so a σ=0 or seasonal-stats-absent bus keeps the same
+/// also route through, so a σ=0 or seasonal-stats-absent load keeps the same
 /// noise-vector slot everywhere.
 /// `load_scheme` is the CALLING phase's own resolved scheme; a phase whose
 /// scheme diverges from the training-derived noise-vector width is caught by
@@ -179,7 +179,7 @@ pub(crate) fn build_external_inflow_library(
 /// standardizes against the reconstruction `PrecomputedPar` it receives.
 /// `normal_bus_ids` is gated on the TRAINING scheme (the one scheme the
 /// shared `PrecomputedNormal` is built under), which may be narrower than
-/// this library's own `External`-gated `bus_ids` when the calling phase's
+/// this library's own `External`-gated `load_ids` when the calling phase's
 /// scheme diverges from training's; a bus outside `normal_bus_ids` then
 /// standardizes to `(0.0, 0.0)`, matching what reconstruction itself would
 /// give it — never a divergent, independently-derived value.
@@ -197,16 +197,16 @@ pub(crate) fn build_external_load_library(
     let external_rows = system.external_load_scenarios();
     let stages = study_stages_slice(system);
     let n_stages = stages.len();
-    let bus_ids = system.load_noise_member_bus_ids(load_scheme);
-    let n_buses = bus_ids.len();
-    let row_entity_ids: HashSet<EntityId> = external_rows.iter().map(|r| r.bus_id).collect();
+    let load_ids = system.load_noise_member_ids(load_scheme);
+    let n_loads = load_ids.len();
+    let row_entity_ids: HashSet<EntityId> = external_rows.iter().map(|r| r.load_id).collect();
     let (rows_per_stage, per_stage_scenarios) =
-        per_stage_scenario_counts(external_rows.iter().map(|r| r.stage_id), stages, n_buses);
+        per_stage_scenario_counts(external_rows.iter().map(|r| r.stage_id), stages, n_loads);
     let n_scenarios_ext = per_stage_scenarios.iter().copied().max().unwrap_or(0);
     let mut library = ExternalScenarioLibrary::new(
         n_stages,
         n_scenarios_ext,
-        n_buses,
+        n_loads,
         "load",
         per_stage_scenarios,
     );
@@ -215,8 +215,8 @@ pub(crate) fn build_external_load_library(
         normal_lp,
         normal_bus_ids,
         &stage_refs,
-        |bus_id, stage_id, mean_mw, std_mw| LoadModel {
-            bus_id,
+        |load_id, stage_id, mean_mw, std_mw| LoadModel {
+            load_id,
             stage_id,
             mean_mw,
             std_mw,
@@ -225,13 +225,13 @@ pub(crate) fn build_external_load_library(
     standardize_external_load(
         &mut library,
         external_rows,
-        &bus_ids,
+        &load_ids,
         &derived_load_models,
         stages,
     );
     validate_external_library(
         &library,
-        &bus_ids,
+        &load_ids,
         &row_entity_ids,
         &rows_per_stage,
         n_stages,
@@ -309,8 +309,9 @@ pub(crate) fn build_external_ncs_library(
 
 #[cfg(test)]
 mod tests {
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
-        Block, ExternalLoadRow, ExternalScenarioRow, InflowHistoryRow, InflowModel, System,
+        Block, ExternalLoadRow, ExternalScenarioRow, InflowHistoryRow, InflowModel, Load, System,
         SystemBuilder,
     };
     use novomodelo_stochastic::{
@@ -322,8 +323,20 @@ mod tests {
         StageLagTransition, build_external_inflow_library, build_external_load_library,
         build_historical_inflow_library,
     };
-    use crate::test_support::builders::{self, StageSpec};
+    use crate::test_support::builders::{self, BusSpec, StageSpec};
     use crate::test_support::ymd;
+
+    fn loads_for(ids: &[i32]) -> Vec<Load> {
+        ids.iter()
+            .map(|&id| {
+                make_load(LoadSpec {
+                    id,
+                    name: format!("L{id}"),
+                    bus_id: id,
+                })
+            })
+            .collect()
+    }
 
     fn single_stage(id: i32) -> Stage {
         let mut stage = builders::make_stage(
@@ -421,19 +434,21 @@ mod tests {
         let bus_id = EntityId(1);
         let stages = vec![single_stage(0)];
         let seasonal_load_models = vec![LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             mean_mw: 999.0,
             std_mw: 0.0,
         }];
         let external_rows = vec![ExternalLoadRow {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             scenario_id: 0,
             value_mw: 123.0,
         }];
         let system = SystemBuilder::new()
             .stages(stages.clone())
+            .buses(vec![builders::make_bus(bus_id, BusSpec::default())])
+            .loads(loads_for(&[bus_id.0]))
             .load_models(seasonal_load_models)
             .external_load_scenarios(external_rows.clone())
             .build()
@@ -445,7 +460,7 @@ mod tests {
             &external_rows,
             &[bus_id],
             1,
-            |row: &ExternalLoadRow| (row.bus_id, row.stage_id, row.scenario_id, row.value_mw),
+            |row: &ExternalLoadRow| (row.load_id, row.stage_id, row.scenario_id, row.value_mw),
         );
         let (mean, std) = moments[0];
         assert!(
@@ -458,7 +473,7 @@ mod tests {
             "a single external sample -> sigma=0 exactly"
         );
         let derived_load_models = vec![LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             mean_mw: mean,
             std_mw: std,
@@ -501,20 +516,20 @@ mod tests {
         let bus_id = EntityId(1);
         let stages = vec![single_stage(0)];
         let seasonal_load_models = vec![LoadModel {
-            bus_id,
+            load_id: bus_id,
             stage_id: 0,
             mean_mw: 999.0,
             std_mw: 0.0,
         }];
         let external_rows = vec![
             ExternalLoadRow {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 0,
                 scenario_id: 0,
                 value_mw: 100.0,
             },
             ExternalLoadRow {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 0,
                 scenario_id: 1,
                 value_mw: 150.0,
@@ -522,6 +537,8 @@ mod tests {
         ];
         let system = SystemBuilder::new()
             .stages(stages.clone())
+            .buses(vec![builders::make_bus(bus_id, BusSpec::default())])
+            .loads(loads_for(&[bus_id.0]))
             .load_models(seasonal_load_models)
             .external_load_scenarios(external_rows)
             .build()
@@ -531,9 +548,9 @@ mod tests {
         // excludes this sigma=0 bus from noise membership entirely, so
         // context.rs's non-External branch builds normal_lp over an empty
         // entity list for this bus.
-        let normal_load_bus_ids = system.load_noise_member_bus_ids(SamplingScheme::InSample);
+        let normal_load_ids = system.load_noise_member_ids(SamplingScheme::InSample);
         assert!(
-            normal_load_bus_ids.is_empty(),
+            normal_load_ids.is_empty(),
             "a sigma=0 bus must not be an InSample noise member"
         );
         let max_blocks = stages.iter().map(|s| s.blocks.len()).max().unwrap_or(0);
@@ -541,21 +558,21 @@ mod tests {
             system.load_models(),
             &[],
             &stages,
-            &normal_load_bus_ids,
+            &normal_load_ids,
             max_blocks,
         )
         .expect("normal_lp must build");
 
         // Simulation's own scheme is External: external-additive
-        // membership widens this library's own bus_ids to include the
-        // sigma=0 bus, strictly wider than normal_load_bus_ids above --
+        // membership widens this library's own load_ids to include the
+        // sigma=0 bus, strictly wider than normal_load_ids above --
         // exactly the divergent-scheme case the library must not mis-standardize.
         let library = build_external_load_library(
             &system,
             SamplingScheme::External,
             1,
             &normal_lp,
-            &normal_load_bus_ids,
+            &normal_load_ids,
         )
         .expect("a divergent sim-only-External load library must still build");
 
@@ -790,13 +807,13 @@ mod tests {
         let stages = vec![single_stage(2), single_stage(5)];
         let seasonal_load_models = vec![
             LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 2,
                 mean_mw: 999.0,
                 std_mw: 0.0,
             },
             LoadModel {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 5,
                 mean_mw: 999.0,
                 std_mw: 0.0,
@@ -804,13 +821,13 @@ mod tests {
         ];
         let external_rows = vec![
             ExternalLoadRow {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 2,
                 scenario_id: 0,
                 value_mw: 123.0,
             },
             ExternalLoadRow {
-                bus_id,
+                load_id: bus_id,
                 stage_id: 5,
                 scenario_id: 0,
                 value_mw: 456.0,
@@ -819,6 +836,8 @@ mod tests {
 
         let system = SystemBuilder::new()
             .stages(stages.clone())
+            .buses(vec![builders::make_bus(bus_id, BusSpec::default())])
+            .loads(loads_for(&[bus_id.0]))
             .load_models(seasonal_load_models)
             .external_load_scenarios(external_rows.clone())
             .build()
@@ -830,7 +849,7 @@ mod tests {
             .iter()
             .map(|row| {
                 let resolved = i32::from(row.stage_id == 5);
-                (row.bus_id, resolved, row.scenario_id, row.value_mw)
+                (row.load_id, resolved, row.scenario_id, row.value_mw)
             })
             .collect();
         let moments = derive_external_sample_moments(
@@ -845,7 +864,7 @@ mod tests {
             .map(|resolved_idx| {
                 let (mean, std) = moments[resolved_idx];
                 LoadModel {
-                    bus_id,
+                    load_id: bus_id,
                     stage_id: stages[resolved_idx].id,
                     mean_mw: mean,
                     std_mw: std,

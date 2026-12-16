@@ -226,7 +226,7 @@ fn simple_opening_tree(n_openings: usize) -> novomodelo_stochastic::OpeningTree 
     let entity_order = vec![entity_id];
     let dims = novomodelo_stochastic::ClassDimensions {
         n_hydros: 1,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let decomposed = DecomposedCorrelation::build(&corr_model, &entity_order, dims).unwrap();

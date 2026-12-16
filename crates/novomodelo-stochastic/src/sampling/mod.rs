@@ -190,7 +190,7 @@ impl ForwardSampler<'_> {
     }
 
     /// Draw noise for a single `(iteration, scenario, stage)` triple into the
-    /// per-class segments `[hydros | load_buses | ncs]` of `req.noise_buf`.
+    /// per-class segments `[hydros | loads | ncs]` of `req.noise_buf`.
     ///
     /// # Errors
     ///
@@ -659,7 +659,7 @@ pub fn build_forward_sampler(
         };
 
     warn_unsupported_forward_noise_methods(EntityClass::Load, load_scheme, stages, &noise_methods);
-    let load_range = dims.load_bus_range();
+    let load_range = dims.load_range();
     let load = build_class_sampler(ClassSamplerParams {
         source: resolve_class_source(load_scheme, EntityClass::Load, external_load_library)?,
         offset: load_range.start,
@@ -761,13 +761,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        EntityId, SystemBuilder,
+        EntityId, Load, SystemBuilder,
         scenario::{
             CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile, InflowModel,
             LoadModel, NcsModel, SamplingScheme,
         },
         temporal::{NoiseMethod, Stage},
-        test_support::{InflowModelSpec, make_inflow_model},
+        test_support::{InflowModelSpec, LoadSpec, make_inflow_model, make_load},
     };
 
     #[cfg(debug_assertions)]
@@ -787,6 +787,18 @@ mod tests {
         tree::generate::ClassDimensions,
         tree::lhs::{sample_lhs_point, sample_lhs_point_reference},
     };
+
+    fn loads_for(ids: &[i32]) -> Vec<Load> {
+        ids.iter()
+            .map(|&id| {
+                make_load(LoadSpec {
+                    id,
+                    name: format!("Bus{id}"),
+                    bus_id: id,
+                })
+            })
+            .collect()
+    }
 
     fn identity_correlation(entity_ids: &[i32]) -> CorrelationModel {
         let n = entity_ids.len();
@@ -1044,7 +1056,7 @@ mod tests {
     fn with_library_draw_changes_only_the_library_classes() {
         use super::HistoricalScenarioLibrary;
         let (ctx, stages) = build_three_class_oos_ctx(None);
-        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_loads(), 1);
         assert_eq!(ctx.n_stochastic_ncs(), 1);
         let dims = ctx.class_dimensions();
         let mut lib = HistoricalScenarioLibrary::new(
@@ -1117,7 +1129,7 @@ mod tests {
                 lib.eta_slice(window, 0),
                 "inflow of scenario {scenario} must be window {window}"
             );
-            for (class, range) in [("load", dims.load_bus_range()), ("ncs", dims.ncs_range())] {
+            for (class, range) in [("load", dims.load_range()), ("ncs", dims.ncs_range())] {
                 assert_eq!(
                     bits(&swapped[range.clone()]),
                     bits(&unswapped[range]),
@@ -1331,7 +1343,7 @@ mod tests {
         let view = tree.view();
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 2,
+            n_loads: 2,
             n_ncs: 1,
         };
 
@@ -1573,7 +1585,7 @@ mod tests {
     fn build_three_class_oos_ctx(forward_seed: Option<u64>) -> (StochasticContext, Vec<Stage>) {
         let stages = vec![saa_stage(0, 0, 5), saa_stage(1, 1, 5)];
         let load_model = |stage_id: i32| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id,
             mean_mw: 100.0,
             std_mw: 10.0,
@@ -1586,6 +1598,7 @@ mod tests {
         };
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0)])
+            .loads(loads_for(&[0]))
             .hydros(vec![sized_hydro(1), sized_hydro(2)])
             .stages(stages.clone())
             .inflow_models(vec![
@@ -1638,7 +1651,7 @@ mod tests {
     #[test]
     fn test_out_of_sample_classes_draw_distinct_streams() {
         let (ctx, stages) = build_three_class_oos_ctx(Some(99));
-        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_loads(), 1);
         assert_eq!(ctx.n_stochastic_ncs(), 1);
         let sampler = build_forward_sampler(ForwardSamplerConfig {
             class_schemes: ClassSchemes {
@@ -2250,7 +2263,7 @@ mod tests {
             method_stage(1, 1, 5, NoiseMethod::Selective),
         ];
         let load_model = |stage_id: i32| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id,
             mean_mw: 100.0,
             std_mw: 10.0,
@@ -2263,6 +2276,7 @@ mod tests {
         };
         let system = SystemBuilder::new()
             .buses(vec![deficit_bus(0)])
+            .loads(loads_for(&[0]))
             .hydros(vec![sized_hydro(1)])
             .stages(stages.clone())
             .inflow_models(vec![
@@ -2302,7 +2316,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(ctx.n_load_buses(), 1);
+        assert_eq!(ctx.n_loads(), 1);
         assert_eq!(ctx.n_stochastic_ncs(), 1);
         let config = all_classes_config(SamplingScheme::OutOfSample, &ctx, &stages);
 

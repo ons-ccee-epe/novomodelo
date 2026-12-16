@@ -93,7 +93,7 @@ fn probes(setup: &StudySetup, loads: &[f64]) -> Vec<Vec<Vec<f64>>> {
             templates
                 .geometry_per_stage
                 .iter()
-                .map(|geometry| vec![load; templates.n_load_buses() * geometry.n_blks])
+                .map(|geometry| vec![load; templates.n_loads() * geometry.n_blks])
                 .collect()
         })
         .collect()

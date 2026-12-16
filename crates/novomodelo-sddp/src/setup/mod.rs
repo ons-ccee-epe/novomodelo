@@ -95,7 +95,7 @@ pub use stochastic_pipeline::{
     prepare_stochastic, study_stage_noise_group_ids,
 };
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use novomodelo_core::{
@@ -416,6 +416,8 @@ impl StudySetup {
     ///
     /// # Errors
     ///
+    /// - [`SddpError::Validation`] — `system` places more than one load on a
+    ///   bus (see `reject_multiple_loads_per_bus`).
     /// - [`SddpError::Validation`] — a per-phase solver profile config sets a
     ///   field the compiled backend does not support (see
     ///   `validate_phase_solver_config`).
@@ -433,6 +435,7 @@ impl StudySetup {
         training_source: &ScenarioSource,
         simulation_source: &ScenarioSource,
     ) -> Result<Self, SddpError> {
+        reject_multiple_loads_per_bus(system)?;
         validate_par_shape(system, stochastic.par())?;
 
         let (backward_profile, forward_profile, simulation_profile) =
@@ -1070,6 +1073,7 @@ fn build_energy_conversion_and_resolved_parameters(
     .map_err(|e| SddpError::Validation(e.to_string()))?;
 
     let bus_ids: Vec<EntityId> = system.buses().iter().map(|bus| bus.id).collect();
+    let bus_loads = bus_loads(system);
     let resolved_generic_coefficients = ResolvedGenericCoefficients::build_with_scenario(
         system.generic_constraints(),
         &ScenarioSources {
@@ -1079,6 +1083,7 @@ fn build_energy_conversion_and_resolved_parameters(
             loads: LoadBuses {
                 buses_with_load: &buses_with_load(system, noise_members),
                 noise_members,
+                bus_loads: &bus_loads,
                 bus_ids: &bus_ids,
             },
         },
@@ -1840,7 +1845,7 @@ fn build_checked_node_graph(
     reject_insample_class_under_external_nodes(
         &node_graph,
         (prov.inflow_scheme, stochastic.n_hydros()),
-        (prov.load_scheme, stochastic.n_load_buses()),
+        (prov.load_scheme, stochastic.n_loads()),
         (prov.ncs_scheme, stochastic.n_stochastic_ncs()),
     )?;
 
@@ -2095,7 +2100,7 @@ fn resolve_stage_data(
         config.boundary.is_present(),
     );
 
-    let noise_members = &stochastic.entity_order()[stochastic.class_dimensions().load_bus_range()];
+    let noise_members = &stochastic.entity_order()[stochastic.class_dimensions().load_range()];
     let (energy_conversion, resolved_parameters, resolved_generic_coefficients) =
         build_energy_conversion_and_resolved_parameters(
             system,
@@ -2191,18 +2196,31 @@ fn resolve_stage_data(
     })
 }
 
-/// The buses with a load, ascending: those with a load model and the load `noise_members`, so a
-/// bus only an external scenario gives a load counts too.
+/// The buses with a load, ascending: those serving a load with a model and the load
+/// `noise_members`, so a bus only an external scenario gives a load counts too. An id naming no
+/// load is skipped: it is refused before setup.
 fn buses_with_load(system: &System, noise_members: &[EntityId]) -> Vec<EntityId> {
     let mut buses: Vec<EntityId> = system
         .load_models()
         .iter()
-        .map(|model| model.bus_id)
+        .map(|model| model.load_id)
         .chain(noise_members.iter().copied())
+        .filter_map(|id| system.load(id).map(|load| load.bus_id))
         .collect();
     buses.sort_unstable();
     buses.dedup();
     buses
+}
+
+/// `(bus, load)` of every load of `system`, ascending by bus.
+fn bus_loads(system: &System) -> Vec<(EntityId, EntityId)> {
+    let mut bus_loads: Vec<(EntityId, EntityId)> = system
+        .loads()
+        .iter()
+        .map(|load| (load.bus_id, load.id))
+        .collect();
+    bus_loads.sort_unstable();
+    bus_loads
 }
 
 /// Build one phase's per-class [`PhaseLibraries`].
@@ -2261,8 +2279,7 @@ fn build_phase_libraries(
 
     // Shared by training and a simulation phase whose own scheme diverges —
     // see `build_external_load_library`'s doc for why.
-    let normal_load_bus_ids =
-        system.load_noise_member_bus_ids(training.unwrap_or(source).load_scheme);
+    let normal_load_ids = system.load_noise_member_ids(training.unwrap_or(source).load_scheme);
 
     let external_load: Option<ExternalScenarioLibrary> =
         if load_scheme == SamplingScheme::External && load_differs {
@@ -2271,7 +2288,7 @@ fn build_phase_libraries(
                 load_scheme,
                 forward_passes,
                 stochastic.normal(),
-                &normal_load_bus_ids,
+                &normal_load_ids,
             )?)
         } else {
             None
@@ -2377,7 +2394,7 @@ fn assert_external_library_widths(
     };
     for phase in [&libraries.training, &libraries.simulation] {
         check(phase.external_inflow.as_ref(), order.hydro_ids.len())?;
-        check(phase.external_load.as_ref(), order.load_bus_ids.len())?;
+        check(phase.external_load.as_ref(), order.load_ids.len())?;
         check(phase.external_ncs.as_ref(), order.ncs_entity_ids.len())?;
     }
     Ok(())
@@ -2949,6 +2966,36 @@ fn reject_insample_class_under_external_nodes(
         }
     }
     Ok(())
+}
+
+/// Temporary: removed when per-bus load summation lands.
+///
+/// Reject a system with more than one load on a bus: the engine maps each load
+/// to its bus one-to-one and does not yet sum the loads sharing a bus.
+///
+/// # Errors
+///
+/// Returns [`SddpError::Validation`] naming the first bus (in `bus_id` order)
+/// carrying more than one load, its load count, and those load ids ascending.
+fn reject_multiple_loads_per_bus(system: &System) -> Result<(), SddpError> {
+    let mut loads_by_bus: BTreeMap<EntityId, Vec<EntityId>> = BTreeMap::new();
+    for load in system.loads() {
+        loads_by_bus.entry(load.bus_id).or_default().push(load.id);
+    }
+    match loads_by_bus.iter().find(|(_, load_ids)| load_ids.len() > 1) {
+        Some((bus_id, load_ids)) => {
+            let ids = load_ids
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(SddpError::Validation(format!(
+                "bus {bus_id} has {} loads ({ids}); more than one load per bus is not supported yet",
+                load_ids.len()
+            )))
+        }
+        None => Ok(()),
+    }
 }
 
 /// Reject an `enumerated` graph whose branching is expressed as within-node
@@ -3764,6 +3811,7 @@ mod scalar_parameter_construction_tests {
         };
         SystemBuilder::new()
             .buses(base.buses().to_vec())
+            .loads(base.loads().to_vec())
             .hydros(base.hydros().to_vec())
             .stages(base.stages().to_vec())
             .inflow_models(base.inflow_models().to_vec())
@@ -3834,6 +3882,7 @@ mod scalar_parameter_construction_tests {
         let hydro_id = hydros[0].id;
         let system = SystemBuilder::new()
             .buses(base.buses().to_vec())
+            .loads(base.loads().to_vec())
             .hydros(hydros)
             .stages(base.stages().to_vec())
             .inflow_models(base.inflow_models().to_vec())

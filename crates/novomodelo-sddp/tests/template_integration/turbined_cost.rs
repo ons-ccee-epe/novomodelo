@@ -67,6 +67,7 @@ fn turbined_cost_mixed_system_all_hydros_carry_cost() {
         || {
             SystemBuilder::new()
                 .buses(system.buses().to_vec())
+                .loads(system.loads().to_vec())
                 .hydros(system.hydros().to_vec())
                 .stages(system.stages().to_vec())
                 .inflow_models(system.inflow_models().to_vec())

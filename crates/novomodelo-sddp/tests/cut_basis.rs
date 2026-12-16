@@ -488,6 +488,7 @@ mod cut_subgradient_parity {
     //! ```
 
     use chrono::NaiveDate;
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         DeficitSegment, EntityId, HydroPenalties, SystemBuilder,
         entities::hydro::HydroGenerationModel,
@@ -635,7 +636,7 @@ mod cut_subgradient_parity {
         }];
 
         let load_models = vec![LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: 0,
             mean_mw: 50.0,
             std_mw: 0.0,
@@ -645,6 +646,11 @@ mod cut_subgradient_parity {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 1,
+                        name: "B1".to_string(),
+                        bus_id: 1,
+                    })])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
                     .inflow_models(inflow_models.clone())
@@ -3795,6 +3801,7 @@ mod group_state_invariance {
         hydros[0].unit_groups = groups;
         SystemBuilder::new()
             .buses(system.buses().to_vec())
+            .loads(system.loads().to_vec())
             .lines(system.lines().to_vec())
             .hydros(hydros)
             .thermals(system.thermals().to_vec())
@@ -4071,6 +4078,7 @@ mod range_warm_start_determinism {
     //! LP is economically forced to rest exactly at the row's upper bound — a
     //! degenerate coincident-bound row (`bound_lower == bound_upper`) could never
     //! demonstrate this economic forcing, since it would pin there trivially.
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_io::constraints::ScenarioLayer;
 
     use std::collections::HashMap;
@@ -4354,7 +4362,7 @@ mod range_warm_start_determinism {
 
         let load_models: Vec<LoadModel> = (0..2)
             .map(|i| LoadModel {
-                bus_id: range_bus_id(),
+                load_id: range_bus_id(),
                 stage_id: i,
                 mean_mw: 20.0,
                 std_mw: 0.0,
@@ -4365,6 +4373,11 @@ mod range_warm_start_determinism {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: range_bus_id().0,
+                        name: "B0".to_string(),
+                        bus_id: range_bus_id().0,
+                    })])
                     .thermals(vec![thermal.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())

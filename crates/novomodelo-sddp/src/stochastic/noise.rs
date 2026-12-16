@@ -187,11 +187,11 @@ pub(crate) fn transform_load_noise(
 ) {
     let dims = stochastic.class_dimensions();
     load_rhs_buf.clear();
-    if dims.n_load_buses == 0 {
+    if dims.n_loads == 0 {
         return;
     }
     let load_lp = stochastic.normal();
-    for (lb_idx, &eta) in raw_noise[dims.load_bus_range()].iter().enumerate() {
+    for (lb_idx, &eta) in raw_noise[dims.load_range()].iter().enumerate() {
         let mean = load_lp.mean(stage.0, lb_idx);
         let std = load_lp.std(stage.0, lb_idx);
         let realization = (mean + std * eta).max(0.0);
@@ -433,6 +433,7 @@ mod tests {
         LoadModel, NcsModel, SamplingScheme,
     };
     use novomodelo_core::temporal::{Block, Stage, StageStateConfig};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
     use novomodelo_io::config::InflowResidualDistribution;
     use novomodelo_solver::{
@@ -692,7 +693,7 @@ mod tests {
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|idx| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: idx as i32,
                 mean_mw,
                 std_mw,
@@ -707,6 +708,11 @@ mod tests {
 
         let system = SystemBuilder::new()
             .buses(vec![bus0, bus1])
+            .loads(vec![make_load(LoadSpec {
+                id: 1,
+                name: "B1".to_string(),
+                bus_id: 1,
+            })])
             .hydros(vec![hydro])
             .stages(stages)
             .inflow_models(inflow_models)

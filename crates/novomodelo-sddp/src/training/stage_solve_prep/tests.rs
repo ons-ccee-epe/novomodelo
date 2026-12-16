@@ -10,6 +10,7 @@ use novomodelo_core::scenario::{
     LoadModel, NcsModel, SamplingScheme,
 };
 use novomodelo_core::temporal::{Block, Stage, StageStateConfig};
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
 use novomodelo_solver::{
     Basis, RowBatch, SolutionView, SolverError, SolverInterface, SolverStatistics, StageTemplate,
@@ -145,7 +146,13 @@ fn stochastic_context(load: Option<LoadModel>, with_par: bool) -> StochasticCont
         .inflow_models(if with_par { vec![inflow] } else { Vec::new() })
         .correlation(correlation);
     if let Some(load_model) = load {
-        builder = builder.load_models(vec![load_model]);
+        builder = builder
+            .loads(vec![make_load(LoadSpec {
+                id: load_model.load_id.0,
+                name: "B0".to_string(),
+                bus_id: load_model.load_id.0,
+            })])
+            .load_models(vec![load_model]);
     }
     let system = builder.build().unwrap();
 
@@ -664,7 +671,7 @@ fn the_prep_pins_the_state_columns_before_any_row_bound() {
 fn the_prep_patches_the_load_row_and_shifts_the_coupled_row_from_the_raw_noise() {
     let state = state_layout(1, 0);
     let stochastic = make_stochastic_context(Some(LoadModel {
-        bus_id: EntityId(0),
+        load_id: EntityId(0),
         stage_id: 0,
         mean_mw: 300.0,
         std_mw: 50.0,

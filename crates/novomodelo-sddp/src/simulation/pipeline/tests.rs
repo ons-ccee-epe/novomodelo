@@ -424,12 +424,12 @@ fn zero_energy_conversion(n_hydros: usize, n_stages: usize) -> EnergyConversionS
 }
 
 /// Like `single_workspace`, but sizes the patch buffer and reserves
-/// `load_rhs_buf` for `n_load_buses` stochastic load buses.
+/// `load_rhs_buf` for `n_loads` stochastic load buses.
 fn single_workspace_with_load_buses(
     solver: MockSolver,
-    n_load_buses: usize,
+    n_loads: usize,
 ) -> Vec<SolverWorkspace<MockSolver>> {
-    let load_bus_indices: Vec<usize> = (0..n_load_buses).collect();
+    let load_bus_indices: Vec<usize> = (0..n_loads).collect();
     let geometry = test_support::equipment_free_geometry(&[1]);
     vec![SolverWorkspace {
         rank: 0,
@@ -480,6 +480,7 @@ fn make_stochastic_context_1_hydro_1_load_bus_sim(mean_mw: f64, std_mw: f64) -> 
     use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::scenario::{CorrelationModel, InflowModel, LoadModel};
     use novomodelo_core::temporal::{Block, NoiseMethod, ScenarioSourceConfig};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
     use novomodelo_stochastic::context::{
         ClassSchemes, OpeningTreeInputs, build_stochastic_context,
@@ -549,7 +550,7 @@ fn make_stochastic_context_1_hydro_1_load_bus_sim(mean_mw: f64, std_mw: f64) -> 
         annual: None,
     };
     let load_model = LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw,
         std_mw,
@@ -561,6 +562,11 @@ fn make_stochastic_context_1_hydro_1_load_bus_sim(mean_mw: f64, std_mw: f64) -> 
     };
     let system = SystemBuilder::new()
         .buses(vec![bus0, bus1])
+        .loads(vec![make_load(LoadSpec {
+            id: 1,
+            name: "B1".to_string(),
+            bus_id: 1,
+        })])
         .hydros(vec![hydro])
         .stages(vec![stage])
         .inflow_models(vec![inflow_model])
@@ -591,7 +597,7 @@ fn simulation_load_patches_applied() {
     let n_stages = 1;
     let templates = vec![test_support::hydro_only_bus_template()];
 
-    let n_load_buses = 1usize;
+    let n_loads = 1usize;
     let stochastic = make_stochastic_context_1_hydro_1_load_bus_sim(300.0, 30.0);
     let fcf = FutureCostFunction::new(n_stages, 1, 1, 10, &vec![0; n_stages]);
     let config = SimulationConfig {
@@ -613,7 +619,7 @@ fn simulation_load_patches_applied() {
 
     let (tx, _rx) = mpsc::sync_channel(4);
 
-    let mut workspaces = single_workspace_with_load_buses(solver, n_load_buses);
+    let mut workspaces = single_workspace_with_load_buses(solver, n_loads);
 
     let load_bus_indices = vec![0usize];
     let geometry_per_stage = vec![test_support::hydro_only_bus_geometry()];
@@ -680,7 +686,7 @@ fn simulation_load_patches_applied() {
 
     assert_eq!(
         workspaces[0].scratch.load_rhs_buf.len(),
-        n_load_buses,
+        n_loads,
         "load_rhs_buf must have 1 entry (1 load bus x 1 block)"
     );
     assert!(
@@ -733,7 +739,7 @@ fn simulation_load_patches_applied() {
     );
 }
 
-/// when `n_load_buses == 0`,
+/// when `n_loads == 0`,
 /// `load_rhs_buf` remains empty and `forward_patch_count` equals the number of
 /// rows the inflow coupling shifts.
 ///
@@ -834,7 +840,7 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
 
     assert!(
         workspaces[0].scratch.load_rhs_buf.is_empty(),
-        "load_rhs_buf must be empty when n_load_buses=0"
+        "load_rhs_buf must be empty when n_loads=0"
     );
     assert_eq!(
         workspaces[0].patch_buf.forward_patch_count(),
@@ -1201,7 +1207,7 @@ fn simulation_inflow_extraction_unaffected() {
     let n_stages = 1;
     let templates = vec![test_support::hydro_only_bus_template()];
 
-    let n_load_buses = 1usize;
+    let n_loads = 1usize;
     let stochastic = make_stochastic_context_1_hydro_1_load_bus_sim(300.0, 30.0);
     let state = test_support::state_layout(1, 0);
     let fcf = FutureCostFunction::new(n_stages, 1, 1, 10, &vec![0; n_stages]);
@@ -1223,7 +1229,7 @@ fn simulation_inflow_extraction_unaffected() {
 
     let (tx, _rx) = mpsc::sync_channel(4);
 
-    let mut workspaces = single_workspace_with_load_buses(solver, n_load_buses);
+    let mut workspaces = single_workspace_with_load_buses(solver, n_loads);
 
     let load_bus_indices = vec![0usize];
     let geometry_per_stage = vec![test_support::hydro_only_bus_geometry()];
@@ -1303,7 +1309,7 @@ fn simulation_inflow_extraction_unaffected() {
     );
     assert_eq!(
         workspaces[0].scratch.load_rhs_buf.len(),
-        n_load_buses,
+        n_loads,
         "load_rhs_buf must have 1 entry alongside realized_inflow_buf"
     );
 }

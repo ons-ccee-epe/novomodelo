@@ -69,7 +69,7 @@ pub type EntityFactorEntry<'a> = (EntityId, i32, &'a [BlockFactorPair]);
 /// };
 ///
 /// let model = LoadModel {
-///     bus_id: EntityId(1),
+///     load_id: EntityId(1),
 ///     stage_id: 0,
 ///     mean_mw: 100.0,
 ///     std_mw: 20.0,
@@ -111,7 +111,7 @@ impl PrecomputedNormal {
     ///
     /// # Parameters
     ///
-    /// - `models`: entries whose `bus_id` is absent from `entity_ids` are silently
+    /// - `models`: entries whose `load_id` is absent from `entity_ids` are silently
     ///   ignored; missing `(entity, stage)` pairs default to zero mean/std.
     /// - `factors`: per-`(entity, stage, block)` scaling; missing entries default
     ///   to `1.0`.
@@ -150,7 +150,7 @@ impl PrecomputedNormal {
         let mut factors_arr = vec![1.0f64; n3];
 
         for model in models {
-            let Some(&e_idx) = entity_index.get(&model.bus_id) else {
+            let Some(&e_idx) = entity_index.get(&model.load_id) else {
                 continue;
             };
             let Some(&s_idx) = stage_index.get(&model.stage_id) else {
@@ -312,7 +312,7 @@ mod tests {
 
     fn make_model(entity_id: i32, stage_id: i32, mean: f64, std: f64) -> LoadModel {
         LoadModel {
-            bus_id: EntityId(entity_id),
+            load_id: EntityId(entity_id),
             stage_id,
             mean_mw: mean,
             std_mw: std,

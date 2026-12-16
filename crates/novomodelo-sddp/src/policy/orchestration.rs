@@ -635,7 +635,7 @@ pub fn export_stochastic_artifacts(
             .load_models()
             .iter()
             .map(|m| LoadSeasonalStatsRow {
-                bus_id: m.bus_id,
+                bus_id: m.load_id,
                 stage_id: m.stage_id,
                 mean_mw: m.mean_mw,
                 std_mw: m.std_mw,

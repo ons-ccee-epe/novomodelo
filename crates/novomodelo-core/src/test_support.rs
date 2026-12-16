@@ -15,7 +15,7 @@ use chrono::{Months, NaiveDate};
 use crate::scenario::AnnualComponent;
 use crate::{
     Block, BlockMode, Bus, ContractType, DeficitSegment, EnergyContract, EntityId, Hydro,
-    HydroGenerationModel, HydroPenalties, HydroUnitGroup, InflowModel, Line, NoiseMethod,
+    HydroGenerationModel, HydroPenalties, HydroUnitGroup, InflowModel, Line, Load, NoiseMethod,
     NonControllableSource, PumpingStation, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
     SeasonMap, Stage, StageRiskConfig, StageStateConfig, TailraceFlow, Thermal,
 };
@@ -95,6 +95,27 @@ pub fn make_bus(
         operational_start_date,
         deficit_segments,
         excess_cost,
+    }
+}
+
+/// Fixture fields for [`make_load`].
+#[derive(Debug, Clone, Default)]
+pub struct LoadSpec {
+    /// Load identifier.
+    pub id: i32,
+    /// Load name.
+    pub name: String,
+    /// Bus at which the load is served.
+    pub bus_id: i32,
+}
+
+/// Build a [`Load`] from `spec`.
+#[must_use]
+pub fn make_load(LoadSpec { id, name, bus_id }: LoadSpec) -> Load {
+    Load {
+        id: EntityId(id),
+        name,
+        bus_id: EntityId(bus_id),
     }
 }
 

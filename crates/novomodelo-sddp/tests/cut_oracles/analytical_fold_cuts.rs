@@ -17,6 +17,7 @@ use novomodelo_core::temporal::{
     Block, BlockMode, NoiseMethod, ScenarioSourceConfig, SeasonCycleType, SeasonDefinition,
     SeasonMap, Stage, StageRiskConfig, StageStateConfig,
 };
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     ConstraintExpression, DeficitSegment, EntityId, GenericConstraint, HorizonGraph, Hydro,
     HydroStorage, InitialConditions, LinearTerm, PenaltyBasis, ResolvedGenericConstraintBounds,
@@ -425,7 +426,7 @@ fn build_system(case: &StudyCase) -> System {
         .collect();
     let load_models: Vec<LoadModel> = (0..case.n_stages)
         .map(|i| LoadModel {
-            bus_id: BUS_ID,
+            load_id: BUS_ID,
             stage_id: stage_id(i),
             mean_mw: case.load_mw,
             std_mw: 0.0,
@@ -450,6 +451,11 @@ fn build_system(case: &StudyCase) -> System {
         || {
             let builder = SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(vec![make_load(LoadSpec {
+                    id: BUS_ID.0,
+                    name: "B".to_string(),
+                    bus_id: BUS_ID.0,
+                })])
                 .thermals(vec![thermal.clone()])
                 .hydros(
                     case.hydros

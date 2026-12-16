@@ -52,7 +52,7 @@ class StochasticSummary(TypedDict, total=False):
     opening_tree_source: str | None
     openings_per_stage: Any
     n_stages: int
-    n_load_buses: int
+    n_loads: int
     seed: Any
 
 class HydroModelsSummary(TypedDict, total=False):

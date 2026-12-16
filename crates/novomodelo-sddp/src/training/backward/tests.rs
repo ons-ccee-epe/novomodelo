@@ -2388,7 +2388,7 @@ fn test_backward_pass_parallel_cut_determinism() {
 
 /// Build a 2-stage `StochasticContext` with 1 hydro and 1 stochastic load bus.
 ///
-/// The noise vector dimension is `n_hydros + n_load_buses = 2`.
+/// The noise vector dimension is `n_hydros + n_loads = 2`.
 /// Stage 0 uses `branching_factor` openings; stage 1 is the successor solved
 /// in the backward pass opening loop.
 #[allow(clippy::too_many_lines)]
@@ -2402,6 +2402,7 @@ fn make_stochastic_context_with_load(
     use novomodelo_core::entities::hydro::HydroPenalties;
     use novomodelo_core::scenario::{CorrelationModel, InflowModel, LoadModel};
     use novomodelo_core::temporal::{Block, NoiseMethod, ScenarioSourceConfig, Stage};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{DeficitSegment, EntityId, SystemBuilder};
     use novomodelo_stochastic::context::{
         ClassSchemes, OpeningTreeInputs, build_stochastic_context,
@@ -2481,7 +2482,7 @@ fn make_stochastic_context_with_load(
     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|idx| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: idx as i32,
             mean_mw,
             std_mw,
@@ -2496,6 +2497,11 @@ fn make_stochastic_context_with_load(
 
     let system = SystemBuilder::new()
         .buses(vec![bus0, bus1])
+        .loads(vec![make_load(LoadSpec {
+            id: 1,
+            name: "B1".to_string(),
+            bus_id: 1,
+        })])
         .hydros(vec![hydro])
         .stages(stages)
         .inflow_models(inflow_models)
@@ -2531,7 +2537,7 @@ fn make_stochastic_context_with_load(
 #[allow(clippy::too_many_lines)]
 fn backward_pass_load_patches_applied() {
     // 2-stage system: backward pass solves at successor=1 for each opening.
-    // n_hydros=1, n_load_buses=1, 1 block per stage.
+    // n_hydros=1, n_loads=1, 1 block per stage.
     let n_stages = 2_usize;
     let n_openings = 2_usize;
     // mean_mw=300 guarantees a positive realization for any reasonable eta draw.
@@ -2542,7 +2548,7 @@ fn backward_pass_load_patches_applied() {
     let load_bus_indices = vec![0_usize];
     let geometry_per_stage = vec![test_support::geometry_with_load_balance(10, 1, 1); n_stages];
 
-    // PatchBuffer: n_hydros=1, max_par_order=0, n_load_buses=1, max_blocks=1.
+    // PatchBuffer: n_hydros=1, max_par_order=0, n_loads=1, max_blocks=1.
     let patch_buf = PatchBuffer::new(&state, &load_bus_indices, &geometry_per_stage, &[]);
 
     // Template: 2 rows; row content is irrelevant here (this test exercises
@@ -2779,13 +2785,13 @@ fn backward_pass_no_load_buses_patches_only_inflow_rows() {
     assert_eq!(
         workspaces[0].patch_buf.forward_patch_count(),
         inflow_coupling[0].touched_rows().len(),
-        "forward_patch_count must equal the rows the inflow coupling shifts when n_load_buses=0, got {}",
+        "forward_patch_count must equal the rows the inflow coupling shifts when n_loads=0, got {}",
         workspaces[0].patch_buf.forward_patch_count()
     );
     // load_rhs_buf must remain empty.
     assert!(
         workspaces[0].scratch.load_rhs_buf.is_empty(),
-        "load_rhs_buf must be empty when n_load_buses=0"
+        "load_rhs_buf must be empty when n_loads=0"
     );
 }
 

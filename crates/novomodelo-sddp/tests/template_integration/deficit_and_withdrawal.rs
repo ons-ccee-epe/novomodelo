@@ -48,13 +48,13 @@ fn test_multi_segment_deficit_column_count() {
 
     let load_models = vec![
         LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: 0,
             mean_mw: 0.0,
             std_mw: 0.0,
         },
         LoadModel {
-            bus_id: EntityId(2),
+            load_id: EntityId(2),
             stage_id: 0,
             mean_mw: 0.0,
             std_mw: 0.0,
@@ -97,6 +97,18 @@ fn test_multi_segment_deficit_column_count() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus0.clone(), bus1.clone()])
+                .loads(vec![
+                    make_load(LoadSpec {
+                        id: 1,
+                        name: "Bus0".to_string(),
+                        bus_id: 1,
+                    }),
+                    make_load(LoadSpec {
+                        id: 2,
+                        name: "Bus1".to_string(),
+                        bus_id: 2,
+                    }),
+                ])
                 .stages(vec![stage.clone()])
                 .load_models(load_models.clone())
         },
@@ -763,7 +775,7 @@ fn two_hydro_withdrawal_slack_entries_per_hydro() {
     ];
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -773,6 +785,7 @@ fn two_hydro_withdrawal_slack_entries_per_hydro() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![
                     make_hydro(
                         EntityId(2),
@@ -958,7 +971,7 @@ fn three_hydro_num_cols_includes_three_withdrawal_slacks() {
         .collect();
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -968,6 +981,7 @@ fn three_hydro_num_cols_includes_three_withdrawal_slacks() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![
                     make_hydro(
                         EntityId(1),
@@ -1244,7 +1258,7 @@ fn prefilling_pair_system(
 
     let load_models = (0..N_STAGES)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 100.0,
             std_mw: 0.0,
@@ -1255,6 +1269,7 @@ fn prefilling_pair_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(hydros.clone())
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())

@@ -121,8 +121,8 @@ pub struct StochasticSummary {
     pub openings_per_stage: Vec<usize>,
     /// Number of stages in the stochastic context.
     pub n_stages: usize,
-    /// Number of buses with stochastic load noise.
-    pub n_load_buses: usize,
+    /// Number of loads in the noise vector.
+    pub n_loads: usize,
     /// Number of stochastic NCS entities in the noise dimension.
     pub n_stochastic_ncs: usize,
     /// Sampling scheme for the inflow entity class (`None` when not configured).
@@ -259,7 +259,7 @@ pub fn build_stochastic_summary(
     let opening_tree = stochastic.opening_tree();
     let openings_per_stage: Vec<usize> = opening_tree.openings_per_stage_slice().to_vec();
     let n_stages = stochastic.n_stages();
-    let n_load_buses = stochastic.n_load_buses();
+    let n_loads = stochastic.n_loads();
     let n_stochastic_ncs = stochastic.n_stochastic_ncs();
     let provenance = stochastic.provenance();
 
@@ -273,7 +273,7 @@ pub fn build_stochastic_summary(
         opening_tree_source,
         openings_per_stage,
         n_stages,
-        n_load_buses,
+        n_loads,
         n_stochastic_ncs,
         inflow_scheme: provenance.inflow_scheme,
         load_scheme: provenance.load_scheme,
@@ -805,10 +805,7 @@ mod tests {
             summary.n_stages, 2,
             "n_stages must match stochastic context"
         );
-        assert_eq!(
-            summary.n_load_buses, 0,
-            "n_load_buses must be 0 (no stochastic load)"
-        );
+        assert_eq!(summary.n_loads, 0, "n_loads must be 0 (no stochastic load)");
     }
 
     // ── Provenance-based opening tree source tests ────────────────────────────

@@ -107,10 +107,10 @@ impl StageTemplates {
         }
     }
 
-    /// Buses with stochastic load noise.
+    /// Number of loads in the noise vector.
     #[inline]
     #[must_use]
-    pub fn n_load_buses(&self) -> usize {
+    pub fn n_loads(&self) -> usize {
         self.load_bus_indices.len()
     }
 
@@ -460,6 +460,7 @@ fn build_template_build_ctx<'a>(
         thermals: system.thermals(),
         lines: system.lines(),
         buses: system.buses(),
+        loads: system.loads(),
         load_models: &inputs.deterministic_load_models,
         cascade: system.cascade(),
         hydro_cell_index: inputs.hydro_cell_index,

@@ -86,25 +86,36 @@ fn resolve_filling_v_target(system: &System) -> BTreeMap<(usize, i32), f64> {
     )
 }
 
-/// Declared load-balance rows for buses outside `load_bus_ids`. A member bus
+/// Declared load-balance rows for buses outside `load_ids`. A member bus
 /// has no model here: its template row is `0` and every solve patches it
 /// through `StageSolvePrep`'s load patch.
-fn resolve_deterministic_load_models(system: &System, load_bus_ids: &[EntityId]) -> Vec<LoadModel> {
-    let member_ids: HashSet<EntityId> = load_bus_ids.iter().copied().collect();
+fn resolve_deterministic_load_models(system: &System, load_ids: &[EntityId]) -> Vec<LoadModel> {
+    let member_ids: HashSet<EntityId> = load_ids.iter().copied().collect();
     system
         .load_models()
         .iter()
-        .filter(|lm| !member_ids.contains(&lm.bus_id))
+        .filter(|lm| !member_ids.contains(&lm.load_id))
         .cloned()
         .collect()
 }
 
-/// `load_bus_ids`' bus-slice positions, in `load_bus_ids`' own (`EntityId`-
-/// sorted) order.
-fn resolve_load_bus_indices(positions: &EntityPositions, load_bus_ids: &[EntityId]) -> Vec<usize> {
-    load_bus_ids
+/// The bus-slice position of the bus each of `load_ids` is served at, in
+/// `load_ids`' own (`EntityId`-sorted) order.
+fn resolve_load_bus_indices(
+    system: &System,
+    positions: &EntityPositions,
+    load_ids: &[EntityId],
+) -> Vec<usize> {
+    load_ids
         .iter()
-        .filter_map(|id| positions.bus(*id))
+        .filter_map(|id| {
+            let load = system.load(*id);
+            debug_assert!(
+                load.is_some(),
+                "load noise member {id} names no declared load"
+            );
+            positions.bus(load?.bus_id)
+        })
         .collect()
 }
 
@@ -184,14 +195,14 @@ fn resolve_hydro_productivities_per_stage(
 
 /// Resolve every [`LpBuildInputs`] field once, so the stage-LP builder
 /// consumes already-resolved input instead of re-deriving it per stage.
-/// `load_bus_ids` is the stochastic owner's load-noise membership list (the
+/// `load_ids` is the stochastic owner's load-noise membership list (the
 /// caller's single authority — this function resolves no membership of its
 /// own). `study_dims`/`time_value`/`hydro_cell_index`/`resolved_parameters`/
 /// `resolved_generic_coefficients` are borrowed through unchanged, from the
 /// same `resolve_stage_data` step that built them.
 pub(crate) fn resolve_lp_build_inputs<'a>(
     system: &System,
-    load_bus_ids: &[EntityId],
+    load_ids: &[EntityId],
     production_models: &ProductionModelSet,
     study_dims: &'a StudyDimensions,
     time_value: &'a TimeValue,
@@ -202,10 +213,10 @@ pub(crate) fn resolve_lp_build_inputs<'a>(
     let n_study = system.stages().iter().filter(|s| s.id >= 0).count();
     let positions = EntityPositions::build(system);
     LpBuildInputs {
-        load_bus_indices: resolve_load_bus_indices(&positions, load_bus_ids),
+        load_bus_indices: resolve_load_bus_indices(system, &positions, load_ids),
         positions,
         filling_v_target: resolve_filling_v_target(system),
-        deterministic_load_models: resolve_deterministic_load_models(system, load_bus_ids),
+        deterministic_load_models: resolve_deterministic_load_models(system, load_ids),
         diversion_upstream: resolve_diversion_upstream(system.hydros()),
         tailrace_lateral: resolve_tailrace_lateral(system.hydros()),
         hydro_productivities_per_stage: resolve_hydro_productivities_per_stage(
@@ -224,8 +235,8 @@ pub(crate) fn resolve_lp_build_inputs<'a>(
 /// The in-sample load-noise membership list, for a caller with no stochastic
 /// context to resolve it from directly ([`build_stage_templates_resolving_layout`]).
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn resolve_in_sample_load_bus_ids(system: &System) -> Vec<EntityId> {
-    system.load_noise_member_bus_ids(novomodelo_core::scenario::SamplingScheme::InSample)
+pub(crate) fn resolve_in_sample_load_ids(system: &System) -> Vec<EntityId> {
+    system.load_noise_member_ids(novomodelo_core::scenario::SamplingScheme::InSample)
 }
 
 /// Test/integration-only convenience wrapper over [`build_stage_templates`]:
@@ -289,7 +300,7 @@ pub fn build_stage_templates_resolving_layout(
     .map_err(|e| SddpError::Validation(e.to_string()))?;
     let inputs = resolve_lp_build_inputs(
         system,
-        &resolve_in_sample_load_bus_ids(system),
+        &resolve_in_sample_load_ids(system),
         production_models,
         &study_dims,
         &time_value,
@@ -338,15 +349,19 @@ mod tests {
     use std::collections::BTreeMap;
 
     use novomodelo_core::entities::hydro::HydroPenalties;
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         EntityId, FillingConfig, Hydro, HydroStorage, InitialConditions, ResolvedBounds,
         SystemBuilder, TailraceFlow, TailraceFlowInfluence,
     };
 
-    use super::{build_filling_v_target, resolve_filling_v_target, resolve_tailrace_lateral};
+    use super::{
+        build_filling_v_target, resolve_filling_v_target, resolve_load_bus_indices,
+        resolve_tailrace_lateral,
+    };
     use crate::block_clock::{BlockClock, M3S_TO_HM3};
     use crate::lp::builder::ResolvedTailraceLateral;
-    use crate::lp::indexer::HydroSys;
+    use crate::lp::indexer::{EntityPositions, HydroSys};
     use crate::test_support::build_with_resolved_tables;
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
 
@@ -680,5 +695,29 @@ mod tests {
             resolved[2].outflow,
             vec![(HydroSys::new(1), 0.5), (HydroSys::new(0), 0.25)]
         );
+    }
+
+    #[test]
+    fn a_load_resolves_to_the_position_of_its_bus_not_of_its_own_id() {
+        let system = SystemBuilder::new()
+            .buses(
+                [1, 2, 5]
+                    .into_iter()
+                    .map(|id| builders::make_bus(EntityId(id), BusSpec::default()))
+                    .collect(),
+            )
+            .loads(vec![make_load(LoadSpec {
+                id: 5,
+                name: "L5".into(),
+                bus_id: 2,
+            })])
+            .build()
+            .expect("valid system");
+        let positions = EntityPositions::build(&system);
+
+        let indices = resolve_load_bus_indices(&system, &positions, &[EntityId(5)]);
+
+        assert_eq!(indices, [positions.bus(EntityId(2)).unwrap()]);
+        assert_ne!(indices, [positions.bus(EntityId(5)).unwrap()]);
     }
 }

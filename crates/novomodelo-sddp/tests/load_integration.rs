@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::sync::mpsc;
 
 use chrono::NaiveDate;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     DeficitSegment, EntityId, SystemBuilder, TrainingEvent,
     entities::hydro::{HydroGenerationModel, HydroPenalties},
@@ -136,7 +137,7 @@ impl SolverInterface for MockSolver {
 
 /// Build a `System` with 1 bus, 1 hydro, `n_stages` stages, and optionally
 /// stochastic load. `load_std_mw == 0.0` yields deterministic load, so the
-/// returned context reports `n_load_buses() == 0`. The correlation model is left
+/// returned context reports `n_loads() == 0`. The correlation model is left
 /// empty on purpose: `build_stochastic_context` treats that as independent
 /// (identity) correlation.
 fn build_system_with_load(
@@ -251,7 +252,7 @@ fn build_system_with_load(
 
     let load_models: Vec<LoadModel> = (0..n_stages)
         .map(|i| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id: i as i32,
             mean_mw: load_mean_mw,
             std_mw: load_std_mw,
@@ -266,6 +267,11 @@ fn build_system_with_load(
 
     SystemBuilder::new()
         .buses(vec![bus])
+        .loads(vec![make_load(LoadSpec {
+            id: 0,
+            name: "B0".to_string(),
+            bus_id: 0,
+        })])
         .hydros(vec![hydro])
         .stages(stages)
         .inflow_models(inflow_models)
@@ -334,23 +340,23 @@ fn iteration_limit(limit: u64) -> StoppingRuleSet {
 // Tests
 // ===========================================================================
 
-/// Verify that `build_stochastic_context` reports `n_load_buses() == 1` when
-/// the system has a `LoadModel` with `std_mw > 0`, and `n_load_buses() == 0`
+/// Verify that `build_stochastic_context` reports `n_loads() == 1` when
+/// the system has a `LoadModel` with `std_mw > 0`, and `n_loads() == 0`
 /// when `std_mw == 0.0` (deterministic load).
 #[test]
 fn test_stochastic_load_context_construction() {
     let stochastic_ctx = build_context_with_load(2, 500.0, 50.0);
     assert_eq!(
-        stochastic_ctx.n_load_buses(),
+        stochastic_ctx.n_loads(),
         1,
-        "n_load_buses must be 1 when std_mw=50.0 > 0"
+        "n_loads must be 1 when std_mw=50.0 > 0"
     );
 
     let deterministic_ctx = build_context_with_load(2, 500.0, 0.0);
     assert_eq!(
-        deterministic_ctx.n_load_buses(),
+        deterministic_ctx.n_loads(),
         0,
-        "n_load_buses must be 0 when std_mw=0.0"
+        "n_loads must be 0 when std_mw=0.0"
     );
 }
 
@@ -361,11 +367,7 @@ fn test_stochastic_load_training_completes() {
     let n_stages = 2usize;
     let stochastic = build_context_with_load(n_stages, 500.0, 50.0);
 
-    assert_eq!(
-        stochastic.n_load_buses(),
-        1,
-        "pre-condition: n_load_buses must be 1"
-    );
+    assert_eq!(stochastic.n_loads(), 1, "pre-condition: n_loads must be 1");
 
     let state = state_layout_for(1, 0);
     let templates = vec![minimal_template(); n_stages];
@@ -475,7 +477,7 @@ fn test_stochastic_load_training_completes() {
 }
 
 /// Verify that a training run with deterministic load (`std_mw=0.0`) produces
-/// `n_load_buses() == 0` and completes successfully.
+/// `n_loads() == 0` and completes successfully.
 ///
 /// With no stochastic load buses the system behaves identically to the
 /// no-load-model baseline from `integration.rs`.
@@ -485,9 +487,9 @@ fn test_deterministic_load_training_matches_baseline() {
     let stochastic = build_context_with_load(n_stages, 500.0, 0.0);
 
     assert_eq!(
-        stochastic.n_load_buses(),
+        stochastic.n_loads(),
         0,
-        "pre-condition: deterministic load must yield n_load_buses=0"
+        "pre-condition: deterministic load must yield n_loads=0"
     );
 
     let state = state_layout_for(1, 0);

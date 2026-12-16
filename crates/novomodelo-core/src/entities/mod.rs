@@ -6,6 +6,7 @@ pub mod bus;
 pub mod energy_contract;
 pub mod hydro;
 pub mod line;
+pub mod load;
 pub mod non_controllable;
 pub mod pumping_station;
 pub mod thermal;
@@ -18,6 +19,7 @@ pub use hydro::{
     TailraceModel, TailracePoint, has_turbine_capacity,
 };
 pub use line::Line;
+pub use load::Load;
 pub use non_controllable::NonControllableSource;
 pub use pumping_station::PumpingStation;
 pub use thermal::{AnticipatedConfig, Thermal};

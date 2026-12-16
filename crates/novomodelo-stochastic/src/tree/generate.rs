@@ -26,13 +26,13 @@ use crate::{
 };
 
 /// Per-class entity counts splitting the flat noise vector into segments for
-/// independent spectral correlation. Layout is `[hydros | load buses | NCS]`.
+/// independent spectral correlation. Layout is `[hydros | loads | NCS]`.
 #[derive(Debug, Clone, Copy)]
 pub struct ClassDimensions {
     /// Hydro (inflow) entities.
     pub n_hydros: usize,
-    /// Stochastic load-bus (load) entities.
-    pub n_load_buses: usize,
+    /// Number of loads in the noise vector.
+    pub n_loads: usize,
     /// Stochastic NCS entities.
     pub n_ncs: usize,
 }
@@ -42,7 +42,7 @@ impl ClassDimensions {
     #[must_use]
     #[inline]
     pub fn total(&self) -> usize {
-        self.n_hydros + self.n_load_buses + self.n_ncs
+        self.n_hydros + self.n_loads + self.n_ncs
     }
 
     /// The hydro segment's range within the noise vector.
@@ -52,37 +52,37 @@ impl ClassDimensions {
         0..self.n_hydros
     }
 
-    /// The load-bus segment's range within the noise vector.
+    /// The load segment's range within the noise vector.
     #[must_use]
     #[inline]
-    pub fn load_bus_range(&self) -> Range<usize> {
-        self.n_hydros..self.n_hydros + self.n_load_buses
+    pub fn load_range(&self) -> Range<usize> {
+        self.n_hydros..self.n_hydros + self.n_loads
     }
 
     /// The NCS segment's range within the noise vector.
     #[must_use]
     #[inline]
     pub fn ncs_range(&self) -> Range<usize> {
-        let start = self.load_bus_range().end;
+        let start = self.load_range().end;
         start..start + self.n_ncs
     }
 
-    /// Splits `noise` into its `[hydros | load buses | NCS]` segments.
+    /// Splits `noise` into its `[hydros | loads | NCS]` segments.
     ///
     /// # Panics
     ///
-    /// Panics if `noise.len() < self.n_hydros + self.n_load_buses`.
+    /// Panics if `noise.len() < self.n_hydros + self.n_loads`.
     #[inline]
     pub fn split_segments_mut<'b>(
         &self,
         noise: &'b mut [f64],
     ) -> (&'b mut [f64], &'b mut [f64], &'b mut [f64]) {
         let (hydro, rest) = noise.split_at_mut(self.n_hydros);
-        let (load, ncs) = rest.split_at_mut(self.n_load_buses);
+        let (load, ncs) = rest.split_at_mut(self.n_loads);
         (hydro, load, ncs)
     }
 
-    /// Asserts `entity_order` observes the `[hydros | load buses | NCS]`
+    /// Asserts `entity_order` observes the `[hydros | loads | NCS]`
     /// partition contract shared by every noise-generation entry point.
     ///
     /// # Panics
@@ -92,7 +92,7 @@ impl ClassDimensions {
         assert_eq!(
             self.total(),
             entity_order.len(),
-            "entity_order length ({}) must equal dims.n_hydros + dims.n_load_buses + dims.n_ncs ({})",
+            "entity_order length ({}) must equal dims.n_hydros + dims.n_loads + dims.n_ncs ({})",
             entity_order.len(),
             self.total(),
         );
@@ -392,7 +392,7 @@ pub fn unmatched_stage_noise(
 /// returns an error; the other methods are supported. Per-stage opening counts
 /// and `noise_group_ids` sharing are described on [`OpeningTreeGenerationInputs`].
 ///
-/// `entity_order` must have layout `[hydros | load buses | NCS]`.
+/// `entity_order` must have layout `[hydros | loads | NCS]`.
 ///
 /// # Errors
 ///
@@ -599,7 +599,7 @@ mod tests {
             &entity_order,
             ClassDimensions {
                 n_hydros: entity_ids.len(),
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -638,7 +638,7 @@ mod tests {
             &entity_order,
             ClassDimensions {
                 n_hydros: entity_ids.len(),
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -649,11 +649,11 @@ mod tests {
     fn class_dimensions_ranges_and_split_match_the_layout() {
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 3,
         };
         assert_eq!(dims.hydro_range(), 0..2);
-        assert_eq!(dims.load_bus_range(), 2..2);
+        assert_eq!(dims.load_range(), 2..2);
         assert_eq!(dims.ncs_range(), 2..5);
         assert_eq!(dims.total(), 5);
 
@@ -673,7 +673,7 @@ mod tests {
 
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         let tree1 = generate_opening_tree(
@@ -714,7 +714,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -743,7 +743,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -786,7 +786,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -818,7 +818,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -847,7 +847,7 @@ mod tests {
         let corr = identity_correlation(&[1]);
         let dims = ClassDimensions {
             n_hydros: 1,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -883,7 +883,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3), EntityId(4)];
         let dims = ClassDimensions {
             n_hydros: 4,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -918,7 +918,7 @@ mod tests {
         let corr = correlated_correlation(&[1, 2], 0.8);
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -958,7 +958,7 @@ mod tests {
         let entity_order = vec![EntityId(1)];
         let dims = ClassDimensions {
             n_hydros: 1,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -995,7 +995,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1035,7 +1035,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1082,7 +1082,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1159,7 +1159,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1194,7 +1194,7 @@ mod tests {
         let entity_order: Vec<EntityId> = (1..=21_202).map(EntityId).collect();
         let dims = ClassDimensions {
             n_hydros: 21_202, // one above MAX_SOBOL_DIM = 21_201
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1235,7 +1235,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1280,7 +1280,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3)];
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1317,7 +1317,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1405,7 +1405,7 @@ mod tests {
             &entity_order,
             ClassDimensions {
                 n_hydros,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
             &OpeningTreeGenerationInputs {
@@ -1455,7 +1455,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1535,7 +1535,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2), EntityId(3), EntityId(4)];
         let dims = ClassDimensions {
             n_hydros,
-            n_load_buses: n_load,
+            n_loads: n_load,
             n_ncs,
         };
 
@@ -1585,7 +1585,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1701,7 +1701,7 @@ mod tests {
         let entity_order = vec![EntityId(1)];
         let dims = ClassDimensions {
             n_hydros: 1,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         let external_counts = [2usize, 10, 5];
@@ -1732,7 +1732,7 @@ mod tests {
         let entity_order = vec![EntityId(1)];
         let dims = ClassDimensions {
             n_hydros: 1,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1772,7 +1772,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         let external_counts = [3usize];
@@ -1808,7 +1808,7 @@ mod tests {
         let entity_order = vec![EntityId(1)];
         let dims = ClassDimensions {
             n_hydros: 1,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         // 2 stages but only 1 count — must panic.
@@ -1845,7 +1845,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -1900,7 +1900,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         let all_same_group = [0u32, 0, 0, 0];
@@ -1947,7 +1947,7 @@ mod tests {
         let entity_order = vec![EntityId(1), EntityId(2)];
         let dims = ClassDimensions {
             n_hydros: 2,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
         let two_groups = [0u32, 0, 1, 1];
@@ -2003,7 +2003,7 @@ mod tests {
         let entity_order: Vec<EntityId> = entity_ids.iter().map(|&id| EntityId(id)).collect();
         let dims = ClassDimensions {
             n_hydros: 3,
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         };
 
@@ -2047,7 +2047,7 @@ mod tests {
 
     const SEVEN_DIMS: ClassDimensions = ClassDimensions {
         n_hydros: 5,
-        n_load_buses: 1,
+        n_loads: 1,
         n_ncs: 1,
     };
 
@@ -2647,7 +2647,7 @@ mod tests {
         let entity_order = [EntityId(6), EntityId(7)];
         let dims = ClassDimensions {
             n_hydros: 0,
-            n_load_buses: 1,
+            n_loads: 1,
             n_ncs: 1,
         };
         let correlation = DecomposedCorrelation::empty();

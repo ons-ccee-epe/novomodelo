@@ -21,6 +21,7 @@ use chrono::{NaiveDate, TimeDelta};
 use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
 use novomodelo_core::scenario::{InflowModel, LoadModel};
 use novomodelo_core::temporal::{Block, Stage};
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     AnticipatedCommitmentHistory, EntityId, HydroPenalties, HydroStorage, InitialConditions,
     ResolvedBounds, SystemBuilder,
@@ -195,7 +196,7 @@ fn build_system_and_bounds() -> (novomodelo_core::System, ResolvedBounds) {
 
     let load_models: Vec<LoadModel> = (0..N_STAGES)
         .map(|i| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: i as i32,
             mean_mw: 150.0,
             std_mw: 0.0,
@@ -222,6 +223,11 @@ fn build_system_and_bounds() -> (novomodelo_core::System, ResolvedBounds) {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(vec![make_load(LoadSpec {
+                    id: 1,
+                    name: "B1".to_string(),
+                    bus_id: 1,
+                })])
                 .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())

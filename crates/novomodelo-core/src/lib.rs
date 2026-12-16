@@ -70,8 +70,9 @@ pub use constraints::training_event::{
 pub use entities::{
     AnticipatedConfig, Bus, ContractType, DeficitSegment, DiversionChannel, EfficiencyModel,
     EnergyContract, FillingConfig, HydraulicLossesModel, Hydro, HydroGenerationModel,
-    HydroPenalties, HydroUnitGroup, Line, NonControllableSource, PumpingStation, TailraceFlow,
-    TailraceFlowInfluence, TailraceModel, TailracePoint, Thermal, has_turbine_capacity,
+    HydroPenalties, HydroUnitGroup, Line, Load, NonControllableSource, PumpingStation,
+    TailraceFlow, TailraceFlowInfluence, TailraceModel, TailracePoint, Thermal,
+    has_turbine_capacity,
 };
 pub use entity_id::EntityId;
 pub use error::ValidationError;

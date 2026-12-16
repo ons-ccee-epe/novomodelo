@@ -252,7 +252,7 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
             rows.push(ExternalLoadRow {
                 stage_id,
                 scenario_id,
-                bus_id,
+                load_id: bus_id,
                 value_mw,
             });
         }
@@ -262,20 +262,20 @@ pub fn parse_external_load_scenarios(path: &Path) -> Result<Vec<ExternalLoadRow>
         a.stage_id
             .cmp(&b.stage_id)
             .then_with(|| a.scenario_id.cmp(&b.scenario_id))
-            .then_with(|| a.bus_id.0.cmp(&b.bus_id.0))
+            .then_with(|| a.load_id.0.cmp(&b.load_id.0))
     });
 
     if let Some(window) = rows.windows(2).find(|w| {
         w[0].stage_id == w[1].stage_id
             && w[0].scenario_id == w[1].scenario_id
-            && w[0].bus_id == w[1].bus_id
+            && w[0].load_id == w[1].load_id
     }) {
         return Err(LoadError::SchemaError {
             path: path.to_path_buf(),
             field: "external_load_scenarios".to_string(),
             message: format!(
                 "duplicate row: stage_id={}, scenario_id={}, bus_id={}",
-                window[0].stage_id, window[0].scenario_id, window[0].bus_id.0,
+                window[0].stage_id, window[0].scenario_id, window[0].load_id.0,
             ),
         });
     }
@@ -618,13 +618,13 @@ mod tests {
                 .stage_id
                 .cmp(&b.stage_id)
                 .then_with(|| a.scenario_id.cmp(&b.scenario_id))
-                .then_with(|| a.bus_id.0.cmp(&b.bus_id.0));
+                .then_with(|| a.load_id.0.cmp(&b.load_id.0));
             assert!(cmp != std::cmp::Ordering::Greater, "rows not sorted");
         }
 
         assert_eq!(rows[0].stage_id, 0);
         assert_eq!(rows[0].scenario_id, 0);
-        assert_eq!(rows[0].bus_id, EntityId::from(1));
+        assert_eq!(rows[0].load_id, EntityId::from(1));
         assert!((rows[0].value_mw - 300.0).abs() < 1e-10);
     }
 

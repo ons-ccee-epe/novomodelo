@@ -4092,6 +4092,7 @@ mod deficit_cost_follows_lp {
         Block, BlockMode, NoiseMethod, ScenarioSourceConfig, Stage, StageRiskConfig,
         StageStateConfig,
     };
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         DeficitDepthOverride, DeficitSegment, EntityId, LoadModel, ResolvedDeficitDepths, System,
         SystemBuilder,
@@ -4202,7 +4203,7 @@ mod deficit_cost_follows_lp {
         let n_stages = STAGE_BLOCK_HOURS.len();
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(BUS_ID),
+                load_id: EntityId(BUS_ID),
                 stage_id: i as i32,
                 mean_mw: LOAD_MW,
                 std_mw: 0.0,
@@ -4212,6 +4213,11 @@ mod deficit_cost_follows_lp {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: BUS_ID,
+                        name: format!("L{BUS_ID}"),
+                        bus_id: BUS_ID,
+                    })])
                     .stages(stages())
                     .load_models(load_models.clone())
             },

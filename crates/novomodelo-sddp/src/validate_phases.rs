@@ -493,7 +493,7 @@ pub fn validate_study(request: ValidateRequest<'_>) -> Result<ValidatedStudy, Va
             params.cost_scale_factor,
             &params.generic_scenario,
             &prepared.stochastic.entity_order()
-                [prepared.stochastic.class_dimensions().load_bus_range()],
+                [prepared.stochastic.class_dimensions().load_range()],
         )
         .map_err(at(PrepPhase::GenericConstraints))?;
         PrepPhase::StudySetup

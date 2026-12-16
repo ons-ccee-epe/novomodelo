@@ -306,10 +306,10 @@ fn sweep_setup(
                     &changed,
                     violations,
                 );
-            } else if dims.load_bus_range().contains(&dim) {
+            } else if dims.load_range().contains(&dim) {
                 *vacuity.entry((mode_tag, "load")).or_insert(0) += 1;
                 let bus_pos = setup.inputs.stage_data.stage_templates.load_bus_indices
-                    [dim - dims.load_bus_range().start];
+                    [dim - dims.load_range().start];
                 check_load(deck_key, pos, dim, bus_pos, geom, &changed, violations);
             } else {
                 *vacuity.entry((mode_tag, "ncs")).or_insert(0) += 1;

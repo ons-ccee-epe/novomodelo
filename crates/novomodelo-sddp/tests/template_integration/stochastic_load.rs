@@ -5,7 +5,7 @@ use novomodelo_core::scenario::SamplingScheme;
 use novomodelo_core::temporal::Stage;
 
 /// A [`PrecomputedNormal`] built over `system`'s own noise-member load buses,
-/// so it satisfies the strict `n_entities() == n_load_buses` equality
+/// so it satisfies the strict `n_entities() == n_loads` equality
 /// [`build_stage_templates_resolving_layout`] now asserts.
 fn noise_member_load_normal(system: &novomodelo_core::System) -> PrecomputedNormal {
     let stages: Vec<Stage> = system
@@ -19,7 +19,7 @@ fn noise_member_load_normal(system: &novomodelo_core::System) -> PrecomputedNorm
         system.load_models(),
         &[],
         &stages,
-        &system.load_noise_member_bus_ids(SamplingScheme::InSample),
+        &system.load_noise_member_ids(SamplingScheme::InSample),
         max_blocks,
     )
     .expect("load normal builds over the noise-member buses")
@@ -61,7 +61,7 @@ fn stage_templates_load_balance_family_starts_after_the_water_rows() {
 }
 
 #[test]
-fn stage_templates_n_load_buses_matches_stochastic_buses() {
+fn stage_templates_n_loads_matches_stochastic_buses() {
     let system = two_bus_system_with_stochastic_load(1, 0, 1);
     let result = build_stage_templates_resolving_layout(
         &system,
@@ -75,9 +75,9 @@ fn stage_templates_n_load_buses_matches_stochastic_buses() {
     .expect("constant productivity ok");
 
     assert_eq!(
-        result.n_load_buses(),
+        result.n_loads(),
         1,
-        "only B2 has std_mw > 0 → n_load_buses must be 1"
+        "only B2 has std_mw > 0 → n_loads must be 1"
     );
     assert_eq!(
         result.load_bus_indices.len(),
@@ -105,13 +105,13 @@ fn stage_templates_no_load_buses_gives_zero() {
     .expect("constant productivity ok");
 
     assert_eq!(
-        result.n_load_buses(),
+        result.n_loads(),
         0,
-        "system with std_mw = 0 everywhere must give n_load_buses = 0"
+        "system with std_mw = 0 everywhere must give n_loads = 0"
     );
     assert!(
         result.load_bus_indices.is_empty(),
-        "load_bus_indices must be empty when n_load_buses = 0"
+        "load_bus_indices must be empty when n_loads = 0"
     );
     assert_eq!(
         result.geometry_per_stage.len(),

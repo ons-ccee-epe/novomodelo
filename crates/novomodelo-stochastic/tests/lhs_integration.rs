@@ -131,7 +131,7 @@ fn lhs_marginal_uniformity() {
 
     let dims = ClassDimensions {
         n_hydros: dim,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let tree = drawn_tree(42, &stages, &corr, dims);
@@ -163,7 +163,7 @@ fn lhs_no_stratum_collision() {
 
     let dims = ClassDimensions {
         n_hydros: dim,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let tree = drawn_tree(99, &stages, &corr, dims);
@@ -193,7 +193,7 @@ fn lhs_normal_statistics() {
 
     let dims = ClassDimensions {
         n_hydros: dim,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let tree = drawn_tree(12345, &stages, &corr, dims);
@@ -226,7 +226,7 @@ fn lhs_correlation_applied() {
 
     let dims = ClassDimensions {
         n_hydros: 2,
-        n_load_buses: 0,
+        n_loads: 0,
         n_ncs: 0,
     };
     let tree = drawn_tree(54321, &stages, &corr, dims);

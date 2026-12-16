@@ -340,13 +340,13 @@ impl InflowModel {
     }
 }
 
-/// Raw load seasonal statistics for a single (bus, stage) pair.
+/// Raw load seasonal statistics for a single (load, stage) pair.
 ///
 /// Stores the mean and standard deviation of load demand loaded from
 /// `load_seasonal_stats.parquet`. Load typically has no AR structure,
 /// so no lag coefficients are stored here.
 ///
-/// The `System` holds a `Vec<LoadModel>` sorted by `(bus_id, stage_id)`.
+/// The `System` holds a `Vec<LoadModel>` sorted by `(load_id, stage_id)`.
 ///
 /// See [internal-structures.md §14](../specs/data-model/internal-structures.md).
 ///
@@ -356,7 +356,7 @@ impl InflowModel {
 /// use novomodelo_core::{EntityId, scenario::LoadModel};
 ///
 /// let model = LoadModel {
-///     bus_id: EntityId(5),
+///     load_id: EntityId(5),
 ///     stage_id: 0,
 ///     mean_mw: 320.5,
 ///     std_mw: 45.0,
@@ -366,8 +366,8 @@ impl InflowModel {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LoadModel {
-    /// Bus this load model belongs to.
-    pub bus_id: EntityId,
+    /// Load this model belongs to.
+    pub load_id: EntityId,
 
     /// Declared study-stage id this model applies to (not a 0-based index).
     pub stage_id: i32,
@@ -526,7 +526,7 @@ pub struct ExternalScenarioRow {
 
 /// A single row from `scenarios/external_load_scenarios.parquet`.
 ///
-/// Each row defines the pre-computed load value for one (stage, scenario, bus)
+/// Each row defines the pre-computed load value for one (stage, scenario, load)
 /// triple. Used when [`SamplingScheme::External`] is active for load variables.
 ///
 /// # Examples
@@ -537,7 +537,7 @@ pub struct ExternalScenarioRow {
 /// let row = ExternalLoadRow {
 ///     stage_id: 0,
 ///     scenario_id: 2,
-///     bus_id: EntityId::from(3),
+///     load_id: EntityId::from(3),
 ///     value_mw: 150.0,
 /// };
 /// assert_eq!(row.scenario_id, 2);
@@ -552,8 +552,8 @@ pub struct ExternalLoadRow {
     /// Scenario index (0-based). Must be >= 0.
     pub scenario_id: i32,
 
-    /// Bus this load value belongs to.
-    pub bus_id: EntityId,
+    /// Load this value belongs to.
+    pub load_id: EntityId,
 
     /// Pre-computed load value in MW. Must be finite.
     pub value_mw: f64,
@@ -855,7 +855,7 @@ mod tests {
     #[test]
     fn load_model_is_noise_member_truth_table() {
         let make = |std_mw: f64| LoadModel {
-            bus_id: EntityId(1),
+            load_id: EntityId(1),
             stage_id: 0,
             mean_mw: 100.0,
             std_mw,

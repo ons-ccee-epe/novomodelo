@@ -500,6 +500,7 @@ mod tests {
 
     const PLANT_14_MW: f64 = 300.0;
     const BUS_1: [EntityId; 1] = [EntityId(1)];
+    const BUS_1_LOAD_1: [(EntityId, EntityId); 1] = [(EntityId(1), EntityId(1))];
 
     /// The owner of `constraints` over one study stage of one block, with plant 14, one unit
     /// group of [`PLANT_14_MW`], behind the capacities of `layer`, and bus 1, whose load is drawn
@@ -527,6 +528,7 @@ mod tests {
                 loads: LoadBuses {
                     buses_with_load: &BUS_1,
                     noise_members: &BUS_1,
+                    bus_loads: &BUS_1_LOAD_1,
                     bus_ids: &BUS_1,
                 },
             },

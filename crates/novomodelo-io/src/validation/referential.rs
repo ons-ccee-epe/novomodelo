@@ -687,12 +687,12 @@ fn check_scenario_references(
     }
 
     for (i, row) in data.external_load_scenarios.iter().enumerate() {
-        if !bus_ids.contains(&row.bus_id.0) {
+        if !bus_ids.contains(&row.load_id.0) {
             emit_dangling_ref(
                 &EXTERNAL_LOAD_ROW_BUS,
                 "ExternalLoadRow",
                 i,
-                row.bus_id.0,
+                row.load_id.0,
                 ctx,
             );
         }

@@ -2233,6 +2233,7 @@ fn none_method_records_the_untruncated_stage_cost() {
 #[allow(clippy::too_many_lines)]
 fn make_stochastic_context_1_hydro_1_load_bus(mean_mw: f64, std_mw: f64) -> StochasticContext {
     use crate::test_support::builders::{self, BusSpec, HydroSpec, StageSpec};
+    use novomodelo_core::test_support::{LoadSpec, make_load};
 
     let bus0 = builders::make_bus(
         EntityId(0),
@@ -2296,7 +2297,7 @@ fn make_stochastic_context_1_hydro_1_load_bus(mean_mw: f64, std_mw: f64) -> Stoc
         annual: None,
     };
     let load_model = LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw,
         std_mw,
@@ -2308,6 +2309,11 @@ fn make_stochastic_context_1_hydro_1_load_bus(mean_mw: f64, std_mw: f64) -> Stoc
     };
     let system = SystemBuilder::new()
         .buses(vec![bus0, bus1])
+        .loads(vec![make_load(LoadSpec {
+            id: 1,
+            name: "B1".to_string(),
+            bus_id: 1,
+        })])
         .hydros(vec![hydro])
         .stages(vec![stage])
         .inflow_models(vec![inflow_model])
@@ -2450,7 +2456,7 @@ fn test_forward_pass_parallel_infeasibility() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn forward_pass_load_noise_positive_realization() {
-    let n_load_buses = 1usize;
+    let n_loads = 1usize;
     let stochastic = make_stochastic_context_1_hydro_1_load_bus(300.0, 30.0);
     let state = test_support::state_layout(1, 0);
     let load_bus_indices = vec![0usize];
@@ -2530,7 +2536,7 @@ fn forward_pass_load_noise_positive_realization() {
 
     assert_eq!(
         ws.scratch.load_rhs_buf.len(),
-        n_load_buses,
+        n_loads,
         "load_rhs_buf must have 1 entry (1 load bus x 1 block)"
     );
     assert!(
@@ -2562,7 +2568,7 @@ fn forward_pass_load_noise_positive_realization() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn forward_pass_load_noise_clamped_to_zero() {
-    let n_load_buses = 1usize;
+    let n_loads = 1usize;
     let stochastic = make_stochastic_context_1_hydro_1_load_bus(-1000.0, 1.0);
     let state = test_support::state_layout(1, 0);
     let load_bus_indices = vec![0usize];
@@ -2642,7 +2648,7 @@ fn forward_pass_load_noise_clamped_to_zero() {
 
     assert_eq!(
         ws.scratch.load_rhs_buf.len(),
-        n_load_buses,
+        n_loads,
         "load_rhs_buf must have 1 entry (1 load bus x 1 block)"
     );
     assert_eq!(
@@ -2734,12 +2740,12 @@ fn forward_pass_no_load_buses_patches_only_inflow_rows() {
         ws.patch_buf.forward_patch_count(),
         inflow_coupling[0].touched_rows().len(),
         "forward_patch_count must equal the rows the inflow coupling shifts when \
-         n_load_buses=0, got {}",
+         n_loads=0, got {}",
         ws.patch_buf.forward_patch_count()
     );
     assert!(
         ws.scratch.load_rhs_buf.is_empty(),
-        "load_rhs_buf must be empty when n_load_buses=0"
+        "load_rhs_buf must be empty when n_loads=0"
     );
 }
 

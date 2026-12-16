@@ -212,7 +212,7 @@ mod tests {
             &entity_order,
             ClassDimensions {
                 n_hydros: entity_ids.len(),
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )

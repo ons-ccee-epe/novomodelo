@@ -114,7 +114,7 @@ fn test_fpha_model_accepted() {
     }];
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -124,6 +124,7 @@ fn test_fpha_model_accepted() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())

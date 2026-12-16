@@ -75,13 +75,13 @@ fn hash_stochastic_facts(hasher: &mut Sha256, stochastic: &StochasticContext) {
     dims.assert_partitions(order);
 
     hasher.update(stochastic.base_seed().to_le_bytes());
-    for n in [dims.n_hydros, dims.n_load_buses, dims.n_ncs] {
+    for n in [dims.n_hydros, dims.n_loads, dims.n_ncs] {
         hasher.update((n as u32).to_le_bytes());
     }
     for (position, id) in order.iter().enumerate() {
         let class: u8 = if dims.hydro_range().contains(&position) {
             0
-        } else if dims.load_bus_range().contains(&position) {
+        } else if dims.load_range().contains(&position) {
             1
         } else {
             2

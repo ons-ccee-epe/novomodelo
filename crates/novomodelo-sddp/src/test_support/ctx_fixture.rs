@@ -228,6 +228,7 @@ impl CtxFixture {
             thermals: &self.thermals,
             lines: &self.lines,
             buses: &self.buses,
+            loads: &[],
             load_models: &self.load_models,
             cascade: &self.cascade,
             hydro_cell_index: &self.hydro_cell_index,

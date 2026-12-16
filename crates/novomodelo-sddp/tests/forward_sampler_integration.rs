@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use chrono::NaiveDate;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_core::{
     DeficitSegment, EntityId, HydroPenalties, ScenarioSource, SystemBuilder,
     entities::hydro::HydroGenerationModel,
@@ -1022,7 +1023,7 @@ fn build_mixed_system(
         .collect();
     let load_models: Vec<LoadModel> = (0..3)
         .map(|i| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id: i as i32,
             mean_mw: 60.0,
             std_mw: 10.0,
@@ -1050,6 +1051,11 @@ fn build_mixed_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(vec![make_load(LoadSpec {
+                    id: 0,
+                    name: "B0".to_string(),
+                    bus_id: 0,
+                })])
                 .hydros(vec![hydro.clone()])
                 .non_controllable_sources(vec![ncs.clone()])
                 .stages(stages.clone())
@@ -1276,7 +1282,7 @@ fn build_external_load_rows(
             rows.push(ExternalLoadRow {
                 stage_id: stage as i32,
                 scenario_id: scenario as i32,
-                bus_id,
+                load_id: bus_id,
                 value_mw: 50.0 + 5.0 * (scenario as f64),
             });
         }
@@ -1418,7 +1424,7 @@ fn build_external_load_system(
         .collect();
     let load_models: Vec<LoadModel> = (0..3)
         .map(|i| LoadModel {
-            bus_id: EntityId(0),
+            load_id: EntityId(0),
             stage_id: i as i32,
             mean_mw: 60.0,
             std_mw: 10.0,
@@ -1439,6 +1445,11 @@ fn build_external_load_system(
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(vec![make_load(LoadSpec {
+                    id: 0,
+                    name: "B0".to_string(),
+                    bus_id: 0,
+                })])
                 .hydros(vec![hydro.clone()])
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())

@@ -737,7 +737,7 @@ pub(super) fn check_external_library_coherence(data: &ParsedData, ctx: &mut Vali
             "ExternalLoadRow",
             data.external_load_scenarios
                 .iter()
-                .map(|r| (r.bus_id.0, r.stage_id, r.scenario_id, r.value_mw)),
+                .map(|r| (r.load_id.0, r.stage_id, r.scenario_id, r.value_mw)),
             &resolver,
             n_stages,
             policy_graph_declared,
@@ -3617,7 +3617,7 @@ mod tests {
         let load = vec![ExternalLoadRow {
             stage_id: 5,
             scenario_id: 0,
-            bus_id: EntityId::from(1),
+            load_id: EntityId::from(1),
             value_mw: 10.0,
         }];
         let data = external_data(vec![0], vec![], load, vec![]);
@@ -3663,19 +3663,19 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 1.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 2.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 2,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 3.0,
             },
         ];
@@ -3708,19 +3708,19 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 1.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 2.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 2,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 3.0,
             },
         ];
@@ -4163,13 +4163,13 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
         ];
@@ -4262,13 +4262,13 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
         ];
@@ -4297,13 +4297,13 @@ mod tests {
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 0,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
             ExternalLoadRow {
                 stage_id: 0,
                 scenario_id: 1,
-                bus_id: EntityId::from(1),
+                load_id: EntityId::from(1),
                 value_mw: 50.0,
             },
         ];

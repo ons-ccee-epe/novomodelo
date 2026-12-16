@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** the Python stochastic summary key `n_load_buses` is now
+  `n_loads` (same value: the loads in the noise vector).
+
 ## [0.23.2] - 2026-12-08
 
 ### Changed

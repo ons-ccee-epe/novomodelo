@@ -115,14 +115,17 @@ pub(crate) struct ScenarioSources<'a> {
     pub(crate) loads: LoadBuses<'a>,
 }
 
-/// The buses with a load, the buses whose load a solve draws, and the buses of the system.
+/// The buses with a load, the loads whose value a solve draws, the load served at each bus, and
+/// the buses of the system.
 #[derive(Debug, Default)]
 pub(crate) struct LoadBuses<'a> {
     /// Ascending: a load read of any other bus is
     /// [`ResolvedGenericCoefficientsError::UnknownLoadBus`].
     pub(crate) buses_with_load: &'a [EntityId],
-    /// Ascending: the load noise members, in the order a solve's realized loads follow.
+    /// Ascending load ids: the load noise members, in the order a solve's realized loads follow.
     pub(crate) noise_members: &'a [EntityId],
+    /// `(bus, load)`, ascending by bus: the load served at each bus.
+    pub(crate) bus_loads: &'a [(EntityId, EntityId)],
     /// In system order, the bus positions of the stage LP.
     pub(crate) bus_ids: &'a [EntityId],
 }
@@ -402,8 +405,9 @@ impl ResolvedGenericCoefficients {
         );
         debug_assert!(
             sources.loads.buses_with_load.is_sorted_by(|a, b| a < b)
-                && sources.loads.noise_members.is_sorted_by(|a, b| a < b),
-            "the load buses and the noise members are binary-searched"
+                && sources.loads.noise_members.is_sorted_by(|a, b| a < b)
+                && sources.loads.bus_loads.is_sorted_by(|a, b| a.0 <= b.0),
+            "the load buses, the noise members and the bus loads are binary-searched"
         );
         let mut block_offsets = Vec::with_capacity(stage_block_counts.len() + 1);
         let mut n_cells = 0;
@@ -923,9 +927,19 @@ fn per_solve_tables(
     let load_buses = bus_readers
         .into_iter()
         .map(|(bus, reader)| {
-            let source = match loads.noise_members.binary_search(&bus) {
-                Ok(member) => Some(LoadSource::Noise { member }),
-                Err(_) => loads
+            let noise_member = loads
+                .bus_loads
+                .binary_search_by_key(&bus, |&(bus_id, _)| bus_id)
+                .ok()
+                .and_then(|at| {
+                    loads
+                        .noise_members
+                        .binary_search(&loads.bus_loads[at].1)
+                        .ok()
+                });
+            let source = match noise_member {
+                Some(member) => Some(LoadSource::Noise { member }),
+                None => loads
                     .bus_ids
                     .iter()
                     .position(|&id| id == bus)
@@ -1097,7 +1111,7 @@ mod tests {
     use novomodelo_io::{AvailabilityError, resolve_hydro_availability};
 
     use super::{
-        BoundSide, LoadBuses, NonFiniteRowBound, ResolvedGenericCoefficients,
+        BoundSide, LoadBuses, LoadSource, NonFiniteRowBound, ResolvedGenericCoefficients,
         ResolvedGenericCoefficientsError, RowBoundScratch, RowEndpoints, ScenarioSources,
         StageLoads, fold_endpoint,
     };
@@ -1749,12 +1763,14 @@ mod tests {
     }
 
     const BUS_1: [EntityId; 1] = [EntityId(1)];
+    const BUS_1_LOAD_1: [(EntityId, EntityId); 1] = [(EntityId(1), EntityId(1))];
 
     /// Bus 1 with a load drawn as noise member 0.
     fn bus_1_noise() -> LoadBuses<'static> {
         LoadBuses {
             buses_with_load: &BUS_1,
             noise_members: &BUS_1,
+            bus_loads: &BUS_1_LOAD_1,
             bus_ids: &BUS_1,
         }
     }
@@ -2126,9 +2142,11 @@ mod tests {
     #[test]
     fn a_load_value_of_a_bus_without_load_or_of_a_missing_block_is_rejected() {
         let buses_with_load = [EntityId(1), EntityId(3)];
+        let bus_loads = [(EntityId(1), EntityId(1)), (EntityId(3), EntityId(3))];
         let loads = || LoadBuses {
             buses_with_load: &buses_with_load,
             noise_members: &BUS_1,
+            bus_loads: &bus_loads,
             bus_ids: &BUS_1,
         };
         let reject = |atom: DataAtom| {
@@ -2287,6 +2305,10 @@ mod tests {
     const BUS_3_LOAD: i32 = 943;
     const BUS_2: [EntityId; 1] = [EntityId(2)];
     const BUSES_2_AND_3: [EntityId; 2] = [EntityId(2), EntityId(3)];
+    const BUSES_2_AND_3_LOADS: [(EntityId, EntityId); 2] =
+        [(EntityId(2), EntityId(2)), (EntityId(3), EntityId(3))];
+    const LOAD_5: [EntityId; 1] = [EntityId(5)];
+    const BUS_2_LOAD_5: [(EntityId, EntityId); 1] = [(EntityId(2), EntityId(5))];
 
     /// Bus 2, noise member 0, and bus 3, at position 1 of the system, whose load its
     /// load-balance rows hold.
@@ -2294,6 +2316,7 @@ mod tests {
         LoadBuses {
             buses_with_load: &BUSES_2_AND_3,
             noise_members: &BUS_2,
+            bus_loads: &BUSES_2_AND_3_LOADS,
             bus_ids: &BUSES_2_AND_3,
         }
     }
@@ -2360,6 +2383,38 @@ mod tests {
             })
             .collect();
         (entries, rows)
+    }
+
+    /// derived: load 5 is served at bus 2 and is noise member 0, so the load of bus 2 is the
+    /// realized load of member 0, here 77, and not that of a bus numbered like the load.
+    #[test]
+    fn the_load_of_a_bus_resolves_through_the_load_served_at_it() {
+        let mut c = probe();
+        c.bound_upper = Some(param(BUS_2_LOAD));
+        let rgc = build_with_loads(
+            &[c],
+            &buses_2_and_3_loads(),
+            &table(vec![], &[]),
+            &[1],
+            LoadBuses {
+                buses_with_load: &BUS_2,
+                noise_members: &LOAD_5,
+                bus_loads: &BUS_2_LOAD_5,
+                bus_ids: &BUS_2,
+            },
+        )
+        .unwrap();
+
+        let tables = rgc.per_solve_tables();
+        assert_eq!(tables.load_buses.len(), 1);
+        let (bus, source) = tables.load_buses[0];
+        assert_eq!(bus, EntityId(2));
+        assert!(matches!(source, LoadSource::Noise { member: 0 }));
+        let mut scratch = RowBoundScratch::new(tables, 1);
+        assert_eq!(
+            evaluate(&rgc, &[per_solve_row((None, None))], &[77.0], &mut scratch),
+            [(f64::NEG_INFINITY, 77.0, true)]
+        );
     }
 
     /// derived: bus 2 is noise member 0, realized at 80 and 90, and bus 3 holds the deterministic

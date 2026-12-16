@@ -1792,6 +1792,7 @@ mod assemble_csc_tests {
     reason = "the test reads non-negative CSC offsets"
 )]
 mod parameter_resolution_tests {
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_core::{
         ConstraintExpression, DeficitSegment, EntityId, GenericConstraint, ParameterKind,
         ResolvedGenericConstraintBounds, ScalarExpr, ScalarParameter, StageId, SystemBuilder,
@@ -1889,7 +1890,7 @@ mod parameter_resolution_tests {
 
         let load_models: Vec<_> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 100.0,
                 std_mw: 0.0,
@@ -1900,6 +1901,11 @@ mod parameter_resolution_tests {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 1,
+                        name: "B1".to_string(),
+                        bus_id: 1,
+                    })])
                     .thermals(vec![thermal.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())

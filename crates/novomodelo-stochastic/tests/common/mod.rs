@@ -85,7 +85,7 @@ fn inflow_entity_order_and_dims(entity_ids: &[i32]) -> (Vec<EntityId>, ClassDime
         entity_ids.iter().map(|&id| EntityId(id)).collect(),
         ClassDimensions {
             n_hydros: entity_ids.len(),
-            n_load_buses: 0,
+            n_loads: 0,
             n_ncs: 0,
         },
     )

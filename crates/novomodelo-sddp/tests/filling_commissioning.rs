@@ -1341,6 +1341,7 @@ mod filling_cut_validity {
     //! water can land on `Hf2`'s frozen-identity RHS, producing a wrong-but-compiling
     //! cut.
 
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use novomodelo_io::config::TrainingSelection;
     use std::sync::mpsc;
 
@@ -1561,7 +1562,7 @@ mod filling_cut_validity {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -1601,6 +1602,11 @@ mod filling_cut_validity {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 1,
+                        name: "B1".to_string(),
+                        bus_id: 1,
+                    })])
                     .thermals(vec![thermal_backup.clone()])
                     .hydros(hydros.clone())
                     .stages(stages.clone())
@@ -3494,6 +3500,7 @@ mod stage_volume_commissioning {
 }
 
 mod filling_past_case_end {
+    use novomodelo_core::test_support::{LoadSpec, make_load};
     use std::path::Path;
 
     use novomodelo_core::entities::{bus::DeficitSegment, hydro::FillingConfig};
@@ -3693,7 +3700,7 @@ mod filling_past_case_end {
             .collect();
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 50.0,
                 std_mw: 0.0,
@@ -3711,6 +3718,11 @@ mod filling_past_case_end {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(vec![make_load(LoadSpec {
+                        id: 1,
+                        name: "B1".to_string(),
+                        bus_id: 1,
+                    })])
                     .thermals(vec![thermal.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())

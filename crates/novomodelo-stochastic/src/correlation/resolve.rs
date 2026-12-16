@@ -144,7 +144,7 @@ impl DecomposedCorrelation {
     /// });
     /// let model = CorrelationModel { method: "spectral".to_string(), profiles, schedule: vec![] };
     /// let entity_order = [EntityId(1), EntityId(2)];
-    /// let dims = ClassDimensions { n_hydros: 2, n_load_buses: 0, n_ncs: 0 };
+    /// let dims = ClassDimensions { n_hydros: 2, n_loads: 0, n_ncs: 0 };
     /// let dc = DecomposedCorrelation::build(&model, &entity_order, dims).unwrap();
     /// ```
     pub fn build(
@@ -280,7 +280,7 @@ impl DecomposedCorrelation {
         dims.assert_partitions(entity_order);
 
         let inflow_order = &entity_order[dims.hydro_range()];
-        let load_order = &entity_order[dims.load_bus_range()];
+        let load_order = &entity_order[dims.load_range()];
         let ncs_order = &entity_order[dims.ncs_range()];
         for group_factors in factors.values_mut() {
             Self::resolve_into(group_factors, inflow_order, EntityClass::Inflow);
@@ -602,7 +602,7 @@ mod tests {
             &[EntityId(1), EntityId(2)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -628,7 +628,7 @@ mod tests {
             &[EntityId(1)],
             ClassDimensions {
                 n_hydros: 1,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -819,7 +819,7 @@ mod tests {
                 &[EntityId(1), EntityId(2), EntityId(3)],
                 ClassDimensions {
                     n_hydros: 3,
-                    n_load_buses: 0,
+                    n_loads: 0,
                     n_ncs: 0,
                 },
             )
@@ -838,7 +838,7 @@ mod tests {
                 &[EntityId(1)],
                 ClassDimensions {
                     n_hydros: 1,
-                    n_load_buses: 0,
+                    n_loads: 0,
                     n_ncs: 0,
                 },
             )
@@ -905,7 +905,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(3)],
             ClassDimensions {
                 n_hydros: 1,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 1,
             },
         )
@@ -964,7 +964,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(3)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 0,
             },
         )
@@ -1008,7 +1008,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(3)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 0,
             },
         )
@@ -1062,7 +1062,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(3), EntityId(4)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 1,
             },
         )
@@ -1113,7 +1113,7 @@ mod tests {
         ];
         let dims = ClassDimensions {
             n_hydros: 5,
-            n_load_buses: 3,
+            n_loads: 3,
             n_ncs: 2,
         };
         let dc = DecomposedCorrelation::build(&model, &entity_order, dims).unwrap();
@@ -1178,7 +1178,7 @@ mod tests {
             &order,
             ClassDimensions {
                 n_hydros: ids.len(),
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         )
@@ -1314,7 +1314,7 @@ mod tests {
             &[EntityId(1), EntityId(2)],
             ClassDimensions {
                 n_hydros: 1,
-                n_load_buses: 0,
+                n_loads: 0,
                 n_ncs: 0,
             },
         );
@@ -1328,7 +1328,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(7)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 1,
+                n_loads: 1,
                 n_ncs: 0,
             },
         )
@@ -1400,7 +1400,7 @@ mod tests {
             &[EntityId(1), EntityId(2), EntityId(7), EntityId(9)],
             ClassDimensions {
                 n_hydros: 2,
-                n_load_buses: 2,
+                n_loads: 2,
                 n_ncs: 0,
             },
         )

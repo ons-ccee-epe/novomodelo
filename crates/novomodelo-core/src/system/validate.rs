@@ -1,10 +1,10 @@
 //! Construction-time validation helpers for [`SystemBuilder::build()`](crate::SystemBuilder::build).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::{
-    Bus, EnergyContract, EntityId, Hydro, Line, NonControllableSource, PumpingStation, Stage,
-    Thermal, ValidationError,
+    Bus, EnergyContract, EntityId, ExternalLoadRow, Hydro, Line, Load, LoadModel,
+    NonControllableSource, PumpingStation, Stage, Thermal, ValidationError,
 };
 
 pub(crate) trait HasId {
@@ -42,6 +42,11 @@ impl HasId for EnergyContract {
     }
 }
 impl HasId for NonControllableSource {
+    fn entity_id(&self) -> EntityId {
+        self.id
+    }
+}
+impl HasId for Load {
     fn entity_id(&self) -> EntityId {
         self.id
     }
@@ -92,6 +97,7 @@ pub(crate) struct CrossRefEntities<'a> {
     pub(crate) pumping_stations: &'a [PumpingStation],
     pub(crate) contracts: &'a [EnergyContract],
     pub(crate) non_controllable_sources: &'a [NonControllableSource],
+    pub(crate) loads: &'a [Load],
 }
 
 /// Validate every [`EntityId`] cross-reference field against the appropriate index,
@@ -108,6 +114,7 @@ pub(crate) fn validate_cross_references(
     validate_pumping_station_refs(entities.pumping_stations, bus_index, hydro_index, errors);
     validate_contract_refs(entities.contracts, bus_index, errors);
     validate_ncs_refs(entities.non_controllable_sources, bus_index, errors);
+    validate_load_refs(entities.loads, bus_index, errors);
 }
 
 fn validate_line_refs(
@@ -254,6 +261,60 @@ fn validate_ncs_refs(
                 field_name: "bus_id",
                 referenced_id: ncs.bus_id,
                 expected_type: "Bus",
+            });
+        }
+    }
+}
+
+fn validate_load_refs(
+    loads: &[Load],
+    bus_index: &HashMap<EntityId, usize>,
+    errors: &mut Vec<ValidationError>,
+) {
+    for load in loads {
+        if !bus_index.contains_key(&load.bus_id) {
+            errors.push(ValidationError::InvalidReference {
+                source_entity_type: "Load",
+                source_id: load.id,
+                field_name: "bus_id",
+                referenced_id: load.bus_id,
+                expected_type: "Bus",
+            });
+        }
+    }
+}
+
+/// Require every load cited by `load_models` and `external_load_rows` to be declared
+/// in `load_index`, appending one error per distinct undeclared id and per record
+/// type (not per row), in first-occurrence order.
+pub(crate) fn validate_load_model_refs(
+    load_models: &[LoadModel],
+    external_load_rows: &[ExternalLoadRow],
+    load_index: &HashMap<EntityId, usize>,
+    errors: &mut Vec<ValidationError>,
+) {
+    let mut reported = BTreeSet::new();
+    for model in load_models {
+        if !load_index.contains_key(&model.load_id) && reported.insert(model.load_id) {
+            errors.push(ValidationError::InvalidReference {
+                source_entity_type: "LoadModel",
+                source_id: model.load_id,
+                field_name: "load_id",
+                referenced_id: model.load_id,
+                expected_type: "Load",
+            });
+        }
+    }
+
+    let mut reported = BTreeSet::new();
+    for row in external_load_rows {
+        if !load_index.contains_key(&row.load_id) && reported.insert(row.load_id) {
+            errors.push(ValidationError::InvalidReference {
+                source_entity_type: "ExternalLoadRow",
+                source_id: row.load_id,
+                field_name: "load_id",
+                referenced_id: row.load_id,
+                expected_type: "Load",
             });
         }
     }

@@ -14,7 +14,7 @@ use novomodelo_sddp::test_support::decks::committed_decks;
 
 fn assert_noise_segments_match_lp(label: &str, system: &System, setup: &StudySetup) {
     let stochastic = &setup.inputs.stochastic;
-    let (n_h, n_l) = (stochastic.n_hydros(), stochastic.n_load_buses());
+    let (n_h, n_l) = (stochastic.n_hydros(), stochastic.n_loads());
     let order = stochastic.entity_order();
     let hydro_ids: Vec<EntityId> = system.hydros().iter().map(|h| h.id).collect();
     let ctx = setup.stage_ctx();
@@ -73,7 +73,7 @@ fn noise_segments_match_lp_entity_sets_with_stochastic_load_and_ncs() {
         "stochastic_parallel_study must have stochastic hydro noise"
     );
     assert!(
-        setup.inputs.stochastic.n_load_buses() > 0,
+        setup.inputs.stochastic.n_loads() > 0,
         "stochastic_parallel_study must have stochastic load noise"
     );
     assert!(

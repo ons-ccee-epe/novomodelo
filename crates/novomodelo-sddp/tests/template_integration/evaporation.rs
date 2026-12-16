@@ -281,6 +281,7 @@ fn evap_negative_month_hard_floor_needs_the_capped_under_evaporation_slack() {
     }
     let system = SystemBuilder::new()
         .buses(base.buses().to_vec())
+        .loads(base.loads().to_vec())
         .hydros(vec![hydro])
         .stages(base.stages().to_vec())
         .inflow_models(base.inflow_models().to_vec())
@@ -835,7 +836,7 @@ fn evap_water_balance_only_second_hydro_has_evap() {
         })
         .collect();
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 200.0,
         std_mw: 0.0,
@@ -844,6 +845,7 @@ fn evap_water_balance_only_second_hydro_has_evap() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(hydros.clone())
                 .stages(stages.clone())
                 .inflow_models(inflow_models.clone())

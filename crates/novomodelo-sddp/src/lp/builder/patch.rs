@@ -106,7 +106,7 @@ impl PatchBuffer {
         geometry_per_stage: &[StageGeometry],
         inflow_coupling_per_stage: &[InflowCoupling],
     ) -> Self {
-        let n_load_buses = load_bus_indices.len();
+        let n_loads = load_bus_indices.len();
         let max_blocks = StageGeometry::max_blocks(geometry_per_stage);
         let inflow_patch_capacity = inflow_coupling_per_stage
             .iter()
@@ -118,7 +118,7 @@ impl PatchBuffer {
             .map(|g| g.per_solve_rows.len())
             .max()
             .unwrap_or(0);
-        let capacity = n_load_buses * max_blocks + inflow_patch_capacity + max_row_list_patches;
+        let capacity = n_loads * max_blocks + inflow_patch_capacity + max_row_list_patches;
         let col_capacity: usize = REGION_ORDER
             .into_iter()
             .filter(|&region| region.has_lp_columns())
@@ -131,7 +131,7 @@ impl PatchBuffer {
             col_indices: vec![0; col_capacity],
             col_lower: vec![0.0; col_capacity],
             col_upper: vec![0.0; col_capacity],
-            load_bus_count: n_load_buses,
+            load_bus_count: n_loads,
             max_blocks,
             max_row_list_patches,
             active_load_patches: 0,
@@ -252,7 +252,7 @@ impl PatchBuffer {
         );
     }
 
-    /// Fill `n_load_buses * n_blocks` load-balance equality patches into
+    /// Fill `n_loads * n_blocks` load-balance equality patches into
     /// the row buffer at offset `0`, addressed via `load_rows` (the stage's own
     /// load-balance row family). `load_rhs` is bus-major, block-minor matching
     /// `bus_positions` order; values are prescaled by `row_scale[row]` when
@@ -498,13 +498,13 @@ mod tests {
     // Capacity formulas (row + column buffers) across scales
     // -------------------------------------------------------------------------
 
-    /// Row capacity is `n_load_buses*max_blocks + R` and column capacity is
+    /// Row capacity is `n_loads*max_blocks + R` and column capacity is
     /// `N + n_buckets + A*K`. All formulas are exercised at zero /
     /// unit-anticipated / bucket / combined / production scales in one table
     /// so each scale stays legible via the tuple-naming failure message.
     #[test]
     fn patch_buffer_capacity_formulas() {
-        // (n, l, n_buckets, a, k, expected_row_cap, expected_col_cap); n_load_buses
+        // (n, l, n_buckets, a, k, expected_row_cap, expected_col_cap); n_loads
         // and max_blocks are exercised separately (`new_with_load_allocates_correct_capacity`),
         // so both stay 0 (and hence M*B stays 0) in every row here.
         let cases = [
@@ -916,7 +916,7 @@ mod tests {
 
     /// Load-balance row indices follow `row = load_rows.start() + bus_positions[i] * n_blocks + blk`.
     ///
-    /// With `n_load_buses=2, n_blocks=2, bus_positions=[0,1], load_rows` starting at 100:
+    /// With `n_loads=2, n_blocks=2, bus_positions=[0,1], load_rows` starting at 100:
     /// load patches start at slot 0 so indices[0..4] = [100, 101, 102, 103].
     #[test]
     fn fill_load_patches_correct_indices() {

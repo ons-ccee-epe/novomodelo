@@ -1319,7 +1319,7 @@ fn generic_constraint_two_hydros_sum_csc_entries() {
     ];
 
     let load_models = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1363,6 +1363,7 @@ fn generic_constraint_two_hydros_sum_csc_entries() {
         || {
             SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(hydros.clone())
                 .stages(vec![stage.clone()])
                 .inflow_models(inflow_models.clone())
@@ -1567,7 +1568,7 @@ fn hydro_study_system(study: HydroStudy) -> novomodelo_core::System {
         .collect();
 
     let load_models: Vec<LoadModel> = vec![LoadModel {
-        bus_id: EntityId(1),
+        load_id: EntityId(1),
         stage_id: 0,
         mean_mw: 100.0,
         std_mw: 0.0,
@@ -1577,6 +1578,7 @@ fn hydro_study_system(study: HydroStudy) -> novomodelo_core::System {
         || {
             let mut builder = SystemBuilder::new()
                 .buses(vec![bus.clone()])
+                .loads(loads_for(&[1]))
                 .hydros(study.hydros.clone())
                 .pumping_stations(study.pumping_stations.clone())
                 .stages(vec![stage.clone()])

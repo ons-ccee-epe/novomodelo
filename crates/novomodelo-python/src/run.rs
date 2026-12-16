@@ -1425,7 +1425,7 @@ pub(crate) fn stochastic_summary_to_dict<'py>(
     )?;
     dict.set_item("openings_per_stage", summary.openings_per_stage.clone())?;
     dict.set_item("n_stages", summary.n_stages)?;
-    dict.set_item("n_load_buses", summary.n_load_buses)?;
+    dict.set_item("n_loads", summary.n_loads)?;
     dict.set_item("seed", summary.seed)?;
     Ok(dict)
 }

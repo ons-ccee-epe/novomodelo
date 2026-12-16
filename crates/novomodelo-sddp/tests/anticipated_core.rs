@@ -24,6 +24,8 @@
 
 mod common;
 
+use novomodelo_core::Load;
+use novomodelo_core::test_support::{LoadSpec, make_load};
 use novomodelo_io::config::{
     Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
     InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
@@ -31,6 +33,18 @@ use novomodelo_io::config::{
     TrainingConfig, TrainingSolverConfig, UpperBoundEvaluationConfig,
 };
 use novomodelo_io::config::{SimulationSelection, TrainingSelection};
+
+fn loads_for(ids: &[i32]) -> Vec<Load> {
+    ids.iter()
+        .map(|&id| {
+            make_load(LoadSpec {
+                id,
+                name: format!("B{id}"),
+                bus_id: id,
+            })
+        })
+        .collect()
+}
 
 /// Build a [`Config`] for `iterations`-iteration training and 1-scenario
 /// deterministic simulation. More iterations let cuts sharpen so the cut
@@ -78,6 +92,7 @@ mod anticipated_backward_cut {
     //! anticipated thermal across lead_stages K = 1, 2, 3. Each K's closed-form
     //! derivation lives on its test function.
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -286,7 +301,7 @@ mod anticipated_backward_cut {
 
         let load_models: Vec<LoadModel> = (0..fixture.n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: fixture.loads_mw[i],
                 std_mw: 0.0,
@@ -317,6 +332,7 @@ mod anticipated_backward_cut {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_reg.clone(), thermal_ant.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -720,6 +736,7 @@ mod hm_distribute_conservation {
     //! `anticipated_backward_cut`'s K=1 closed-form fixture, varying only the
     //! delivery stage's declared hours between a monthly and a weekly duration.
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -901,7 +918,7 @@ mod hm_distribute_conservation {
             .iter()
             .enumerate()
             .map(|(i, &mean_mw)| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw,
                 std_mw: 0.0,
@@ -927,6 +944,7 @@ mod hm_distribute_conservation {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_reg.clone(), thermal_ant.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -1068,6 +1086,7 @@ mod anticipated_pre_horizon_seed_delivery {
     //! and that the observed cost stays under a per-K analytical upper bound. Each
     //! K's derivation and cost bound live on its test function.
 
+    use super::loads_for;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -1310,7 +1329,7 @@ mod anticipated_pre_horizon_seed_delivery {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: fixture.bus_id,
+                load_id: fixture.bus_id,
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -1353,6 +1372,7 @@ mod anticipated_pre_horizon_seed_delivery {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[fixture.bus_id.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -1930,6 +1950,7 @@ mod anticipated_d_t_saturation {
     //! commitment-hold delivery `committed_at(t) ≈ decision_at(t − K)`. Each K's
     //! economic-reasoning derivation lives on its test function.
 
+    use super::loads_for;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -2161,7 +2182,7 @@ mod anticipated_d_t_saturation {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: fixture.bus_id,
+                load_id: fixture.bus_id,
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -2193,6 +2214,7 @@ mod anticipated_d_t_saturation {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[fixture.bus_id.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -2434,6 +2456,7 @@ mod anticipated_forward_pass {
     //! pass reads these outgoing columns by identity
     //! (`StateSpace::state_to_lp_column`), with no Rust-side shift step.
 
+    use super::loads_for;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
     };
@@ -2618,7 +2641,7 @@ mod anticipated_forward_pass {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -2653,6 +2676,7 @@ mod anticipated_forward_pass {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -2985,6 +3009,7 @@ mod anticipated_closed_form_lb_k1_single_thermal {
     //! arithmetic noise on a future libhighs upgrade, switch to the relative
     //! tolerance assertion (`rel_diff < 1e-12`).
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -3138,7 +3163,7 @@ mod anticipated_closed_form_lb_k1_single_thermal {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: D_LOAD,
                 std_mw: 0.0,
@@ -3165,6 +3190,7 @@ mod anticipated_closed_form_lb_k1_single_thermal {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -3380,6 +3406,7 @@ mod lead_time_single_decider_end_to_end {
     //! `T* = H·[c_b·D + c_a·D + c_b·max(0,D-D) + c_a·D + c_b·max(0,D-D)]
     //!     = H·D·(c_b + 2·c_a)`.
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -3508,7 +3535,7 @@ mod lead_time_single_decider_end_to_end {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: D_LOAD,
                 std_mw: 0.0,
@@ -3535,6 +3562,7 @@ mod lead_time_single_decider_end_to_end {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -3668,6 +3696,7 @@ mod anticipated_numerical_reconciliation_k2 {
     //! The 5/6/7 entity IDs are distinct from the K=2 and K=3 saturation tests so
     //! combined nextest runs give unambiguous per-entity failure attribution.
 
+    use super::loads_for;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -3868,7 +3897,7 @@ mod anticipated_numerical_reconciliation_k2 {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 150.0,
                 std_mw: 0.0,
@@ -3916,6 +3945,7 @@ mod anticipated_numerical_reconciliation_k2 {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -4066,6 +4096,7 @@ mod anticipated_bridge_st_cruz_nova_k1 {
     //! The 60-series entity IDs are distinct from the other anticipated tests so
     //! combined nextest runs give unambiguous per-entity failure attribution.
 
+    use super::loads_for;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -4262,7 +4293,7 @@ mod anticipated_bridge_st_cruz_nova_k1 {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 250.0,
                 std_mw: 0.0,
@@ -4301,6 +4332,7 @@ mod anticipated_bridge_st_cruz_nova_k1 {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -4455,6 +4487,7 @@ mod anticipated_convergence_slow {
     //! 5%) accommodates the anticipated ring-buffer variance source that is absent
     //! in the pure-hydro convergence test.
 
+    use super::loads_for;
     use chrono::{NaiveDate, TimeDelta};
     use novomodelo_core::entities::{
         bus::DeficitSegment, hydro::HydroGenerationModel, thermal::AnticipatedConfig,
@@ -4638,7 +4671,7 @@ mod anticipated_convergence_slow {
 
         let load_models: Vec<LoadModel> = (0..n_stages)
             .map(|i| LoadModel {
-                bus_id: EntityId(1),
+                load_id: EntityId(1),
                 stage_id: i as i32,
                 mean_mw: 220.0,
                 std_mw: 0.0,
@@ -4673,6 +4706,7 @@ mod anticipated_convergence_slow {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[1]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .hydros(vec![hydro.clone()])
                     .stages(stages.clone())
@@ -4863,6 +4897,7 @@ mod a1b_value_cut_identity_anchor {
     //! anticipated-ring cuts. This module pins that equivalence end-to-end
     //! (train + simulate) as the A-1(b) value/cut-identity anchor.
 
+    use super::loads_for;
     use novomodelo_core::HorizonGraph;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
@@ -4994,7 +5029,7 @@ mod a1b_value_cut_identity_anchor {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: LOAD_MW,
                 std_mw: 0.0,
@@ -5030,6 +5065,7 @@ mod a1b_value_cut_identity_anchor {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![backup.clone(), anticipated.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -5271,6 +5307,7 @@ mod a1c_stage_count_mode_anchor {
     //! Every expected decider below is hand-derived from the calendar; the
     //! cumulative stage-ends are `[730, 1460, 2190, 2910, 3654, 4374]`.
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -5546,7 +5583,7 @@ mod a1c_stage_count_mode_anchor {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: D_LOAD,
                 std_mw: 0.0,
@@ -5571,6 +5608,7 @@ mod a1c_stage_count_mode_anchor {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![thermal_ant.clone(), thermal_backup.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -5692,6 +5730,7 @@ mod anticipated_ring_axis_regressions {
     //!   Sizing from `occupancy` alone leaves the last pre-study seed aliased
     //!   onto an earlier slot when few post-study deliveries recycle the ring.
 
+    use super::loads_for;
     use chrono::NaiveDate;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
@@ -5835,7 +5874,7 @@ mod anticipated_ring_axis_regressions {
     fn load_models() -> Vec<LoadModel> {
         (0..N_STUDY_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: LOAD_MW,
                 std_mw: 0.0,
@@ -5930,6 +5969,7 @@ mod anticipated_ring_axis_regressions {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![
                         anticipated_thermal(AnticipatedConfig::LeadTime(COLLISION_LEAD_HOURS)),
                         backup_thermal(),
@@ -6071,6 +6111,7 @@ mod anticipated_ring_axis_regressions {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![
                         anticipated_thermal(AnticipatedConfig::LeadTime(CLOSURE_LEAD_HOURS)),
                         backup_thermal(),
@@ -6328,6 +6369,7 @@ mod anticipated_ring_axis_regressions {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(bn_thermals(BN_WITH_POST_LEAD_HOURS))
                     .stages(bn_uniform_study_stages())
                     .load_models(load_models())
@@ -6358,6 +6400,7 @@ mod anticipated_ring_axis_regressions {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(bn_thermals(BN_STUDY_ONLY_LEAD_HOURS))
                     .stages(bn_uniform_study_stages())
                     .load_models(load_models())
@@ -6606,6 +6649,7 @@ mod anticipated_no_boundary_fixed_value_inertness {
     //! deck: it directly measures the fixed value's effect on the solved cost
     //! rather than an absolute number that could coincidentally match.
 
+    use super::loads_for;
     use novomodelo_core::entities::{bus::DeficitSegment, thermal::AnticipatedConfig};
     use novomodelo_core::scenario::LoadModel;
     use novomodelo_core::temporal::{
@@ -6726,7 +6770,7 @@ mod anticipated_no_boundary_fixed_value_inertness {
         // thermal is needed to balance either stage.
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: if i == DELIVERY_STAGE { REPLAY_MW } else { 0.0 },
                 std_mw: 0.0,
@@ -6755,6 +6799,7 @@ mod anticipated_no_boundary_fixed_value_inertness {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(vec![thermal_ant.clone()])
                     .stages(stages.clone())
                     .load_models(load_models.clone())
@@ -6847,6 +6892,7 @@ mod fixed_delivery_output {
     //! for the canonical-order and declaration-order-invariance regressions.
     //! No training solve: [`build_fixed_delivery_rows`] reads only the
     //! resolved input the setup already carries.
+    use super::loads_for;
     use novomodelo_io::constraints::ScenarioLayer;
 
     use chrono::{NaiveDate, TimeDelta};
@@ -6994,7 +7040,7 @@ mod fixed_delivery_output {
 
         let load_models: Vec<LoadModel> = (0..N_STAGES)
             .map(|i| LoadModel {
-                bus_id: BUS_ID,
+                load_id: BUS_ID,
                 stage_id: i as i32,
                 mean_mw: 0.0,
                 std_mw: 0.0,
@@ -7023,6 +7069,7 @@ mod fixed_delivery_output {
             || {
                 SystemBuilder::new()
                     .buses(vec![bus.clone()])
+                    .loads(loads_for(&[BUS_ID.0]))
                     .thermals(thermals.clone())
                     .stages(stages.clone())
                     .load_models(load_models.clone())

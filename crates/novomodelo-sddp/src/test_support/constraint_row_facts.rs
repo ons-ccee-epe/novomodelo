@@ -330,7 +330,7 @@ fn stage_facts(
         .collect();
     rows.sort_by_key(|facts| (facts.constraint_id, facts.block_id));
 
-    let n_loads = stage_data.stage_templates.n_load_buses() * n_blks;
+    let n_loads = stage_data.stage_templates.n_loads() * n_blks;
     let probes = probes
         .iter()
         .enumerate()
