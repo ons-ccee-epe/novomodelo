@@ -33,7 +33,6 @@ use crate::{
     forward::{
         EnumeratedForwardResult, EnumeratedForwardScratch, EnumeratedParams, ForwardRecording,
         ForwardResult, StageKey, run_enumerated_forward, run_forward_stage,
-        run_forward_stage_recorded,
     },
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodePos, StageIdx, Traversal, advance_sampled_node},
@@ -970,36 +969,28 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                     node,
                 };
                 ws.solver.statistics_into(&mut ws.forward_stats.before);
-                let stage_cost = match &recorded {
-                    Some((recording, lookups)) => {
-                        let ids = SimStageIds::at(params.ctx, node_graph, t, node, s32);
-                        let mut stage_result = None;
-                        let stage_cost = run_forward_stage_recorded(
-                            ws,
-                            basis_slice,
-                            params.ctx,
-                            params.training_ctx,
-                            &key,
-                            worker_records,
-                            StageRecording {
-                                extraction: recording.extraction,
-                                lookups,
-                                ids: &ids,
-                                out: &mut stage_result,
-                            },
-                        )?;
-                        pass_stages.extend(stage_result);
-                        stage_cost
-                    }
-                    None => run_forward_stage(
-                        ws,
-                        basis_slice,
-                        params.ctx,
-                        params.training_ctx,
-                        &key,
-                        worker_records,
-                    )?,
-                };
+                let ids = recorded
+                    .as_ref()
+                    .map(|_| SimStageIds::at(params.ctx, node_graph, t, node, s32));
+                let mut stage_result = None;
+                let stage_cost = run_forward_stage(
+                    ws,
+                    basis_slice,
+                    params.ctx,
+                    params.training_ctx,
+                    &key,
+                    worker_records,
+                    recorded
+                        .as_ref()
+                        .zip(ids.as_ref())
+                        .map(|((recording, lookups), ids)| StageRecording {
+                            extraction: recording.extraction,
+                            lookups,
+                            ids,
+                            out: &mut stage_result,
+                        }),
+                )?;
+                pass_stages.extend(stage_result);
                 trial_lag_chains[local_m].capture_from(&ws.scratch);
                 ws.solver.statistics_into(&mut ws.forward_stats.after);
                 let stats = &mut ws.forward_stats;

@@ -64,7 +64,7 @@ fn write_tree(out: &Path, metadata: &[(&str, &str)], cell: f64, committed: &[u32
     for (rel, cell) in tables {
         write_table(out, &rel, &[Some(f64::NAN), Some(cell), None], metadata);
     }
-    let sidecar = json!({"iterations": {"method": "all"}, "committed_iterations": committed});
+    let sidecar = json!({"iterations": {"method": "listed", "values": committed}, "committed_iterations": committed});
     fs::write(metadata_file(out), sidecar.to_string()).unwrap();
     let dictionary = dictionary_file(out);
     fs::create_dir_all(dictionary.parent().unwrap()).unwrap();

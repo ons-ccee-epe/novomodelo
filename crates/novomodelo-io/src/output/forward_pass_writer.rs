@@ -110,18 +110,37 @@ pub struct ForwardPassSummaryRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum ExportedIterations {
-    /// Every iteration.
-    All,
-    /// The listed iterations.
+    /// Exactly the listed iterations.
     Listed {
         /// Selected iteration indices.
         values: Vec<u64>,
     },
-    /// The last `count` iterations of the run.
+    /// Every iteration is recorded and only the newest `count` committed ones stay.
     Rolling {
-        /// Number of trailing iterations kept.
+        /// Number of newest committed iterations kept.
         count: u64,
     },
+}
+
+impl ExportedIterations {
+    /// Whether the passes of `iteration` are recorded.
+    #[must_use]
+    pub fn records(&self, iteration: u64) -> bool {
+        match self {
+            Self::Rolling { .. } => true,
+            Self::Listed { values } => values.contains(&iteration),
+        }
+    }
+
+    /// Whether a committed `iteration` stays exported once the iterations up to
+    /// `committed_through` are committed.
+    #[must_use]
+    pub fn retains(&self, iteration: u64, committed_through: u64) -> bool {
+        match self {
+            Self::Listed { .. } => self.records(iteration),
+            Self::Rolling { count } => iteration.saturating_add(*count) > committed_through,
+        }
+    }
 }
 
 /// Content of `training/forward_passes/metadata.json`.
@@ -438,7 +457,7 @@ mod tests {
     use super::*;
     use crate::output::file_registry::FileLayout;
     use crate::output::file_registry::OUTPUT_FILES;
-    use crate::output::schemas::OUTPUT_SCHEMAS;
+    use crate::output::schemas::schema_entry;
     use crate::output::simulation_writer::SimulationParquetWriter;
     use crate::test_support::output::read_first_batch;
     use crate::test_support::output::simulation::{make_scenario_payload, make_test_system};
@@ -463,9 +482,7 @@ mod tests {
             .iter()
             .find(|row| row.path == path)
             .unwrap_or_else(|| panic!("{path}: no OUTPUT_FILES row"));
-        let schema = OUTPUT_SCHEMAS
-            .iter()
-            .find(|schema| schema.name == row.schema)
+        let schema = schema_entry(row.schema)
             .unwrap_or_else(|| panic!("{path}: schema {:?} not registered", row.schema));
         (schema.schema_fn)()
     }
@@ -788,11 +805,59 @@ mod tests {
     }
 
     #[test]
+    fn listed_records_exactly_its_iterations() {
+        let listed = ExportedIterations::Listed { values: vec![2, 5] };
+        assert!(listed.records(2));
+        assert!(listed.records(5));
+        assert!(!listed.records(1));
+        assert!(!listed.records(3));
+    }
+
+    #[test]
+    fn an_empty_list_records_nothing() {
+        assert!(!ExportedIterations::Listed { values: Vec::new() }.records(1));
+    }
+
+    #[test]
+    fn rolling_records_every_iteration() {
+        let rolling = ExportedIterations::Rolling { count: 3 };
+        assert!(rolling.records(1));
+        assert!(rolling.records(2));
+        assert!(rolling.records(100));
+    }
+
+    #[test]
+    fn rolling_retains_exactly_the_newest_committed_iterations() {
+        let rolling = ExportedIterations::Rolling { count: 3 };
+        for iteration in 8..=10 {
+            assert!(rolling.retains(iteration, 10), "iteration {iteration}");
+        }
+        assert!(!rolling.retains(7, 10));
+    }
+
+    #[test]
+    fn rolling_retains_everything_while_fewer_than_count_are_committed() {
+        assert!(ExportedIterations::Rolling { count: 3 }.retains(1, 2));
+    }
+
+    #[test]
+    fn rolling_with_a_huge_count_retains_everything_without_overflow() {
+        assert!(ExportedIterations::Rolling { count: u64::MAX }.retains(2, 10));
+    }
+
+    #[test]
+    fn listed_retains_exactly_its_iterations() {
+        let listed = ExportedIterations::Listed { values: vec![2, 5] };
+        assert!(listed.retains(2, 10));
+        assert!(!listed.retains(3, 10));
+    }
+
+    #[test]
     fn metadata_selection_tags() {
         let cases = [
             (
-                ExportedIterations::All,
-                serde_json::json!({"method": "all"}),
+                ExportedIterations::Listed { values: vec![2, 5] },
+                serde_json::json!({"method": "listed", "values": [2, 5]}),
             ),
             (
                 ExportedIterations::Rolling { count: 3 },
@@ -814,7 +879,7 @@ mod tests {
     fn metadata_rewrite_replaces_the_file_atomically() {
         let tmp = tempfile::tempdir().unwrap();
         let mut metadata = ForwardPassExportMetadata {
-            iterations: ExportedIterations::All,
+            iterations: ExportedIterations::Listed { values: vec![1, 2] },
             committed_iterations: vec![1],
         };
         write_forward_pass_metadata(tmp.path(), &metadata).unwrap();
@@ -922,7 +987,7 @@ mod tests {
         write_iteration(tmp.path(), "0001");
         write_iteration(tmp.path(), "0002");
         let metadata = ForwardPassExportMetadata {
-            iterations: ExportedIterations::All,
+            iterations: ExportedIterations::Listed { values: vec![1, 2] },
             committed_iterations: vec![1, 2],
         };
         write_forward_pass_metadata(tmp.path(), &metadata).unwrap();

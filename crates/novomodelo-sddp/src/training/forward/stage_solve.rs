@@ -23,7 +23,8 @@ use crate::{
 
 use super::{StageKey, capture_forward_basis};
 
-/// Execute the stage-level LP solve for one (scenario, stage) pair.
+/// Execute the stage-level LP solve for one (scenario, stage) pair; a `Some` `recording` also
+/// receives the stage's simulation-style result.
 ///
 /// Returns the stage cost on success.
 ///
@@ -32,50 +33,6 @@ use super::{StageKey, capture_forward_basis};
 /// Returns `Err(SddpError::Infeasible)` when the stage LP is infeasible, or
 /// `Err(SddpError::Solver)` for any other terminal solver failure.
 pub(crate) fn run_forward_stage<S: SolverInterface + Send>(
-    ws: &mut SolverWorkspace<S>,
-    basis_slice: &mut BasisStoreSliceMut<'_>,
-    ctx: &StageContext<'_>,
-    training_ctx: &TrainingContext<'_>,
-    key: &StageKey<'_>,
-    worker_records: &mut [TrajectoryRecord],
-) -> Result<f64, SddpError> {
-    forward_stage(
-        ws,
-        basis_slice,
-        ctx,
-        training_ctx,
-        key,
-        worker_records,
-        None,
-    )
-}
-
-/// [`run_forward_stage`] that also writes the stage's simulation-style result to `recording`.
-///
-/// # Errors
-///
-/// As [`run_forward_stage`].
-pub(crate) fn run_forward_stage_recorded<S: SolverInterface + Send>(
-    ws: &mut SolverWorkspace<S>,
-    basis_slice: &mut BasisStoreSliceMut<'_>,
-    ctx: &StageContext<'_>,
-    training_ctx: &TrainingContext<'_>,
-    key: &StageKey<'_>,
-    worker_records: &mut [TrajectoryRecord],
-    recording: StageRecording<'_>,
-) -> Result<f64, SddpError> {
-    forward_stage(
-        ws,
-        basis_slice,
-        ctx,
-        training_ctx,
-        key,
-        worker_records,
-        Some(recording),
-    )
-}
-
-fn forward_stage<S: SolverInterface + Send>(
     ws: &mut SolverWorkspace<S>,
     basis_slice: &mut BasisStoreSliceMut<'_>,
     ctx: &StageContext<'_>,

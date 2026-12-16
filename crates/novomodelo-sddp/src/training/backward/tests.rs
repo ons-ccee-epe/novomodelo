@@ -6568,6 +6568,7 @@ fn compact_forward_stage_writes_the_brackets_of_its_frozen_rows() {
                 training_ctx,
                 &key,
                 &mut records,
+                None,
             )
             .expect("the mock solve succeeds");
             records.swap_remove(1)

@@ -8,9 +8,10 @@ use std::thread;
 use novomodelo_core::TrainingEvent;
 use novomodelo_io::Config;
 use novomodelo_io::config::{SimulationSelection, StoppingRuleConfig, TrainingSelection};
+use novomodelo_io::output::ExportedIterations;
 use novomodelo_sddp::SimulationScenarioResult;
 use novomodelo_sddp::StudySetup;
-use novomodelo_sddp::forward::{ForwardRecorder, RecordedIterations};
+use novomodelo_sddp::forward::ForwardRecorder;
 use novomodelo_sddp::test_support::attach_forward_recorder;
 use novomodelo_solver::ActiveSolver;
 
@@ -83,7 +84,7 @@ fn train_and_simulate(mut setup: StudySetup, n_threads: usize, record: bool) -> 
         let (tx, rx) = sync_channel(CHANNEL_CAPACITY);
         attach_forward_recorder(
             &mut setup,
-            ForwardRecorder::new(RecordedIterations::All, tx),
+            ForwardRecorder::new(ExportedIterations::Rolling { count: u64::MAX }, tx),
         );
         thread::spawn(move || rx.into_iter().count())
     });

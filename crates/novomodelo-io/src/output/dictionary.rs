@@ -19,7 +19,7 @@ use novomodelo_core::System;
 use crate::output::atomic::{ensure_parent_dir, write_bytes_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
 use crate::output::file_registry::OUTPUT_FILES;
-use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema};
+use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema, schema_entry};
 #[cfg(test)]
 use crate::output::schemas::{hydro_bus_generation_schema, hydros_schema};
 
@@ -270,10 +270,6 @@ fn write_field_row(
 // ─── forward_passes.csv ──────────────────────────────────────────────────────
 
 const FORWARD_PASS_EXPORT_PREFIX: &str = "training/forward_passes/";
-
-fn schema_entry(name: &str) -> Option<&'static SchemaRegistryEntry> {
-    OUTPUT_SCHEMAS.iter().find(|entry| entry.name == name)
-}
 
 /// Every forward-pass export dataset in registry order, labelled by its path
 /// below `training/`.

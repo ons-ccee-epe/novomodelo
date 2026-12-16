@@ -56,7 +56,7 @@ use crate::bucket_topology;
 use crate::config::LoopParams;
 #[cfg(any(test, feature = "test-support"))]
 use crate::forward::ForwardRecorder;
-use crate::forward::RecordedIterations;
+use crate::forward::resolve_exported_iterations;
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -557,7 +557,7 @@ impl StudySetup {
         let forward_pass_iterations = config
             .forward_pass_iterations
             .as_ref()
-            .map(|selection| RecordedIterations::resolve(selection, &loop_params.stopping_rules));
+            .map(|selection| resolve_exported_iterations(selection, &loop_params.stopping_rules));
 
         Ok(Self {
             inputs: SolveInputs {

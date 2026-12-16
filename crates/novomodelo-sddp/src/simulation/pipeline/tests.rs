@@ -2349,6 +2349,7 @@ mod anticipated_ring_matches_forward_propagation {
                 training_ctx,
                 &key,
                 &mut records,
+                None,
             )
             .expect("forward stage solve must succeed");
             trajectory.push(ws.current_state.clone());

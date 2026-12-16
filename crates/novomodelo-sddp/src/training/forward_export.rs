@@ -25,10 +25,7 @@ use novomodelo_stochastic::ClassDraws;
 use crate::{
     SddpError,
     error::ForwardPassExportError,
-    training::{
-        forward::{ForwardPassRecord, RecordedIterations},
-        rank_reconcile::reconcile_error_flag,
-    },
+    training::{forward::ForwardPassRecord, rank_reconcile::reconcile_error_flag},
 };
 
 pub(crate) const FORWARD_PASS_EXPORT_CHANNEL_CAPACITY: usize = 4;
@@ -119,7 +116,7 @@ impl WriterTee {
 /// The schedule of recorded iterations and the sink their passes are written through.
 #[derive(Clone)]
 pub(crate) struct ForwardPassExport {
-    iterations: RecordedIterations,
+    iterations: ExportedIterations,
     output_dir: PathBuf,
     sink: Arc<ForwardPassFamilySink>,
     pub(crate) tee: WriterTee,
@@ -135,7 +132,7 @@ impl fmt::Debug for ForwardPassExport {
 }
 
 impl ForwardPassExport {
-    pub(crate) fn new(iterations: RecordedIterations, output_dir: &Path, system: &System) -> Self {
+    pub(crate) fn new(iterations: ExportedIterations, output_dir: &Path, system: &System) -> Self {
         Self {
             iterations,
             output_dir: output_dir.to_path_buf(),
@@ -144,7 +141,7 @@ impl ForwardPassExport {
         }
     }
 
-    pub(crate) fn iterations(&self) -> &RecordedIterations {
+    pub(crate) fn iterations(&self) -> &ExportedIterations {
         &self.iterations
     }
 
@@ -326,16 +323,6 @@ pub(crate) struct ExportProgress {
     gather: IdentityGatherScratch,
 }
 
-pub(crate) fn exported_iterations(iterations: &RecordedIterations) -> ExportedIterations {
-    match iterations {
-        RecordedIterations::All => ExportedIterations::All,
-        RecordedIterations::Listed(values) => ExportedIterations::Listed {
-            values: values.clone(),
-        },
-        RecordedIterations::Rolling { count } => ExportedIterations::Rolling { count: *count },
-    }
-}
-
 /// Commits a recorded `iteration`: gathers the identity of every rank's passes, has rank 0 write
 /// the `paths` and `summary` tables, drop the iterations the selection no longer retains and
 /// rewrite the metadata, then agrees rank 0's outcome across ranks.
@@ -405,7 +392,7 @@ fn write_committed(
     write_forward_pass_metadata(
         output_dir,
         &ForwardPassExportMetadata {
-            iterations: exported_iterations(export.iterations()),
+            iterations: export.iterations().clone(),
             committed_iterations: committed.to_vec(),
         },
     )
@@ -463,7 +450,7 @@ fn prune_to_resume_point(
     write_forward_pass_metadata(
         output_dir,
         &ForwardPassExportMetadata {
-            iterations: exported_iterations(export.iterations()),
+            iterations: export.iterations().clone(),
             committed_iterations: kept.clone(),
         },
     )
@@ -898,7 +885,7 @@ mod tests {
 
     use super::{
         ForwardPassExport, IdentityGatherScratch, RecordedIdentity, RecordedPass, RecordedStage,
-        encode_identity, export_writer_count, exported_iterations, gather_identity,
+        encode_identity, export_writer_count, gather_identity,
     };
     use crate::{
         SddpError,
@@ -908,10 +895,12 @@ mod tests {
             ScenarioCategoryCosts,
             types::{SimulationCostResult, SimulationScenarioResult, SimulationStageResult},
         },
-        training::forward::{ForwardPassRecord, RecordedIterations},
+        training::forward::ForwardPassRecord,
     };
 
     const ITERATION: u64 = 3;
+    const KEEP_EVERY_ITERATION: ExportedIterations =
+        ExportedIterations::Rolling { count: u64::MAX };
 
     fn cost_row(total_cost: f64) -> SimulationCostResult {
         SimulationCostResult {
@@ -1002,14 +991,14 @@ mod tests {
         let system = SystemBuilder::new()
             .build()
             .expect("empty system must build");
-        ForwardPassExport::new(RecordedIterations::All, output_dir, &system)
+        ForwardPassExport::new(KEEP_EVERY_ITERATION, output_dir, &system)
     }
 
     #[test]
     fn writers_write_each_pass_and_return_sorted_identity() {
         let tmp = tempfile::tempdir().unwrap();
         let export = export_over(tmp.path());
-        assert_eq!(export.iterations(), &RecordedIterations::All);
+        assert_eq!(export.iterations(), &KEEP_EVERY_ITERATION);
         assert_eq!(export.output_dir(), tmp.path());
         let ((), identity) = export
             .write_passes(ITERATION, NonZeroUsize::MIN, |tx| {
@@ -1490,22 +1479,6 @@ mod tests {
         assert_eq!(gathered.paths[5].node_id, 12);
         assert!(on_peer.is_none());
         assert_eq!(peer.calls.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn exported_iterations_maps_every_variant() {
-        assert_eq!(
-            exported_iterations(&RecordedIterations::All),
-            ExportedIterations::All
-        );
-        assert_eq!(
-            exported_iterations(&RecordedIterations::Listed(vec![2, 5])),
-            ExportedIterations::Listed { values: vec![2, 5] }
-        );
-        assert_eq!(
-            exported_iterations(&RecordedIterations::Rolling { count: 3 }),
-            ExportedIterations::Rolling { count: 3 }
-        );
     }
 
     fn global_buffer(

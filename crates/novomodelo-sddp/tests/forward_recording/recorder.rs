@@ -7,7 +7,8 @@ use std::thread;
 
 use novomodelo_core::TrainingEvent;
 use novomodelo_io::config::{BackwardScheduler, StoppingRuleConfig, TrainingSelection};
-use novomodelo_sddp::forward::{ForwardPassRecord, ForwardRecorder, RecordedIterations};
+use novomodelo_io::output::ExportedIterations;
+use novomodelo_sddp::forward::{ForwardPassRecord, ForwardRecorder};
 use novomodelo_sddp::test_support::{
     BRANCHING_TREE_LEFT_WEIGHT, BRANCHING_TREE_RIGHT_WEIGHT, WATER_BINDING_INFLOWS,
     attach_forward_recorder, branching_tree_setup_enumerated, external_fan_leaf_weight,
@@ -68,7 +69,12 @@ fn sampled_recorder_receives_one_record_per_pass() {
     let drain = thread::spawn(move || rx.into_iter().collect::<Vec<ForwardPassRecord>>());
     attach_forward_recorder(
         &mut setup,
-        ForwardRecorder::new(RecordedIterations::Listed(RECORDED.to_vec()), tx),
+        ForwardRecorder::new(
+            ExportedIterations::Listed {
+                values: RECORDED.to_vec(),
+            },
+            tx,
+        ),
     );
 
     let outcome = train(&mut setup);
@@ -115,7 +121,12 @@ fn a_dropped_receiver_aborts_training_with_the_export_error() {
     drop(rx);
     attach_forward_recorder(
         &mut setup,
-        ForwardRecorder::new(RecordedIterations::Listed(vec![RECORDED[0]]), tx),
+        ForwardRecorder::new(
+            ExportedIterations::Listed {
+                values: vec![RECORDED[0]],
+            },
+            tx,
+        ),
     );
 
     let outcome = train(&mut setup);
@@ -141,7 +152,7 @@ fn recording_leaves_the_training_bounds_unchanged() {
     let drain = thread::spawn(move || rx.into_iter().count());
     attach_forward_recorder(
         &mut setup,
-        ForwardRecorder::new(RecordedIterations::All, tx),
+        ForwardRecorder::new(ExportedIterations::Rolling { count: u64::MAX }, tx),
     );
     let recorded = train(&mut setup);
     drop(setup);
@@ -173,7 +184,9 @@ fn record_tree(threads: usize) -> (Vec<ForwardPassRecord>, Vec<f64>, usize) {
     attach_forward_recorder(
         &mut setup,
         ForwardRecorder::new(
-            RecordedIterations::Listed(vec![TREE_RECORDED_ITERATION]),
+            ExportedIterations::Listed {
+                values: vec![TREE_RECORDED_ITERATION],
+            },
             tx,
         ),
     );
@@ -277,7 +290,9 @@ fn enumerated_dropped_receiver_aborts_training_with_the_export_error() {
     attach_forward_recorder(
         &mut setup,
         ForwardRecorder::new(
-            RecordedIterations::Listed(vec![TREE_RECORDED_ITERATION]),
+            ExportedIterations::Listed {
+                values: vec![TREE_RECORDED_ITERATION],
+            },
             tx,
         ),
     );
@@ -334,7 +349,7 @@ fn train_fan(recorded: bool) -> FanRun {
         let (tx, rx) = sync_channel(CHANNEL_CAPACITY);
         attach_forward_recorder(
             &mut setup,
-            ForwardRecorder::new(RecordedIterations::All, tx),
+            ForwardRecorder::new(ExportedIterations::Rolling { count: u64::MAX }, tx),
         );
         thread::spawn(move || rx.into_iter().collect::<Vec<ForwardPassRecord>>())
     });
