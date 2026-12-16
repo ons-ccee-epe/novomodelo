@@ -883,7 +883,7 @@ mod determinism {
         simulate,
         simulation::{
             EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-            StageExtraction, TransitSeedInputs,
+            StudyExtractionInputs, TransitSeedInputs,
         },
         test_support::{GeometryDims, StageContextFixture, geometry, permissive_state_boxes},
         train,
@@ -1517,7 +1517,7 @@ mod determinism {
                     SimulationOutputSpec {
                         result_tx: &result_tx,
                         event_sender: None,
-                        extraction: StageExtraction {
+                        extraction: StudyExtractionInputs {
                             hydro_cell_index:
                                 &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                             block_hours_per_stage: &vec![vec![744.0]; fx.n_stages],

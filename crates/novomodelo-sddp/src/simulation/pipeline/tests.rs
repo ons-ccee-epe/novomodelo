@@ -13,9 +13,7 @@ use novomodelo_solver::{
 };
 use novomodelo_stochastic::{LibraryDraw, StochasticContext};
 
-use super::{
-    SimStageIds, SimulationOutputSpec, StageExtraction, TransitSeedInputs, map_sim_solver_error,
-};
+use super::{SimulationOutputSpec, map_sim_solver_error};
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
@@ -31,7 +29,7 @@ use crate::{
     simulation::{
         config::SimulationConfig,
         error::SimulationError,
-        extraction::EntityCounts,
+        extraction::{EntityCounts, SimStageIds, StudyExtractionInputs, TransitSeedInputs},
         state::{SimulationInputs, SimulationState},
         tailrace::SimulationTailrace,
     },
@@ -661,7 +659,7 @@ fn simulation_load_patches_applied() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -819,7 +817,7 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -922,7 +920,7 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0], vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1040,7 +1038,7 @@ fn simulation_state_set_profile_reaches_current_profile_after_run() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1139,7 +1137,7 @@ fn loaded_template(
             output: SimulationOutputSpec {
                 result_tx: &tx,
                 event_sender: None,
-                extraction: StageExtraction {
+                extraction: StudyExtractionInputs {
                     hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                     block_hours_per_stage: &[vec![1.0]],
                     entity_counts: &entity_counts,
@@ -1291,7 +1289,7 @@ fn simulation_inflow_extraction_unaffected() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1524,7 +1522,7 @@ fn simulation_truncation_keeps_the_raw_rhs_and_fixes_the_slack_bounds() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1647,7 +1645,7 @@ fn simulation_none_method_produces_raw_negative_noise() {
         SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -1709,10 +1707,7 @@ mod dcs_simulation {
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_solver::{ActiveSolver, StageTemplate};
 
-    use super::super::{
-        SimLookups, SimScenarioLoadSpec, SimStageIds, SimulationOutputSpec, StageExtraction,
-        TransitSeedInputs, solve_simulation_stage,
-    };
+    use super::super::{SimScenarioLoadSpec, SimulationOutputSpec, solve_simulation_stage};
     use crate::context::TrainingContext;
     use crate::cut::{CutSet, FutureCostFunction};
     use crate::cut_selection::CutMetadata;
@@ -1720,6 +1715,9 @@ mod dcs_simulation {
     use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
     use crate::horizon_mode::HorizonMode;
     use crate::setup::{ExtendedStageDates, NodePos};
+    use crate::simulation::extraction::{
+        SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+    };
     use crate::simulation::tailrace::SimulationTailrace;
     use crate::solver_phase::Phase;
     use crate::test_support::StageContextFixture;
@@ -1980,7 +1978,7 @@ mod dcs_simulation {
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0]],
                 entity_counts: &entity_counts,
@@ -2014,12 +2012,7 @@ mod dcs_simulation {
             solver_tolerance: Phase::Simulation.profile().primal_feasibility_tolerance,
             cut_set: CutSet::Active,
         };
-        let lookups = SimLookups::build(
-            &study_dims,
-            ctx.geometry_per_stage,
-            &test_support::identity_hydro_cell_index(256),
-            1,
-        );
+        let lookups = SimLookups::for_extraction(&training_ctx, &ctx, &output.extraction);
 
         solve_simulation_stage(
             &mut ws,
@@ -2156,10 +2149,7 @@ mod anticipated_ring_matches_forward_propagation {
         Basis, LpSolution, RowBatch, SolverError, SolverInterface, SolverStatistics, StageTemplate,
     };
 
-    use super::super::{
-        SimLookups, SimScenarioLoadSpec, SimStageIds, SimulationOutputSpec, StageExtraction,
-        TransitSeedInputs, solve_simulation_stage,
-    };
+    use super::super::{SimScenarioLoadSpec, SimulationOutputSpec, solve_simulation_stage};
     use crate::context::{StageContext, TrainingContext};
     use crate::cut::{CutSet, FutureCostFunction};
     use crate::energy_conversion::EnergyConversionSet;
@@ -2169,7 +2159,9 @@ mod anticipated_ring_matches_forward_propagation {
     use crate::lp::indexer::StateSpace;
     use crate::setup::node_graph::StageIdx;
     use crate::setup::{ExtendedStageDates, NodeId, NodePos};
-    use crate::simulation::extraction::EntityCounts;
+    use crate::simulation::extraction::{
+        EntityCounts, SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+    };
     use crate::simulation::tailrace::SimulationTailrace;
     use crate::solver_phase::Phase;
     use crate::test_support;
@@ -2406,7 +2398,7 @@ mod anticipated_ring_matches_forward_propagation {
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![1.0], vec![1.0], vec![1.0]],
                 entity_counts: &entity_counts,
@@ -2427,12 +2419,7 @@ mod anticipated_ring_matches_forward_propagation {
                 study_stage_dates: &[],
             },
         };
-        let lookups = SimLookups::build(
-            training_ctx.study_dims,
-            ctx.geometry_per_stage,
-            &test_support::identity_hydro_cell_index(256),
-            0,
-        );
+        let lookups = SimLookups::for_extraction(training_ctx, ctx, &output.extraction);
 
         let load_spec = SimScenarioLoadSpec {
             frozen_templates: templates,
@@ -2710,12 +2697,11 @@ mod scenario_assembly {
     use std::collections::HashMap;
     use std::sync::mpsc;
 
-    use super::super::{
-        SimulationOutputSpec, StageExtraction, TransitSeedInputs, assemble_scenario_result,
-        dispatch_scenario_result,
-    };
+    use super::super::{SimulationOutputSpec, dispatch_scenario_result};
     use crate::setup::{ExtendedStageDates, NodeId};
-    use crate::simulation::extraction::TransitSeedArc;
+    use crate::simulation::extraction::{
+        StudyExtractionInputs, TransitSeedArc, TransitSeedInputs, assemble_scenario_result,
+    };
     use crate::simulation::tailrace::SimulationTailrace;
     use crate::simulation::types::{
         ScenarioCategoryCosts, SimulationCostResult, SimulationHydroResult, SimulationStageResult,
@@ -2845,7 +2831,7 @@ mod scenario_assembly {
         let output = SimulationOutputSpec {
             result_tx: &tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &[vec![720.0], vec![720.0]],
                 entity_counts: &entity_counts,

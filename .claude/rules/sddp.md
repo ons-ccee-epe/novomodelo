@@ -4405,7 +4405,7 @@ bound driving it to `0` (simulation), so the fix is byte-neutral there.
 
 Read: `cut/pool.rs` (`CutPool::has_prefix_cuts`, the flag's only formula),
 `solve/node_solve.rs` (`solve_stage_node`, which reads the flag from the stage's
-pool for the forward and the simulation alike), `simulation/pipeline.rs`
+pool for the forward and the simulation alike), `simulation/extraction.rs`
 (`extract_sim_stage_result`, which takes it as `include_terminal_theta`). Do NOT
 change `evaluate_lower_bound` (`training/lower_bound.rs`) — it is correct — and
 do NOT fold `θ` into the
@@ -6378,9 +6378,8 @@ Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
 `stage_interval`, `bucket_arrival`, `extended_delivery_stages`),
 `crates/novomodelo-sddp/src/policy/policy_export.rs`
 (`build_stage_entity_manifest`),
-`crates/novomodelo-sddp/src/simulation/pipeline.rs` (`extract_sim_stage_result`),
 `crates/novomodelo-sddp/src/simulation/extraction.rs`
-(`extract_transit_buckets`, `extract_anticipated_lanes`).
+(`extract_sim_stage_result`, `extract_transit_buckets`, `extract_anticipated_lanes`).
 
 ### The ring axis: the delivery axis with the fixed post-horizon window excised
 

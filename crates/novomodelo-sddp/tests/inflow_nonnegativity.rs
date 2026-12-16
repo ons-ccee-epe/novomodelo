@@ -52,8 +52,8 @@ use novomodelo_sddp::{
     setup::{ExtendedStageDates, node_graph::Traversal},
     simulate,
     simulation::{
-        EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace, StageExtraction,
-        TransitSeedInputs,
+        EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
+        StudyExtractionInputs, TransitSeedInputs,
     },
     test_support::{permissive_state_boxes, template_structure::state_lag_dims},
     train,
@@ -590,7 +590,7 @@ fn simulate_fixture(
         SimulationOutputSpec {
             result_tx: &result_tx,
             event_sender: None,
-            extraction: StageExtraction {
+            extraction: StudyExtractionInputs {
                 hydro_cell_index: &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
                 block_hours_per_stage: &fx.stage_templates.block_hours_per_stage,
                 entity_counts: &fx.entity_counts,

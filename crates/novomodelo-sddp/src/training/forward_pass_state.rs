@@ -38,7 +38,7 @@ use crate::{
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
-        pipeline::{SimLookups, SimStageIds},
+        extraction::{SimLookups, SimStageIds},
         types::SimulationStageResult,
     },
     solve::node_solve::StageRecording,
@@ -841,12 +841,8 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
     let total_scenarios_u32 = params.total_forward_passes as u32;
 
     let recorded = params.recording.map(|recording| {
-        let lookups = SimLookups::build(
-            params.training_ctx.study_dims,
-            params.ctx.geometry_per_stage,
-            recording.extraction.hydro_cell_index,
-            recording.extraction.entity_counts.hydro_ids.len(),
-        );
+        let lookups =
+            SimLookups::for_extraction(params.training_ctx, params.ctx, recording.extraction);
         (recording, lookups)
     });
     let mut pass_draws: Vec<ClassDraws> = Vec::new();
@@ -976,18 +972,7 @@ pub(crate) fn run_forward_worker<S: SolverInterface + Send>(
                 ws.solver.statistics_into(&mut ws.forward_stats.before);
                 let stage_cost = match &recorded {
                     Some((recording, lookups)) => {
-                        #[expect(
-                            clippy::cast_sign_loss,
-                            reason = "declared study stage ids are non-negative"
-                        )]
-                        let stage_id_u32 = params.ctx.study_stage_id(t) as u32;
-                        let ids = SimStageIds {
-                            t,
-                            stage_id_u32,
-                            scenario_id: s32,
-                            node,
-                            node_id: node_graph.node_ids[node],
-                        };
+                        let ids = SimStageIds::at(params.ctx, node_graph, t, node, s32);
                         let mut stage_result = None;
                         let stage_cost = run_forward_stage_recorded(
                             ws,

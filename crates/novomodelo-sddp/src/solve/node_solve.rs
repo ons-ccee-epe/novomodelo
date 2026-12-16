@@ -10,7 +10,7 @@ use crate::{
     indexer::{ChainRuleSlots, CutStateProjection},
     setup::node_graph::{NodePos, StageIdx},
     simulation::{
-        pipeline::{SimLookups, SimStageIds, StageExtraction, extract_sim_stage_result},
+        extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
     },
     training::{
@@ -115,7 +115,7 @@ pub(crate) struct StageNodeSolve<'a> {
 /// The simulation's per-stage extraction request: the solve's duals are
 /// unscaled from its own view and the result is written to `out`.
 pub(crate) struct StageRecording<'o> {
-    pub(crate) extraction: &'o StageExtraction<'o>,
+    pub(crate) extraction: &'o StudyExtractionInputs<'o>,
     pub(crate) lookups: &'o SimLookups,
     pub(crate) ids: &'o SimStageIds,
     pub(crate) out: &'o mut Option<SimulationStageResult>,

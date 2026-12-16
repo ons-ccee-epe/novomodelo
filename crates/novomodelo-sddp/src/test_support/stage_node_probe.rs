@@ -14,7 +14,8 @@ use crate::{
     cut::{CutSet, row::build_cut_set_row_batch_into},
     setup::node_graph::StageIdx,
     simulation::{
-        pipeline::{SimLookups, SimStageIds, reset_scenario_state},
+        extraction::{SimLookups, SimStageIds},
+        pipeline::reset_scenario_state,
         types::SimulationStageResult,
     },
     solve::{
@@ -84,12 +85,7 @@ pub fn walk_trajectory(
     let training_ctx = setup.training_ctx();
     let node_graph = training_ctx.node_graph;
     let extraction = setup.stage_extraction();
-    let lookups = SimLookups::build(
-        training_ctx.study_dims,
-        ctx.geometry_per_stage,
-        extraction.hydro_cell_index,
-        extraction.entity_counts.hydro_ids.len(),
-    );
+    let lookups = SimLookups::for_extraction(&training_ctx, &ctx, &extraction);
     let cut_set = if policy.cut_set_all {
         CutSet::All
     } else {
@@ -168,18 +164,7 @@ pub fn walk_trajectory(
                 corr_scratch: &mut corr_scratch,
             },
         ))?;
-        #[expect(
-            clippy::cast_sign_loss,
-            reason = "declared study stage ids are non-negative"
-        )]
-        let stage_id_u32 = ctx.study_stage_id(t) as u32;
-        let ids = SimStageIds {
-            t,
-            stage_id_u32,
-            scenario_id,
-            node,
-            node_id: node_graph.node_ids[node],
-        };
+        let ids = SimStageIds::at(&ctx, node_graph, t, node, scenario_id);
         let mut result = None;
         solve_stage_node(
             ws,

@@ -10,7 +10,7 @@ use crate::{
     SddpError, StoppingMode, StoppingRule, StoppingRuleSet,
     error::ForwardPassExportError,
     simulation::{
-        pipeline::{StageExtraction, TransitSeedInputs, assemble_scenario_result},
+        extraction::{StudyExtractionInputs, TransitSeedInputs, assemble_scenario_result},
         types::{SimulationScenarioResult, SimulationStageResult},
     },
 };
@@ -138,7 +138,7 @@ impl ForwardRecorder {
     pub(crate) fn recording<'a>(
         &'a self,
         iteration: u64,
-        extraction: &'a StageExtraction<'a>,
+        extraction: &'a StudyExtractionInputs<'a>,
         transit_seed: &'a TransitSeedInputs<'a>,
     ) -> Option<ForwardRecording<'a>> {
         self.iterations
@@ -155,7 +155,7 @@ impl ForwardRecorder {
 #[derive(Clone, Copy)]
 pub(crate) struct ForwardRecording<'a> {
     pub(crate) tx: &'a SyncSender<ForwardPassRecord>,
-    pub(crate) extraction: &'a StageExtraction<'a>,
+    pub(crate) extraction: &'a StudyExtractionInputs<'a>,
     pub(crate) transit_seed: &'a TransitSeedInputs<'a>,
 }
 

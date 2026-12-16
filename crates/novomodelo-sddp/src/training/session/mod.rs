@@ -51,7 +51,7 @@ use crate::{
     risk_measure::{RiskMeasure, uniform_effective_measure},
     setup::node_graph::{NodePos, StageIdx, Traversal, enumerated_requires_state_exchange},
     setup::{ForwardCapture, NodeGraph},
-    simulation::pipeline::{StageExtraction, TransitSeedInputs},
+    simulation::extraction::{StudyExtractionInputs, TransitSeedInputs},
     solver_stats::{
         SOLVER_STATS_DELTA_SCALAR_FIELDS, SolverStatsDelta, SolverStatsLogEntry,
         aggregate_solver_statistics, pack_delta_scalars, unpack_delta_scalars,
@@ -167,7 +167,7 @@ pub(crate) struct TrainingSession<'a, S: SolverInterface + Send, C: Communicator
 
     // ── Runtime handles (per-invocation hooks; set once in new) ───────────
     runtime: RuntimeHandles,
-    recording_inputs: Option<(StageExtraction<'a>, TransitSeedInputs<'a>)>,
+    recording_inputs: Option<(StudyExtractionInputs<'a>, TransitSeedInputs<'a>)>,
     forward_capture: Option<ForwardCapture>,
     export_progress: ExportProgress,
 
@@ -508,7 +508,7 @@ where
     pub(crate) fn attach_forward_recorder(
         &mut self,
         recorder: ForwardRecorder,
-        extraction: StageExtraction<'a>,
+        extraction: StudyExtractionInputs<'a>,
         transit_seed: TransitSeedInputs<'a>,
     ) {
         self.recording_inputs = Some((extraction, transit_seed));
@@ -519,7 +519,7 @@ where
     pub(crate) fn attach_forward_export(
         &mut self,
         export: ForwardPassExport,
-        extraction: StageExtraction<'a>,
+        extraction: StudyExtractionInputs<'a>,
         transit_seed: TransitSeedInputs<'a>,
     ) {
         self.recording_inputs = Some((extraction, transit_seed));

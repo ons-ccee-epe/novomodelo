@@ -208,7 +208,7 @@ No bare per-call parameters — everything rides on either `self` or `inputs`.
 | `ForwardPassState::run`          | 2        | `training/forward_pass_state.rs`        | `&mut self` + `&mut ForwardPassInputs`            |
 | `SimulationState::run`           | 2        | `simulation/state.rs`                   | `&mut self` + `&mut SimulationInputs`             |
 | `evaluate_lower_bound`           | 7        | `training/lower_bound.rs`               | Takes `&StageContext`/`&TrainingContext` directly |
-| `build_row_lower_unscaled`       | 8        | `simulation/pipeline.rs`                |                                                   |
+| `build_row_lower_unscaled`       | 8        | `simulation/extraction.rs`              |                                                   |
 | `run_forward_worker`             | 6        | `training/forward_pass_state.rs`        | Free function; accepts `&ForwardWorkerParams`     |
 | `generate_opening_tree`          | 7        | `novomodelo-stochastic/src/tree/generate.rs` | Optional inputs go through `OpeningTreeInputs`    |
 

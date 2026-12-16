@@ -173,7 +173,7 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Threaded into [`StageExtraction`](crate::simulation::StageExtraction).
+    /// Threaded into [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
@@ -261,7 +261,7 @@ pub struct StudySetup {
     pub(crate) hydro_min_storage_hm3: Vec<f64>,
 
     /// Production functions and lateral terms threaded into the simulation's
-    /// [`StageExtraction`](crate::simulation::StageExtraction).
+    /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) simulation_tailrace: SimulationTailrace,
 
     /// The bases and trial states of a loaded checkpoint, set by
