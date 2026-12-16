@@ -241,10 +241,8 @@ impl InflowResidualWarning {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::{InflowResidualWarning, PolicyLoadWarning};
-    use crate::validation_reason::variant_names;
+    use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
 
     const UNUSED_TAIL: &str = "); a stored basis is used only when its column count equals the \
          LP's, its row count equals the LP's template rows plus its recorded cut rows, its \
@@ -305,15 +303,11 @@ mod tests {
 
     #[test]
     fn every_policy_load_warning_variant_has_a_sample() {
-        let sampled: BTreeSet<String> = PolicyLoadWarning::samples()
-            .into_iter()
-            .map(|(name, _)| name.split("::").next().unwrap_or(name).to_owned())
-            .collect();
-        let declared: BTreeSet<String> =
-            variant_names(include_str!("warning.rs"), "PolicyLoadWarning")
-                .into_iter()
-                .collect();
-        assert_eq!(declared, sampled);
+        assert_samples_cover(
+            include_str!("warning.rs"),
+            "PolicyLoadWarning",
+            &PolicyLoadWarning::samples(),
+        );
     }
 
     #[test]
@@ -351,14 +345,10 @@ mod tests {
 
     #[test]
     fn every_inflow_residual_warning_variant_has_a_sample() {
-        let sampled: BTreeSet<String> = InflowResidualWarning::samples()
-            .into_iter()
-            .map(|(name, _)| name.split("::").next().unwrap_or(name).to_owned())
-            .collect();
-        let declared: BTreeSet<String> =
-            variant_names(include_str!("warning.rs"), "InflowResidualWarning")
-                .into_iter()
-                .collect();
-        assert_eq!(declared, sampled);
+        assert_samples_cover(
+            include_str!("warning.rs"),
+            "InflowResidualWarning",
+            &InflowResidualWarning::samples(),
+        );
     }
 }
