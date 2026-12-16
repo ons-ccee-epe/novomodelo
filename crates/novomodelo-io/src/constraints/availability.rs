@@ -11,6 +11,7 @@ use novomodelo_core::{
     EntityId, EntityLabel,
     commissioning::hydro_operating_active,
     entities::{Hydro, HydroUnitGroup},
+    entity_label::EntityKind,
     resolved::ResolvedHydroUnitGroupBounds,
 };
 
@@ -20,7 +21,7 @@ pub enum AvailabilityError {
     /// The plant is not in the system or declares no unit group.
     #[error(
         "{} has no unit group, so its availability at stage {stage_id} has no capacity to sum",
-        EntityLabel::optionally_named(EntityLabel::HYDRO, .hydro_name.as_deref(), *.hydro_id)
+        EntityLabel::new(EntityKind::Hydro, .hydro_name.as_deref(), *.hydro_id)
     )]
     NoUnitGroups {
         /// The plant.

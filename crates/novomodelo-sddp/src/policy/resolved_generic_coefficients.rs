@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use novomodelo_core::{
     Bus, EntityId, EntityLabel, GenericConstraint, Hydro, ResolvedHydroUnitGroupBounds, ScalarExpr,
-    StageId,
+    StageId, entity_label::EntityKind,
 };
 use novomodelo_io::constraints::scenario::{AvailabilityAtom, ConditionalScalar, DataAtom};
 use novomodelo_io::constraints::{ConstraintScenario, ScenarioLayer};
@@ -153,7 +153,7 @@ pub(crate) enum ResolvedGenericCoefficientsError {
 
     #[error(
         "the capacity of {} reads block {block}, which stage {stage_id} does not have",
-        EntityLabel::optionally_named(EntityLabel::HYDRO, .hydro_name.as_deref(), *.hydro_id)
+        EntityLabel::new(EntityKind::Hydro, .hydro_name.as_deref(), *.hydro_id)
     )]
     AvailabilityBlockOutOfRange {
         hydro_id: EntityId,
@@ -182,7 +182,7 @@ pub(crate) enum ResolvedGenericCoefficientsError {
 
     #[error(
         "generic constraint {constraint_id} '{constraint_name}' reads the load of {}, which has no load",
-        EntityLabel::optionally_named(EntityLabel::BUS, .bus_name.as_deref(), *.bus_id)
+        EntityLabel::new(EntityKind::Bus, .bus_name.as_deref(), *.bus_id)
     )]
     UnknownLoadBus {
         constraint_id: i32,

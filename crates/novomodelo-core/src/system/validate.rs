@@ -120,7 +120,7 @@ fn validate_line_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Line",
                 source_id: line.id,
-                source_name: line.name.clone(),
+                source_name: None,
                 field_name: "source_bus_id",
                 referenced_id: line.source_bus_id,
                 expected_type: "Bus",
@@ -130,7 +130,7 @@ fn validate_line_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Line",
                 source_id: line.id,
-                source_name: line.name.clone(),
+                source_name: None,
                 field_name: "target_bus_id",
                 referenced_id: line.target_bus_id,
                 expected_type: "Bus",
@@ -151,7 +151,7 @@ fn validate_hydro_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: hydro.id,
-                source_name: hydro.name.clone(),
+                source_name: Some(hydro.name.clone()),
                 field_name: "downstream_id",
                 referenced_id: downstream_id,
                 expected_type: "Hydro",
@@ -163,7 +163,7 @@ fn validate_hydro_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Hydro",
                 source_id: hydro.id,
-                source_name: hydro.name.clone(),
+                source_name: Some(hydro.name.clone()),
                 field_name: "diversion.downstream_id",
                 referenced_id: diversion.downstream_id,
                 expected_type: "Hydro",
@@ -182,7 +182,7 @@ fn validate_thermal_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "Thermal",
                 source_id: thermal.id,
-                source_name: thermal.name.clone(),
+                source_name: Some(thermal.name.clone()),
                 field_name: "bus_id",
                 referenced_id: thermal.bus_id,
                 expected_type: "Bus",
@@ -202,7 +202,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
-                source_name: ps.name.clone(),
+                source_name: None,
                 field_name: "bus_id",
                 referenced_id: ps.bus_id,
                 expected_type: "Bus",
@@ -212,7 +212,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
-                source_name: ps.name.clone(),
+                source_name: None,
                 field_name: "source_hydro_id",
                 referenced_id: ps.source_hydro_id,
                 expected_type: "Hydro",
@@ -222,7 +222,7 @@ fn validate_pumping_station_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "PumpingStation",
                 source_id: ps.id,
-                source_name: ps.name.clone(),
+                source_name: None,
                 field_name: "destination_hydro_id",
                 referenced_id: ps.destination_hydro_id,
                 expected_type: "Hydro",
@@ -241,7 +241,7 @@ fn validate_contract_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "EnergyContract",
                 source_id: contract.id,
-                source_name: contract.name.clone(),
+                source_name: None,
                 field_name: "bus_id",
                 referenced_id: contract.bus_id,
                 expected_type: "Bus",
@@ -260,7 +260,7 @@ fn validate_ncs_refs(
             errors.push(ValidationError::InvalidReference {
                 source_entity_type: "NonControllableSource",
                 source_id: ncs.id,
-                source_name: ncs.name.clone(),
+                source_name: None,
                 field_name: "bus_id",
                 referenced_id: ncs.bus_id,
                 expected_type: "Bus",

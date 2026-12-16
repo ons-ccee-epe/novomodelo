@@ -297,17 +297,6 @@ impl ForebayTable {
     /// The query volume is clamped to `[v_min, v_max]` before interpolation,
     /// so this method is infallible and never extrapolates. Values at exact
     /// breakpoints are returned without rounding error.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// use novomodelo_io::extensions::HydroGeometryRow;
-    /// use novomodelo_core::EntityId;
-    ///
-    /// // (ForebayTable is pub(crate); this example is for illustration only.)
-    /// // let table = ForebayTable::new(&rows, EntityLabel::hydro("Sobradinho", EntityId(1))).unwrap();
-    /// // assert!((table.height(1000.0) - 388.25).abs() < 1e-10);
-    /// ```
     pub(crate) fn height(&self, volume_hm3: f64) -> f64 {
         // Single-row table: returning `heights[0]` directly is REQUIRED — `locate`
         // computes `n - 2`, which underflows for `n == 1` and indexes out of bounds.

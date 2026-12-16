@@ -1459,6 +1459,7 @@ pub fn load_boundary_cuts(
                 boundary_date,
                 source_index,
                 identity_index,
+                hydros,
             )?;
             for record in &mut records {
                 record.coefficients = rebind_cut(record, &rebind);

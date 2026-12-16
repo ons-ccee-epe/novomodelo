@@ -257,10 +257,19 @@ pub(crate) fn build_rebind(
     boundary_date: NaiveDate,
     source_index: &HashMap<SourceKey, Vec<SourceInterval>>,
     identity_index: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
 ) -> Result<Vec<RebindOp>, SddpError> {
     let mut ops = Vec::with_capacity(target.len());
     for (i, slot) in target.iter().enumerate() {
-        match resolve_target_slot(i, slot, source, identity_index, source_index, boundary_date) {
+        match resolve_target_slot(
+            i,
+            slot,
+            source,
+            identity_index,
+            source_index,
+            boundary_date,
+            hydros,
+        ) {
             RebindOp::Reject { reason } => return Err(SddpError::Validation(reason)),
             op => ops.push(op),
         }
@@ -276,10 +285,11 @@ fn resolve_target_slot(
     by_identity: &HashMap<SlotKey, usize>,
     source_index: &HashMap<SourceKey, Vec<SourceInterval>>,
     boundary_date: NaiveDate,
+    hydros: &[Hydro],
 ) -> RebindOp {
     match slot.family() {
-        Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity),
-        Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity),
+        Some(StateFamily::HydroStorage) => resolve_storage(slot, by_identity, hydros),
+        Some(StateFamily::HydroInflowLag) => resolve_inflow_lag(slot, source, by_identity, hydros),
         Some(StateFamily::HydroTransitBucket) => resolve_by_interval_overlap(
             slot,
             boundary_date,
@@ -316,14 +326,17 @@ pub(crate) enum QuantityClass {
 /// over every missing hydro at once; this arm remains the enforcement of
 /// [`build_rebind`]'s own postcondition for a caller that invokes it
 /// directly.
-fn resolve_storage(slot: &EntitySlot, by_identity: &HashMap<SlotKey, usize>) -> RebindOp {
+fn resolve_storage(
+    slot: &EntitySlot,
+    by_identity: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
+) -> RebindOp {
     match by_identity.get(&slot_key(slot)) {
         Some(&pos) => RebindOp::Copy(pos),
         None => RebindOp::Reject {
             reason: format!(
-                "boundary policy does not price hydro {}; it was trained on a different set of \
-                 plants",
-                slot.entity_id
+                "boundary policy does not price {}; it was trained on a different set of plants",
+                hydro_label(hydros, EntityId(slot.entity_id))
             ),
         },
     }
@@ -364,13 +377,15 @@ fn resolve_inflow_lag(
     slot: &EntitySlot,
     source: &[EntitySlot],
     by_identity: &HashMap<SlotKey, usize>,
+    hydros: &[Hydro],
 ) -> RebindOp {
     let Some(&pos) = by_identity.get(&slot_key(slot)) else {
         return RebindOp::Reject {
             reason: format!(
-                "boundary policy has no inflow-lag coefficient for hydro {} at lag depth {}: the \
+                "boundary policy has no inflow-lag coefficient for {} at lag depth {}: the \
                  boundary is lag-depth-incompatible with the current study",
-                slot.entity_id, slot.subindex
+                hydro_label(hydros, EntityId(slot.entity_id)),
+                slot.subindex
             ),
         };
     };
@@ -384,9 +399,9 @@ fn resolve_inflow_lag(
         (true, true) if target_date == source_date => RebindOp::Copy(pos),
         (true, true) => RebindOp::Reject {
             reason: format!(
-                "boundary policy's inflow-lag coefficient for hydro {} at lag depth {} \
+                "boundary policy's inflow-lag coefficient for {} at lag depth {} \
                  references a different past than the current study: boundary {}, current {}",
-                slot.entity_id,
+                hydro_label(hydros, EntityId(slot.entity_id)),
                 slot.subindex,
                 render_reference_date(source_date),
                 render_reference_date(target_date),
@@ -1179,7 +1194,7 @@ mod tests {
         anticipated_slot, anticipated_slot_at, anticipated_slot_over, inflow_lag_slot,
         storage_slot, transit_bucket_slot, transit_bucket_slot_over, ymd,
     };
-    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId};
+    use novomodelo_core::{AnticipatedCommitmentHistory, EntityId, Hydro};
     use novomodelo_io::config::RawSamplingScheme;
     use novomodelo_io::test_support::owned_piece_defaults;
     use novomodelo_io::{EntitySlot, OwnedPolicyCutRecord, StateFamily, encode_slot_date};
@@ -1191,6 +1206,15 @@ mod tests {
         target: &[EntitySlot],
         boundary_date: NaiveDate,
     ) -> Result<Vec<RebindOp>, SddpError> {
+        rebind_via_index_citing(source, target, boundary_date, &[])
+    }
+
+    fn rebind_via_index_citing(
+        source: &[EntitySlot],
+        target: &[EntitySlot],
+        boundary_date: NaiveDate,
+        hydros: &[Hydro],
+    ) -> Result<Vec<RebindOp>, SddpError> {
         let source_index = build_source_interval_index(source)?;
         let identity_index = build_identity_index(source);
         build_rebind(
@@ -1199,6 +1223,17 @@ mod tests {
             boundary_date,
             &source_index,
             &identity_index,
+            hydros,
+        )
+    }
+
+    fn named_hydro(id: i32, name: &str) -> Hydro {
+        crate::test_support::builders::make_hydro(
+            EntityId(id),
+            crate::test_support::builders::HydroSpec {
+                name: name.to_string(),
+                ..crate::test_support::builders::HydroSpec::default()
+            },
         )
     }
 
@@ -1296,10 +1331,19 @@ mod tests {
         let source = vec![storage_slot(1)];
         let target = vec![storage_slot(1), storage_slot(42)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(42, "ITAIPU")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains("42"), "must name the unpriced hydro: {msg}");
+        assert!(
+            msg.contains(r#"does not price Hydro "ITAIPU" (id=42);"#),
+            "must name the unpriced hydro: {msg}"
+        );
     }
 
     /// Given a target inflow-lag slot whose `(entity_id, subindex)` is absent
@@ -1310,11 +1354,19 @@ mod tests {
         let source = vec![storage_slot(1), inflow_lag_slot(1, 1)];
         let target = vec![storage_slot(1), inflow_lag_slot(1, 2)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(1, "FURNAS")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains('1'), "must name hydro 1: {msg}");
-        assert!(msg.contains('2'), "must name lag depth 2: {msg}");
+        assert!(
+            msg.contains(r#"for Hydro "FURNAS" (id=1) at lag depth 2:"#),
+            "must name hydro 1 and lag depth 2: {msg}"
+        );
     }
 
     /// Given a source and a target inflow-lag slot for the same hydro and lag
@@ -1327,11 +1379,19 @@ mod tests {
         let source = vec![inflow_lag_slot(1, 2).with_reference_date(20_300_301)];
         let target = vec![inflow_lag_slot(1, 2).with_reference_date(20_300_401)];
 
-        let err = rebind_via_index(&source, &target, arbitrary_boundary_date()).unwrap_err();
+        let err = rebind_via_index_citing(
+            &source,
+            &target,
+            arbitrary_boundary_date(),
+            &[named_hydro(1, "FURNAS")],
+        )
+        .unwrap_err();
 
         let msg = err.to_string();
-        assert!(msg.contains("hydro 1"), "must name hydro 1: {msg}");
-        assert!(msg.contains("lag depth 2"), "must name lag depth 2: {msg}");
+        assert!(
+            msg.contains(r#"for Hydro "FURNAS" (id=1) at lag depth 2 references"#),
+            "must name hydro 1 and lag depth 2: {msg}"
+        );
         assert!(
             msg.contains("2030-03-01"),
             "must name the source date: {msg}"

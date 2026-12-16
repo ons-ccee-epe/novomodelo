@@ -40,7 +40,7 @@ pub mod structural;
 
 use std::path::PathBuf;
 
-use novomodelo_core::EntityLabel;
+use novomodelo_core::entity_label::EntityKind;
 
 use crate::LoadError;
 
@@ -133,16 +133,14 @@ pub(crate) fn located_message(file: &str, entity: Option<&str>, message: &str) -
     }
 }
 
-/// Whether `entity` is a plant or a bus as [`EntityLabel`] writes it, alone or leading a longer
-/// locator such as `Hydro "FURNAS" (id=6) unit group 0`.
+/// Whether `entity` is a plant or a bus as [`EntityLabel`](novomodelo_core::EntityLabel) writes
+/// it, alone or leading a longer locator such as `Hydro "FURNAS" (id=6) unit group 0`.
 pub(crate) fn is_plant_or_bus(entity: &str) -> bool {
-    [EntityLabel::HYDRO, EntityLabel::THERMAL, EntityLabel::BUS]
-        .iter()
-        .any(|kind| {
-            entity
-                .strip_prefix(kind)
-                .is_some_and(|rest| rest.starts_with(' '))
-        })
+    EntityKind::ALL.iter().any(|kind| {
+        entity
+            .strip_prefix(kind.word())
+            .is_some_and(|rest| rest.starts_with(' '))
+    })
 }
 
 /// Whether `message` holds `entity` as whole words: `stage 1` is not cited by `stage 10`.
@@ -505,7 +503,7 @@ mod tests {
 
     #[test]
     fn into_result_names_the_entity_once_per_line() {
-        use novomodelo_core::EntityId;
+        use novomodelo_core::{EntityId, EntityLabel};
 
         let furnas = EntityLabel::hydro("FURNAS", EntityId(6));
         let doeste = EntityLabel::hydro("D'OESTE", EntityId(124));

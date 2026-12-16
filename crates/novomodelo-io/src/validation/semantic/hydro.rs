@@ -938,9 +938,8 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
     }
 
     for row in &data.fpha_hyperplanes {
-        let entity_str = hydro_label(&data.hydros, row.hydro_id).to_string();
-
         if row.gamma_v < 0.0 {
+            let entity_str = hydro_label(&data.hydros, row.hydro_id).to_string();
             ctx.emit(
                 &rules::SEMANTIC_FPHA_PLANE_COEFFICIENT_SIGN,
                 "system/fpha_hyperplanes.parquet",
@@ -956,6 +955,7 @@ pub(super) fn check_fpha_constraints(data: &ParsedData, ctx: &mut ValidationCont
         }
 
         if row.gamma_s > 0.0 {
+            let entity_str = hydro_label(&data.hydros, row.hydro_id).to_string();
             ctx.emit(
                 &rules::SEMANTIC_FPHA_PLANE_COEFFICIENT_SIGN,
                 "system/fpha_hyperplanes.parquet",

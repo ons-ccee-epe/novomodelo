@@ -250,7 +250,6 @@ struct FphaDeviationDiagnostic {
     deviation: FphaFitDeviation,
 }
 
-/// The warning for a computed fit whose deviation exceeds the warn threshold.
 fn poor_fit_warning(hydro: EntityLabel<'_>, stage_id: i32, deviation: &FphaFitDeviation) -> String {
     format!(
         "FPHA fit for {hydro} (stage {stage_id}) deviates {:.1}% from the exact \

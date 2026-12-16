@@ -63,6 +63,7 @@ use novomodelo_core::{
         HydroGenerationModel, HydroUnitGroup, TailraceFlow, TailraceFlowInfluence, TailraceModel,
         TailracePoint,
     },
+    entity_label::EntityKind,
     penalty::{GlobalPenaltyDefaults, HydroPenaltyOverrides, resolve_hydro_penalties},
 };
 use serde::Deserialize;
@@ -645,8 +646,8 @@ fn validate_no_duplicate_hydro_ids(hydros: &[RawHydro], path: &Path) -> Result<(
 
 /// How a message cites the hydro `id` of the file; unnamed when the file does not declare it.
 fn raw_hydro_label(hydros: &[RawHydro], id: i32) -> EntityLabel<'_> {
-    EntityLabel::optionally_named(
-        EntityLabel::HYDRO,
+    EntityLabel::new(
+        EntityKind::Hydro,
         hydros
             .iter()
             .find(|hydro| hydro.id == id)

@@ -2,6 +2,7 @@
 
 use core::fmt;
 
+use crate::entity_label::EntityKind;
 use crate::{EntityId, EntityLabel};
 
 /// Errors produced during System construction and validation.
@@ -28,9 +29,9 @@ pub enum ValidationError {
         source_entity_type: &'static str,
         /// ID of the entity holding the dangling reference.
         source_id: EntityId,
-        /// Name of the entity holding the dangling reference; cited for a hydro, a thermal
-        /// or a bus.
-        source_name: String,
+        /// Name of the entity holding the dangling reference; set for a hydro, a thermal
+        /// or a bus, the kinds cited by name.
+        source_name: Option<String>,
         /// Field holding the dangling reference.
         field_name: &'static str,
         /// Referenced ID that does not exist.
@@ -87,14 +88,14 @@ impl fmt::Display for ValidationError {
                 referenced_id,
                 expected_type,
             } => {
-                if matches!(
-                    *source_entity_type,
-                    EntityLabel::HYDRO | EntityLabel::THERMAL | EntityLabel::BUS
-                ) {
+                if let Some(kind) = EntityKind::ALL
+                    .into_iter()
+                    .find(|kind| kind.word() == *source_entity_type)
+                {
                     write!(
                         f,
                         "{}",
-                        EntityLabel::new(source_entity_type, source_name, *source_id)
+                        EntityLabel::new(kind, source_name.as_deref(), *source_id)
                     )?;
                 } else {
                     write!(f, "{source_entity_type} with id {source_id}")?;
@@ -151,7 +152,7 @@ mod tests {
         let err = ValidationError::InvalidReference {
             source_entity_type: "Hydro",
             source_id: EntityId(3),
-            source_name: "LAJES".to_string(),
+            source_name: Some("LAJES".to_string()),
             field_name: "bus_id",
             referenced_id: EntityId(99),
             expected_type: "Bus",
@@ -176,7 +177,7 @@ mod tests {
             let err = ValidationError::InvalidReference {
                 source_entity_type: kind,
                 source_id: EntityId(3),
-                source_name: "NORTE-SUL".to_string(),
+                source_name: Some("NORTE-SUL".to_string()),
                 field_name: "bus_id",
                 referenced_id: EntityId(99),
                 expected_type: "Bus",

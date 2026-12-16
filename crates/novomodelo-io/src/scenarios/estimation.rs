@@ -650,8 +650,6 @@ fn log_skipped_partial_occurrences(skipped_partial: &BTreeMap<EntityId, usize>, 
     }
 }
 
-/// The notice of the season occurrences left out for partial coverage, `None` when there is
-/// none.
 fn skipped_partial_notice(
     skipped_partial: &BTreeMap<EntityId, usize>,
     hydros: &[Hydro],
@@ -724,7 +722,6 @@ fn validate_partial_estimation_coverage(
     Ok((white_noise_fallbacks, std_ratio_warnings))
 }
 
-/// The warning for a season pair whose user and estimated standard-deviation ratios diverge.
 fn std_ratio_divergence_warning(hydros: &[Hydro], w: &StdRatioDivergence) -> String {
     format!(
         "{} season {}->{} std ratio diverges {:.1}x between \

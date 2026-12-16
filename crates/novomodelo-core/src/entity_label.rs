@@ -4,6 +4,32 @@ use core::fmt;
 
 use crate::{Bus, EntityId, Hydro, Thermal};
 
+/// The kinds of entity a message cites by name and id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntityKind {
+    /// A hydro plant.
+    Hydro,
+    /// A thermal plant.
+    Thermal,
+    /// A bus.
+    Bus,
+}
+
+impl EntityKind {
+    /// Every kind, in declaration order.
+    pub const ALL: [Self; 3] = [Self::Hydro, Self::Thermal, Self::Bus];
+
+    /// The word a label of this kind opens with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Hydro => "Hydro",
+            Self::Thermal => "Thermal",
+            Self::Bus => "Bus",
+        }
+    }
+}
+
 /// How a user-facing message cites an entity: `Hydro "LAJES" (id=124)`.
 ///
 /// The name is always inside double quotes, and a double quote inside the name is
@@ -21,42 +47,15 @@ use crate::{Bus, EntityId, Hydro, Thermal};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntityLabel<'a> {
-    kind: &'a str,
+    kind: EntityKind,
     name: Option<&'a str>,
     id: EntityId,
 }
 
 impl<'a> EntityLabel<'a> {
-    /// Kind word for a hydro plant.
-    pub const HYDRO: &'static str = "Hydro";
-    /// Kind word for a thermal plant.
-    pub const THERMAL: &'static str = "Thermal";
-    /// Kind word for a bus.
-    pub const BUS: &'static str = "Bus";
-
-    /// Label of a named entity of `kind`.
-    #[must_use]
-    pub fn new(kind: &'a str, name: &'a str, id: EntityId) -> Self {
-        Self {
-            kind,
-            name: Some(name),
-            id,
-        }
-    }
-
-    /// Label of an entity of `kind` whose name is not known.
-    #[must_use]
-    pub fn unnamed(kind: &'a str, id: EntityId) -> Self {
-        Self {
-            kind,
-            name: None,
-            id,
-        }
-    }
-
     /// Label of an entity of `kind`, named when `name` is known.
     #[must_use]
-    pub fn optionally_named(kind: &'a str, name: Option<&'a str>, id: EntityId) -> Self {
+    pub fn new(kind: EntityKind, name: Option<&'a str>, id: EntityId) -> Self {
         Self { kind, name, id }
     }
 
@@ -69,25 +68,25 @@ impl<'a> EntityLabel<'a> {
     /// Label of a hydro plant.
     #[must_use]
     pub fn hydro(name: &'a str, id: EntityId) -> Self {
-        Self::new(Self::HYDRO, name, id)
+        Self::new(EntityKind::Hydro, Some(name), id)
     }
 
     /// Label of a thermal plant.
     #[must_use]
     pub fn thermal(name: &'a str, id: EntityId) -> Self {
-        Self::new(Self::THERMAL, name, id)
+        Self::new(EntityKind::Thermal, Some(name), id)
     }
 
     /// Label of a bus.
     #[must_use]
     pub fn bus(name: &'a str, id: EntityId) -> Self {
-        Self::new(Self::BUS, name, id)
+        Self::new(EntityKind::Bus, Some(name), id)
     }
 }
 
 impl fmt::Display for EntityLabel<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kind)?;
+        f.write_str(self.kind.word())?;
         if let Some(name) = self.name {
             f.write_str(" \"")?;
             for c in name.chars() {
@@ -127,7 +126,7 @@ impl Bus {
 #[must_use]
 pub fn hydro_label(hydros: &[Hydro], id: EntityId) -> EntityLabel<'_> {
     hydros.iter().find(|h| h.id == id).map_or_else(
-        || EntityLabel::unnamed(EntityLabel::HYDRO, id),
+        || EntityLabel::new(EntityKind::Hydro, None, id),
         Hydro::label,
     )
 }
@@ -136,7 +135,7 @@ pub fn hydro_label(hydros: &[Hydro], id: EntityId) -> EntityLabel<'_> {
 #[must_use]
 pub fn thermal_label(thermals: &[Thermal], id: EntityId) -> EntityLabel<'_> {
     thermals.iter().find(|t| t.id == id).map_or_else(
-        || EntityLabel::unnamed(EntityLabel::THERMAL, id),
+        || EntityLabel::new(EntityKind::Thermal, None, id),
         Thermal::label,
     )
 }
@@ -147,12 +146,12 @@ pub fn bus_label(buses: &[Bus], id: EntityId) -> EntityLabel<'_> {
     buses
         .iter()
         .find(|b| b.id == id)
-        .map_or_else(|| EntityLabel::unnamed(EntityLabel::BUS, id), Bus::label)
+        .map_or_else(|| EntityLabel::new(EntityKind::Bus, None, id), Bus::label)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::EntityLabel;
+    use super::{EntityKind, EntityLabel};
     use crate::EntityId;
 
     /// `message` without its quoted spans (`'…'`, `"…"`, `` `…` ``) and its numbers.
@@ -205,7 +204,7 @@ mod tests {
     #[test]
     fn label_of_an_unknown_name_cites_the_id_alone() {
         assert_eq!(
-            EntityLabel::unnamed(EntityLabel::HYDRO, EntityId(124)).to_string(),
+            EntityLabel::new(EntityKind::Hydro, None, EntityId(124)).to_string(),
             "Hydro (id=124)"
         );
     }

@@ -14,17 +14,20 @@
 
 use std::collections::{HashMap, HashSet};
 
+use novomodelo_core::entity_label::EntityKind;
 use novomodelo_core::{EntityId, Hydro, HydroUnitGroup, bus_label, hydro_label, thermal_label};
 
 use super::super::{ValidationContext, rules, schema::ParsedData};
 use super::envelope_tolerance;
 
 /// Per-family constants the rejection messages need: the capitalized family
-/// name, the row's id-field name, the row-kind label, and the source Parquet
-/// path.
+/// name, the row's id-field name, the kind of entity the id cites by name
+/// (`None` for a family cited by id alone), the row-kind label, and the
+/// source Parquet path.
 struct FamilyMeta {
     family: &'static str,
     entity_label: &'static str,
+    kind: Option<EntityKind>,
     row_label: &'static str,
     file: &'static str,
 }
@@ -32,6 +35,7 @@ struct FamilyMeta {
 const THERMAL: FamilyMeta = FamilyMeta {
     family: "Thermal",
     entity_label: "thermal_id",
+    kind: Some(EntityKind::Thermal),
     row_label: "thermal_bounds",
     file: "constraints/thermal_bounds.parquet",
 };
@@ -39,6 +43,7 @@ const THERMAL: FamilyMeta = FamilyMeta {
 const HYDRO: FamilyMeta = FamilyMeta {
     family: "Hydro",
     entity_label: "hydro_id",
+    kind: Some(EntityKind::Hydro),
     row_label: "hydro_bounds",
     file: "constraints/hydro_bounds.parquet",
 };
@@ -46,6 +51,7 @@ const HYDRO: FamilyMeta = FamilyMeta {
 const LINE: FamilyMeta = FamilyMeta {
     family: "Line",
     entity_label: "line_id",
+    kind: None,
     row_label: "line_bounds",
     file: "constraints/line_bounds.parquet",
 };
@@ -53,6 +59,7 @@ const LINE: FamilyMeta = FamilyMeta {
 const PUMPING: FamilyMeta = FamilyMeta {
     family: "Pumping",
     entity_label: "pumping_station_id",
+    kind: None,
     row_label: "pumping_bounds",
     file: "constraints/pumping_bounds.parquet",
 };
@@ -60,6 +67,7 @@ const PUMPING: FamilyMeta = FamilyMeta {
 const CONTRACT: FamilyMeta = FamilyMeta {
     family: "Contract",
     entity_label: "contract_id",
+    kind: None,
     row_label: "contract_bounds",
     file: "constraints/contract_bounds.parquet",
 };
@@ -67,6 +75,7 @@ const CONTRACT: FamilyMeta = FamilyMeta {
 const HYDRO_UNIT_GROUP: FamilyMeta = FamilyMeta {
     family: "Hydro unit group",
     entity_label: "hydro_id",
+    kind: Some(EntityKind::Hydro),
     row_label: "hydro_unit_group_bounds",
     file: "constraints/hydro_unit_group_bounds.parquet",
 };
@@ -74,6 +83,7 @@ const HYDRO_UNIT_GROUP: FamilyMeta = FamilyMeta {
 const GENERIC_CONSTRAINT: FamilyMeta = FamilyMeta {
     family: "GenericConstraint",
     entity_label: "constraint_id",
+    kind: None,
     row_label: "generic_constraint_bounds",
     file: "constraints/generic_constraint_bounds.parquet",
 };
@@ -81,6 +91,7 @@ const GENERIC_CONSTRAINT: FamilyMeta = FamilyMeta {
 const BUS_DEFICIT: FamilyMeta = FamilyMeta {
     family: "Bus",
     entity_label: "bus_id",
+    kind: Some(EntityKind::Bus),
     row_label: "penalty_overrides_bus_deficit",
     file: "constraints/penalty_overrides_bus_deficit.parquet",
 };
@@ -88,6 +99,7 @@ const BUS_DEFICIT: FamilyMeta = FamilyMeta {
 const BUS_PENALTY: FamilyMeta = FamilyMeta {
     family: "Bus",
     entity_label: "bus_id",
+    kind: Some(EntityKind::Bus),
     row_label: "penalty_overrides_bus",
     file: "constraints/penalty_overrides_bus.parquet",
 };
@@ -95,6 +107,7 @@ const BUS_PENALTY: FamilyMeta = FamilyMeta {
 const LINE_PENALTY: FamilyMeta = FamilyMeta {
     family: "Line",
     entity_label: "line_id",
+    kind: None,
     row_label: "penalty_overrides_line",
     file: "constraints/penalty_overrides_line.parquet",
 };
@@ -102,6 +115,7 @@ const LINE_PENALTY: FamilyMeta = FamilyMeta {
 const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
     family: "Hydro",
     entity_label: "hydro_id",
+    kind: Some(EntityKind::Hydro),
     row_label: "penalty_overrides_hydro",
     file: "constraints/penalty_overrides_hydro.parquet",
 };
@@ -109,6 +123,7 @@ const HYDRO_PENALTY: FamilyMeta = FamilyMeta {
 const NCS_PENALTY: FamilyMeta = FamilyMeta {
     family: "NonControllableSource",
     entity_label: "ncs_id",
+    kind: None,
     row_label: "penalty_overrides_ncs",
     file: "constraints/penalty_overrides_ncs.parquet",
 };
@@ -116,11 +131,11 @@ const NCS_PENALTY: FamilyMeta = FamilyMeta {
 impl FamilyMeta {
     fn subject(&self, data: &ParsedData, entity_id: i32) -> String {
         let id = EntityId(entity_id);
-        match self.entity_label {
-            "hydro_id" => hydro_label(&data.hydros, id).to_string(),
-            "thermal_id" => thermal_label(&data.thermals, id).to_string(),
-            "bus_id" => bus_label(&data.buses, id).to_string(),
-            _ => format!("{} {entity_id}", self.family),
+        match self.kind {
+            Some(EntityKind::Hydro) => hydro_label(&data.hydros, id).to_string(),
+            Some(EntityKind::Thermal) => thermal_label(&data.thermals, id).to_string(),
+            Some(EntityKind::Bus) => bus_label(&data.buses, id).to_string(),
+            None => format!("{} {entity_id}", self.family),
         }
     }
 }
