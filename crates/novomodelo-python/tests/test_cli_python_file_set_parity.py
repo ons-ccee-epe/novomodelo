@@ -51,6 +51,11 @@ The fifth case (`boundary`) is a trimmed copy of `dual_calendar_boundary` whose
 `policy.boundary` loads a policy trained on the same deck. It is here to check
 that both write paths emit `training/boundary_reconciliation.json`, which no
 other case writes.
+
+The sixth case (`forward_export`) is a copy of `examples/1dtoy` with three
+iterations and `exports.forward_passes` set to iterations 1 and 2. It is here to
+check that both write paths emit the forward-pass export, which only a run with
+that key writes.
 """
 
 from __future__ import annotations
@@ -74,6 +79,7 @@ D59_CASE = (
     _REPO_ROOT / "examples" / "deterministic" / "d59-parameter-sum-useful-volume-floor"
 )
 D60_CASE = _REPO_ROOT / "examples" / "deterministic" / "d60-stage-outflow-volume-cap"
+TOY_CASE = _REPO_ROOT / "examples" / "1dtoy"
 
 _SCENARIO_PARTITION_RE = re.compile(r"scenario_id=(\d{4})")
 
@@ -236,7 +242,48 @@ def boundary_python_output(
     return output_dir
 
 
-@pytest.mark.parametrize("case", ["d28", "d57", "d59", "d60", "boundary"])
+@pytest.fixture(scope="module")
+def forward_export_case(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
+    """Copy 1dtoy with three iterations and the forward-pass export on."""
+    case_dir = tmp_path_factory.mktemp("forward_export_case")
+    shutil.copytree(TOY_CASE, case_dir, dirs_exist_ok=True)
+    config_path = case_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["training"]["stopping_rules"] = [{"type": "iteration_limit", "limit": 3}]
+    config["exports"] = {
+        "forward_passes": {"iterations": {"method": "list", "values": [1, 2]}}
+    }
+    config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    return case_dir
+
+
+@pytest.fixture(scope="module")
+def forward_export_cli_output(
+    tmp_path_factory: pytest.TempPathFactory,
+    forward_export_case: pathlib.Path,
+    cli_binary: pathlib.Path,
+) -> pathlib.Path:
+    """Run the forward-pass export case through the compiled CLI binary."""
+    output_dir = tmp_path_factory.mktemp("forward_export_cli_out")
+    run_cli(forward_export_case, output_dir, cli_binary)
+    return output_dir
+
+
+@pytest.fixture(scope="module")
+def forward_export_python_output(
+    tmp_path_factory: pytest.TempPathFactory, forward_export_case: pathlib.Path
+) -> pathlib.Path:
+    """Run the forward-pass export case through the module-level Python bindings entry point."""
+    import novomodelo.run
+
+    output_dir = tmp_path_factory.mktemp("forward_export_python_out")
+    novomodelo.run.run(str(forward_export_case), output_dir=str(output_dir))
+    return output_dir
+
+
+@pytest.mark.parametrize(
+    "case", ["d28", "d57", "d59", "d60", "boundary", "forward_export"]
+)
 def test_cli_python_output_file_sets_are_equal(
     case: str, request: pytest.FixtureRequest
 ) -> None:
@@ -343,6 +390,34 @@ def test_boundary_case_writes_the_reconciliation_file_on_both_paths(
     for root in (boundary_cli_output, boundary_python_output):
         assert expected in relative_files(root), (
             f"boundary output {root} is missing {expected}"
+        )
+
+
+def test_forward_export_case_writes_the_export_on_both_paths(
+    forward_export_cli_output: pathlib.Path,
+    forward_export_python_output: pathlib.Path,
+) -> None:
+    """Both write paths emit the forward-pass export of the key-on case.
+
+    Non-vacuity check for the forward-export file-set case: without these
+    paths on both sides, the file-set equality test would pass on a case that
+    never wrote the export.
+    """
+    expected = (
+        "training/forward_passes/metadata.json",
+        "training/dictionaries/forward_passes.csv",
+        "training/forward_passes/summary/iteration=0001/data.parquet",
+        "training/forward_passes/summary/iteration=0002/data.parquet",
+    )
+    costs_glob = (
+        "training/forward_passes/costs/iteration=0001/forward_pass=*/data.parquet"
+    )
+    for root in (forward_export_cli_output, forward_export_python_output):
+        files = relative_files(root)
+        for rel in expected:
+            assert rel in files, f"forward-export output {root} is missing {rel}"
+        assert list(root.glob(costs_glob)), (
+            f"forward-export output {root} has no file matching {costs_glob}"
         )
 
 

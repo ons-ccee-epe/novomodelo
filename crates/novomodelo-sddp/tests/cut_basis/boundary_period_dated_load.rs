@@ -294,7 +294,7 @@ fn destination_one_month_earlier_rejects_naming_both_periods() {
         .to_string();
     let mut rest = message.as_str();
     for needle in [
-        "hydro 0",
+        r#"Hydro "H0" (id=0)"#,
         "lag depth 1",
         "references a different past",
         "boundary 2024-12-01, current 2024-11-01",

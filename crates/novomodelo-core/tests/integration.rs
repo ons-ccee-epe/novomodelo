@@ -477,3 +477,118 @@ fn test_canonical_order_id_tiebreak_on_equal_date() {
     assert_eq!(system.buses()[0].id, EntityId(1));
     assert_eq!(system.buses()[1].id, EntityId(2));
 }
+
+/// `SystemBuilder::build()` messages cite the entity by name and id.
+mod entity_label_messages {
+    use super::*;
+
+    fn bus(id: i32) -> Bus {
+        make_bus(BusSpec {
+            id,
+            name: format!("bus-{id}"),
+            ..Default::default()
+        })
+    }
+
+    fn hydro(id: i32, name: &str) -> Hydro {
+        make_hydro(HydroSpec {
+            id,
+            name: name.to_string(),
+            bus_id: 1,
+            max_storage_hm3: 100.0,
+            max_turbined_m3s: 500.0,
+            max_generation_mw: 450.0,
+            ..Default::default()
+        })
+    }
+
+    fn messages(errors: &[ValidationError]) -> Vec<String> {
+        errors.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn missing_unit_groups_cites_name_and_id() {
+        let mut plain = hydro(6, "FURNAS");
+        plain.unit_groups.clear();
+        let mut apostrophe = hydro(124, "D'OESTE");
+        apostrophe.unit_groups.clear();
+        let mut quoted = hydro(200, "PORTO \"REAL\"");
+        quoted.unit_groups.clear();
+
+        let errors = SystemBuilder::new()
+            .buses(vec![bus(1)])
+            .hydros(vec![plain, apostrophe, quoted])
+            .build()
+            .expect_err("hydros without unit groups are rejected");
+        let got = messages(&errors);
+        assert_eq!(
+            got,
+            [
+                "Hydro \"FURNAS\" (id=6) declares no unit groups: at least one unit group is required",
+                "Hydro \"D'OESTE\" (id=124) declares no unit groups: at least one unit group is required",
+                "Hydro \"PORTO 'REAL'\" (id=200) declares no unit groups: at least one unit group is required",
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_reference_cites_name_and_id_of_the_source() {
+        let mut dangling_hydro = hydro(6, "D'OESTE");
+        dangling_hydro.downstream_id = Some(EntityId(999));
+        let dangling_thermal = make_thermal(ThermalSpec {
+            id: 86,
+            name: "ST.CRUZ NOVA".to_string(),
+            bus_id: 42,
+            ..Default::default()
+        });
+
+        let errors = SystemBuilder::new()
+            .buses(vec![bus(1)])
+            .hydros(vec![dangling_hydro])
+            .thermals(vec![dangling_thermal])
+            .build()
+            .expect_err("dangling references are rejected");
+        let got = messages(&errors);
+        assert!(
+            got.contains(
+                &"Hydro \"D'OESTE\" (id=6) has invalid cross-reference in field 'downstream_id': \
+                  referenced Hydro id 999 does not exist"
+                    .to_string()
+            ),
+            "got: {got:#?}"
+        );
+        assert!(
+            got.contains(
+                &"Thermal \"ST.CRUZ NOVA\" (id=86) has invalid cross-reference in field 'bus_id': \
+                  referenced Bus id 42 does not exist"
+                    .to_string()
+            ),
+            "got: {got:#?}"
+        );
+    }
+
+    #[test]
+    fn invalid_filling_config_cites_name_and_id() {
+        let mut filling = hydro(6, "D'OESTE");
+        filling.entry_stage_id = Some(0);
+        filling.filling = Some(FillingConfig {
+            start_stage_id: 0,
+            filling_min_rate_m3s: -5.0,
+        });
+
+        let errors = SystemBuilder::new()
+            .buses(vec![bus(1)])
+            .hydros(vec![filling])
+            .build()
+            .expect_err("an invalid filling config is rejected");
+        let got = messages(&errors);
+        assert!(
+            got.contains(
+                &"Hydro \"D'OESTE\" (id=6) has invalid filling configuration: \
+                  filling_min_rate_m3s must be non-negative"
+                    .to_string()
+            ),
+            "got: {got:#?}"
+        );
+    }
+}

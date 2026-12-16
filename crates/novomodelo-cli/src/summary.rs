@@ -9,6 +9,7 @@
 use chrono::NaiveDate;
 use console::Term;
 use novomodelo_comm::ExecutionTopology;
+use novomodelo_core::Hydro;
 use novomodelo_io::SetupTimings;
 
 use std::fmt::Display;
@@ -297,6 +298,7 @@ fn boundary_summary_lines(
     boundary_date: NaiveDate,
     path: &Path,
     report: &BoundaryReconciliationReport,
+    hydros: &[Hydro],
 ) -> Vec<String> {
     let mut lines = vec![
         console::style("Boundary policy").bold().to_string(),
@@ -315,21 +317,23 @@ fn boundary_summary_lines(
     }
     lines.extend(
         report
-            .par_order_difference_lines()
+            .par_order_difference_lines(hydros)
             .into_iter()
             .map(|line| format!("  {line}")),
     );
     lines
 }
 
-/// Print boundary-policy load summary to `out`.
-pub fn print_boundary_summary(out: &Term, reconciled: &BoundaryReconciliation) {
+/// Print boundary-policy load summary to `out`. `hydros` are the study's plants, by which a
+/// PAR-order difference names its plant.
+pub fn print_boundary_summary(out: &Term, reconciled: &BoundaryReconciliation, hydros: &[Hydro]) {
     for line in boundary_summary_lines(
         reconciled.cuts.len(),
         reconciled.cuts.active_count(),
         reconciled.boundary_date,
         &reconciled.checkpoint_path,
         reconciled.cuts.report(),
+        hydros,
     ) {
         let _ = out.write_line(&line);
     }
@@ -2222,6 +2226,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         );
         let s = lines.join("\n");
 
@@ -2256,6 +2261,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
@@ -2279,6 +2285,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &without_drop,
+            &[],
         );
         assert!(
             lines.iter().all(|line| !line.contains("Dropped:")),
@@ -2306,6 +2313,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         );
 
         assert_eq!(lines.len(), 5, "{lines:?}");
@@ -2343,6 +2351,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         );
 
         assert_eq!(lines.len(), 4 + 1 + 1 + 2);
@@ -2355,11 +2364,11 @@ mod tests {
         );
         assert_eq!(
             lines[6],
-            "    hydro 1 season 0: source order 4, destination order 2"
+            "    Hydro (id=1) season 0: source order 4, destination order 2"
         );
         assert_eq!(
             lines[7],
-            "    hydro 3 season 1: source order 3, destination order 1"
+            "    Hydro (id=3) season 1: source order 3, destination order 1"
         );
     }
 
@@ -2373,6 +2382,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         )
         .join("\n");
 
@@ -2393,6 +2403,7 @@ mod tests {
                 checkpoint_path: Path::new("/case/boundary").to_path_buf(),
                 boundary_date,
             },
+            &[],
         );
 
         let s = boundary_summary_lines(
@@ -2401,6 +2412,7 @@ mod tests {
             boundary_date,
             Path::new("/case/boundary"),
             &report,
+            &[],
         )
         .join("\n");
         assert!(

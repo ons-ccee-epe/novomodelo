@@ -5,10 +5,10 @@
 //! `patch_opening` writes the load, inflow-shift and per-solve generic-constraint row
 //! bounds.
 //!
-//! Home is `training/`, not `lp/builder/`: the pipeline needs `crate::context`,
-//! `crate::workspace`, and `crate::noise`, which `training/` already depends on,
-//! whereas `lp/builder/` sits below `training/` in the crate layering — hosting it
-//! there would invert the dependency direction.
+//! Home is `solve/`, not `lp/builder/`: the pipeline needs `crate::context`,
+//! `crate::workspace`, and `crate::noise`, which `solve/` depends on, whereas
+//! `lp/builder/` sits below `solve/` in the crate layering — hosting it there
+//! would invert the dependency direction.
 
 use novomodelo_solver::SolverInterface;
 use novomodelo_stochastic::evaluate_par_conditional_mean_batch;

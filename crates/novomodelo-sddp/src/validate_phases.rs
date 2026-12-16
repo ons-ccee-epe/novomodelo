@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use novomodelo_core::{EntityId, System};
+use novomodelo_core::{EntityId, Hydro, System, hydro_label};
 use novomodelo_io::config::{InflowNonNegativityMethod, InflowResidualDistribution};
 use novomodelo_io::{CaseArtifacts, Config, ErrorKind, LoadError, PolicyMode, ReportEntry};
 
@@ -343,7 +343,7 @@ fn inflow_residual_warnings(
 
     let mut warnings = Vec::new();
     if !nonpositive_means.is_empty() {
-        let list = nonpositive_mean_list(&nonpositive_means);
+        let list = nonpositive_mean_list(&nonpositive_means, system.hydros());
         warnings.push(warning(
             "scenarios/",
             format!(
@@ -369,7 +369,7 @@ type NonpositiveMeans = BTreeMap<EntityId, (BTreeSet<usize>, BTreeSet<usize>)>;
 
 const NONPOSITIVE_MEAN_HYDROS_NAMED: usize = 10;
 
-fn nonpositive_mean_list(means: &NonpositiveMeans) -> String {
+fn nonpositive_mean_list(means: &NonpositiveMeans, hydros: &[Hydro]) -> String {
     let mut items: Vec<String> = means
         .iter()
         .take(NONPOSITIVE_MEAN_HYDROS_NAMED)
@@ -382,7 +382,7 @@ fn nonpositive_mean_list(means: &NonpositiveMeans) -> String {
                     format!("{kind}{plural} {}", consecutive_ranges(numbers))
                 })
                 .collect();
-            format!("hydro {hydro} ({})", periods.join("; "))
+            format!("{} ({})", hydro_label(hydros, *hydro), periods.join("; "))
         })
         .collect();
     let unnamed = means.len().saturating_sub(NONPOSITIVE_MEAN_HYDROS_NAMED);
@@ -706,6 +706,9 @@ mod tests {
         let validated = validate_toy_case(|case| {
             set_inflow_modeling(case, "lognormal_3p", "truncation");
             write_zero_means_at_stages_0_and_2_in_reverse_order(case);
+            edit_json(&case.join("system/hydros.json"), |hydros| {
+                hydros["hydros"][0]["name"] = json!("FURNAS");
+            });
         })
         .unwrap();
         let warning = only_warning(&validated);
@@ -714,7 +717,7 @@ mod tests {
         assert_eq!(warning.entity, None);
         assert_eq!(
             warning.message,
-            nonpositive_mean_message("hydro 0 (stages 0, 2)")
+            nonpositive_mean_message("Hydro \"FURNAS\" (id=0) (stages 0, 2)")
         );
     }
 
@@ -723,6 +726,9 @@ mod tests {
         let validated = validate_toy_case(|case| {
             set_inflow_modeling(case, "lognormal_3p", "truncation");
             write_zero_means_at_stages_0_and_2_in_reverse_order(case);
+            edit_json(&case.join("system/hydros.json"), |hydros| {
+                hydros["hydros"][0]["name"] = json!("FURNAS");
+            });
             edit_json(&case.join("stages.json"), |stages| {
                 for (stage, season) in stages["stages"]
                     .as_array_mut()
@@ -739,7 +745,7 @@ mod tests {
         assert_eq!(warning.file, "scenarios/");
         assert_eq!(
             warning.message,
-            nonpositive_mean_message("hydro 0 (season 0)")
+            nonpositive_mean_message("Hydro \"FURNAS\" (id=0) (season 0)")
         );
     }
 
@@ -754,12 +760,12 @@ mod tests {
             means.insert(EntityId(hydro), (BTreeSet::from([3]), BTreeSet::new()));
         }
         let named: Vec<String> = (1..10)
-            .map(|hydro| format!("hydro {hydro} (season 3)"))
+            .map(|hydro| format!("Hydro (id={hydro}) (season 3)"))
             .collect();
         assert_eq!(
-            nonpositive_mean_list(&means),
+            nonpositive_mean_list(&means, &[]),
             format!(
-                "hydro 0 (seasons 0-2, 5; stage 7), {}, and 2 more",
+                "Hydro (id=0) (seasons 0-2, 5; stage 7), {}, and 2 more",
                 named.join(", ")
             )
         );

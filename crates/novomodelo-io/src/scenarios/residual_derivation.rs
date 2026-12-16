@@ -18,9 +18,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use novomodelo_core::EntityId;
 use novomodelo_core::scenario::InflowModel;
 use novomodelo_core::temporal::{SeasonCycles, SeasonMap, Stage};
+use novomodelo_core::{EntityId, Hydro, hydro_label};
 use novomodelo_stochastic::par::{
     AnnualParams, derive_residual_std_ratios, derive_residual_std_ratios_annual,
 };
@@ -41,6 +41,8 @@ use crate::LoadError;
 /// A model whose `ar_order() == 0` and `annual.is_none()` but whose stage has no
 /// entry in `stage_to_season` is set to `residual_std_ratio = 1.0` directly (the
 /// closure's own order-0 short-circuit) without needing a season.
+///
+/// `hydros` names the plant an error cites.
 ///
 /// # Errors
 ///
@@ -73,7 +75,7 @@ use crate::LoadError;
 /// }];
 /// let stage_to_season: HashMap<i32, usize> = [(0, 0)].into_iter().collect();
 ///
-/// populate_derived_residual_ratios(&mut models, &stage_to_season, 1).unwrap();
+/// populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 1).unwrap();
 ///
 /// let expected = (1.0_f64 - 0.25).sqrt();
 /// assert!((models[0].residual_std_ratio - expected).abs() < 1e-12);
@@ -81,6 +83,7 @@ use crate::LoadError;
 #[allow(clippy::implicit_hasher)]
 pub fn populate_derived_residual_ratios(
     models: &mut [InflowModel],
+    hydros: &[Hydro],
     stage_to_season: &HashMap<i32, usize>,
     n_seasons: usize,
 ) -> Result<(), LoadError> {
@@ -114,9 +117,10 @@ pub fn populate_derived_residual_ratios(
                 None if model.ar_order() > 0 || model.annual.is_some() => {
                     return Err(LoadError::ConstraintError {
                         description: format!(
-                            "hydro_id={hydro_id} stage_id={} has AR order > 0 or an \
+                            "{} stage_id={} has AR order > 0 or an \
                              annual component but no resolvable season; cannot \
                              derive residual_std_ratio",
+                            hydro_label(hydros, hydro_id),
                             model.stage_id
                         ),
                     });
@@ -138,15 +142,19 @@ pub fn populate_derived_residual_ratios(
             derive_residual_std_ratios(&psi_by_season, &orders, n_seasons)
         }
         .ok_or_else(|| LoadError::ConstraintError {
-            description: format!("residual_std_ratio closure is singular for hydro_id={hydro_id}"),
+            description: format!(
+                "residual_std_ratio closure is singular for {}",
+                hydro_label(hydros, hydro_id)
+            ),
         })?;
 
         if let Some(season) = derived.iter().position(|r| !r.is_finite()) {
             return Err(LoadError::ConstraintError {
                 description: format!(
-                    "derived residual_std_ratio is non-finite for hydro_id={hydro_id} \
+                    "derived residual_std_ratio is non-finite for {} \
                      season={season}: the coefficients imply a non-stationary process \
-                     (implied residual variance 1 - sum(psi*rho) is negative)"
+                     (implied residual variance 1 - sum(psi*rho) is negative)",
+                    hydro_label(hydros, hydro_id)
                 ),
             });
         }
@@ -258,7 +266,7 @@ pub(crate) fn season_dense_index(
 )]
 mod tests {
     use super::*;
-    use crate::test_support::make_stage;
+    use crate::test_support::{make_hydro, make_stage};
     use novomodelo_core::scenario::AnnualComponent;
 
     fn model(
@@ -345,7 +353,7 @@ mod tests {
         ];
         let stage_to_season: HashMap<i32, usize> = [(0, 0), (1, 1), (2, 0)].into_iter().collect();
 
-        populate_derived_residual_ratios(&mut models, &stage_to_season, 2).unwrap();
+        populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 2).unwrap();
 
         for (m, expected) in [(0_usize, stored[0]), (1, stored[1]), (2, stored[0])] {
             let gap = (models[m].residual_std_ratio - expected).abs();
@@ -399,7 +407,7 @@ mod tests {
             .map(|s| (i32::try_from(s).unwrap(), s))
             .collect();
 
-        populate_derived_residual_ratios(&mut models, &stage_to_season, 4).unwrap();
+        populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 4).unwrap();
 
         let gap0 = (models[0].residual_std_ratio - stored[0]).abs();
         assert!(
@@ -465,7 +473,7 @@ mod tests {
             .map(|s| (i32::try_from(s).unwrap(), s))
             .collect();
 
-        populate_derived_residual_ratios(&mut models, &stage_to_season, 4).unwrap();
+        populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 4).unwrap();
 
         for (season, expected_r) in expected.iter().enumerate() {
             let gap = (models[season].residual_std_ratio - expected_r).abs();
@@ -488,12 +496,17 @@ mod tests {
         let mut models = vec![model(9, 0, vec![1.2], 0.9, 20.0, None)];
         let stage_to_season: HashMap<i32, usize> = [(0, 0)].into_iter().collect();
 
-        let err = populate_derived_residual_ratios(&mut models, &stage_to_season, 1).unwrap_err();
+        let mut plant = make_hydro(9, None);
+        plant.name = "D'OESTE".to_string();
+        let err = populate_derived_residual_ratios(&mut models, &[plant], &stage_to_season, 1)
+            .unwrap_err();
         match err {
             LoadError::ConstraintError { description } => {
-                assert!(
-                    description.contains("non-finite") && description.contains("hydro_id=9"),
-                    "error should name the failure class and the hydro, got: {description}"
+                assert_eq!(
+                    description,
+                    "derived residual_std_ratio is non-finite for Hydro \"D'OESTE\" (id=9) \
+                     season=0: the coefficients imply a non-stationary process (implied \
+                     residual variance 1 - sum(psi*rho) is negative)"
                 );
             }
             other => panic!("expected ConstraintError, got: {other:?}"),
@@ -513,12 +526,14 @@ mod tests {
         let mut models = vec![model(7, 0, vec![0.5], 0.9, 20.0, None)];
         let stage_to_season: HashMap<i32, usize> = HashMap::new();
 
-        let err = populate_derived_residual_ratios(&mut models, &stage_to_season, 1).unwrap_err();
+        let err =
+            populate_derived_residual_ratios(&mut models, &[], &stage_to_season, 1).unwrap_err();
         match err {
             LoadError::ConstraintError { description } => {
-                assert!(
-                    description.contains("hydro_id=7"),
-                    "error should name the hydro, got: {description}"
+                assert_eq!(
+                    description,
+                    "Hydro (id=7) stage_id=0 has AR order > 0 or an annual component but no \
+                     resolvable season; cannot derive residual_std_ratio"
                 );
             }
             other => panic!("expected ConstraintError, got: {other:?}"),
@@ -590,7 +605,7 @@ mod tests {
             model(1, 1, vec![psi[1]], 0.5, 22.0, None),
         ];
 
-        populate_derived_residual_ratios(&mut models, &stage_to_season, n_seasons)
+        populate_derived_residual_ratios(&mut models, &[], &stage_to_season, n_seasons)
             .expect("derivation must succeed for sparse season ids, not panic");
 
         let gap0 = (models[0].residual_std_ratio - expected[0]).abs();
@@ -643,7 +658,7 @@ mod tests {
                 .zip(&psi_by_quarter)
                 .map(|(stage_id, psi)| model(1, stage_id, psi.clone(), 0.5, 20.0, None))
                 .collect();
-            populate_derived_residual_ratios(&mut models, stage_to_season, n_seasons).unwrap();
+            populate_derived_residual_ratios(&mut models, &[], stage_to_season, n_seasons).unwrap();
             models
                 .iter()
                 .map(|m| m.residual_std_ratio.to_bits())

@@ -22,7 +22,7 @@ if [ -z "$FILE_PATH" ]; then
 fi
 
 # Only check hot-path files
-HOT_PATH_FILES="forward.rs backward.rs training.rs pipeline.rs lower_bound.rs"
+HOT_PATH_FILES="forward.rs backward.rs training.rs pipeline.rs extraction.rs lower_bound.rs"
 BASENAME=$(basename "$FILE_PATH")
 
 IS_HOT_PATH=false

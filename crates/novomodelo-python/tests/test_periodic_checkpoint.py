@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from _json_edit import edit_json
 from _novomodelo_cli import run_cli
 from _output_compare import relative_files
 
@@ -134,12 +135,6 @@ def test_periodic_checkpoint_runs_write_the_same_file_set_on_cli_and_python(
 _INFEASIBLE_CASE = _REPO_ROOT / "examples" / "deterministic" / "d13-generic-constraint"
 
 
-def _rewrite_json(path: pathlib.Path, edit) -> None:
-    value = json.loads(path.read_text(encoding="utf-8"))
-    edit(value)
-    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
-
-
 def _file_bytes(root: pathlib.Path) -> dict[str, bytes]:
     return {
         p.relative_to(root).as_posix(): p.read_bytes()
@@ -160,7 +155,7 @@ def _set_iteration_limit(case: pathlib.Path, limit: int, mode: str | None) -> No
             policy["mode"] = mode
         config["policy"] = policy
 
-    _rewrite_json(case / "config.json", edit)
+    edit_json(case / "config.json", edit)
 
 
 def _make_training_lp_infeasible(case: pathlib.Path) -> None:
@@ -170,8 +165,8 @@ def _make_training_lp_infeasible(case: pathlib.Path) -> None:
     def raise_thermal_minimum(thermals: dict) -> None:
         thermals["thermals"][0]["generation"]["min_mw"] = 20.0
 
-    _rewrite_json(case / "constraints" / "generic_constraints.json", disable_slack)
-    _rewrite_json(case / "system" / "thermals.json", raise_thermal_minimum)
+    edit_json(case / "constraints" / "generic_constraints.json", disable_slack)
+    edit_json(case / "system" / "thermals.json", raise_thermal_minimum)
 
 
 def test_a_failed_run_keeps_the_last_whole_checkpoint(tmp_path: pathlib.Path) -> None:

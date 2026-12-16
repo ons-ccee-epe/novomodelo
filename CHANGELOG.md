@@ -15,6 +15,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   boundary pool, also those the source run deactivated; `active`, the default,
   only the cuts it left active. The boundary summary of `novomodelo run` and
   `novomodelo validate` counts the active cuts.
+- `exports.forward_passes` in `config.json` writes the forward passes of the
+  training iterations it selects (`last`, `every` or `list`) to
+  `training/forward_passes/`, in the layout of `simulation/`. It is refused when
+  `training.enabled` is false; a failed write stops the run.
+
+### Changed
+
+- **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a
+  hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
+  where they gave the id or the position in the file. Update readers that
+  match the message text.
 
 ## [0.23.2] - 2026-12-08
 

@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 
-use novomodelo_core::EntityId;
+use novomodelo_core::{EntityId, EntityLabel, Hydro, hydro_label};
 use novomodelo_io::extensions::TailraceCurveRow;
 
 use super::error::FphaFittingError;
@@ -104,10 +104,13 @@ impl TailraceSegments {
     /// | `rows` empty | [`FphaFittingError::InsufficientPoints`] |
     /// | A gap or overlap between consecutive segments | [`FphaFittingError::TailraceGap`] |
     /// | A C0 break at an interior boundary | [`FphaFittingError::TailraceDiscontinuity`] |
-    fn from_rows(rows: &[TailraceCurveRow], hydro_name: &str) -> Result<Self, FphaFittingError> {
+    fn from_rows(
+        rows: &[TailraceCurveRow],
+        hydro: EntityLabel<'_>,
+    ) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
             return Err(FphaFittingError::InsufficientPoints {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 count: 0,
             });
         }
@@ -134,7 +137,7 @@ impl TailraceSegments {
             // Both a gap and an overlap fail the same `<= CONTIG_EPS` test.
             if (curr.outflow_min - prev.outflow_max).abs() > CONTIG_EPS {
                 return Err(FphaFittingError::TailraceGap {
-                    hydro_name: hydro_name.to_owned(),
+                    hydro: hydro.to_string(),
                     outflow_max_prev: prev.outflow_max,
                     outflow_min_curr: curr.outflow_min,
                 });
@@ -146,7 +149,7 @@ impl TailraceSegments {
             let c0_tolerance = (C0_EPS_REL * h_left.abs().max(h_right.abs())).max(C0_EPS_ABS);
             if (h_left - h_right).abs() > c0_tolerance {
                 return Err(FphaFittingError::TailraceDiscontinuity {
-                    hydro_name: hydro_name.to_owned(),
+                    hydro: hydro.to_string(),
                     boundary,
                     h_left,
                     h_right,
@@ -238,11 +241,11 @@ impl TailraceFamilies {
     /// | Multiple families with any `None` `downstream_reference_level_m` | [`FphaFittingError::TailraceFamilyKeyMissing`] |
     pub(crate) fn from_rows(
         rows: &[TailraceCurveRow],
-        hydro_name: &str,
+        hydro: EntityLabel<'_>,
     ) -> Result<Self, FphaFittingError> {
         if rows.is_empty() {
             return Err(FphaFittingError::InsufficientPoints {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 count: 0,
             });
         }
@@ -257,7 +260,7 @@ impl TailraceFamilies {
                 let group = &rows[group_start..k];
                 let family_id = group[0].family_id;
                 let downstream_reference_level_m = group[0].downstream_reference_level_m;
-                let segments = TailraceSegments::from_rows(group, hydro_name)?;
+                let segments = TailraceSegments::from_rows(group, hydro)?;
                 families.push((
                     family_id,
                     TailraceFamily {
@@ -276,7 +279,7 @@ impl TailraceFamilies {
                 .any(|(_, f)| f.downstream_reference_level_m.is_none())
         {
             return Err(FphaFittingError::TailraceFamilyKeyMissing {
-                hydro_name: hydro_name.to_owned(),
+                hydro: hydro.to_string(),
                 family_count: families.len(),
             });
         }
@@ -389,6 +392,7 @@ fn level_le(downstream_reference_level_m: Option<f64>, l: f64) -> bool {
 /// multi-family table).
 pub(crate) fn build_tailrace_families_map(
     rows: &[TailraceCurveRow],
+    hydros: &[Hydro],
 ) -> Result<HashMap<EntityId, TailraceFamilies>, FphaFittingError> {
     // Pre-sorted by `(hydro_id, ...)`, so equal `hydro_id` rows are contiguous and
     // a single pass isolates each plant's slice without cloning rows.
@@ -399,10 +403,7 @@ pub(crate) fn build_tailrace_families_map(
         if at_boundary {
             let group = &rows[group_start..k];
             let hydro_id = group[0].hydro_id;
-            // The hydro name is unavailable at the table-grouping layer; the
-            // EntityId stands in for error context until the sampler threads
-            // the registry name through.
-            let families = TailraceFamilies::from_rows(group, &format!("id={}", hydro_id.0))?;
+            let families = TailraceFamilies::from_rows(group, hydro_label(hydros, hydro_id))?;
             map.insert(hydro_id, families);
             group_start = k;
         }
@@ -419,7 +420,7 @@ pub(crate) fn build_tailrace_families_map(
     clippy::similar_names
 )]
 mod tests {
-    use novomodelo_core::EntityId;
+    use novomodelo_core::{EntityId, EntityLabel};
     use novomodelo_io::extensions::TailraceCurveRow;
 
     use super::super::error::FphaFittingError;
@@ -450,7 +451,8 @@ mod tests {
     #[test]
     fn single_segment_linear_eval_matches_hand_value() {
         let rows = vec![row(1, 0.0, 1000.0, [5.0, 0.001, 0.0, 0.0, 0.0])];
-        let seg = TailraceSegments::from_rows(&rows, "Plant").unwrap();
+        let seg =
+            TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
         // 5.0 + 0.001 * 400 = 5.4
         assert!((seg.evaluate(400.0) - 5.4).abs() < 1e-9);
     }
@@ -465,7 +467,8 @@ mod tests {
             row(1, 0.0, b, [1.0, 0.01, 0.0, 0.0, 0.0]),
             row(2, b, 1000.0, [left_at_b, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let seg = TailraceSegments::from_rows(&rows, "Plant").unwrap();
+        let seg =
+            TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         // Evaluate just below and at the boundary (left side), and just above
         // (right side); all three agree to tolerance.
@@ -484,7 +487,8 @@ mod tests {
             row(1, 0.0, 408.6, [1.0, 0.0, 0.0, 0.0, 0.0]),
             row(2, 410.0, 1000.0, [1.0, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let err = TailraceSegments::from_rows(&rows, "Plant").unwrap_err();
+        let err = TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)))
+            .unwrap_err();
         match err {
             FphaFittingError::TailraceGap {
                 outflow_max_prev,
@@ -505,7 +509,8 @@ mod tests {
             row(1, 0.0, 408.6, [1.0, 0.0, 0.0, 0.0, 0.0]),
             row(2, 400.0, 1000.0, [1.0, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let err = TailraceSegments::from_rows(&rows, "Plant").unwrap_err();
+        let err = TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)))
+            .unwrap_err();
         match err {
             FphaFittingError::TailraceGap {
                 outflow_max_prev,
@@ -527,7 +532,8 @@ mod tests {
             row(1, 0.0, b, [1.0, 0.0, 0.0, 0.0, 0.0]),
             row(2, b, 1000.0, [1.5, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let err = TailraceSegments::from_rows(&rows, "Plant").unwrap_err();
+        let err = TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)))
+            .unwrap_err();
         match err {
             FphaFittingError::TailraceDiscontinuity {
                 boundary,
@@ -553,7 +559,7 @@ mod tests {
             row(1, 0.0, b, [774.924_141_892_876_4, 0.0, 0.0, 0.0, 0.0]),
             row(2, b, 1000.0, [774.921_368_920_938, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let seg = TailraceSegments::from_rows(&rows, "Plant");
+        let seg = TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)));
         assert!(
             seg.is_ok(),
             "a knot gap within the relative tolerance must be accepted, got: {seg:?}"
@@ -570,7 +576,8 @@ mod tests {
             row(1, 0.0, b, [775.0, 0.0, 0.0, 0.0, 0.0]),
             row(2, b, 1000.0, [773.5, 0.0, 0.0, 0.0, 0.0]),
         ];
-        let err = TailraceSegments::from_rows(&rows, "Plant").unwrap_err();
+        let err = TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)))
+            .unwrap_err();
         match err {
             FphaFittingError::TailraceDiscontinuity {
                 h_left, h_right, ..
@@ -585,7 +592,8 @@ mod tests {
     #[test]
     fn clamp_below_and_above_equals_edge_eval() {
         let rows = vec![row(1, 0.0, 1000.0, [5.0, 0.001, 0.0, 0.0, 0.0])];
-        let seg = TailraceSegments::from_rows(&rows, "Plant").unwrap();
+        let seg =
+            TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
         assert_eq!(seg.evaluate(-50.0), seg.evaluate(0.0));
         assert_eq!(seg.evaluate(5000.0), seg.evaluate(1000.0));
     }
@@ -595,7 +603,8 @@ mod tests {
         // Coefficients carry negative coefficient_2 and coefficient_3 (reference data shape).
         let coeffs = [320.0, 1.0e-3, -3.1e-7, -2.0e-11, 5.0e-15];
         let rows = vec![row(1, 0.0, 1500.0, coeffs)];
-        let seg = TailraceSegments::from_rows(&rows, "Plant").unwrap();
+        let seg =
+            TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         let q = 900.0;
         let [a0, a1, a2, a3, a4] = coeffs;
@@ -607,9 +616,12 @@ mod tests {
     #[test]
     fn evaluate_is_deterministic_to_bits() {
         let rows = vec![row(1, 0.0, 1500.0, [320.0, 1.0e-3, -3.1e-7, 0.0, 0.0])];
-        let seg_a = TailraceSegments::from_rows(&rows, "Plant").unwrap();
+        let seg_a =
+            TailraceSegments::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
         // A clone built from an identical-content row slice.
-        let seg_b = TailraceSegments::from_rows(&rows.clone(), "Plant").unwrap();
+        let seg_b =
+            TailraceSegments::from_rows(&rows.clone(), EntityLabel::hydro("Plant", EntityId(1)))
+                .unwrap();
 
         let q = 723.456;
         assert_eq!(seg_a.evaluate(q).to_bits(), seg_a.evaluate(q).to_bits());
@@ -647,7 +659,8 @@ mod tests {
         // One keyless family with constant height 7.0; the level argument must
         // not change the result.
         let rows = vec![family_row(1, 1, None, 7.0)];
-        let fams = TailraceFamilies::from_rows(&rows, "Plant").unwrap();
+        let fams =
+            TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         assert!((fams.evaluate(400.0, Some(900.0)) - 7.0).abs() < 1e-9);
         assert!((fams.evaluate(400.0, None) - 7.0).abs() < 1e-9);
@@ -666,7 +679,8 @@ mod tests {
             family_row(1, 1, Some(880.0), 10.0),
             family_row(1, 2, Some(890.0), 20.0),
         ];
-        let fams = TailraceFamilies::from_rows(&rows, "Plant").unwrap();
+        let fams =
+            TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         assert!((fams.evaluate(400.0, Some(885.0)) - 15.0).abs() < 1e-9);
     }
@@ -677,7 +691,8 @@ mod tests {
             family_row(1, 1, Some(880.0), 10.0),
             family_row(1, 2, Some(890.0), 20.0),
         ];
-        let fams = TailraceFamilies::from_rows(&rows, "Plant").unwrap();
+        let fams =
+            TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         // 870 < 880 ⇒ clamp to the lowest family (height 10).
         assert!((fams.evaluate(400.0, Some(870.0)) - 10.0).abs() < 1e-9);
@@ -691,7 +706,8 @@ mod tests {
             family_row(1, 1, Some(880.0), 10.0),
             family_row(1, 2, Some(890.0), 20.0),
         ];
-        let fams = TailraceFamilies::from_rows(&rows, "Plant").unwrap();
+        let fams =
+            TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         // Unresolved level ⇒ the lowest-family_level family (880 m, height 10).
         assert!((fams.evaluate(400.0, None) - 10.0).abs() < 1e-9);
@@ -704,12 +720,41 @@ mod tests {
             family_row(1, 1, Some(880.0), 10.0),
             family_row(1, 2, None, 20.0),
         ];
-        let err = TailraceFamilies::from_rows(&rows, "Plant").unwrap_err();
+        let err = TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1)))
+            .unwrap_err();
         match err {
             FphaFittingError::TailraceFamilyKeyMissing { family_count, .. } => {
                 assert_eq!(family_count, 2);
             }
             other => panic!("expected TailraceFamilyKeyMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rejections_cite_the_plant_they_were_handed() {
+        let plant = || EntityLabel::hydro("Plant", EntityId(1));
+        let gap = [
+            row(1, 0.0, 408.6, [1.0, 0.0, 0.0, 0.0, 0.0]),
+            row(2, 410.0, 1000.0, [1.0, 0.0, 0.0, 0.0, 0.0]),
+        ];
+        let jump = [
+            row(1, 0.0, 408.6, [1.0, 0.0, 0.0, 0.0, 0.0]),
+            row(2, 408.6, 1000.0, [1.5, 0.0, 0.0, 0.0, 0.0]),
+        ];
+        let keyless = [
+            family_row(1, 1, Some(880.0), 10.0),
+            family_row(1, 2, None, 20.0),
+        ];
+
+        let errors = [
+            TailraceSegments::from_rows(&gap, plant()).unwrap_err(),
+            TailraceSegments::from_rows(&jump, plant()).unwrap_err(),
+            TailraceFamilies::from_rows(&keyless, plant()).unwrap_err(),
+        ];
+
+        for err in errors {
+            let text = err.to_string();
+            assert!(text.starts_with(r#"Hydro "Plant" (id=1): "#), "{text}");
         }
     }
 
@@ -726,8 +771,12 @@ mod tests {
             family_row(1, 2, Some(890.0), 20.0),
             family_row(1, 1, Some(880.0), 10.0),
         ];
-        let fams_fwd = TailraceFamilies::from_rows(&forward, "Plant").unwrap();
-        let fams_rev = TailraceFamilies::from_rows(&reversed, "Plant").unwrap();
+        let fams_fwd =
+            TailraceFamilies::from_rows(&forward, EntityLabel::hydro("Plant", EntityId(1)))
+                .unwrap();
+        let fams_rev =
+            TailraceFamilies::from_rows(&reversed, EntityLabel::hydro("Plant", EntityId(1)))
+                .unwrap();
 
         let l = Some(883.25);
         assert_eq!(
@@ -748,7 +797,8 @@ mod tests {
             family_row(1, 1, Some(890.0), 20.0),
             family_row(1, 2, Some(880.0), 10.0),
         ];
-        let fams = TailraceFamilies::from_rows(&rows, "Plant").unwrap();
+        let fams =
+            TailraceFamilies::from_rows(&rows, EntityLabel::hydro("Plant", EntityId(1))).unwrap();
 
         // Mid-level interpolation, clamp-below, and clamp-above all resolve by
         // level regardless of the family_id ordering.
@@ -765,7 +815,7 @@ mod tests {
             family_row(1, 2, Some(890.0), 20.0),
             family_row(2, 1, None, 5.0),
         ];
-        let map = build_tailrace_families_map(&rows).unwrap();
+        let map = build_tailrace_families_map(&rows, &[]).unwrap();
 
         assert_eq!(map.len(), 2);
         let p1 = map.get(&EntityId::from(1)).unwrap();

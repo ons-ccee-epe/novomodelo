@@ -6,7 +6,7 @@ use super::super::{ValidationContext, rules, schema::ParsedData};
 use crate::scenarios::estimation::estimation_samples;
 
 use novomodelo_core::temporal::{SUB_PERIOD_TOLERANCE_DAYS, SeasonCycles};
-use novomodelo_core::{SeasonDefinition, SeasonMap, Stage};
+use novomodelo_core::{EntityId, SeasonDefinition, SeasonMap, Stage, hydro_label};
 use novomodelo_stochastic::season_cast::{observation_occurrence_year, season_period_window};
 
 // ── Season ID range coverage and resolution consistency ───────────────────────
@@ -237,12 +237,13 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
         .collect();
     finer_violations.sort_unstable();
     for (hid, sid, yr, count) in finer_violations {
+        let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.emit(
             &rules::SEMANTIC_HISTORY_FINER_THAN_SEASON,
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hid}")),
+            Some(label.to_string()),
             format!(
-                "hydro {hid} has {count} observations for season {sid} year {yr} \
+                "{label} has {count} observations for season {sid} year {yr} \
                  in inflow_history.parquet; these will be aggregated to season \
                  resolution during PAR estimation",
             ),
@@ -277,12 +278,13 @@ pub(super) fn check_observation_season_alignment(data: &ParsedData, ctx: &mut Va
     }
     coarser_violations.sort_unstable();
     for (hid, sid, yr) in coarser_violations {
+        let label = hydro_label(&data.hydros, EntityId(hid));
         ctx.emit(
             &rules::SEMANTIC_HISTORY_COARSER_THAN_SEASON,
             "scenarios/inflow_history.parquet",
-            Some(format!("Hydro {hid}")),
+            Some(label.to_string()),
             format!(
-                "hydro {hid} has no observations for season {sid} year {yr} \
+                "{label} has no observations for season {sid} year {yr} \
                  in inflow_history.parquet, suggesting coarser-than-season \
                  observation resolution; coarser-than-season observations \
                  cannot be disaggregated and are not supported",
@@ -1594,7 +1596,8 @@ mod tests {
             };
             stage.end_date = chrono::NaiveDate::from_ymd_opt(end_year, end_month, 1).unwrap();
         }
-        let data = make_data_estimation(vec![make_hydro(1, None)], stages_2020, history);
+        let mut data = make_data_estimation(vec![make_hydro(1, None)], stages_2020, history);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let mut ctx = ValidationContext::new();
         check_observation_season_alignment(&data, &mut ctx);
@@ -1622,7 +1625,7 @@ mod tests {
         );
         let msg = &finer_history_warnings[0].message;
         assert!(
-            msg.contains("hydro 1"),
+            msg.contains("Hydro \"FURNAS\" (id=1)"),
             "warning must mention hydro 1; got: {msg}"
         );
         assert!(
@@ -1639,7 +1642,7 @@ mod tests {
         );
         assert_eq!(
             finer_history_warnings[0].entity,
-            Some("Hydro 1".to_string()),
+            Some("Hydro \"FURNAS\" (id=1)".to_string()),
             "entity context must be 'Hydro 1'; got: {:?}",
             finer_history_warnings[0].entity
         );
@@ -1907,7 +1910,8 @@ mod tests {
             }
         }
 
-        let data = make_data_estimation(vec![make_hydro(1, None)], stages, history);
+        let mut data = make_data_estimation(vec![make_hydro(1, None)], stages, history);
+        data.hydros[0].name = "FURNAS".to_string();
 
         let mut ctx = ValidationContext::new();
         check_observation_season_alignment(&data, &mut ctx);
@@ -1926,12 +1930,13 @@ mod tests {
         );
         // The error must specifically reference hydro 1, season 6, year 2005.
         let target = coarser_errors.iter().find(|e| {
-            e.message.contains("hydro 1")
+            e.message.contains("Hydro \"FURNAS\" (id=1)")
                 && e.message.contains("season 6")
                 && e.message.contains("year 2005")
         });
-        assert!(
-            target.is_some(),
+        assert_eq!(
+            target.and_then(|e| e.entity.as_deref()),
+            Some(r#"Hydro "FURNAS" (id=1)"#),
             "expected an error for hydro 1 season 6 year 2005; got: {coarser_errors:?}"
         );
     }

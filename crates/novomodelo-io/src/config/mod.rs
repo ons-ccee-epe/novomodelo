@@ -34,7 +34,7 @@ pub mod simulation;
 pub mod training;
 
 pub use estimation::{EstimationConfig, OrderSelectionMethod};
-pub use exports::ExportsConfig;
+pub use exports::{ExportsConfig, ForwardPassesExportConfig, IterationSelection};
 pub use modeling::{
     InflowNonNegativityConfig, InflowNonNegativityMethod, InflowResidualConfig,
     InflowResidualDistribution, ModelingConfig,
@@ -114,14 +114,20 @@ pub struct Config {
 ///
 /// # Errors
 ///
-/// | Condition                                              | Error variant              |
-/// | ------------------------------------------------------ | -------------------------- |
-/// | File not found / read failure                          | [`LoadError::IoError`]     |
-/// | Invalid JSON syntax                                    | [`LoadError::ParseError`]  |
-/// | `training.selection` missing                           | [`LoadError::SchemaError`] |
-/// | `training.stopping_rules` missing                      | [`LoadError::SchemaError`] |
-/// | No `iteration_limit` rule in `training.stopping_rules` | [`LoadError::SchemaError`] |
-/// | Unknown stopping rule `"type"`                         | [`LoadError::SchemaError`] |
+/// | Condition                                                                | Error variant              |
+/// | ------------------------------------------------------------------------ | -------------------------- |
+/// | File not found / read failure                                            | [`LoadError::IoError`]     |
+/// | Invalid JSON syntax                                                      | [`LoadError::ParseError`]  |
+/// | `training.selection` missing                                             | [`LoadError::SchemaError`] |
+/// | `training.stopping_rules` missing                                        | [`LoadError::SchemaError`] |
+/// | No `iteration_limit` rule in `training.stopping_rules`                   | [`LoadError::SchemaError`] |
+/// | Unknown stopping rule `"type"`                                           | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes` set while `training.enabled` is `false`         | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.count` of 0                           | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.interval_iterations` of 0             | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` empty or holding 0            | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` repeated or not increasing    | [`LoadError::SchemaError`] |
+/// | `exports.forward_passes.iterations.values` above every `iteration_limit` | [`LoadError::SchemaError`] |
 ///
 /// # Examples
 ///
@@ -200,6 +206,9 @@ pub(crate) fn validate_config(config: &Config, path: &Path) -> Result<(), LoadEr
     config.checkpoint_schedule(path)?;
     config.policy.check_path(path)?;
     config.estimation.check_history_years(path)?;
+    config
+        .exports
+        .check_forward_passes(&config.training, path)?;
 
     Ok(())
 }

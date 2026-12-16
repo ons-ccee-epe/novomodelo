@@ -202,7 +202,9 @@ pub(crate) fn fit_hull_planes(
     clippy::similar_names
 )]
 mod tests {
-    use novomodelo_core::{EfficiencyModel, EntityId, HydraulicLossesModel, TailraceModel};
+    use novomodelo_core::{
+        EfficiencyModel, EntityId, EntityLabel, HydraulicLossesModel, TailraceModel,
+    };
     use novomodelo_io::extensions::HydroGeometryRow;
 
     use super::super::geometry::{FittingBounds, ForebayTable};
@@ -242,7 +244,8 @@ mod tests {
             row(20_000.0, 404.0),
             row(30_000.0, 408.0),
         ];
-        let forebay = ForebayTable::new(&rows, "Concave").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Concave", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![0.0, 0.0008, -2e-8],
         };
@@ -260,7 +263,8 @@ mod tests {
     /// tailrace. generation varies with both V and Q so the cloud stays full-dimensional.
     fn sloped_production_function() -> ProductionFunction {
         let rows = vec![row(0.0, 380.0), row(30_000.0, 410.0)];
-        let forebay = ForebayTable::new(&rows, "Sloped").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Sloped", EntityId(1)))
+            .expect("valid VHA curve");
         ProductionFunction::new(
             forebay,
             TailraceSource::Entity(None),
@@ -275,7 +279,8 @@ mod tests {
     /// independent of V — the degenerate-in-generation path.
     fn flat_production_function() -> ProductionFunction {
         let rows = vec![row(0.0, 400.0), row(30_000.0, 400.0)];
-        let forebay = ForebayTable::new(&rows, "Flat").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("Flat", EntityId(1)))
+            .expect("valid VHA curve");
         ProductionFunction::new(
             forebay,
             TailraceSource::Entity(None),
@@ -293,7 +298,8 @@ mod tests {
     /// `γ_V = 0`.
     fn run_of_river_production_function() -> ProductionFunction {
         let rows = vec![row(0.0, 400.0), row(30_000.0, 400.0)];
-        let forebay = ForebayTable::new(&rows, "RunOfRiver").expect("valid VHA curve");
+        let forebay = ForebayTable::new(&rows, EntityLabel::hydro("RunOfRiver", EntityId(1)))
+            .expect("valid VHA curve");
         let tailrace = TailraceModel::Polynomial {
             coefficients: vec![0.0, 0.0008, -2e-8],
         };

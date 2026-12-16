@@ -10,7 +10,7 @@ use crate::{
     error::SddpError,
     forward::write_capture_metadata,
     setup::{NodeId, NodeOpenings, NodePos, OpeningSource, StageIdx},
-    training::stage_solve_prep::{BracketSource, LoadedCutRows, StageSolvePrep, StateSource},
+    solve::stage_solve_prep::{BracketSource, LoadedCutRows, StageSolvePrep, StateSource},
     workspace::{BasisStoreSliceMut, CapturedBasis, SolverWorkspace},
 };
 

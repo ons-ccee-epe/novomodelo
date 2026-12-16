@@ -22,7 +22,7 @@
 //! sign flip at extraction; the LP cut row negates it in
 //! `cut::row::build_cut_row_batch_into`); a lag slot has no column and takes its
 //! chain-rule coefficient. The subgradient contract (`pi[i] = reduced_cost[col_i] /
-//! col_scale[col_i]`, divided not multiplied) lives in `duals_extraction`, the chain
+//! col_scale[col_i]`, divided not multiplied) lives in `cut::duals_extraction`, the chain
 //! rule in `cut::chain_rule`, and both in sddp.md "Benders cut sign & subgradient
 //! extraction".
 //!
@@ -64,18 +64,16 @@ use crate::{
     indexer::{ChainRuleSlots, CutStateProjection},
     risk_measure::RiskMeasure,
     setup::node_graph::{NodeId, NodeOpenings, NodePos, StageIdx},
+    solve::stage_solve_prep::{BracketSource, PartialSumSource},
     solver_stats::SolverStatsDelta,
     state_exchange::ExchangeBuffers,
-    training::stage_solve_prep::{BracketSource, PartialSumSource},
     trajectory::TrajectoryRecord,
 };
 
 use std::ops::Range;
 
-mod binding_count;
 mod by_node;
 mod by_scenario;
-mod duals_extraction;
 mod lp_setup;
 mod opening_solve;
 mod replicated;
@@ -90,9 +88,6 @@ pub(crate) use by_node::{
     identity_block_order, merge_block_pivots, process_stage_backward_by_node, resolve_block_size,
 };
 pub(crate) use by_scenario::{by_scenario_finish, process_by_scenario_backward};
-pub(crate) use duals_extraction::{
-    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
-};
 pub(crate) use lp_setup::{OpeningNoise, resolve_opening_noise};
 pub(crate) use replicated::{ReplicatedScratch, run_backward_node_replicated};
 pub(crate) use stage_noise::StageNoiseTable;
