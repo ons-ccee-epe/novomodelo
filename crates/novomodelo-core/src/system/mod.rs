@@ -2387,7 +2387,7 @@ mod tests {
                         max_generation_mw: 19.75,
                         min_turbined_m3s: 4.25,
                         max_turbined_m3s: 24.5,
-                        turbine_type: HydroTurbineType::Bulbo,
+                        turbine_type: HydroTurbineType::Bulb,
                         ..Default::default()
                     }),
                 ],
@@ -2754,7 +2754,7 @@ mod tests {
                         name: "B-U2".to_string(),
                         max_generation_mw: 0.35,
                         max_turbined_m3s: 0.35,
-                        turbine_type: HydroTurbineType::Bulbo,
+                        turbine_type: HydroTurbineType::Bulb,
                         ..Default::default()
                     }),
                 ],

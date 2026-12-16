@@ -4096,7 +4096,7 @@ mod hydro_unit_neutrality {
     }
 
     fn group_b_units() -> Vec<HydroUnit> {
-        [(1, HydroTurbineType::Pelton), (2, HydroTurbineType::Bulbo)]
+        [(1, HydroTurbineType::Pelton), (2, HydroTurbineType::Bulb)]
             .into_iter()
             .map(|(id, turbine_type)| {
                 make_hydro_unit(HydroUnitSpec {

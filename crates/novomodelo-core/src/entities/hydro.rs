@@ -251,7 +251,7 @@ pub enum HydroTurbineType {
     /// Pelton impulse turbine.
     Pelton,
     /// Bulb axial-flow turbine.
-    Bulbo,
+    Bulb,
 }
 
 /// One generating unit of a hydro unit group, injecting at its group's bus.
@@ -1365,7 +1365,7 @@ mod tests {
             (HydroTurbineType::Francis, 0x00_u8),
             (HydroTurbineType::Kaplan, 0x01),
             (HydroTurbineType::Pelton, 0x02),
-            (HydroTurbineType::Bulbo, 0x03),
+            (HydroTurbineType::Bulb, 0x03),
         ];
         for (turbine_type, discriminant) in pins {
             let bytes = postcard::to_allocvec(&turbine_type).unwrap();
@@ -1388,7 +1388,7 @@ mod tests {
             (HydroTurbineType::Francis, r#""Francis""#),
             (HydroTurbineType::Kaplan, r#""Kaplan""#),
             (HydroTurbineType::Pelton, r#""Pelton""#),
-            (HydroTurbineType::Bulbo, r#""Bulbo""#),
+            (HydroTurbineType::Bulb, r#""Bulb""#),
         ];
         for (turbine_type, json) in expected {
             assert_eq!(serde_json::to_string(&turbine_type).unwrap(), json);
