@@ -1,6 +1,7 @@
 //! Cross-locale checks of the terminal text catalog.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Debug;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 
@@ -55,7 +56,7 @@ use crate::i18n::{
 };
 
 struct Case {
-    name: &'static str,
+    name: String,
     en: String,
     pt: String,
 }
@@ -63,7 +64,7 @@ struct Case {
 macro_rules! constant {
     ($name:ident) => {
         Case {
-            name: stringify!($name),
+            name: stringify!($name).to_owned(),
             en: En::$name.to_string(),
             pt: PtBr::$name.to_string(),
         }
@@ -73,7 +74,7 @@ macro_rules! constant {
 macro_rules! method {
     ($name:ident($($arg:expr),*)) => {
         Case {
-            name: stringify!($name),
+            name: stringify!($name).to_owned(),
             en: En.$name($($arg),*),
             pt: PtBr.$name($($arg),*),
         }
@@ -489,7 +490,7 @@ fn error_cases() -> Vec<Case> {
         constant!(PRE_TRAINING_EXPORT_FAILED),
         constant!(ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN),
         Case {
-            name: "RANK_CHECKED_ARTIFACTS",
+            name: "RANK_CHECKED_ARTIFACTS".to_owned(),
             en: En::RANK_CHECKED_ARTIFACTS.join("|"),
             pt: PtBr::RANK_CHECKED_ARTIFACTS.join("|"),
         },
@@ -557,12 +558,12 @@ fn diagnostic_cases() -> Vec<Case> {
     vec![
         method!(diagnostic(&structural)),
         Case {
-            name: "library_warning",
+            name: "library_warning".to_owned(),
             en: format!("{:?}", En.library_warning(warning_code, &warning_args)),
             pt: format!("{:?}", PtBr.library_warning(warning_code, &warning_args)),
         },
         Case {
-            name: "entity",
+            name: "entity".to_owned(),
             en: En
                 .entity(Some(&located), recorded)
                 .expect("a located finding has an entity"),
@@ -700,7 +701,7 @@ fn payload_cases() -> Vec<Case> {
             "OpeningTree::SelectiveNotGenerated"
         ))),
         Case {
-            name: "par_order_detail",
+            name: "par_order_detail".to_owned(),
             en: En.par_order_detail(&par_order_detail_sample()).join("\n"),
             pt: PtBr.par_order_detail(&par_order_detail_sample()).join("\n"),
         },
@@ -833,7 +834,7 @@ fn pt_br_differs_from_en() {
         .iter()
         .flat_map(|name| cases_for(name).into_iter().map(move |case| (*name, case)));
     for (trait_name, case) in covered {
-        if is_identical_allowed(case.name) {
+        if is_identical_allowed(&case.name) {
             continue;
         }
         assert_ne!(
@@ -901,15 +902,15 @@ fn extra_catalogue_cases() -> Vec<Case> {
         constant!(VALIDATE_BOUNDARY_DIMENSION_ONLY),
         constant!(VALIDATE_OUTPUT_HELP),
         Case {
-            name: "init_unknown_template bogus 1dtoy, other",
+            name: "init_unknown_template bogus 1dtoy, other".to_owned(),
             ..method!(init_unknown_template("bogus", "1dtoy, other"))
         },
         Case {
-            name: "policy_warm_start_loaded 12",
+            name: "policy_warm_start_loaded 12".to_owned(),
             ..method!(policy_warm_start_loaded(12))
         },
         Case {
-            name: "policy_warm_start_loaded 1",
+            name: "policy_warm_start_loaded 1".to_owned(),
             ..method!(policy_warm_start_loaded(1))
         },
         constant!(INIT_1DTOY_THERMALS_DESCRIPTION),
@@ -917,15 +918,15 @@ fn extra_catalogue_cases() -> Vec<Case> {
         constant!(INIT_ABOUT),
         constant!(INIT_TEMPLATE_HELP),
         Case {
-            name: "parse_subcommand_argument_tip 'run --comm-backend'",
+            name: "parse_subcommand_argument_tip 'run --comm-backend'".to_owned(),
             ..method!(parse_subcommand_argument_tip("'run --comm-backend'"))
         },
         Case {
-            name: "training_policy_rows 10 10 1 None",
+            name: "training_policy_rows 10 10 1 None".to_owned(),
             ..method!(training_policy_rows(10, 10, 1, None))
         },
         Case {
-            name: "training_policy_rows 11 11 2 None",
+            name: "training_policy_rows 11 11 2 None".to_owned(),
             ..method!(training_policy_rows(11, 11, 2, None))
         },
         constant!(STOCHASTIC_CONTEXT_MISSING_ON_ROOT),
@@ -933,38 +934,38 @@ fn extra_catalogue_cases() -> Vec<Case> {
         constant!(PRE_TRAINING_EXPORT_FAILED),
         constant!(ESTIMATION_PATH_WITHOUT_CORRELATION_ORIGIN),
         Case {
-            name: "non_root_hydro_preprocessing_error bad table",
+            name: "non_root_hydro_preprocessing_error bad table".to_owned(),
             ..method!(non_root_hydro_preprocessing_error("bad table"))
         },
         Case {
-            name: "rank_fingerprint_exchange_failed peer lost",
+            name: "rank_fingerprint_exchange_failed peer lost".to_owned(),
             ..method!(rank_fingerprint_exchange_failed("peer lost"))
         },
         Case {
-            name: "rank_fingerprint_mismatch PAR model 0xaa 0xbb",
+            name: "rank_fingerprint_mismatch PAR model 0xaa 0xbb".to_owned(),
             ..method!(rank_fingerprint_mismatch("PAR model", 0xaa, 0xbb))
         },
         constant!(BROADCAST_ROOT_FAILED),
         constant!(BROADCAST_ROOT_VALUE_LOST),
         Case {
-            name: "execution_threads_per_rank Funneled 8",
+            name: "execution_threads_per_rank Funneled 8".to_owned(),
             ..method!(execution_threads_per_rank(Some("Funneled"), 8))
         },
         Case {
-            name: "execution_threads_per_rank None 1",
+            name: "execution_threads_per_rank None 1".to_owned(),
             ..method!(execution_threads_per_rank(None::<&str>, 1))
         },
         constant!(PEER_FAILURE_MESSAGE),
         constant!(PEER_FAILURE_CONTEXT),
         Case {
-            name: "comm_error CommError::InvalidRoot",
+            name: "comm_error CommError::InvalidRoot".to_owned(),
             ..method!(comm_error(&named_sample(
                 comm_error_samples(),
                 "CommError::InvalidRoot"
             )))
         },
         Case {
-            name: "simulation_error SimulationError::Communication",
+            name: "simulation_error SimulationError::Communication".to_owned(),
             ..method!(simulation_error(&named_sample(
                 simulation_error_samples(),
                 "SimulationError::Communication"
@@ -972,7 +973,7 @@ fn extra_catalogue_cases() -> Vec<Case> {
         },
         constant!(ROOT_CONFIG_MISSING),
         Case {
-            name: "rank_prefix 3",
+            name: "rank_prefix 3".to_owned(),
             ..method!(rank_prefix(3))
         },
         constant!(BOUNDARY_POLICY_MISSING),
@@ -981,22 +982,22 @@ fn extra_catalogue_cases() -> Vec<Case> {
         constant!(COMM_BACKEND_AUTO_HELP),
         constant!(RUN_THREADS_HELP),
         Case {
-            name: "rank_panicked 3",
+            name: "rank_panicked 3".to_owned(),
             ..method!(rank_panicked(3))
         },
         constant!(SIMULATION_DRAIN_PANICKED),
         constant!(SIMULATION_PEER_FAILED),
         Case {
-            name: "signal_reraise_failed 15 bad signal",
+            name: "signal_reraise_failed 15 bad signal".to_owned(),
             ..method!(signal_reraise_failed(15, "bad signal"))
         },
         Case {
-            name: "signal_handler_registration_failed denied",
+            name: "signal_handler_registration_failed denied".to_owned(),
             ..method!(signal_handler_registration_failed("denied"))
         },
         constant!(RAYON_ZERO_THREADS),
         Case {
-            name: "simulation_pool_init_failed CLP no license",
+            name: "simulation_pool_init_failed CLP no license".to_owned(),
             ..method!(simulation_pool_init_failed("CLP", "no license"))
         },
         constant!(RAYON_POOL_INIT_FAILED),
@@ -1004,11 +1005,11 @@ fn extra_catalogue_cases() -> Vec<Case> {
         constant!(ABOUT),
         constant!(LP_AVG_LABEL),
         Case {
-            name: "lp_solves 10 7 2 1",
+            name: "lp_solves 10 7 2 1".to_owned(),
             ..method!(lp_solves(10, 7, 2, 1))
         },
         Case {
-            name: "simulation_completed_failed 98 2",
+            name: "simulation_completed_failed 98 2".to_owned(),
             ..method!(simulation_completed_failed(98, 2))
         },
     ]
@@ -1017,6 +1018,151 @@ fn extra_catalogue_cases() -> Vec<Case> {
 #[test]
 fn catalogue_items_match_golden() {
     assert_area_golden("unit/catalogue-items.txt", &catalogue_item_blocks());
+}
+
+fn registry_cases<N: Into<String>, T>(
+    samples: Vec<(N, T)>,
+    en: impl Fn(&T) -> String,
+    pt: impl Fn(&T) -> String,
+) -> Vec<Case> {
+    samples
+        .into_iter()
+        .map(|(name, value)| Case {
+            name: name.into(),
+            en: en(&value),
+            pt: pt(&value),
+        })
+        .collect()
+}
+
+fn blocks_by_arm<N: Into<String>, T: Debug>(
+    samples: Vec<(N, T)>,
+    en: impl Fn(&T) -> String,
+    pt: impl Fn(&T) -> String,
+) -> Vec<(String, Vec<Case>)> {
+    let mut arms: Vec<(String, Vec<(N, T)>)> = Vec::new();
+    for (name, value) in samples {
+        let arm: String = format!("{value:?}")
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        match arms.iter_mut().find(|(known, _)| *known == arm) {
+            Some((_, group)) => group.push((name, value)),
+            None => arms.push((arm, vec![(name, value)])),
+        }
+    }
+    arms.into_iter()
+        .map(|(arm, group)| (arm, registry_cases(group, &en, &pt)))
+        .collect()
+}
+
+fn diagnostic_sample_blocks() -> Vec<(String, Vec<Case>)> {
+    let mut blocks = blocks_by_arm(
+        Diagnostic::samples(),
+        |diagnostic| En.diagnostic(diagnostic),
+        |diagnostic| PtBr.diagnostic(diagnostic),
+    );
+    blocks.push(("extra".to_owned(), extra_diagnostic_cases()));
+    blocks
+}
+
+fn extra_diagnostic_cases() -> Vec<Case> {
+    let mut values: Vec<(String, Diagnostic)> = [
+        BoundFamily::Thermal,
+        BoundFamily::Hydro,
+        BoundFamily::Line,
+        BoundFamily::Pumping,
+        BoundFamily::Contract,
+        BoundFamily::HydroUnitGroup,
+        BoundFamily::GenericConstraint,
+        BoundFamily::Bus,
+        BoundFamily::NonControllableSource,
+    ]
+    .into_iter()
+    .map(|family| {
+        (
+            format!(
+                "block_bounds.BlockIdOutOfRange family={family:?} entity_id=3 group_id=None \
+                 row_label=bounds stage_id=2 block_id=5 block_count=3"
+            ),
+            Diagnostic::BlockBounds(BlockBoundsDiagnostic::BlockIdOutOfRange {
+                family,
+                entity_id: 3,
+                group_id: None,
+                row_label: "bounds",
+                stage_id: 2,
+                block_id: 5,
+                block_count: 3,
+            }),
+        )
+    })
+    .collect();
+    values.push((
+        "thermal.CommitmentsCoverStagesBeyondLead thermal_id=7 legacy_format=false \
+         leading_stage_count=1 stage_ids=[1]"
+            .to_owned(),
+        Diagnostic::Thermal(ThermalDiagnostic::CommitmentsCoverStagesBeyondLead {
+            thermal_id: 7,
+            legacy_format: false,
+            leading_stage_count: 1,
+            stage_ids: vec![1],
+        }),
+    ));
+    for legacy_format in [true, false] {
+        values.push((
+            format!("thermal.CommitmentsMissing thermal_id=7 legacy_format={legacy_format}"),
+            Diagnostic::Thermal(ThermalDiagnostic::CommitmentsMissing {
+                thermal_id: 7,
+                legacy_format,
+            }),
+        ));
+        values.push((
+            format!(
+                "thermal.CommitmentsForUnanticipatedThermal thermal_id=7 \
+                 legacy_format={legacy_format}"
+            ),
+            Diagnostic::Thermal(ThermalDiagnostic::CommitmentsForUnanticipatedThermal {
+                thermal_id: 7,
+                legacy_format,
+            }),
+        ));
+    }
+    for legacy_format in [true, false] {
+        values.push((
+            format!(
+                "hydro.FillingSeedNotBelowDeadVolume hydro_id=3 legacy_format={legacy_format} \
+                 seed=120.5 min_storage_hm3=100.0"
+            ),
+            Diagnostic::Hydro(HydroDiagnostic::FillingSeedNotBelowDeadVolume {
+                hydro_id: 3,
+                legacy_format,
+                seed: 120.5,
+                min_storage_hm3: 100.0,
+            }),
+        ));
+    }
+    let mut cases = registry_cases(
+        values,
+        |diagnostic| En.diagnostic(diagnostic),
+        |diagnostic| PtBr.diagnostic(diagnostic),
+    );
+    let code = "sddp.setup.anticipated_thermal_sub_stage_lead";
+    let args = [
+        ("thermal_id", WarningValue::UInt(7)),
+        ("thermal_name", WarningValue::Text("Angra".to_owned())),
+        ("stage", WarningValue::UInt(3)),
+    ];
+    cases.push(Case {
+        name: format!("library_warning {code} thermal_id=7 thermal_name=Angra stage=3"),
+        en: format!("{:?}", En.library_warning(code, &args)),
+        pt: format!("{:?}", PtBr.library_warning(code, &args)),
+    });
+    cases
+}
+
+#[test]
+fn diagnostic_samples_match_golden() {
+    assert_area_golden("unit/diagnostic-samples.txt", &diagnostic_sample_blocks());
 }
 
 #[test]
@@ -1233,7 +1379,8 @@ fn warning_arg_lines_match_golden() {
 fn pt_br_leak_cases_cover_every_item() {
     let mut seen_across_traits = BTreeSet::new();
     for trait_name in COVERED_TRAITS {
-        let names: Vec<&str> = cases_for(trait_name).iter().map(|case| case.name).collect();
+        let cases = cases_for(trait_name);
+        let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
         let case_names: BTreeSet<&str> = names.iter().copied().collect();
         assert_eq!(
             names.len(),
@@ -1251,7 +1398,7 @@ fn pt_br_leak_cases_cover_every_item() {
         );
         for name in case_names {
             assert!(
-                seen_across_traits.insert(name),
+                seen_across_traits.insert(name.to_owned()),
                 "{name} has a case in more than one trait"
             );
         }

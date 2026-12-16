@@ -1,0 +1,264 @@
+# case: Structural
+structural.RemovedFilePresent = constraints/exchange_factors.json is no longer read; per-block line capacity is now declared as absolute MW in constraints/line_bounds.parquet via direct_mw / reverse_mw rows carrying a block_id (use base_capacity * factor for each block). Remove the file.
+structural.RequiredFileMissing = required file 'system/hydros.json' not found in case directory
+structural.BoundaryFileMissing = required file 'boundary_conditions.json' (or the deprecated 'initial_conditions.json') not found in case directory
+structural.BoundaryFileSetsMixed = 'boundary_conditions.json' is present together with the deprecated 'initial_conditions.json' and 'post_study_stages.json'; keep one set: 'boundary_conditions.json', or the deprecated 'initial_conditions.json' with an optional 'post_study_stages.json'
+structural.LegacyBoundaryFileSet = the case reads its boundary conditions from the deprecated 'initial_conditions.json'; 'boundary_conditions.json' replaces them: move each plant's initial and post-study values into it, and any post-study calendar to `post_study_thermal_stages` or `post_study_water_stages` in 'stages.json'
+
+# case: Schema
+schema.FileUnreadable = Permission denied (os error 13)
+schema.FileUnparsable = parse error: unexpected token
+schema.FileNonconforming = field hydros[3].bus_id: duplicate id
+schema.FileConstraintViolated = constraint violation: cascade has a cycle
+
+# case: Dimensional
+dimensional.InflowStatsMissing = Hydro 2 missing inflow seasonal stats for stage 1
+dimensional.LoadStatsMissing = Bus 4 missing load seasonal stats for stage 1
+dimensional.CorrelationRowCountMismatch = Correlation group 'Southeast' in profile 'wet': matrix has 2 rows but 3 entities
+dimensional.CorrelationRowLengthMismatch = Correlation group 'Southeast' in profile 'wet': matrix row 1 has 2 columns but 3 entities
+dimensional.CorrelationProfileUnknown = Correlation schedule references profile 'dry' which does not exist in profiles
+dimensional.FphaHyperplanesMissing = Hydro 2 is configured with FPHA model but has no FPHA hyperplanes
+dimensional.GeometryRowsMissing = Hydro 2 uses the fpha production model but has no hydro geometry rows (minimum 1 required)
+
+# case: ProductivityResolution
+productivity_resolution.SuppliedTwice = conflict for (hydro_id=3, stage_id=5): value 0.9 from system/hydro_energy_productivity.parquet conflicts with value 1.1 from system/hydro_production_models.json; supply the value from exactly one source
+productivity_resolution.NotSupplied = no productivity_mw_per_m3s available for (hydro_id=3, stage_id=5): not supplied by system/hydro_production_models.json and not present in system/hydro_energy_productivity.parquet
+
+# case: ScalarParameters
+scalar_parameters.UndeclaredHydro = parameter 'eta' references non-existent hydro id 99
+scalar_parameters.StageCountMismatch = parameter 'eta' has 2 values but expected 3 (n_stages)
+scalar_parameters.DuplicateId = duplicate parameter id 7 (name: 'eta')
+scalar_parameters.DuplicateName = duplicate parameter name 'eta'
+
+# case: Referential
+referential.UndeclaredEntity = Line 5 references non-existent Bus 99 via field 'source_bus_id'
+referential.UnknownCorrelationEntityType = unknown entity_type 'wind'; valid types are: inflow, load, ncs
+referential.UndeclaredUnitGroup = HydroUnitGroupBoundsRow[2] references non-existent unit group 7 of Hydro 3 via field 'hydro_unit_group_id'; unit group ids are unique within a plant, not globally
+referential.GenericBoundsWithoutEndpoint = GenericConstraintBoundsRow[1] on constraint 4 has neither bound_lower nor bound_upper: at least one endpoint is required
+referential.GenericBoundsInverted = GenericConstraintBoundsRow[1] on constraint 4 has bound_upper=10.5 less than bound_lower=20: an inverted interval is not allowed
+referential.GenericBoundReferenceWithoutRows = GenericConstraint 4 declares a bound reference but has no activation rows in generic_constraint_bounds.parquet: the reference would apply to nothing
+referential.NcsBoundsInvalidStage = NcsBoundsRow[3] has invalid stage_id 99 (not a valid study stage)
+referential.NcsFactorInvalidStage = NcsFactorEntry[3] has invalid stage_id 99 (not a valid study stage)
+referential.UndeclaredTermEntity = GenericConstraint 7 term[2] references non-existent Hydro 99
+referential.BusWithoutUnitGroup = GenericConstraint 7 term[3] references bus 5, on which Hydro 14 has no unit group, via field 'bus_id'; a bus selector names one side of a split plant, not any bus in the system
+referential.UndeclaredStubContract = GenericConstraint 7 term[1] references Contract 5 which is a stub entity with no LP effect
+
+# case: Hydro
+hydro.CascadeCycle = hydro cascade contains a cycle involving hydro IDs: [2, 5, 9]
+hydro.StorageBoundsInverted = Hydro 3: min_storage_hm3 (500.5) > max_storage_hm3 (100); storage bounds are inconsistent
+hydro.TurbinedBoundsInverted = Hydro 3: min_turbined_m3s (80.5) > max_turbined_m3s (40); turbine bounds are inconsistent
+hydro.OutflowBoundsInverted = Hydro 3: min_outflow_m3s (60.5) > max_outflow_m3s (30); outflow bounds are inconsistent
+hydro.SpillageBoundsInverted = Hydro 3: min_spillage_m3s (20.5) > max_spillage_m3s (10); spillage bounds are inconsistent
+hydro.GenerationBoundsInverted = Hydro 3: min_generation_mw (90.5) > max_generation_mw (45); generation bounds are inconsistent
+hydro.StageStorageBoundsInverted = min_storage_hm3 exceeds max_storage_hm3 at 2 (hydro, stage) pair(s), so no storage satisfies those stages: Hydro 1 at stage 2 (150.5 > 120), Hydro 4 at stage 3 (80 > 60.25)
+hydro.DiversionWithoutChannel = Hydro 3: hydro_bounds row at stage_id=2 block_id=1 sets min_diversion_m3s=12.5, but the hydro declares no diversion channel; without a channel the diversion column is [0, 0]
+hydro.EntryNotBeforeExit = Thermal 7: entry_stage_id (5) >= exit_stage_id (3); entry must precede exit
+hydro.FillingStartStageUnknown = Hydro 3: filling.start_stage_id (99) is not a valid study stage ID
+hydro.FillingWithoutEntry = Hydro 3: filling is set but entry_stage_id is absent; a filling config requires an entry_stage_id to fill toward (a bare entry_stage_id without filling is a valid non-filling commissioning window)
+hydro.FillingStartNotBeforeEntry = Hydro 3: filling.start_stage_id (4) must be less than entry_stage_id (4); the filling phase must precede operation
+hydro.FillingSeedNotBelowDeadVolume = Hydro 3: filling_storage seed (120.5) must lie in [0, min_storage_hm3) = [0, 100); the seed must be strictly below the dead volume
+hydro.FillingHydroHasExit = Hydro 3: exit_stage_id (8) is set on a filling hydro; a filling hydro is entry-only and exit is ill-posed for a state-carrying reservoir
+hydro.FillingSeedNotEmpty = Hydro 3: boundary_conditions.json storage_hm3 seed (5.5) must be 0 (empty pit) when start_stage_id (2) > 0; a PreFilling phase freezes storage at the seed before the dam exists
+hydro.InitialStorageOutOfRange = Hydro 3: initial storage (900.5) must lie in [min_storage_hm3, max_storage_hm3] = [100, 800]
+hydro.FillingHydroSeedInStorage = Hydro 3: has a filling configuration, so its initial storage belongs in filling_storage, not storage
+hydro.NonFillingHydroSeedInFillingStorage = Hydro 3: has no filling configuration, so its initial storage belongs in storage, not filling_storage
+hydro.InitialStorageBelowFirstStageMinimum = Hydro 3: initial storage (storage_hm3 = 50.5) lies below the minimum storage (80) at the end of stage 2, its first operating stage; that stage must reach it from its own inflow
+hydro.InitialStorageAboveFirstStageMaximum = Hydro 3: initial storage (950.5) lies above the maximum storage (900) at the end of stage 2, its first operating stage; that stage must release the excess
+hydro.HardStorageFloorRises = Minimum storage rises above the previous stage's floor at 2 (hydro, stage) pair(s), so a stage whose inflow cannot cover the rise is infeasible: Hydro 1 at stage 2 (150.5 > 120), Hydro 4 at stage 3 (80 > 60.25)
+hydro.PrefillingMinOutflowIgnored = A minimum outflow has no effect before a hydro enters operation or starts filling, or after it leaves operation, at 2 (hydro, stage) pair(s): Hydro 1 at stage 2 (30.5), Hydro 4 at stage 3 (12)
+hydro.GeometryVolumeNotIncreasing = Hydro 3: volume_hm3 values are not strictly increasing (200.5 then 200.5); geometry curve must have strictly increasing volume
+hydro.GeometryHeightDecreasing = Hydro 3: height_m values are not non-decreasing (310.5 then 305); geometry curve must have non-decreasing height with volume
+hydro.GeometryAreaDecreasing = Hydro 3: area_km2 values are not non-decreasing (40.5 then 38); geometry curve must have non-decreasing area with volume
+hydro.EvaporationWithoutGeometry = hydro Furnas (id=3) has evaporation_coefficients_mm but no geometry data in hydro_geometry.parquet; evaporation linearization requires area-volume curve data
+hydro.FphaGeometryDoesNotCoverStorage = Hydro Furnas (id=3): the hydro_geometry.parquet volume range [200.5, 700] hm³ does not cover its storage range [100, 800] hm³, over which its computed FPHA planes are fitted; extend the geometry to cover it
+hydro.FphaVolumeCoefficientNegative = Hydro 3 (stage=2, plane=1): gamma_v (-0.5) must be non-negative (>= 0); power must not decrease with volume/head (zero is valid for constant-head plants)
+hydro.FphaSpillageCoefficientPositive = Hydro 3 (stage=all, plane=2): gamma_s (0.25) must be non-positive (<= 0); power must not increase with spillage
+hydro.FphaStageWithoutPlanes = Hydro 3 (stage=4): no FPHA planes defined; at least 1 plane is required
+hydro.TailraceFlowNoEffect = Hydro Furnas (id=3): tailrace_flow has no effect because the hydro uses FPHA at no study stage; select FPHA in extensions/production_models.json or remove tailrace_flow
+hydro.UnitGroupDuplicateId = Hydro 3: unit group id 2 is declared more than once; unit group ids must be unique within a plant
+hydro.UnitGroupTurbinedBoundsInverted = Hydro 3 unit group 2: min_turbined_m3s (80.5) > max_turbined_m3s (40); unit group turbine bounds are inconsistent
+hydro.UnitGroupGenerationBoundsInverted = Hydro 3 unit group 2: min_generation_mw (90.5) > max_generation_mw (45); unit group generation bounds are inconsistent
+hydro.UnitGroupTurbinedMaximaExceedPlant = Hydro 3: unit group max_turbined_m3s sums to 250.5 across 2 unit groups, exceeding the plant's own max_turbined_m3s (200); the plant value is the envelope, so declaring unit groups cannot increase a plant's capacity
+hydro.UnitGroupGenerationMaximaExceedPlant = Hydro 3: unit group max_generation_mw sums to 550.5 across 2 unit groups, exceeding the plant's own max_generation_mw (500); the plant value is the envelope, so declaring unit groups cannot increase a plant's capacity
+hydro.UnitGroupTurbinedMinimaBelowPlant = Hydro 3: unit group min_turbined_m3s sums to 20.5 across 2 unit groups, below the plant's own min_turbined_m3s (50); the plant's declared minimum is a floor its unit groups must be able to cover
+hydro.UnitGroupGenerationMinimaBelowPlant = Hydro 3: unit group min_generation_mw sums to 30.5 across 2 unit groups, below the plant's own min_generation_mw (60); the plant's declared minimum is a floor its unit groups must be able to cover
+
+# case: Stages
+stages.TransitionSourceNotAStage = transition source_id 7 does not refer to a valid stage ID
+stages.TransitionTargetNotAStage = transition target_id 8 does not refer to a valid stage ID
+stages.TransitionProbabilitySum = outgoing transition probabilities from stage 1 sum to 0.90000000 (expected 1.0 ±0.000001); probability must sum to 1.0
+stages.CyclicGraphDiscountRate = cyclic policy graph requires annual_discount_rate > 0.0 for convergence, got 0
+stages.InflowLagsDisabledUnderArModel = inflow lags are disabled on all study stages (state_variables.inflow_lags = false) despite a PAR(p>0) inflow model (AR order 2), so the inflow-lag dimensions are omitted from the per-stage state. This is a valid configuration for external-solver interoperability; otherwise it is likely a misconfiguration
+stages.NodeStageNotDeclared = node 4 references stage_id 9 which is not a declared study stage; declared study stage ids: [0, 1, 2]
+stages.NodeIdDuplicate = duplicate policy-graph node id 3
+stages.TransitionSourceNotANode = transition source_id 7 does not refer to a declared node
+stages.TransitionTargetNotANode = transition target_id 8 does not refer to a declared node
+stages.NodeScenarioIdMissing = node 2 at stage 1 carries a slot-occupying external class but has no scenario_id; scenario_id is required there
+stages.NodeScenarioIdUnexpected = node 2 at stage 1 declares scenario_id 5 but its stage carries no slot-occupying external class; scenario_id is meaningless there
+stages.NodeScenarioIdOutOfRange = node 2 scenario_id 5 is out of range for external class 'inflow' at stage 1: must be in [0, 3)
+stages.StageWithoutNode = study stage 2 has no policy-graph node; every stage must carry at least one node
+stages.EdgeSkipsStage = transition from node 10 (stage 0) to node 12 (stage 2) does not advance exactly one stage; every edge must go t -> t+1
+stages.NodeGraphCycle = policy-graph nodes contain a cycle; the node graph must be acyclic
+stages.NodeUnreachable = node 6 (stage 2) is unreachable from the root stage
+stages.NodeMidHorizonLeaf = node 6 at stage 1 has no successors but is not at the final stage (mid-horizon leaf); a node without successors must be terminal
+stages.RecombinableSubtrees = stage 2 carries multiple nodes with structurally identical subtrees (same shape and realization pointers); without recombination this trains independent chains with fewer cuts each
+stages.NumOpeningsMissing = stage 1 carries generated openings but declares no num_openings; num_openings is required there
+stages.NumOpeningsUnexpected = stage 1 carries only external openings but declares num_openings; num_openings is meaningless there
+stages.EdgeDiscountOverrideUnderNodes = transition 1 -> 2 declares annual_discount_rate_override under a node graph; declare it on stages[].annual_discount_rate_override instead
+stages.FileOpeningsWithNodeGraph = openings = {source: file} supplies a user opening tree, which conflicts with a declared nodes[] policy graph (nodes[] declares the opening set); declare one or the other
+stages.FileOpeningsWithEnumeratedForwards = openings = {source: file} supplies a generated backward opening tree, which is not consumed under enumerated forward selection; use sampled selection
+stages.SamplingMethodInert = stage 1: sampling_method is ignored here (inert under external openings, ill-defined at a multi-node stage)
+stages.StageWithoutBlocks = stage 3 declares no blocks; every study stage must declare at least one block
+stages.BlockDurationInvalid = stage 3 block 1 has duration_hours -2.5, which must be finite and > 0.0
+
+# case: Season
+season.StageSeasonUndefined = stage 4 has season_id 9 which is not defined in season_definitions; valid season IDs are [0, 1, 2]
+season.SeasonDurationSpread = stages sharing season_id 2 have incompatible durations: stage 1 (45d), stage 10 (31d), stage 2 (30d); each stage must span its season's period (within 7 days) or be a slice that overlaps it and is at least 7 days shorter; stage 1 is neither
+season.HistoryFinerThanSeason = hydro 3 has 2 observations for season 5 year 2015 in inflow_history.parquet; these will be aggregated to season resolution during PAR estimation
+season.HistoryCoarserThanSeason = hydro 3 has no observations for season 5 year 2015 in inflow_history.parquet, suggesting coarser-than-season observation resolution; coarser-than-season observations cannot be disaggregated and are not supported
+season.SeasonWithoutObservations = season 2 ('Wet') has no inflow observations in inflow_history.parquet; PAR estimation for this season will have no data unless all stages use External scenarios
+season.SeasonUnreferenced = season 6 is defined in season_definitions but not referenced by any stage; this season will have no PAR parameters
+
+# case: Thermal
+thermal.GenerationBoundsInverted = Thermal 7: min_generation_mw (250.5) > max_generation_mw (100); generation bounds are inconsistent
+thermal.LeadTimeExceedsHorizon = Thermal 7: lead_time exceeds study horizon (lead_time=1500.5, total_horizon_hours=744); the plant can never deliver within the study horizon
+thermal.LeadStagesZero = Thermal 7: anticipated_config.lead_stages must be >= 1, got 0
+thermal.LeadStagesExceedHorizon = Thermal 7: lead_stages exceeds study horizon (lead_stages=6, n_stages=4); the plant can never deliver within the study horizon
+thermal.CommitmentsMissing = thermal 7: no commitments in boundary_conditions.json; every anticipated thermal must have at least one commitment window
+thermal.CommitmentsForUnanticipatedThermal = thermal 7: referenced in commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)
+thermal.CadenceTransitionInLeadWindow = Thermal 7: anticipated_config.lead_stages=2 active window spans a stage-cadence transition between stage 3 (168h) and stage 4 (720.5h); a fixed stage-count lead delivers a different physical lead on each side of the transition. Consider anticipated_config.lead_time, which anchors the lead to physical hours instead of a stage count.
+thermal.CommitmentWindowStraddlesHorizon = thermal 7: commitments window [2024-01-31, 2024-03-31) straddles the study horizon end (2024-03-01); a single window may not cover both in-study and post-study delivery. Declare two windows split at the horizon instead: one ending at 2024-03-01 for the in-study coverage, one starting at 2024-03-01 for the post-study coverage.
+thermal.CommitmentsDoNotTileLeadingStages = thermal 7: commitments do not tile the leading 3 delivery stage(s) at coverage 1.0; study stage id(s) [1, 2] are not covered exactly once. Write a commitment window (a committed 0 MW is explicit) for every leading delivery stage.
+thermal.CommitmentsCoverStagesBeyondLead = thermal 7: commitments cover study stage id(s) [2, 3] beyond the leading 2 calendar-derived delivery stage(s); a commitment window may not cover a study stage the study itself decides. Shorten the plant's anticipated_config lead so its window stays within the leading 2 delivery stage(s).
+thermal.CommittedValueOutsidePlantBounds = thermal 7: commitments window [2024-01-01, 2024-01-31) value_mw = 600.5 is outside the plant's generation bounds [0, 500]; the LP delivery equality on the covered stage(s) cannot be satisfied and the LP will be infeasible
+thermal.DeliveryBoxEmpty = thermal 7: commitments window [2024-01-01, 2024-01-31) — delivery stage id 2 has an empty resolved generation box [300.5, 200] (lower > upper); the committed value cannot be delivered.
+thermal.CommittedValueOutsideDeliveryBox = thermal 7: commitments window [2024-01-01, 2024-01-31) value_mw = 600.5 is outside the resolved generation box [0, 500] at delivery stage id 2; the LP delivery equality on that stage cannot be satisfied and the LP will be infeasible.
+thermal.CommittedValueOutsideCommissioningWindow = thermal 7: commitments window [2024-01-01, 2024-01-31) value_mw = 100.5 matures at study stage id 0, which is outside the plant's commissioning window [entry=Some(2), exit=None); the matured generation column is pinned to [0, 0] there, so the fishing equality reads 0 == 100.5 and the LP is infeasible. Commit a zero rate at this stage or widen the window.
+thermal.FixedCommitmentOutsideCommissioningWindow = thermal 7: commitments window [2024-01-01, 2024-01-31) value_mw = 100.5 covers post-study stage 5, which is outside the plant's commissioning window [entry=Some(2), exit=Some(4)); the plant is not in service for this stage and the fixed commitment cannot be delivered. Declare a zero commitment at this stage, or widen the commissioning window.
+thermal.AnticipatedDecisionOnUnanticipatedThermal = Constraint "cap": anticipated_decision(7) references Thermal 7 which is not an anticipated thermal (anticipated_config is None). The anticipated_decision column only exists for plants with anticipated_config set.
+thermal.ThermalGenerationOnAnticipatedThermal = Constraint "cap": thermal_generation(7) references an anticipated thermal. thermal_generation refers to the per-block generation at the delivery stage, not the forward commitment. If you intend to constrain the commitment itself, use anticipated_decision(7) instead.
+thermal.PostStudyBoundMissing = thermal 7: stage 5 is decided in-study and needs a post_study_bounds row in boundary_conditions.json.
+thermal.FixedCommitmentsDoNotTilePostStudyStages = thermal 7: commitments do not tile post-study stage(s) [4, 5] at coverage 1.0; declare the fixed commitment for each (a committed 0 MW is explicit).
+thermal.CommitmentsCoverStudyDecidedStages = thermal 7: commitments cover post-study stage(s) [4, 5], which the study itself decides; a declared fixed value there contradicts the study's own decision. Remove the window, or lengthen anticipated_config's lead so the delivery becomes pre-study-decided.
+thermal.CommitmentsCoverStagesBeyondReach = thermal 7: commitments cover post-study stage(s) [4, 5], which are past the plant's decision reach and cannot be represented. Remove the window, or shorten anticipated_config's lead so the delivery falls inside the reach.
+
+# case: Pumping
+pumping.SameEndpoints = PumpingStation 4 has source_hydro_id == destination_hydro_id (10): a station must transfer water between two distinct reservoirs
+pumping.EndpointNotOperating = PumpingStation 4: active at stage 3 while its source hydro 10 is not Operating there (before entry_stage_id, at or after exit_stage_id, or Filling); a pumping station may operate only inside both endpoints' Operating windows
+
+# case: BlockBounds
+block_bounds.BlockIdOutOfRange = Thermal 3: thermal_bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.StageUnknown = Thermal 3: thermal_bounds override names stage_id=9, which is not a declared study stage
+block_bounds.BusDeficitSegmentDuplicate = Bus 1: penalty_overrides_bus_deficit sets depth_mw of segment_index=0 twice for stage_id=2, stage-wide
+block_bounds.ColumnDuplicate = Thermal 3: thermal_bounds sets max_generation_mw twice for stage_id=2, stage-wide
+block_bounds.BlockIdOnStorageBound = Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3 with block_id=1, but storage bounds are stage-level and have no per-block variable; remove the block_id or move the value to a stage-wide row
+block_bounds.BlockIdOnFillingRate = Hydro 3: hydro_bounds row at stage_id=2 sets filling_min_rate_m3s with block_id=1, but the filling schedule is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row
+block_bounds.BlockIdOnWaterWithdrawal = Hydro 3: hydro_bounds row at stage_id=2 sets water_withdrawal_m3s with block_id=1, but water withdrawal is stage-level and has no per-block variable; remove the block_id or move the value to a stage-wide row
+block_bounds.BlockIdOnAnticipatedThermal = Thermal 3: thermal_bounds row at stage_id=2 carries block_id=1, but thermal 3 declares anticipated_config; its commitment decision is stage-level while delivery-stage reconciliation compares each block's bounds, so per-block bounds can make a valid commitment unsatisfiable at training time
+block_bounds.BoundRaisesPlantCapacity = Hydro 3: hydro_bounds row at stage_id=2 sets max_turbined_m3s=600.5, raising it above the plant's declared max_turbined_m3s (500) in system/hydros.json; declare the plant at its final (post-uprate) max_turbined_m3s instead and add hydro_bounds rows tightening the earlier stages down to their true value
+block_bounds.BoundAboveReservoirMaximum = Hydro 3: hydro_bounds row at stage_id=2 sets max_storage_hm3=1200.5, above the reservoir's max_storage_hm3 (1000) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range
+block_bounds.BoundBelowReservoirMinimum = Hydro 3: hydro_bounds row at stage_id=2 sets min_storage_hm3=50.5, below the reservoir's min_storage_hm3 (100) in system/hydros.json; a stage's storage bounds must lie within the reservoir's range
+block_bounds.BoundRaisesGroupCapacity = Hydro unit group 3, unit group 2: hydro_unit_group_bounds row at stage_id=1 sets max_generation_mw=350.5, raising it above the group's declared max_generation_mw (300) in system/hydros.json; declare the group at its final (post-uprate) max_generation_mw instead and add hydro_unit_group_bounds rows tightening the earlier stages down to their true value
+
+# case: BusDeficitOverrides
+bus_deficit_overrides.KeyIncomplete = Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, stage-wide lists segment_index [0] but bus 1 has 2 deficit segment(s) (valid range: 0..2, each exactly once)
+bus_deficit_overrides.CurveInvalid = Bus 1: penalty_overrides_bus_deficit curve at stage_id=0, block_id=1: segment_index=0: depth_mw must be >= 0.0, got -5
+
+# case: Scenarios
+scenarios.DeficitNotAboveGenerationViolation = Penalty ordering violation: max(deficit_segment_costs) (100.5) should be > generation_violation_below_cost (150.25) (both $/MWh) -- 2 hydro(s) affected, worst case: Hydro 3
+scenarios.FlowViolationNotAboveResource = Penalty ordering violation: min(flow_violation_costs) (0.5) should be > max(resource_costs) (1) (both $/(m³/s·h)) -- 2 hydro(s) affected, worst case: Hydro 3
+scenarios.SpillageCostNotPositive = Penalty ordering violation: spillage_cost (0) should be > 0 (a free spill leaves the LP degenerate) -- 2 hydro(s) affected, worst case: Hydro 3
+scenarios.FphaPriceNotAboveDeficitPlusGeneration = FPHA price ordering violation: fpha_violation_cost (5000) should be > max(deficit_segment_costs) (4000) + generation_violation_below_cost (2000) (all $/MWh) -- 6 (hydro, stage) pair(s) at FPHA stages, 2 hydro(s) affected, smallest margin: Hydro 3 at stage 1
+scenarios.FphaPlaneNegativeAtZeroTurbining = FPHA plane below zero at zero turbining: Hydro 3 -- 4 (stage, plane) pair(s) at stages 0-2, 5 fall below 0 MW with no turbined flow and no spillage; the lowest reads -12.5 MW (stage 1, plane 2, storage 100 hm³), so the hydro turbines water at 0 MW, or reports fpha_violation_mw where turbining cannot lift the plane to 0 MW
+scenarios.InflowStdZero = Hydro 3 stage 1: std_m3s is 0.0, indicating deterministic inflow (no stochastic component); verify this is intentional
+scenarios.ArCoefficientSeasonUnresolved = Hydro 3: PAR stationarity gate cannot resolve a season for stage(s) [1, 2] with order-bearing AR coefficients (no season_definitions and no per-stage season_id); add season_definitions to stages.json or a season_id on the affected stage(s)
+scenarios.ArCoefficientClosureSingular = Hydro 3: PAR stationarity gate found the periodic-ACF closure singular for the AR coefficients in inflow_ar_coefficients.parquet
+scenarios.ArCoefficientAutocorrelationOutOfRange = Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied autocorrelation ρ(lag 1) = 1.5 is outside [-1, 1]
+scenarios.ArCoefficientResidualVarianceNotPositive = Hydro 3 season 2: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- implied residual variance r² = -0.25 is at or below the numerical floor
+scenarios.ArCoefficientMonodromyNotStable = Hydro 3: PAR stationarity gate rejected inflow_ar_coefficients.parquet -- periodic monodromy spectral radius = 1.25 is at or above 1
+scenarios.ExternalSchemeWithoutData = inflow class uses 'external' scheme but no external_inflow_scenarios.parquet data was found; external scheme requires corresponding scenario file
+scenarios.ExternalStageUnresolved = stage_id 5 resolves to no declared study stage; declared study stage ids: [0, 1]
+scenarios.ExternalDuplicateRow = inflow external library has a duplicate row at stage 2 for scenario_id 1, entity 5; each (entity, scenario_id) must appear exactly once per stage
+scenarios.ExternalScenarioIdSetMismatch = inflow external library at stage 2, entity 5: scenario_id set must be exactly {0..2} (3 realizations); out-of-range [3], missing [1]
+scenarios.ExternalColumnCountDisagreement = external classes 'inflow' and 'load' disagree on the raw column count at stage 2: 3 vs 4; all slot-occupying external classes must declare one shared realization axis
+scenarios.ExternalPrefixIncoherent = prefix-coherence: external class 'inflow' columns 0 and 1 (edge 2->3) disagree at stage 1, entity 5: 1 vs 2.5; a node reproduces its pointed column's own history, not the mixed path
+scenarios.LoadFactorBlockNotInStage = LoadFactorEntry[4] has block_id 9 which is not in the block set [0, 1, 2] for stage 1
+scenarios.EstimationWithoutSeasonDefinitions = season_definitions is required in stages.json when estimating from inflow_history.parquet; add a season_definitions section to stages.json
+scenarios.EstimationHydroWithoutHistory = hydro 3 has no observations in inflow_history.parquet but estimation is required; add historical inflow data for this hydro
+scenarios.EstimationFewObservations = hydro 3 season 5 has 2 observations (minimum recommended: 5); estimation accuracy may be insufficient with so few observations
+scenarios.EstimationHistoryYearsOutsideHistory = estimation.history_years (1990 to 2030) reaches outside the years of scenarios/inflow_history.parquet (2000 to 2020); narrow the range to those years
+scenarios.FillingScheduleShortOfDeadVolume = Hydro 3: filling schedule is insufficient to reach the dead volume before stage 4; cumulative minimum-rate capacity over stages [1, 4) is 20.5 hm3 but 80 hm3 (min_storage 100 - seed 20) is required
+
+# case: Correlation
+correlation.DiagonalNotOne = CorrelationGroup 'Basin': diagonal entry matrix[1][1] is 0.9, expected 1.0 (±0.000000001); correlation matrix diagonal must be 1.0
+correlation.OffDiagonalOutOfRange = CorrelationGroup 'Basin': off-diagonal entry matrix[0][1] is 1.5, outside valid range [-1.0, 1.0]; correlation coefficients must be in [-1.0, 1.0]
+correlation.NotSymmetric = CorrelationGroup 'Basin': correlation matrix is not symmetric at (0,1): matrix[0][1]=0.8 but matrix[1][0]=0.5; tolerance is 0.000000001
+correlation.MixedEntityTypes = CorrelationGroup 'Basin': entity 1 has type 'inflow' but entity 4 has type 'load'; all entities in a group must share the same entity_type
+
+# case: Sobol
+sobol.OpeningCountNotPowerOfTwo = Stage 3: qmc_sobol with num_openings=50 which is not a power of 2; Sobol sequences have optimal uniformity at powers of 2 (consider 32 or 64)
+
+# case: InflowSeeding
+inflow_seeding.NegativeRecord = 2 inflow_history value(s) are negative (most negative -30 m³/s at hydro 2); accepted as incremental inflow, and the inflow non-negativity method `truncation_with_penalty` lets the LP lift a negative inflow up to zero at penalties.json hydro.inflow_nonnegativity_cost
+inflow_seeding.AnnualComponentNotMonthly = the study supplies 12 inflow annual component row(s) under a Weekly season cycle; PAR(p)-A (the annual/long-memory extension) is monthly-exclusive by design — declare a Monthly season cycle or remove the annual component
+inflow_seeding.ReadSlotUncovered = slot 3 lag seed requires full coverage (coverage == 1.0) at load time but is not fully covered for: Hydro 1, Hydro 7; supply inflow_history/recent_inflows windows spanning slot 3's season occurrence
+inflow_seeding.UnreadSlotUncovered = slot 11 lag seed is not fully covered for: Hydro 1, Hydro 7; slot 11 exceeds max(max_AR_order, L_state - n_fin) and is never read at the terminal boundary, so the partial or zero seed there is harmless
+inflow_seeding.ConditioningPastStudyStart = Hydro 1: recent_inflows window [2025-12-01, 2026-02-01) extends past the study start 2026-01-01, into the solved study itself; a conditioning window must stay entirely pre-study
+inflow_seeding.PartialCurrentPeriod = Hydro 1: the in-progress period [2026-01-01, 2026-01-15) is covered only a fraction 0.5 of the way by inflow_history/recent_inflows; the accumulator seed reflects this partial period
+inflow_seeding.FirstSeasonUnresolved = hydro 1, hydro 7: initial inflow lags seed to 0 — no resolvable season; provide season_map/season_id or recent_inflows
+
+# case: PostStudyCalendar
+post_study_calendar.StageSpanNotPositive = post-study stage starting 2024-02-01 has duration_hours 0.5 that rounds to a non-positive whole-day span; declare a duration of at least a day.
+post_study_calendar.FirstStageNotAtStudyEnd = first post-study stage starts 2024-02-01 but the study horizon ends 2024-01-01; the post-study calendar must begin exactly at the study horizon end.
+post_study_calendar.CalendarWithoutStudyStages = stages.json declares a post-study calendar but the study has no study stages to anchor the post-study calendar against.
+post_study_calendar.StagesNotContiguous = post-study stages are not date-contiguous: the stage starting 2024-02-01 ends 2024-02-15 but the next stage starts 2024-03-01; each stage must end exactly where the next begins.
+
+# case: PostStudyFormat
+post_study_format.TravelTimeArcWithoutWaterCalendar = the case declares a travel-time arc without a water calendar, so the thermal calendar is padded to cover the travel time; this fallback is deprecated and 'boundary_conditions.json' refuses it: when converting the case, declare `post_study_water_stages` in 'stages.json' (the thermal calendar extended with copies of its last stage gives the same results)
+post_study_format.ThermalPairIncomplete = post_study_stages.json declares `thermal_stages` without `thermal_bounds`; `thermal_stages` and `thermal_bounds` must be declared together (an empty list counts as declared).
+post_study_format.CalendarsWithLegacyFileSet = stages.json declares a post_study_* list, but the case reads its boundary data from the deprecated initial_conditions.json file set, which ignores it; move the boundary data to boundary_conditions.json or remove the list.
+post_study_format.ThermalCalendarUnused = stages.json declares `post_study_thermal_stages` but no thermal is anticipated; the key has no effect without an anticipated thermal.
+post_study_format.WaterCalendarMissing = stages.json omits `post_study_water_stages` but hydro 3 declares a travel-time arc; declare a water calendar covering its travel_time_hours.
+post_study_format.WaterCalendarUnused = stages.json declares `post_study_water_stages` but no hydro declares a travel-time arc; the key has no effect without a travel-time arc.
+post_study_format.WaterCalendarShort = `post_study_water_stages` covers 48 h but hydro 3 declares a travel-time arc of 72.5 h; extend the water calendar to at least 72.5 h.
+
+# case: TravelTime
+travel_time.NotFiniteOrNegative = Hydro 3: travel_time_hours must be finite and >= 0.0, got -1.5
+travel_time.ZeroTreatedAsUndeclared = Hydro 3: travel_time_hours == 0.0 is treated as undeclared (instantaneous transfer); no cross-stage arc is created
+travel_time.Negligible = Hydro 3: travel_time_hours (2.5) is negligible relative to every study stage length (max t_v/h_t = 0.0035 < 0.01); consider not declaring this arc
+travel_time.BeyondHorizon = Hydro 3: travel_time_hours (2000) exceeds the remaining study horizon from stage 1; the arc is economically inert from stage 1 onward
+travel_time.DefluencesUncovered = Hydro 3: declared arc (travel_time_hours=72) requires past_defluences windows covering (0, 72] hours before the study start 2024-01-01; coverage reaches only 48 hour(s), leaving (48, 72] uncovered — supply contiguous pre-study release windows ending at 2024-01-01 and reaching 72 hours back
+travel_time.DefluenceFutureDated = Hydro 3: past_defluences window [2023-12-25, 2024-01-08) ends after the study start 2024-01-01; a defluence window must be entirely pre-study
+travel_time.HeterogeneousConfluence = Hydro 9: chronological confluence with heterogeneous travel times is unsupported in v1 — 2 declared arcs feed this downstream plant with differing travel_time_hours (hydro 3 (travel_time_hours=24), hydro 4 (travel_time_hours=48.5)); align the arcs' travel_time_hours or keep every study stage in Parallel mode
+travel_time.DownstreamNotOperating = Hydro 9: declared arc from hydro 3 (travel_time_hours=72) releases at stage 0 (arrival window [stage 0, stage 1]) while hydro 9 has not reached Operating status there (PreFilling/Filling, or before entry_stage_id); a same-stage short-circuit cannot carry a delayed delivery into an absent balance row
+
+# case: Constraints
+constraints.BlockReferenceOutOfRange = Constraint "storage_cap": expression term `hydro_turbined(3, 5)` references block 5 which does not exist at stage 2 (K = 3)
+constraints.EvaporationBlockPastStageLevel = Constraint "storage_cap": per-block evaporation reference `hydro_evaporation(3, 2)` at stage 2 names block 2, past the stage-level evaporation, which requires chronological block mode (stage 2 is parallel with 3 blocks); use block 0 or no block
+constraints.EvaporationReferenceAmbiguous = Constraint "storage_cap": stage-level `hydro_evaporation(3)` at chronological stage 2 is ambiguous — evaporation is per-block there (K = 3); name a block, e.g. `hydro_evaporation(3, 0)`
+constraints.StorageReferenceInterior = Constraint "storage_cap": per-block storage reference `hydro_storage_initial(3, 1)` at stage 2 resolves to an interior boundary, which requires chronological block mode (stage 2 is parallel with 3 blocks)
+constraints.CeilingProductivityMismatch = Constraint "storage_cap": pairs max_stored_energy(3) with equivalent_productivity(3) for hydro 3; the two differ in scope or evaluator and would not cancel. The coefficient matching max_stored_energy is integrated_accumulated_productivity.
+constraints.MixedEnergyUnits = Constraint "storage_cap": mixes MWh tags (max_stored_energy_mwh) with raw productivity tags (accumulated_productivity, equivalent_productivity); the two units differ by a factor of 10^6/3600. Use one family throughout.
+constraints.StageVolumeNonAmountTerm = Constraint "storage_cap": `hydro_turbined(3, 0)` (from @outflow, @spill) cannot appear beside a stage-volume term; such a constraint takes only stage volumes, hydro_storage, and hydro_storage_* or hydro_useful_volume_* without a block argument
+constraints.StageVolumePerBlockParameter = Constraint "storage_cap": parameter `@cap` is per_stage_block; a constraint with a stage-volume term takes no coefficient or bound that varies by block
+constraints.StageVolumeBlockDataRead = Constraint "storage_cap": `hydro_availability(3)` cannot appear beside a stage-volume term; such a constraint reads no hydro_availability and no bus_load_value without a block argument
+constraints.StageVolumeBlockBoundRow = Constraint "storage_cap": the bounds row at stage_id=2 has block_id=1; a constraint with a stage-volume term takes one row per stage with a null block_id
+
+# case: extra
+block_bounds.BlockIdOutOfRange family=Thermal entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Thermal 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=Hydro entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Hydro 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=Line entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Line 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=Pumping entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Pumping 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=Contract entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Contract 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=HydroUnitGroup entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Hydro unit group 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=GenericConstraint entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = GenericConstraint 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=Bus entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = Bus 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+block_bounds.BlockIdOutOfRange family=NonControllableSource entity_id=3 group_id=None row_label=bounds stage_id=2 block_id=5 block_count=3 = NonControllableSource 3: bounds row at stage_id=2 has block_id=5 but stage 2 declares only 3 block(s) (valid range: 0..3)
+thermal.CommitmentsCoverStagesBeyondLead thermal_id=7 legacy_format=false leading_stage_count=1 stage_ids=[1] = thermal 7: commitments cover study stage id(s) [1] beyond the leading 1 calendar-derived delivery stage(s); a commitment window may not cover a study stage the study itself decides. Shorten the plant's anticipated_config lead so its window stays within the leading 1 delivery stage(s).
+thermal.CommitmentsMissing thermal_id=7 legacy_format=true = Thermal 7: missing entry in initial_conditions.past_anticipated_commitments; every anticipated thermal must have at least one commitment window
+thermal.CommitmentsForUnanticipatedThermal thermal_id=7 legacy_format=true = Thermal 7: referenced in past_anticipated_commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)
+thermal.CommitmentsMissing thermal_id=7 legacy_format=false = thermal 7: no commitments in boundary_conditions.json; every anticipated thermal must have at least one commitment window
+thermal.CommitmentsForUnanticipatedThermal thermal_id=7 legacy_format=false = thermal 7: referenced in commitments but is not an anticipated thermal (anticipated_config is None or thermal does not exist)
+hydro.FillingSeedNotBelowDeadVolume hydro_id=3 legacy_format=true seed=120.5 min_storage_hm3=100.0 = Hydro 3: filling_storage seed (120.5) must lie in [0, min_storage_hm3) = [0, 100); the seed must be strictly below the dead volume
+hydro.FillingSeedNotBelowDeadVolume hydro_id=3 legacy_format=false seed=120.5 min_storage_hm3=100.0 = Hydro 3: boundary_conditions.json storage_hm3 seed (120.5) must lie in [0, min_storage_hm3) = [0, 100); the seed must be strictly below the dead volume
+library_warning sddp.setup.anticipated_thermal_sub_stage_lead thermal_id=7 thermal_name=Angra stage=3 = None
