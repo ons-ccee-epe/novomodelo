@@ -360,6 +360,7 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "plant_max_generation_dual", "$/MWh"),
     ("hydros", "filling_target_dual", "$/hm3"),
     ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
+    ("hydros", "storage_bounds_dual", "$/hm3"),
     ("thermals", "generation_bounds_dual", "$/MWh"),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
@@ -742,6 +743,11 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "hydros",
         "filled_min_storage_floor_dual",
         "Dual of the plant's minimum-storage floor row after filling, repeated on every block row; null without that row or when the filled_min_storage_floor family is not exported",
+    ),
+    (
+        "hydros",
+        "storage_bounds_dual",
+        "Reduced cost of the storage column at the end of the block (of the stage on a parallel stage): the price of the active storage bound; null when the storage_bounds family is not exported",
     ),
     ("hydro_bus_generation", "stage_id", "Stage index"),
     (
@@ -3196,8 +3202,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 290,
-            "variables.csv must have exactly 290 data rows (one per column across all schemas)"
+            row_count, 291,
+            "variables.csv must have exactly 291 data rows (one per column across all schemas)"
         );
     }
 
@@ -4311,6 +4317,7 @@ mod tests {
         ("hydros", "plant_max_generation_dual", "$/MWh"),
         ("hydros", "filling_target_dual", "$/hm3"),
         ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
+        ("hydros", "storage_bounds_dual", "$/hm3"),
         ("thermals", "generation_bounds_dual", "$/MWh"),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),

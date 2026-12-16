@@ -1,9 +1,10 @@
 //! The duals of each hydro plant's own rows, written into its `hydros` rows.
 
+use novomodelo_core::BlockMode;
 use novomodelo_io::config::{DualFamily, DualsExportConfig};
 
 use crate::lp::builder::{evaporation_slot, evaporation_slot_count};
-use crate::lp::indexer::{BlockIdx, HydroSys};
+use crate::lp::indexer::{BlockIdx, Boundary, HydroSys};
 use crate::simulation::extraction::{HydroReverseLookup, SolutionView, StageExtractionSpec};
 use crate::simulation::types::SimulationHydroResult;
 
@@ -20,6 +21,7 @@ struct HydroDualFamilies {
     plant_max_generation: bool,
     filling_target: bool,
     filled_min_storage_floor: bool,
+    storage_bounds: bool,
 }
 
 impl HydroDualFamilies {
@@ -34,6 +36,7 @@ impl HydroDualFamilies {
             plant_max_generation: duals.exports(DualFamily::PlantMaxGeneration),
             filling_target: duals.exports(DualFamily::FillingTarget),
             filled_min_storage_floor: duals.exports(DualFamily::FilledMinStorageFloor),
+            storage_bounds: duals.exports(DualFamily::StorageBounds),
         }
     }
 
@@ -47,6 +50,7 @@ impl HydroDualFamilies {
             || self.plant_max_generation
             || self.filling_target
             || self.filled_min_storage_floor
+            || self.storage_bounds
     }
 }
 
@@ -149,6 +153,14 @@ pub(crate) fn fill_hydro_row_duals(
             if families.filled_min_storage_floor {
                 d.filled_min_storage_floor = lookup.filled_min_storage_floor[h]
                     .map(|local| reader.volume(geometry.filled_min_storage_floor_row(local)));
+            }
+            if families.storage_bounds && !view.reduced_costs.is_empty() {
+                let end = match geometry.block_mode {
+                    BlockMode::Chronological => Boundary::from_index(b + 1, n_blks),
+                    BlockMode::Parallel => Boundary::Outgoing,
+                };
+                let col = geometry.block_storage_col(spec.state, hydro, end);
+                d.storage_bounds = Some(view.reduced_costs[col] * spec.cost_scale_factor);
             }
         }
     }

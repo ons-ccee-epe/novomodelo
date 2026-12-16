@@ -171,6 +171,7 @@ fn build_hydros_schema() -> Schema {
         Field::new("plant_max_generation_dual", DataType::Float64, true),
         Field::new("filling_target_dual", DataType::Float64, true),
         Field::new("filled_min_storage_floor_dual", DataType::Float64, true),
+        Field::new("storage_bounds_dual", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -1362,8 +1363,8 @@ mod tests {
         let schema = hydros_schema();
         assert_eq!(
             schema.fields().len(),
-            54,
-            "hydros schema must have 54 fields"
+            55,
+            "hydros schema must have 55 fields"
         );
         let names = field_names(&schema);
         assert_eq!(
@@ -1423,6 +1424,7 @@ mod tests {
                 "plant_max_generation_dual",
                 "filling_target_dual",
                 "filled_min_storage_floor_dual",
+                "storage_bounds_dual",
             ]
         );
     }
@@ -1447,6 +1449,7 @@ mod tests {
             "plant_max_generation_dual",
             "filling_target_dual",
             "filled_min_storage_floor_dual",
+            "storage_bounds_dual",
         ] {
             assert!(is_nullable(&schema, col), "column {col} must be nullable");
         }
@@ -2042,7 +2045,7 @@ mod tests {
             .collect();
         let expected: &[(&str, usize)] = &[
             ("costs", 30),
-            ("hydros", 54),
+            ("hydros", 55),
             ("hydro_bus_generation", 9),
             ("thermals", 13),
             ("exchanges", 13),

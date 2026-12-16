@@ -261,6 +261,9 @@ pub struct HydroRowDuals {
     pub filling_target: Option<f64>,
     /// Minimum-storage floor row of a filled reservoir, per hm³.
     pub filled_min_storage_floor: Option<f64>,
+    /// Reduced cost of the storage column at the block's end, per hm³: the price
+    /// of the active storage bound.
+    pub storage_bounds: Option<f64>,
 }
 
 /// Thermal unit result for one (stage, block, thermal) tuple.
@@ -1639,6 +1642,7 @@ struct HydroBuilders {
     plant_max_generation_dual: Float64Builder,
     filling_target_dual: Float64Builder,
     filled_min_storage_floor_dual: Float64Builder,
+    storage_bounds_dual: Float64Builder,
 }
 
 impl HydroBuilders {
@@ -1698,6 +1702,7 @@ impl HydroBuilders {
             plant_max_generation_dual: Float64Builder::with_capacity(n),
             filling_target_dual: Float64Builder::with_capacity(n),
             filled_min_storage_floor_dual: Float64Builder::with_capacity(n),
+            storage_bounds_dual: Float64Builder::with_capacity(n),
         }
     }
 }
@@ -1792,6 +1797,7 @@ fn fill_hydro_builders<'a>(
         b.filling_target_dual.append_option(r.duals.filling_target);
         b.filled_min_storage_floor_dual
             .append_option(r.duals.filled_min_storage_floor);
+        b.storage_bounds_dual.append_option(r.duals.storage_bounds);
     }
 }
 
@@ -1863,6 +1869,7 @@ fn build_hydros_batch<'a>(
             Arc::new(b.plant_max_generation_dual.finish()),
             Arc::new(b.filling_target_dual.finish()),
             Arc::new(b.filled_min_storage_floor_dual.finish()),
+            Arc::new(b.storage_bounds_dual.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("hydros", e.to_string()))

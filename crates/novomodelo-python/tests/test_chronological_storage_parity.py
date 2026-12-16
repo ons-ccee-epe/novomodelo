@@ -110,6 +110,7 @@ HYDROS_SCHEMA_FIELDS = {
     "plant_max_generation_dual",
     "filling_target_dual",
     "filled_min_storage_floor_dual",
+    "storage_bounds_dual",
 }
 
 
