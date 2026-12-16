@@ -1074,6 +1074,8 @@ fn build_geometry(
         storage_internal_start: 0,
         block_mode: BlockMode::Parallel,
         fpha_hydro_indices,
+        // The fixture's FPHA row family is empty: no plant owns a plane.
+        fpha_plane_counts: vec![0; n_fpha],
         evap_hydro_indices: Vec::new(),
         filling_target_hydro_indices: Vec::new(),
         filled_min_storage_floor_hydro_indices: Vec::new(),

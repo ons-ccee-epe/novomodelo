@@ -10,6 +10,7 @@ pub mod config;
 pub(crate) mod enumerated;
 pub mod error;
 pub mod extraction;
+pub(crate) mod fpha_duals;
 pub(crate) mod generic_duals;
 pub(crate) mod hydro_duals;
 pub(crate) mod line_duals;

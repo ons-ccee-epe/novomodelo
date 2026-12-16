@@ -292,6 +292,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
         storage_internal_start,
         block_mode,
         fpha_hydro_indices,
+        fpha_plane_counts,
         evap_hydro_indices,
         filling_target_hydro_indices,
         filled_min_storage_floor_hydro_indices,
@@ -358,6 +359,7 @@ fn put_geometry(buf: &mut Vec<u8>, geometry: &StageGeometry, state: &StateSpace)
     });
 
     put_hydro_sys_slice(buf, fpha_hydro_indices);
+    put_usize_slice(buf, fpha_plane_counts);
     put_hydro_sys_slice(buf, evap_hydro_indices);
     put_hydro_sys_slice(buf, filling_target_hydro_indices);
     put_hydro_sys_slice(buf, filled_min_storage_floor_hydro_indices);

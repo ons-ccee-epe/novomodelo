@@ -1212,8 +1212,9 @@ fn fpha_cell_offsets(
     fpha_hydro_indices: &[HydroSys],
     stage_idx: usize,
     n_h: usize,
-) -> (Vec<Option<FphaLocal>>, Vec<usize>, usize, usize) {
+) -> (Vec<Option<FphaLocal>>, Vec<usize>, Vec<usize>, usize, usize) {
     let mut fpha_local_index: Vec<Option<FphaLocal>> = vec![None; n_h];
+    let mut fpha_plane_counts: Vec<usize> = Vec::with_capacity(fpha_hydro_indices.len());
     let mut fpha_cell_local_start: Vec<usize> = Vec::with_capacity(fpha_hydro_indices.len());
     let mut n_fpha_cells = 0_usize;
     let mut total_fpha_rows = 0_usize;
@@ -1234,10 +1235,12 @@ fn fpha_cell_offsets(
             }
         };
         total_fpha_rows += n_cells_h * n_planes;
+        fpha_plane_counts.push(n_planes);
     }
     (
         fpha_local_index,
         fpha_cell_local_start,
+        fpha_plane_counts,
         n_fpha_cells,
         total_fpha_rows,
     )
@@ -1387,6 +1390,7 @@ impl StageGeometry {
             storage_internal_start: 0,
             block_mode,
             fpha_hydro_indices: Vec::new(),
+            fpha_plane_counts: Vec::new(),
             evap_hydro_indices: Vec::new(),
             filling_target_hydro_indices: Vec::new(),
             filled_min_storage_floor_hydro_indices: Vec::new(),
@@ -1440,8 +1444,13 @@ impl<'a> StageLayout<'a> {
 
         // `n_fpha_cells` (the running total) sizes the FPHA generation column
         // family; `total_fpha_rows` sizes its plane rows.
-        let (fpha_local_index, fpha_cell_local_start, n_fpha_cells, total_fpha_rows) =
-            fpha_cell_offsets(ctx, &fpha_hydro_indices, stage_idx, n_h);
+        let (
+            fpha_local_index,
+            fpha_cell_local_start,
+            fpha_plane_counts,
+            n_fpha_cells,
+            total_fpha_rows,
+        ) = fpha_cell_offsets(ctx, &fpha_hydro_indices, stage_idx, n_h);
         let n_evap_slots = evaporation_slot_count(stage.block_mode, n_blks);
         let effective_withdrawal_m3s =
             effective_withdrawals(ctx.hydros, ctx.cascade, ctx.positions, stage.id, |h_idx| {
@@ -1453,6 +1462,7 @@ impl<'a> StageLayout<'a> {
 
         let mut geometry = StageGeometry::unallocated(stage.block_mode, n_blks);
         geometry.fpha_hydro_indices = fpha_hydro_indices;
+        geometry.fpha_plane_counts = fpha_plane_counts;
 
         // ── Role-(b) equipment column ranges ─────────────────────────────────
         // Anchored at the handle's `control_region_start()` (the role-(a)/role-(b)
@@ -2251,6 +2261,9 @@ pub struct StageGeometry {
     /// System hydro indices using FPHA at this stage, in slot order. FPHA
     /// membership is per `(hydro, stage)`, so this is the stage-correct list.
     pub fpha_hydro_indices: Vec<HydroSys>,
+    /// Plane count of each plant of [`Self::fpha_hydro_indices`]: each of its
+    /// cells owns `n_blks · count` rows of [`Self::fpha`], block-major.
+    pub fpha_plane_counts: Vec<usize>,
     /// System hydro indices with linearized evaporation at this stage, in slot
     /// order. Parallel to `evap_indices`.
     pub evap_hydro_indices: Vec<HydroSys>,

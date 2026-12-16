@@ -2750,8 +2750,8 @@ mod duals_export {
     use std::path::Path;
 
     use novomodelo_io::config::{DualFamily, DualsExportConfig, SimulationSelection};
-    use novomodelo_io::output::simulation_writer::{HydroCellDuals, HydroRowDuals};
-    use novomodelo_sddp::simulation::types::SimulationStageResult;
+    use novomodelo_io::output::simulation_writer::{DualUnit, HydroCellDuals, HydroRowDuals};
+    use novomodelo_sddp::simulation::types::{SimulationDualResult, SimulationStageResult};
 
     use super::common::{fresh_setup_with, run_simulation};
 
@@ -3038,5 +3038,88 @@ mod duals_export {
                 }
             }
         }
+    }
+
+    const D51: &str = "../../examples/deterministic/d51-split-plant-two-bus";
+
+    fn simulate_d51(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D51);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.exports.duals = duals;
+        });
+        run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .collect()
+    }
+
+    fn fpha_duals(stage: &SimulationStageResult) -> impl Iterator<Item = &SimulationDualResult> {
+        stage.duals.iter().filter(|d| d.family == DualFamily::Fpha)
+    }
+
+    #[test]
+    fn default_writes_no_fpha_plane_dual() {
+        let stages = simulate_d51(DualsExportConfig::Default {});
+        assert!(stages.iter().all(|s| fpha_duals(s).next().is_none()));
+    }
+
+    /// Every (plant, cell, block) carries the same planes, numbered from zero,
+    /// and each cell is a bus the plant dispatches in `hydro_bus_generation`.
+    #[test]
+    fn fpha_writes_every_plane_of_every_cell_and_block() {
+        use std::collections::BTreeMap;
+
+        let stages = simulate_d51(DualsExportConfig::Selected {
+            families: vec![DualFamily::Fpha],
+        });
+        let mut two_cell_plant = false;
+        for stage in &stages {
+            let mut planes: BTreeMap<(i32, i32, u32), Vec<i32>> = BTreeMap::new();
+            for d in fpha_duals(stage) {
+                assert_eq!(d.unit, Some(DualUnit::Mw));
+                assert!(d.dual.is_finite());
+                let key = (
+                    d.entity_id.expect("an fpha dual names its plant"),
+                    d.cell.expect("an fpha dual names its cell"),
+                    d.block_id.expect("an fpha row is per block"),
+                );
+                planes
+                    .entry(key)
+                    .or_default()
+                    .push(d.element.expect("an fpha dual names its plane"));
+            }
+            assert!(
+                !planes.is_empty(),
+                "d51 has FPHA rows at stage {}",
+                stage.stage_id
+            );
+            let dispatched: Vec<_> = stage
+                .hydro_bus_generation
+                .iter()
+                .map(|r| (r.hydro_id, r.bus_id, r.block_id))
+                .collect();
+            for ((hydro, bus, block), list) in &planes {
+                let expected: Vec<i32> = (0..i32::try_from(list.len()).unwrap()).collect();
+                assert_eq!(list, &expected, "planes of ({hydro}, {bus}, {block})");
+                assert!(
+                    dispatched.contains(&(*hydro, *bus, Some(*block))),
+                    "cell ({hydro}, {bus}) at block {block} is not in hydro_bus_generation"
+                );
+            }
+            let cells_per_plant =
+                planes
+                    .keys()
+                    .fold(BTreeMap::<i32, Vec<i32>>::new(), |mut acc, (h, c, _)| {
+                        let cells = acc.entry(*h).or_default();
+                        if !cells.contains(c) {
+                            cells.push(*c);
+                        }
+                        acc
+                    });
+            two_cell_plant |= cells_per_plant.values().any(|cells| cells.len() > 1);
+        }
+        assert!(two_cell_plant, "d51 splits a plant across two buses");
     }
 }
