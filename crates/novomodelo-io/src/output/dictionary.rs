@@ -362,6 +362,8 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
     ("hydros", "storage_bounds_dual", "$/hm3"),
     ("thermals", "generation_bounds_dual", "$/MWh"),
+    ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
+    ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
     ("convergence", "upper_bound_std", "$"),
@@ -814,6 +816,16 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
     ("exchanges", "losses_mwh", "Transmission energy losses"),
     ("exchanges", "exchange_cost", "Exchange regularization cost"),
     ("exchanges", "operative_state_code", "Operative state code"),
+    (
+        "exchanges",
+        "direct_flow_bounds_dual",
+        "Reduced cost of the direct-flow column, divided by the block hours: the price of the active direct flow bound; null when the exchange_benefit family is not exported",
+    ),
+    (
+        "exchanges",
+        "reverse_flow_bounds_dual",
+        "Reduced cost of the reverse-flow column, divided by the block hours: the price of the active reverse flow bound; null when the exchange_benefit family is not exported",
+    ),
     ("buses", "stage_id", "Stage index"),
     ("buses", "block_id", "Block index within stage (nullable)"),
     ("buses", "bus_id", "Bus identifier"),
@@ -3202,8 +3214,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 291,
-            "variables.csv must have exactly 291 data rows (one per column across all schemas)"
+            row_count, 293,
+            "variables.csv must have exactly 293 data rows (one per column across all schemas)"
         );
     }
 
@@ -4319,6 +4331,8 @@ mod tests {
         ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
         ("hydros", "storage_bounds_dual", "$/hm3"),
         ("thermals", "generation_bounds_dual", "$/MWh"),
+        ("exchanges", "direct_flow_bounds_dual", "$/MWh"),
+        ("exchanges", "reverse_flow_bounds_dual", "$/MWh"),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),
         ("convergence", "upper_bound_std", "$"),

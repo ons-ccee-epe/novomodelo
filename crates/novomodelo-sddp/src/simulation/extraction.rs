@@ -1216,6 +1216,8 @@ fn extract_exchanges(
                         + rev * view.objective_coeffs[rev_col] / spec.col_scale_factor(rev_col))
                         * spec.cost_scale_factor,
                     operative_state_code: 2,
+                    direct_flow_bounds_dual: None,
+                    reverse_flow_bounds_dual: None,
                 }
             })
         },

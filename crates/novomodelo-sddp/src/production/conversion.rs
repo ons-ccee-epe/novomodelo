@@ -160,6 +160,8 @@ impl IntoWriteRecord for SimulationExchangeResult {
             reverse_flow_mw: s.reverse_flow_mw,
             exchange_cost: s.exchange_cost,
             operative_state_code: s.operative_state_code,
+            direct_flow_bounds_dual: s.direct_flow_bounds_dual,
+            reverse_flow_bounds_dual: s.reverse_flow_bounds_dual,
         }
     }
 }
@@ -497,6 +499,8 @@ mod tests {
             reverse_flow_mw: 0.0,
             exchange_cost: 5.0,
             operative_state_code: 1,
+            direct_flow_bounds_dual: None,
+            reverse_flow_bounds_dual: None,
         }
     }
 

@@ -289,6 +289,12 @@ pub struct SimulationExchangeResult {
     pub exchange_cost: f64,
     /// Operative state code for this line at this block.
     pub operative_state_code: i8,
+    /// Reduced cost of the direct-flow column, per `MWh`; `None` when the
+    /// `exchange_benefit` family is not exported.
+    pub direct_flow_bounds_dual: Option<f64>,
+    /// Reduced cost of the reverse-flow column, per `MWh`; `None` when the
+    /// `exchange_benefit` family is not exported.
+    pub reverse_flow_bounds_dual: Option<f64>,
 }
 
 /// Bus result for one (stage, block, bus) tuple.
@@ -953,6 +959,8 @@ mod tests {
             reverse_flow_mw: 0.0,
             exchange_cost: 10.0,
             operative_state_code: 1,
+            direct_flow_bounds_dual: None,
+            reverse_flow_bounds_dual: None,
         };
 
         assert_eq!(r.stage_id, 0);

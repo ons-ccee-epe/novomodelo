@@ -37,6 +37,7 @@ use crate::{
             extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
         },
         hydro_duals::fill_hydro_row_duals,
+        line_duals::fill_exchange_benefit_duals,
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
         thermal_duals::fill_thermal_generation_bounds_duals,
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
@@ -619,6 +620,7 @@ pub(crate) fn extract_sim_stage_result(
         &spec,
         extraction.duals_export,
     );
+    fill_exchange_benefit_duals(&mut result.exchanges, &view, &spec, extraction.duals_export);
     fill_tailrace_quantities(
         &mut result.hydros,
         stage_n_blks,

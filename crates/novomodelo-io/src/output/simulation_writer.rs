@@ -314,6 +314,13 @@ pub struct ExchangeWriteRecord {
     pub exchange_cost: f64,
     /// Operative state code.
     pub operative_state_code: i8,
+    /// Reduced cost of the direct-flow column, per `MWh`: unscaled and divided
+    /// by the block hours. `None` when the `exchange_benefit` family is not
+    /// exported.
+    pub direct_flow_bounds_dual: Option<f64>,
+    /// Reduced cost of the reverse-flow column, per `MWh`, as
+    /// `direct_flow_bounds_dual`.
+    pub reverse_flow_bounds_dual: Option<f64>,
 }
 
 /// Bus result for one (stage, block, bus) tuple.
@@ -2024,6 +2031,8 @@ fn build_exchanges_batch<'a>(
     let mut losses_mwh_col = Float64Builder::with_capacity(n);
     let mut exchange_cost = Float64Builder::with_capacity(n);
     let mut operative_state_code = Int8Builder::with_capacity(n);
+    let mut direct_flow_bounds_dual = Float64Builder::with_capacity(n);
+    let mut reverse_flow_bounds_dual = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -2047,6 +2056,8 @@ fn build_exchanges_batch<'a>(
         losses_mwh_col.append_value(losses * dur);
         exchange_cost.append_value(r.exchange_cost);
         operative_state_code.append_value(r.operative_state_code);
+        direct_flow_bounds_dual.append_option(r.direct_flow_bounds_dual);
+        reverse_flow_bounds_dual.append_option(r.reverse_flow_bounds_dual);
     }
 
     RecordBatch::try_new(
@@ -2065,6 +2076,8 @@ fn build_exchanges_batch<'a>(
             Arc::new(losses_mwh_col.finish()),
             Arc::new(exchange_cost.finish()),
             Arc::new(operative_state_code.finish()),
+            Arc::new(direct_flow_bounds_dual.finish()),
+            Arc::new(reverse_flow_bounds_dual.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("exchanges", e.to_string()))
@@ -2830,6 +2843,8 @@ mod tests {
             reverse_flow_mw: 0.0,
             exchange_cost: 5.0,
             operative_state_code: 1,
+            direct_flow_bounds_dual: None,
+            reverse_flow_bounds_dual: None,
         };
         let records = [&r];
 
@@ -2842,7 +2857,7 @@ mod tests {
         )
         .expect("exchanges batch must build");
         assert_eq!(batch.num_rows(), 1);
-        assert_eq!(batch.num_columns(), 13, "exchanges schema has 13 columns");
+        assert_eq!(batch.num_columns(), 15, "exchanges schema has 15 columns");
 
         let net_flow_col = batch
             .column_by_name("net_flow_mw")

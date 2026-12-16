@@ -10,6 +10,7 @@ pub(crate) mod enumerated;
 pub mod error;
 pub mod extraction;
 pub(crate) mod hydro_duals;
+pub(crate) mod line_duals;
 pub mod pipeline;
 pub(crate) mod state;
 pub mod tailrace;
