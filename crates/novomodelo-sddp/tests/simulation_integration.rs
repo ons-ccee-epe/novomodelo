@@ -2956,4 +2956,87 @@ mod duals_export {
             "no hydro row is inside its storage bounds"
         );
     }
+
+    const D13: &str = "../../examples/deterministic/d13-generic-constraint";
+    /// derived: d13's `generic_constraints.json`, constraint 1 (`cap_T0`), whose
+    /// slack is priced `per_hour`.
+    const CAP_T0_PENALTY: f64 = 5_000.0;
+
+    fn simulate_d13(duals: DualsExportConfig) -> Vec<SimulationStageResult> {
+        let case = Path::new(env!("CARGO_MANIFEST_DIR")).join(D13);
+        let mut setup = fresh_setup_with(&case, |config| {
+            config.simulation.enabled = true;
+            config.simulation.selection = Some(SimulationSelection::Sampled { num_scenarios: 1 });
+            config.exports.duals = duals;
+        });
+        let stages: Vec<_> = run_simulation(&mut setup, 1)
+            .into_iter()
+            .flat_map(|scenario| scenario.stages)
+            .collect();
+        assert!(
+            stages.iter().all(|s| !s.generic_violations.is_empty()),
+            "d13 has a generic constraint row at every stage"
+        );
+        stages
+    }
+
+    #[test]
+    fn default_writes_no_generic_constraint_dual() {
+        let stages = simulate_d13(DualsExportConfig::Default {});
+        assert!(stages.iter().all(|s| s.duals.is_empty()));
+    }
+
+    #[test]
+    fn generic_constraint_writes_one_dual_per_generic_row() {
+        let stages = simulate_d13(DualsExportConfig::Selected {
+            families: vec![DualFamily::GenericConstraint],
+        });
+
+        for stage in &stages {
+            let rows: Vec<_> = stage
+                .generic_violations
+                .iter()
+                .map(|v| (v.block_id, Some(v.constraint_id)))
+                .collect();
+            let duals: Vec<_> = stage
+                .duals
+                .iter()
+                .map(|d| (d.block_id, d.entity_id))
+                .collect();
+            assert_eq!(duals, rows, "stage {}", stage.stage_id);
+            assert!(stage.duals.iter().all(|d| {
+                d.family == DualFamily::GenericConstraint
+                    && d.cell.is_none()
+                    && d.element.is_none()
+                    && d.unit.is_none()
+                    && d.dual.is_finite()
+            }));
+        }
+    }
+
+    /// derived: a violated row has a basic slack, whose zero reduced cost makes
+    /// the row dual its penalty; the cap is an upper bound, so the raw dual is
+    /// negative.
+    #[test]
+    fn a_violated_generic_row_is_priced_at_its_slack_penalty() {
+        let stages = simulate_d13(DualsExportConfig::Selected {
+            families: vec![DualFamily::GenericConstraint],
+        });
+
+        for stage in &stages {
+            for (violation, dual) in stage.generic_violations.iter().zip(&stage.duals) {
+                if violation.slack_value > SLACK {
+                    assert!(
+                        (dual.dual + CAP_T0_PENALTY).abs() <= SLACK * CAP_T0_PENALTY,
+                        "violated row not priced at the penalty: {violation:?} {dual:?}"
+                    );
+                } else if violation.slack_value.abs() <= SLACK && dual.dual.abs() > SLACK {
+                    assert!(
+                        dual.dual <= 0.0 && dual.dual >= -CAP_T0_PENALTY * (1.0 + SLACK),
+                        "binding row priced past the penalty: {violation:?} {dual:?}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -37,6 +37,7 @@ use crate::{
             accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
             extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
         },
+        generic_duals::generic_constraint_duals,
         hydro_duals::fill_hydro_row_duals,
         line_duals::fill_exchange_benefit_duals,
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
@@ -653,6 +654,8 @@ pub(crate) fn extract_sim_stage_result(
         generic,
         ids.stage_id_u32,
     );
+    result.duals =
+        generic_constraint_duals(&view, &spec, ids.stage_id_u32, extraction.duals_export);
     (immediate_cost, result)
 }
 

@@ -2539,6 +2539,14 @@ impl StageGeometry {
         self.block_flat(&self.row_family(RowFamily::MinTurbine), c.get(), blk)
     }
 
+    /// The row of entry `i` of the stage's generic-constraint row entries.
+    #[must_use]
+    pub(crate) fn generic_constraint_row(&self, i: usize) -> usize {
+        let rows = self.row_family(RowFamily::GenericConstraint);
+        debug_assert!(i < rows.len(), "generic row {i} is past {rows:?}");
+        rows.start + i
+    }
+
     /// Cell `c`'s minimum generation row for block `blk`.
     #[must_use]
     pub(crate) fn min_generation_row(&self, c: HydroCell, blk: BlockIdx) -> usize {
