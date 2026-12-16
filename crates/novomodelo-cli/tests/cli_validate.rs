@@ -1413,6 +1413,49 @@ fn boundary_report_summary_prints_and_exits_0() {
     assert!(!stdout.contains("storage: COPY="));
 }
 
+/// A boundary policy reads the manifest and the pool priced at the study's end
+/// date only, so the same policy without `states/` and `basis/` validates
+/// with the same output.
+#[test]
+fn boundary_priced_pool_copy_without_states_validates_like_the_full_policy() {
+    let dir = TempDir::new().unwrap();
+    write_boundary_case(dir.path(), 0);
+    let mut source_config: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.path().join("config.json")).unwrap()).unwrap();
+    source_config["exports"] = serde_json::json!({ "states": true });
+    write_file(dir.path(), "config.json", &source_config.to_string());
+    run_case(dir.path());
+    let policy = dir.path().join("output/policy");
+    assert!(
+        fs::read_dir(policy.join("states"))
+            .unwrap()
+            .next()
+            .is_some(),
+        "the source run must store trial states"
+    );
+    append_boundary_policy(dir.path(), &policy);
+    let validate = || {
+        novomodelo()
+            .args(["validate", dir.path().to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+
+    let full = validate();
+    assert!(full.status.success());
+    for sub in ["states", "basis"] {
+        fs::remove_dir_all(policy.join(sub)).unwrap();
+    }
+    let copy = validate();
+
+    assert!(
+        copy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&copy.stdout)
+    );
+    assert_eq!(copy.stdout, full.stdout);
+}
+
 /// A RELATIVE `policy.boundary.path` resolves against the CASE (input) directory,
 /// not the run's output directory: `"output/policy"` points at
 /// `case_dir/output/policy` (the just-produced checkpoint) and validate exits 0.
@@ -1611,6 +1654,43 @@ fn boundary_superset_source_exits_zero_and_reports_the_drop_in_json() {
     );
     assert_eq!(dropped[0]["family"], serde_json::json!("storage"));
     assert!(value["report"]["straddling_slots"].is_array());
+}
+
+/// A superset source's dropped source-study ids are printed on a line of the boundary summary,
+/// which is information, not a warning: the exit code stays 0.
+#[test]
+fn boundary_superset_source_prints_the_dropped_source_ids_and_exits_0() {
+    let target_dir = TempDir::new().unwrap();
+    write_boundary_case(target_dir.path(), 0);
+    run_case(target_dir.path());
+
+    let source_dir = TempDir::new().unwrap();
+    write_boundary_case_with_hydros(source_dir.path(), &[0, 1]);
+    run_case(source_dir.path());
+
+    append_boundary_policy(target_dir.path(), &source_dir.path().join("output/policy"));
+
+    let output = novomodelo()
+        .args(["validate", target_dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        !stdout.contains("warning:") && !stderr.contains("warning:"),
+        "the dropped ids are not a warning: stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert!(
+        stdout.lines().any(|line| {
+            line.starts_with("boundary reconciliation: ")
+                && line.contains("source-study ids: storage 1")
+        }),
+        "stdout={stdout:?}"
+    );
 }
 
 /// The same superset under `policy.boundary.strict = true` is a reject:
