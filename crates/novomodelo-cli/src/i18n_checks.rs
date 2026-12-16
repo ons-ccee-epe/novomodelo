@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use clap::ValueEnum;
 use novomodelo_comm::{BackendError, CommError};
+use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
 use novomodelo_core::{EntityId, SeasonCycleType, ValidationError};
 use novomodelo_io::config::RawSamplingScheme;
 use novomodelo_io::schema_reason::column::{ColumnReason, RetiredColumnInstruction};
@@ -2718,7 +2719,7 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             },
         ),
         (
-            "DataReadWithoutConstraint",
+            "DataRead(WithoutConstraint)",
             EntityLocator::DataRead {
                 constraint_id: None,
                 kind: DataReadKind::HydroAvailability,
@@ -2734,7 +2735,7 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
             },
         ),
         (
-            "CorrelationGroupQuoted",
+            "CorrelationGroup(Quoted)",
             EntityLocator::CorrelationGroup {
                 name: "sul".into(),
                 quoted: true,
@@ -2772,7 +2773,7 @@ fn entity_locator_samples() -> Vec<(String, EntityLocator)> {
     ];
     let typed = ENTITY_TYPES.iter().map(|&(label, ..)| {
         (
-            format!("Entity {label}"),
+            format!("Entity({label})"),
             EntityLocator::Entity {
                 entity_type: label,
                 id: 1,
@@ -3705,34 +3706,61 @@ fn core_validation_error_sample(name: &str) -> ValidationError {
 }
 
 #[test]
-fn core_validation_error_samples_cover_every_variant() {
-    let declared: BTreeSet<String> = include_str!("../../novomodelo-core/src/error.rs")
-        .lines()
-        .skip_while(|line| *line != "pub enum ValidationError {")
-        .skip(1)
-        .take_while(|line| *line != "}")
-        .filter_map(|line| {
-            let name = line.strip_prefix("    ")?;
-            name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
-                name.chars()
-                    .take_while(char::is_ascii_alphanumeric)
-                    .collect()
-            })
-        })
-        .collect();
-    let cases = core_validation_error_samples();
-    for (name, error) in &cases {
-        assert_eq!(
-            format!("{error:?}").split_whitespace().next(),
-            Some(*name),
-            "{name}: the sample builds another variant"
-        );
-    }
-    let sampled: BTreeSet<String> = cases.iter().map(|(name, _)| (*name).to_owned()).collect();
-    assert_eq!(cases.len(), sampled.len(), "duplicate sample names");
-    assert_eq!(
-        declared, sampled,
-        "`ValidationError` variants and samples differ"
+fn hand_written_registries_cover_every_variant() {
+    assert_samples_cover(
+        include_str!("../../novomodelo-io/src/validation/referential.rs"),
+        "EntityLocator",
+        &entity_locator_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-io/src/error.rs"),
+        "LoadError",
+        &load_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-io/src/output/error.rs"),
+        "OutputError",
+        &output_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-io/src/parse_detail.rs"),
+        "ParseDetail",
+        &parse_detail_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-core/src/error.rs"),
+        "ValidationError",
+        &core_validation_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-comm/src/types.rs"),
+        "CommError",
+        &comm_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-comm/src/types.rs"),
+        "BackendError",
+        &backend_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-sddp/src/error.rs"),
+        "SddpError",
+        &sddp_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-sddp/src/simulation/error.rs"),
+        "SimulationError",
+        &simulation_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-stochastic/src/error.rs"),
+        "StochasticError",
+        &stochastic_error_samples(),
+    );
+    assert_samples_cover(
+        include_str!("../../novomodelo-sddp/src/policy/full_fcf_load.rs"),
+        "FullFcfLoadError",
+        &policy_load_error_samples(),
     );
 }
 
