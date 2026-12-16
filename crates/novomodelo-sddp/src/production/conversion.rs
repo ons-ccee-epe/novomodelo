@@ -142,6 +142,7 @@ impl IntoWriteRecord for SimulationThermalResult {
             anticipated_committed_mw: s.anticipated_committed_mw,
             anticipated_decision_mw: s.anticipated_decision_mw,
             operative_state_code: s.operative_state_code,
+            generation_bounds_dual: s.generation_bounds_dual,
         }
     }
 }
@@ -483,6 +484,7 @@ mod tests {
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,
             operative_state_code: 1,
+            generation_bounds_dual: None,
         }
     }
 

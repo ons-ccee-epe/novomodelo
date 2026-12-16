@@ -219,6 +219,7 @@ fn build_thermals_schema() -> Schema {
         Field::new("anticipated_committed_mw", DataType::Float64, true),
         Field::new("anticipated_decision_mw", DataType::Float64, true),
         Field::new("operative_state_code", DataType::Int8, false),
+        Field::new("generation_bounds_dual", DataType::Float64, true),
     ]);
     Schema::new(fields)
 }
@@ -1558,8 +1559,8 @@ mod tests {
         let schema = thermals_schema();
         assert_eq!(
             schema.fields().len(),
-            12,
-            "thermals schema must have 12 fields"
+            13,
+            "thermals schema must have 13 fields"
         );
     }
 
@@ -1568,6 +1569,7 @@ mod tests {
         let schema = thermals_schema();
         assert!(is_nullable(&schema, "anticipated_committed_mw"));
         assert!(is_nullable(&schema, "anticipated_decision_mw"));
+        assert!(is_nullable(&schema, "generation_bounds_dual"));
         assert!(!is_nullable(&schema, "is_anticipated"));
         assert_eq!(field_type(&schema, "is_anticipated"), DataType::Boolean);
         assert_eq!(field_type(&schema, "operative_state_code"), DataType::Int8);
@@ -2042,7 +2044,7 @@ mod tests {
             ("costs", 30),
             ("hydros", 54),
             ("hydro_bus_generation", 9),
-            ("thermals", 12),
+            ("thermals", 13),
             ("exchanges", 13),
             ("buses", 12),
             ("pumping_stations", 11),

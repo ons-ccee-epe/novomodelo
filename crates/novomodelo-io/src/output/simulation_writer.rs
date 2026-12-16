@@ -286,6 +286,10 @@ pub struct ThermalWriteRecord {
     pub anticipated_decision_mw: Option<f64>,
     /// Operative state code.
     pub operative_state_code: i8,
+    /// Reduced cost of the generation column, per `MWh`: unscaled and divided
+    /// by the block hours. `None` when the `thermal_generation_bounds` family
+    /// is not exported.
+    pub generation_bounds_dual: Option<f64>,
 }
 
 /// Exchange (transmission line) result for one (stage, block, line) tuple.
@@ -1938,6 +1942,7 @@ fn build_thermals_batch<'a>(
     let mut anticipated_committed_mw = Float64Builder::with_capacity(n);
     let mut anticipated_decision_mw = Float64Builder::with_capacity(n);
     let mut operative_state_code = Int8Builder::with_capacity(n);
+    let mut generation_bounds_dual = Float64Builder::with_capacity(n);
 
     for r in records {
         let dur = block_duration(block_durations, r.stage_id, r.block_id);
@@ -1953,6 +1958,7 @@ fn build_thermals_batch<'a>(
         anticipated_committed_mw.append_option(r.anticipated_committed_mw);
         anticipated_decision_mw.append_option(r.anticipated_decision_mw);
         operative_state_code.append_value(r.operative_state_code);
+        generation_bounds_dual.append_option(r.generation_bounds_dual);
     }
 
     RecordBatch::try_new(
@@ -1970,6 +1976,7 @@ fn build_thermals_batch<'a>(
             Arc::new(anticipated_committed_mw.finish()),
             Arc::new(anticipated_decision_mw.finish()),
             Arc::new(operative_state_code.finish()),
+            Arc::new(generation_bounds_dual.finish()),
         ],
     )
     .map_err(|e| OutputError::serialization("thermals", e.to_string()))

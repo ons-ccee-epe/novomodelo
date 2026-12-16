@@ -262,6 +262,9 @@ pub struct SimulationThermalResult {
     pub anticipated_decision_mw: Option<f64>,
     /// Operative state code for this thermal unit at this block.
     pub operative_state_code: i8,
+    /// Reduced cost of the generation column, per `MWh`; `None` when the
+    /// `thermal_generation_bounds` family is not exported.
+    pub generation_bounds_dual: Option<f64>,
 }
 
 /// Exchange (transmission line) result for one (stage, block, line) tuple.
@@ -917,6 +920,7 @@ mod tests {
             anticipated_committed_mw: Some(250.0),
             anticipated_decision_mw: Some(200.0),
             operative_state_code: 1,
+            generation_bounds_dual: None,
         };
         assert!(anticipated.is_anticipated);
         assert_eq!(anticipated.anticipated_committed_mw, Some(250.0));
@@ -932,6 +936,7 @@ mod tests {
             anticipated_committed_mw: None,
             anticipated_decision_mw: None,
             operative_state_code: 1,
+            generation_bounds_dual: None,
         };
         assert!(!non_anticipated.is_anticipated);
         assert_eq!(non_anticipated.anticipated_committed_mw, None);

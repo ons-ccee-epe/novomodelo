@@ -1181,6 +1181,7 @@ fn extract_thermals(
                 anticipated_committed_mw,
                 anticipated_decision_mw,
                 operative_state_code: 1,
+                generation_bounds_dual: None,
             });
         }
     }

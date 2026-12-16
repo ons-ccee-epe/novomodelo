@@ -360,6 +360,7 @@ const NAMED_UNITS: &[(&str, &str, &str)] = &[
     ("hydros", "plant_max_generation_dual", "$/MWh"),
     ("hydros", "filling_target_dual", "$/hm3"),
     ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
+    ("thermals", "generation_bounds_dual", "$/MWh"),
     ("convergence", "lower_bound", "$"),
     ("convergence", "upper_bound", "$"),
     ("convergence", "upper_bound_std", "$"),
@@ -783,6 +784,11 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Anticipated dispatch decision (nullable)",
     ),
     ("thermals", "operative_state_code", "Operative state code"),
+    (
+        "thermals",
+        "generation_bounds_dual",
+        "Reduced cost of the generation column, divided by the block hours: the price of the active generation bound; null when the thermal_generation_bounds family is not exported",
+    ),
     ("exchanges", "stage_id", "Stage index"),
     (
         "exchanges",
@@ -3190,8 +3196,8 @@ mod tests {
 
         let row_count = rdr.records().count();
         assert_eq!(
-            row_count, 289,
-            "variables.csv must have exactly 289 data rows (one per column across all schemas)"
+            row_count, 290,
+            "variables.csv must have exactly 290 data rows (one per column across all schemas)"
         );
     }
 
@@ -4305,6 +4311,7 @@ mod tests {
         ("hydros", "plant_max_generation_dual", "$/MWh"),
         ("hydros", "filling_target_dual", "$/hm3"),
         ("hydros", "filled_min_storage_floor_dual", "$/hm3"),
+        ("thermals", "generation_bounds_dual", "$/MWh"),
         ("convergence", "lower_bound", "$"),
         ("convergence", "upper_bound", "$"),
         ("convergence", "upper_bound_std", "$"),

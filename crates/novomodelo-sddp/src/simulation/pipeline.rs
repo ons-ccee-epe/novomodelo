@@ -38,6 +38,7 @@ use crate::{
         },
         hydro_duals::fill_hydro_row_duals,
         tailrace::{SimulationTailrace, fill_tailrace_quantities},
+        thermal_duals::fill_thermal_generation_bounds_duals,
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
     },
     solve::{
@@ -610,6 +611,12 @@ pub(crate) fn extract_sim_stage_result(
         &view,
         &spec,
         hydro_lookup,
+        extraction.duals_export,
+    );
+    fill_thermal_generation_bounds_duals(
+        &mut result.thermals,
+        &view,
+        &spec,
         extraction.duals_export,
     );
     fill_tailrace_quantities(
