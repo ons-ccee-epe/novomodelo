@@ -15,35 +15,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when
   `training.enabled` is false; a failed write stops the run.
-- `exports.duals` in `config.json` chooses which LP duals the simulation
-  writes: `default` (water balance, load balance, travel time, anticipated
-  dispatch and line flow bounds), `selected` (the default families and the
-  ones in `families`) or `all`. `selected` and `all` are refused when
-  `simulation.enabled` is false. Without the key, `default` applies.
-- Dual columns at the end of the simulation tables, null unless their family
-  is exported: `hydros` (`min_outflow_dual`, `max_outflow_dual`,
-  `evaporation_dual`, `filling_target_dual`, `filled_min_storage_floor_dual`,
-  `plant_min_turbine_dual`, `plant_max_turbine_dual`,
-  `plant_min_generation_dual`, `plant_max_generation_dual`,
-  `storage_bounds_dual`), `thermals` (`generation_bounds_dual`), `exchanges`
-  (`direct_flow_bounds_dual`, `reverse_flow_bounds_dual`) and
-  `hydro_bus_generation` (`min_turbine_dual`, `min_generation_dual`,
-  `turbine_bounds_dual`). The columns that already existed keep their order
-  and type.
+- `exports.duals` in `config.json` chooses the LP duals written to
+  `simulation/` and `training/forward_passes/`: `default`, `selected` (the
+  default plus `families`) or `all`. `selected` and `all` are refused when
+  `simulation.enabled` is false.
+- `*_dual` columns at the end of `hydros`, `thermals`, `exchanges` and
+  `hydro_bus_generation`, null unless their family is exported; the columns
+  that already existed keep their order and type.
 - `simulation/duals/` holds the duals no table has a column for, one row per
   LP row: generic constraints, FPHA planes, cuts, travel time and anticipated
-  dispatch. Each row names its `family`, `entity_id`, `cell`, `element` and
-  `unit`; the partition is written only when it has rows. The
-  `anticipated_dispatch` family writes three kinds of row, each under its own
-  `family`: `anticipated_maturity`, `anticipated_decision` and
-  `anticipated_carry`.
+  dispatch.
 
 ### Changed
 
 - A study with travel time, anticipated dispatch or line flow bounds writes
-  more by default: `simulation/duals/` holds the travel-time and
-  anticipated-dispatch duals, and `exchanges` fills `direct_flow_bounds_dual`
-  and `reverse_flow_bounds_dual`.
+  more by default: `simulation/duals/` and the flow-bound dual columns of
+  `exchanges`.
 
 ## [0.23.2] - 2026-12-08
 
