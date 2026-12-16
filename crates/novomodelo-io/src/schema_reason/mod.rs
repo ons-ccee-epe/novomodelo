@@ -232,107 +232,107 @@ impl SchemaReason {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use novomodelo_core::test_support::sample_coverage::{
+        assert_aggregate_samples_cover, assert_samples_cover,
+    };
 
-    use super::SchemaReason;
-
-    /// `(outer arm, family source, family enum)`, one row per family enum.
-    const FAMILY_SOURCES: &[(&str, &str, &str)] = &[
-        ("Common", include_str!("common.rs"), "CommonReason"),
-        ("Boundary", include_str!("boundary.rs"), "BoundaryReason"),
-        ("Column", include_str!("column.rs"), "ColumnReason"),
-        ("Config", include_str!("config.rs"), "ConfigReason"),
-        (
-            "Constraints",
-            include_str!("constraints.rs"),
-            "ConstraintsReason",
-        ),
-        (
-            "Expression",
-            include_str!("expression.rs"),
-            "ExpressionReason",
-        ),
-        (
-            "HydroPhysics",
-            include_str!("hydro_physics.rs"),
-            "HydroPhysicsReason",
-        ),
-        ("Hydros", include_str!("hydros.rs"), "HydrosReason"),
-        ("Legacy", include_str!("legacy.rs"), "LegacyReason"),
-        ("Penalties", include_str!("penalties.rs"), "PenaltiesReason"),
-        (
-            "Production",
-            include_str!("production.rs"),
-            "ProductionReason",
-        ),
-        (
-            "ScalarParameters",
-            include_str!("scalar_parameters.rs"),
-            "ScalarParametersReason",
-        ),
-        ("Scenarios", include_str!("scenarios.rs"), "ScenariosReason"),
-        (
-            "ScenariosExternal",
-            include_str!("scenarios_external.rs"),
-            "ScenariosExternalReason",
-        ),
-        ("Stages", include_str!("stages.rs"), "StagesReason"),
-        ("System", include_str!("system.rs"), "SystemReason"),
-    ];
-
-    fn variant_names(source: &str, enum_name: &str) -> BTreeSet<String> {
-        let header = format!("pub enum {enum_name} {{");
-        source
-            .lines()
-            .skip_while(|line| *line != header)
-            .skip(1)
-            .take_while(|line| *line != "}")
-            .filter_map(|line| {
-                let name = line.strip_prefix("    ")?;
-                name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
-                    name.chars()
-                        .take_while(char::is_ascii_alphanumeric)
-                        .collect()
-                })
-            })
-            .collect()
-    }
-
-    fn outer_arm(reason: &SchemaReason) -> String {
-        let debug = format!("{reason:?}");
-        debug.split('(').next().unwrap_or_default().to_owned()
-    }
+    use super::{
+        SchemaReason, boundary::BoundaryReason, column::ColumnReason, common::CommonReason,
+        config::ConfigReason, constraints::ConstraintsReason, expression::ExpressionReason,
+        hydro_physics::HydroPhysicsReason, hydros::HydrosReason, legacy::LegacyReason,
+        penalties::PenaltiesReason, production::ProductionReason,
+        scalar_parameters::ScalarParametersReason, scenarios::ScenariosReason,
+        scenarios_external::ScenariosExternalReason, stages::StagesReason, system::SystemReason,
+    };
 
     #[test]
     fn every_schema_reason_variant_has_a_sample() {
-        let catalog = SchemaReason::samples();
-        for (name, reason) in &catalog {
-            let arm = outer_arm(reason);
-            assert!(
-                matches!(arm.as_str(), "Deserializer" | "StageResolve")
-                    || FAMILY_SOURCES.iter().any(|(family, ..)| *family == arm),
-                "sample `{name}` is in arm `{arm}`, which has no FAMILY_SOURCES row"
-            );
-        }
-        for (arm, source, enum_name) in FAMILY_SOURCES {
-            let sampled: Vec<&str> = catalog
-                .iter()
-                .filter(|(_, reason)| outer_arm(reason) == *arm)
-                .map(|(name, _)| *name)
-                .collect();
-            let sampled_set: BTreeSet<&str> = sampled.iter().copied().collect();
-            assert_eq!(
-                sampled.len(),
-                sampled_set.len(),
-                "{arm}: duplicate sample names"
-            );
-            let declared = variant_names(source, enum_name);
-            let declared_set: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
-            assert_eq!(
-                declared_set, sampled_set,
-                "{arm}: `{enum_name}` variants and samples differ"
-            );
-        }
+        assert_aggregate_samples_cover(
+            include_str!("mod.rs"),
+            "SchemaReason",
+            &SchemaReason::samples(),
+            "names are leaf names under family arms, and the Deserializer samples are named for their position case",
+        );
+        assert_samples_cover(
+            include_str!("common.rs"),
+            "CommonReason",
+            &CommonReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("boundary.rs"),
+            "BoundaryReason",
+            &BoundaryReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("column.rs"),
+            "ColumnReason",
+            &ColumnReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("config.rs"),
+            "ConfigReason",
+            &ConfigReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("constraints.rs"),
+            "ConstraintsReason",
+            &ConstraintsReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("expression.rs"),
+            "ExpressionReason",
+            &ExpressionReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("hydro_physics.rs"),
+            "HydroPhysicsReason",
+            &HydroPhysicsReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("hydros.rs"),
+            "HydrosReason",
+            &HydrosReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("legacy.rs"),
+            "LegacyReason",
+            &LegacyReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("penalties.rs"),
+            "PenaltiesReason",
+            &PenaltiesReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("production.rs"),
+            "ProductionReason",
+            &ProductionReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("scalar_parameters.rs"),
+            "ScalarParametersReason",
+            &ScalarParametersReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("scenarios.rs"),
+            "ScenariosReason",
+            &ScenariosReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("scenarios_external.rs"),
+            "ScenariosExternalReason",
+            &ScenariosExternalReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("stages.rs"),
+            "StagesReason",
+            &StagesReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("system.rs"),
+            "SystemReason",
+            &SystemReason::samples(),
+        );
     }
 
     #[test]

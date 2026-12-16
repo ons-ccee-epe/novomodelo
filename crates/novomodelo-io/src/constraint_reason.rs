@@ -205,11 +205,26 @@ mod tests {
         SchemaPhaseIncomplete, SystemBuild,
     };
     use super::ResidualDerivationReason::{
-        NoResolvableSeason, NonFiniteResidualRatio, SingularClosure,
+        self, NoResolvableSeason, NonFiniteResidualRatio, SingularClosure,
     };
     use crate::validation::ValidationContext;
     use crate::validation::diagnostic::StructuralDiagnostic;
+    use novomodelo_core::test_support::sample_coverage::assert_samples_cover;
     use novomodelo_core::{EntityId, ValidationError};
+
+    #[test]
+    fn every_constraint_reason_variant_has_a_sample() {
+        assert_samples_cover(
+            include_str!("constraint_reason.rs"),
+            "ConstraintReason",
+            &ConstraintReason::samples(),
+        );
+        assert_samples_cover(
+            include_str!("constraint_reason.rs"),
+            "ResidualDerivationReason",
+            &ResidualDerivationReason::samples(),
+        );
+    }
 
     #[test]
     fn display_matches_the_pre_migration_text() {

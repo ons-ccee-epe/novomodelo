@@ -307,154 +307,131 @@ impl From<ConstraintsDiagnostic> for Diagnostic {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use novomodelo_core::test_support::sample_coverage::{
+        assert_aggregate_samples_cover, assert_samples_cover,
+    };
 
     use super::*;
 
-    /// `(family, family source, family enum)`, one row per family enum.
-    const FAMILY_SOURCES: &[(&str, &str, &str)] = &[
-        (
-            "structural",
-            include_str!("structural.rs"),
-            "StructuralDiagnostic",
-        ),
-        ("schema", include_str!("schema.rs"), "SchemaDiagnostic"),
-        (
-            "dimensional",
-            include_str!("dimensional.rs"),
-            "DimensionalDiagnostic",
-        ),
-        (
-            "productivity_resolution",
-            include_str!("productivity_resolution.rs"),
-            "ProductivityResolutionDiagnostic",
-        ),
-        (
-            "scalar_parameters",
-            include_str!("scalar_parameters.rs"),
-            "ScalarParametersDiagnostic",
-        ),
-        (
-            "referential",
-            include_str!("referential.rs"),
-            "ReferentialDiagnostic",
-        ),
-        (
-            "hydro",
-            include_str!("semantic/hydro.rs"),
-            "HydroDiagnostic",
-        ),
-        (
-            "stages",
-            include_str!("semantic/stages.rs"),
-            "StagesDiagnostic",
-        ),
-        (
-            "season",
-            include_str!("semantic/season.rs"),
-            "SeasonDiagnostic",
-        ),
-        (
-            "thermal",
-            include_str!("semantic/thermal.rs"),
-            "ThermalDiagnostic",
-        ),
-        (
-            "pumping",
-            include_str!("semantic/pumping.rs"),
-            "PumpingDiagnostic",
-        ),
-        (
-            "block_bounds",
-            include_str!("semantic/block_bounds.rs"),
-            "BlockBoundsDiagnostic",
-        ),
-        (
-            "bus_deficit_overrides",
-            include_str!("semantic/bus_deficit_overrides.rs"),
-            "BusDeficitOverridesDiagnostic",
-        ),
-        (
-            "scenarios",
-            include_str!("semantic/scenarios.rs"),
-            "ScenariosDiagnostic",
-        ),
-        (
-            "correlation",
-            include_str!("semantic/correlation.rs"),
-            "CorrelationDiagnostic",
-        ),
-        (
-            "sobol",
-            include_str!("semantic/sobol.rs"),
-            "SobolDiagnostic",
-        ),
-        (
-            "inflow_seeding",
-            include_str!("semantic/inflow_seeding.rs"),
-            "InflowSeedingDiagnostic",
-        ),
-        (
-            "post_study_calendar",
-            include_str!("semantic/post_study_calendar.rs"),
-            "PostStudyCalendarDiagnostic",
-        ),
-        (
-            "post_study_format",
-            include_str!("semantic/post_study_format.rs"),
-            "PostStudyFormatDiagnostic",
-        ),
-        (
-            "travel_time",
-            include_str!("semantic/travel_time.rs"),
-            "TravelTimeDiagnostic",
-        ),
-        (
-            "constraints",
-            include_str!("semantic/constraints.rs"),
-            "ConstraintsDiagnostic",
-        ),
-    ];
-
-    fn variant_names(source: &str, enum_name: &str) -> BTreeSet<String> {
-        let header = format!("pub enum {enum_name} {{");
-        source
-            .lines()
-            .skip_while(|line| *line != header)
-            .skip(1)
-            .take_while(|line| *line != "}")
-            .filter_map(|line| {
-                let name = line.strip_prefix("    ")?;
-                name.starts_with(|c: char| c.is_ascii_uppercase()).then(|| {
-                    name.chars()
-                        .take_while(char::is_ascii_alphanumeric)
-                        .collect()
-                })
-            })
-            .collect()
-    }
-
     #[test]
     fn every_family_variant_has_a_sample() {
-        let catalog = Diagnostic::samples();
-        for (family, source, enum_name) in FAMILY_SOURCES {
-            let prefix = format!("{family}.");
-            let sampled: Vec<&str> = catalog
-                .iter()
-                .filter_map(|(name, _)| name.strip_prefix(&prefix))
-                .collect();
-            let sampled_set: BTreeSet<&str> = sampled.iter().copied().collect();
-            assert_eq!(
-                sampled.len(),
-                sampled_set.len(),
-                "{family}: duplicate sample names"
-            );
-            let declared = variant_names(source, enum_name);
-            let declared_set: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
-            assert_eq!(
-                declared_set, sampled_set,
-                "{family}: `{enum_name}` variants and samples differ"
-            );
+        let samples = Diagnostic::samples();
+        assert_aggregate_samples_cover(
+            include_str!("diagnostic.rs"),
+            "Diagnostic",
+            &samples,
+            "names carry the snake_case family prefix before the leaf variant",
+        );
+        for (name, diagnostic) in &samples {
+            let family = name.split('.').next().unwrap_or_default().replace('_', "");
+            let debug = format!("{diagnostic:?}");
+            let arm = debug.split('(').next().unwrap_or_default().to_lowercase();
+            assert_eq!(family, arm, "sample `{name}` is in the arm `{arm}`");
         }
+        assert_samples_cover(
+            include_str!("structural.rs"),
+            "StructuralDiagnostic",
+            &StructuralDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("schema.rs"),
+            "SchemaDiagnostic",
+            &SchemaDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("dimensional.rs"),
+            "DimensionalDiagnostic",
+            &DimensionalDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("productivity_resolution.rs"),
+            "ProductivityResolutionDiagnostic",
+            &ProductivityResolutionDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("scalar_parameters.rs"),
+            "ScalarParametersDiagnostic",
+            &ScalarParametersDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("referential.rs"),
+            "ReferentialDiagnostic",
+            &ReferentialDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/hydro.rs"),
+            "HydroDiagnostic",
+            &HydroDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/stages.rs"),
+            "StagesDiagnostic",
+            &StagesDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/season.rs"),
+            "SeasonDiagnostic",
+            &SeasonDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/thermal.rs"),
+            "ThermalDiagnostic",
+            &ThermalDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/pumping.rs"),
+            "PumpingDiagnostic",
+            &PumpingDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/block_bounds.rs"),
+            "BlockBoundsDiagnostic",
+            &BlockBoundsDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/bus_deficit_overrides.rs"),
+            "BusDeficitOverridesDiagnostic",
+            &BusDeficitOverridesDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/scenarios.rs"),
+            "ScenariosDiagnostic",
+            &ScenariosDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/correlation.rs"),
+            "CorrelationDiagnostic",
+            &CorrelationDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/sobol.rs"),
+            "SobolDiagnostic",
+            &SobolDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/inflow_seeding.rs"),
+            "InflowSeedingDiagnostic",
+            &InflowSeedingDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/post_study_calendar.rs"),
+            "PostStudyCalendarDiagnostic",
+            &PostStudyCalendarDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/post_study_format.rs"),
+            "PostStudyFormatDiagnostic",
+            &PostStudyFormatDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/travel_time.rs"),
+            "TravelTimeDiagnostic",
+            &TravelTimeDiagnostic::samples(),
+        );
+        assert_samples_cover(
+            include_str!("semantic/constraints.rs"),
+            "ConstraintsDiagnostic",
+            &ConstraintsDiagnostic::samples(),
+        );
     }
 }
