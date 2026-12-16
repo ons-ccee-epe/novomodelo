@@ -86,7 +86,8 @@ Comment & documentation rules for all `.rs` files are codified in `.claude/rules
 Prose documentation integrity rules (scope matrix, the single adaptation, the six prose-only failure modes, and the CHANGELOG admission test and entry shape) are codified in `.claude/rules/doc-integrity.md`, which auto-loads when editing Markdown files in `CONTRIBUTING.md`, `CHANGELOG.md`, and root-level `*.md`.
 
 When modifying hot-path code (`training/forward/`, `training/backward/`,
-`training/training.rs`, `simulation/pipeline.rs`, `training/lower_bound.rs`),
+`training/training.rs`, `simulation/pipeline.rs`, `simulation/extraction.rs`,
+`training/lower_bound.rs`),
 read:
 → `.claude/architecture-rules.md`
 

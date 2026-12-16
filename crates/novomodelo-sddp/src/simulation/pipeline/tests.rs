@@ -13,7 +13,7 @@ use novomodelo_solver::{
 };
 use novomodelo_stochastic::{LibraryDraw, StochasticContext};
 
-use super::{SimStageIds, SimulationOutputSpec, map_sim_solver_error};
+use super::{SimulationOutputSpec, map_sim_solver_error};
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
@@ -29,13 +29,16 @@ use crate::{
     simulation::{
         config::SimulationConfig,
         error::SimulationError,
-        extraction::EntityCounts,
+        extraction::{EntityCounts, SimStageIds, StudyExtractionInputs, TransitSeedInputs},
         state::{SimulationInputs, SimulationState},
         tailrace::SimulationTailrace,
     },
     solve::solver_phase::Phase,
     test_support::{self, StageContextFixture, permissive_state_boxes},
-    workspace::{BackwardAccumulators, CapturedBasis, ScratchBuffers, SolverWorkspace},
+    workspace::{
+        BackwardAccumulators, CapturedBasis, ScratchBuffers, SolverWorkspace,
+        workspace::ForwardStatsScratch,
+    },
 };
 
 // A params struct would churn every call site; the wide arity is deliberate.
@@ -409,7 +412,7 @@ fn hydro_productivities_1hydro(n_stages: usize) -> Vec<Vec<f64>> {
 /// Build a zero-valued [`EnergyConversionSet`] for tests
 /// that do not assert on energy fields.
 fn zero_energy_conversion(n_hydros: usize, n_stages: usize) -> EnergyConversionSet {
-    use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
+    use crate::energy_conversion::EnergyConversion;
     let zero_ec = EnergyConversion {
         equivalent_productivity_mw_per_m3s: 0.0,
         reference_volume_hm3: 0.0,
@@ -446,6 +449,7 @@ fn single_workspace_with_load_buses(
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
 }
@@ -462,6 +466,7 @@ fn single_workspace(solver: MockSolver) -> Vec<SolverWorkspace<MockSolver>> {
         scratch_basis: Basis::new(0, 0),
         basis_reconstructions: 0,
         backward_accum: BackwardAccumulators::default(),
+        forward_stats: ForwardStatsScratch::default(),
         worker_timing_buf: WorkerPhaseTimings::default(),
     }]
 }
@@ -653,23 +658,27 @@ fn simulation_load_patches_applied() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -807,23 +816,27 @@ fn simulation_no_load_buses_patches_only_inflow_rows() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -906,23 +919,27 @@ fn simulation_reports_the_declared_stage_ids_of_the_study() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0], vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new(), Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new(), Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0], vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new(), Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new(), Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -1020,23 +1037,27 @@ fn simulation_state_set_profile_reaches_current_profile_after_run() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -1115,23 +1136,27 @@ fn loaded_template(
             config: &config,
             output: SimulationOutputSpec {
                 result_tx: &tx,
-                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-                block_hours_per_stage: &[vec![1.0]],
-                entity_counts: &entity_counts,
-                generic_constraint_row_entries: &[Vec::new()],
-                pumping_consumption_mw_per_m3s: &[],
-                contract_prices_per_stage: &[Vec::new()],
-                contract_slots: &[],
-                diversion_upstream: &HashMap::new(),
-                tailrace: &SimulationTailrace::default(),
-                hydro_productivities_per_stage: &hprod,
-                energy_conversion: &ec,
-                hydro_min_storage_hm3: &[0.0],
                 event_sender: None,
-                extended_stage_dates: &ExtendedStageDates::empty(),
-                transit_seed_arcs: &[],
-                past_defluences: &[],
-                study_stage_dates: &[],
+                extraction: StudyExtractionInputs {
+                    hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                    block_hours_per_stage: &[vec![1.0]],
+                    entity_counts: &entity_counts,
+                    generic_constraint_row_entries: &[Vec::new()],
+                    pumping_consumption_mw_per_m3s: &[],
+                    contract_prices_per_stage: &[Vec::new()],
+                    contract_slots: &[],
+                    diversion_upstream: &HashMap::new(),
+                    tailrace: &SimulationTailrace::default(),
+                    hydro_productivities_per_stage: &hprod,
+                    energy_conversion: &ec,
+                    hydro_min_storage_hm3: &[0.0],
+                    extended_stage_dates: &ExtendedStageDates::empty(),
+                },
+                transit_seed: TransitSeedInputs {
+                    transit_seed_arcs: &[],
+                    past_defluences: &[],
+                    study_stage_dates: &[],
+                },
             },
             frozen_templates: caller,
             cut_set,
@@ -1263,23 +1288,27 @@ fn simulation_inflow_extraction_unaffected() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -1492,23 +1521,27 @@ fn simulation_truncation_keeps_the_raw_rhs_and_fixes_the_slack_bounds() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -1611,23 +1644,27 @@ fn simulation_none_method_produces_raw_negative_noise() {
         &config,
         SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &HashMap::new(),
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &HashMap::new(),
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         },
         None,
         &[],
@@ -1670,9 +1707,7 @@ mod dcs_simulation {
     use novomodelo_core::scenario::SamplingScheme;
     use novomodelo_solver::{ActiveSolver, StageTemplate};
 
-    use super::super::{
-        SimLookups, SimStageIds, SimStageLoadSpec, SimulationOutputSpec, solve_simulation_stage,
-    };
+    use super::super::{SimScenarioLoadSpec, SimulationOutputSpec, solve_simulation_stage};
     use crate::context::TrainingContext;
     use crate::cut::{CutSet, FutureCostFunction};
     use crate::cut_selection::CutMetadata;
@@ -1680,6 +1715,9 @@ mod dcs_simulation {
     use crate::energy_conversion::{EnergyConversion, EnergyConversionSet};
     use crate::horizon_mode::HorizonMode;
     use crate::setup::{ExtendedStageDates, NodePos};
+    use crate::simulation::extraction::{
+        SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+    };
     use crate::simulation::tailrace::SimulationTailrace;
     use crate::solver_phase::Phase;
     use crate::test_support::StageContextFixture;
@@ -1939,23 +1977,27 @@ mod dcs_simulation {
         let diversion: HashMap<novomodelo_core::EntityId, Vec<usize>> = HashMap::new();
         let output = SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &diversion,
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[0.0],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &diversion,
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         };
         let ids = SimStageIds {
             t: StageIdx(0),
@@ -1964,18 +2006,13 @@ mod dcs_simulation {
             node: NodePos(0),
             node_id: NodeId(0),
         };
-        let load_spec = SimStageLoadSpec {
-            frozen_template: frozen,
-            warm_basis: None,
+        let load_spec = SimScenarioLoadSpec {
+            frozen_templates: std::slice::from_ref(frozen),
+            node_bases: &[],
             solver_tolerance: Phase::Simulation.profile().primal_feasibility_tolerance,
             cut_set: CutSet::Active,
         };
-        let lookups = SimLookups::build(
-            &study_dims,
-            ctx.geometry_per_stage,
-            &test_support::identity_hydro_cell_index(256),
-            1,
-        );
+        let lookups = SimLookups::for_extraction(&training_ctx, &ctx, &output.extraction);
 
         solve_simulation_stage(
             &mut ws,
@@ -2112,9 +2149,7 @@ mod anticipated_ring_matches_forward_propagation {
         Basis, LpSolution, RowBatch, SolverError, SolverInterface, SolverStatistics, StageTemplate,
     };
 
-    use super::super::{
-        SimLookups, SimStageIds, SimStageLoadSpec, SimulationOutputSpec, solve_simulation_stage,
-    };
+    use super::super::{SimScenarioLoadSpec, SimulationOutputSpec, solve_simulation_stage};
     use crate::context::{StageContext, TrainingContext};
     use crate::cut::{CutSet, FutureCostFunction};
     use crate::energy_conversion::EnergyConversionSet;
@@ -2124,7 +2159,9 @@ mod anticipated_ring_matches_forward_propagation {
     use crate::lp::indexer::StateSpace;
     use crate::setup::node_graph::StageIdx;
     use crate::setup::{ExtendedStageDates, NodeId, NodePos};
-    use crate::simulation::extraction::EntityCounts;
+    use crate::simulation::extraction::{
+        EntityCounts, SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+    };
     use crate::simulation::tailrace::SimulationTailrace;
     use crate::solver_phase::Phase;
     use crate::test_support;
@@ -2206,8 +2243,11 @@ mod anticipated_ring_matches_forward_propagation {
         let mut primal = vec![0.0_f64; num_cols];
         primal[0] = slot0;
         primal[1] = slot1;
+        // A non-zero theta and objective make the kernel's stage cost and the
+        // extraction's compare on a value a wrong theta coefficient would move.
+        primal[num_cols - 1] = 3.0;
         LpSolution {
-            objective: 0.0,
+            objective: 7.0,
             primal,
             dual: Vec::new(),
             reduced_costs: vec![0.0; num_cols],
@@ -2232,6 +2272,8 @@ mod anticipated_ring_matches_forward_propagation {
     }
 
     fn ring_template(num_cols: usize) -> StageTemplate {
+        let mut objective = vec![0.0; num_cols];
+        objective[num_cols - 1] = 1.0;
         StageTemplate {
             num_cols,
             num_rows: 0,
@@ -2241,7 +2283,7 @@ mod anticipated_ring_matches_forward_propagation {
             values: Vec::new(),
             col_lower: vec![f64::NEG_INFINITY; num_cols],
             col_upper: vec![f64::INFINITY; num_cols],
-            objective: vec![0.0; num_cols],
+            objective,
             row_lower: Vec::new(),
             row_upper: Vec::new(),
             col_scale: Vec::new(),
@@ -2288,7 +2330,6 @@ mod anticipated_ring_matches_forward_propagation {
 
         let mut trajectory = Vec::with_capacity(N_STAGES);
         for (t, template) in templates.iter().enumerate() {
-            ws.solver.load_model(template);
             let key = StageKey {
                 t: StageIdx(t),
                 m: 0,
@@ -2296,6 +2337,7 @@ mod anticipated_ring_matches_forward_propagation {
                 iteration: 1,
                 raw_noise: &[],
                 basis_row_capacity: template.num_rows,
+                frozen: template,
                 pool: &fcf.pools[t],
                 dcs: None,
                 node: NodePos(t),
@@ -2307,6 +2349,7 @@ mod anticipated_ring_matches_forward_propagation {
                 training_ctx,
                 &key,
                 &mut records,
+                None,
             )
             .expect("forward stage solve must succeed");
             trajectory.push(ws.current_state.clone());
@@ -2352,36 +2395,41 @@ mod anticipated_ring_matches_forward_propagation {
         let hprod: Vec<Vec<f64>> = vec![Vec::new(); N_STAGES];
         let ec = EnergyConversionSet::new(Vec::new(), Vec::new(), &[], N_STAGES);
         let diversion: HashMap<novomodelo_core::EntityId, Vec<usize>> = HashMap::new();
-        let (tx, _rx) = mpsc::sync_channel(N_STAGES.max(1));
+        let (tx, _rx) = mpsc::sync_channel(N_STAGES);
         let output = SimulationOutputSpec {
             result_tx: &tx,
-            hydro_cell_index: &test_support::identity_hydro_cell_index(256),
-            block_hours_per_stage: &[vec![1.0], vec![1.0], vec![1.0]],
-            entity_counts: &entity_counts,
-            generic_constraint_row_entries: &[Vec::new(), Vec::new(), Vec::new()],
-            pumping_consumption_mw_per_m3s: &[],
-            contract_prices_per_stage: &[Vec::new(), Vec::new(), Vec::new()],
-            contract_slots: &[],
-            diversion_upstream: &diversion,
-            tailrace: &SimulationTailrace::default(),
-            hydro_productivities_per_stage: &hprod,
-            energy_conversion: &ec,
-            hydro_min_storage_hm3: &[],
             event_sender: None,
-            extended_stage_dates: &ExtendedStageDates::empty(),
-            transit_seed_arcs: &[],
-            past_defluences: &[],
-            study_stage_dates: &[],
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![1.0], vec![1.0], vec![1.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new(), Vec::new(), Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new(), Vec::new(), Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &diversion,
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                transit_seed_arcs: &[],
+                past_defluences: &[],
+                study_stage_dates: &[],
+            },
         };
-        let lookups = SimLookups::build(
-            training_ctx.study_dims,
-            ctx.geometry_per_stage,
-            &test_support::identity_hydro_cell_index(256),
-            0,
-        );
+        let lookups = SimLookups::for_extraction(training_ctx, ctx, &output.extraction);
 
+        let load_spec = SimScenarioLoadSpec {
+            frozen_templates: templates,
+            node_bases: &[],
+            solver_tolerance: Phase::Simulation.profile().primal_feasibility_tolerance,
+            cut_set: CutSet::Active,
+        };
         let mut trajectory = Vec::with_capacity(N_STAGES);
-        for (t, template) in templates.iter().enumerate() {
+        for t in 0..templates.len() {
             #[allow(clippy::cast_possible_truncation)]
             let ids = SimStageIds {
                 t: StageIdx(t),
@@ -2389,12 +2437,6 @@ mod anticipated_ring_matches_forward_propagation {
                 scenario_id: 0,
                 node: NodePos(t),
                 node_id: NodeId(t as i32),
-            };
-            let load_spec = SimStageLoadSpec {
-                frozen_template: template,
-                warm_basis: None,
-                solver_tolerance: Phase::Simulation.profile().primal_feasibility_tolerance,
-                cut_set: CutSet::Active,
             };
             let (_immediate, _result) = solve_simulation_stage(
                 &mut ws,
@@ -2620,4 +2662,224 @@ fn map_sim_solver_error_other_error_reports_the_declared_ids() {
         ),
         "{err:?}"
     );
+}
+
+#[test]
+fn map_sim_solver_error_non_finite_constraint_reports_the_declared_ids() {
+    let err = map_sim_solver_error(
+        SddpError::NonFiniteGenericConstraint {
+            constraint_id: 9,
+            location: "the upper bound",
+            value: f64::INFINITY,
+            stage: 1,
+            block: 2,
+            iteration: 0,
+            scenario: 3,
+        },
+        &ids_declared_apart_from_position(),
+    );
+    assert!(
+        matches!(
+            err,
+            SimulationError::NonFiniteGenericConstraint {
+                scenario_id: 7,
+                stage_id: 20,
+                block: 2,
+                constraint_id: 9,
+                location: "the upper bound",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+mod scenario_assembly {
+    use std::collections::HashMap;
+    use std::sync::mpsc;
+
+    use super::super::{SimulationOutputSpec, dispatch_scenario_result};
+    use crate::setup::{ExtendedStageDates, NodeId};
+    use crate::simulation::extraction::{
+        StudyExtractionInputs, TransitSeedArc, TransitSeedInputs, assemble_scenario_result,
+    };
+    use crate::simulation::tailrace::SimulationTailrace;
+    use crate::simulation::types::{
+        ScenarioCategoryCosts, SimulationCostResult, SimulationHydroResult, SimulationStageResult,
+    };
+    use crate::test_support::{self, ymd};
+
+    fn cost_row(thermal_cost: f64, deficit_cost: f64) -> SimulationCostResult {
+        SimulationCostResult {
+            stage_id: 0,
+            block_id: None,
+            total_cost: 0.0,
+            immediate_cost: 0.0,
+            future_cost: 0.0,
+            discount_factor: 1.0,
+            thermal_cost,
+            anticipated_thermal_cost: 0.0,
+            contract_cost: 0.0,
+            deficit_cost,
+            excess_cost: 0.0,
+            storage_violation_cost: 0.0,
+            filling_target_cost: 0.0,
+            hydro_violation_cost: 0.0,
+            outflow_violation_below_cost: 0.0,
+            outflow_violation_above_cost: 0.0,
+            turbined_violation_cost: 0.0,
+            generation_violation_cost: 0.0,
+            evaporation_violation_cost: 0.0,
+            withdrawal_violation_cost: 0.0,
+            fpha_violation_cost: 0.0,
+            inflow_penalty_cost: 0.0,
+            generic_violation_cost: 0.0,
+            spillage_cost: 0.0,
+            turbined_cost: 0.0,
+            curtailment_cost: 0.0,
+            exchange_cost: 0.0,
+            pumping_cost: 0.0,
+        }
+    }
+
+    fn hydro_row(stage_id: u32, hydro_id: i32, turbined_m3s: f64) -> SimulationHydroResult {
+        SimulationHydroResult {
+            stage_id,
+            block_id: Some(0),
+            hydro_id,
+            turbined_m3s,
+            spillage_m3s: 0.0,
+            evaporation_m3s: None,
+            diverted_inflow_m3s: None,
+            diverted_outflow_m3s: None,
+            incremental_inflow_m3s: 0.0,
+            inflow_m3s: 0.0,
+            storage_initial_hm3: 0.0,
+            storage_final_hm3: 0.0,
+            generation_mw: 0.0,
+            equivalent_productivity_mw_per_m3s: 0.0,
+            accumulated_productivity_mw_per_m3s: 0.0,
+            incremental_inflow_energy_mw: 0.0,
+            stored_energy_initial_mwh: 0.0,
+            stored_energy_final_mwh: 0.0,
+            spillage_cost: 0.0,
+            water_value_per_hm3: 0.0,
+            storage_binding_code: 0,
+            operative_state_code: 0,
+            turbined_slack_m3s: 0.0,
+            outflow_slack_below_m3s: 0.0,
+            outflow_slack_above_m3s: 0.0,
+            generation_slack_mw: 0.0,
+            fpha_violation_mw: 0.0,
+            storage_violation_below_hm3: 0.0,
+            filling_target_violation_hm3: 0.0,
+            evaporation_violation_pos_m3s: 0.0,
+            evaporation_violation_neg_m3s: 0.0,
+            inflow_nonnegativity_slack_m3s: 0.0,
+            water_withdrawal_violation_pos_m3s: 0.0,
+            water_withdrawal_violation_neg_m3s: 0.0,
+            integrated_equivalent_productivity_mw_per_m3s: 0.0,
+            integrated_accumulated_productivity_mw_per_m3s: 0.0,
+            stored_energy_initial_mw: 0.0,
+            stored_energy_final_mw: 0.0,
+            tailrace_flow_m3s: None,
+            tailrace_level_m: None,
+            net_head_m: None,
+        }
+    }
+
+    fn stage(
+        stage_id: u32,
+        hydro_id: i32,
+        turbined_m3s: f64,
+        costs: Vec<SimulationCostResult>,
+    ) -> SimulationStageResult {
+        SimulationStageResult {
+            stage_id,
+            node_id: NodeId(i32::try_from(stage_id).unwrap()),
+            costs,
+            hydros: vec![hydro_row(stage_id, hydro_id, turbined_m3s)],
+            hydro_bus_generation: vec![],
+            thermals: vec![],
+            exchanges: vec![],
+            buses: vec![],
+            pumping_stations: vec![],
+            contracts: vec![],
+            non_controllables: vec![],
+            inflow_lags: vec![],
+            transit_buckets: vec![],
+            generic_violations: vec![],
+            generic_activation: vec![],
+            anticipated_lanes: vec![],
+        }
+    }
+
+    #[test]
+    fn dispatch_sends_the_result_assemble_returns_for_the_same_inputs() {
+        let entity_counts = super::entity_counts_1_hydro();
+        let hprod = super::hydro_productivities_1hydro(2);
+        let ec = super::zero_energy_conversion(1, 2);
+        let diversion = HashMap::new();
+        let stage_dates = [
+            (ymd(2024, 1, 1), ymd(2024, 1, 31)),
+            (ymd(2024, 1, 31), ymd(2024, 3, 1)),
+        ];
+        let arcs = [TransitSeedArc {
+            upstream_hydro_id: 1,
+            travel_time_hours: 1440.0,
+        }];
+        let (tx, rx) = mpsc::sync_channel(1);
+        let output = SimulationOutputSpec {
+            result_tx: &tx,
+            event_sender: None,
+            extraction: StudyExtractionInputs {
+                hydro_cell_index: &test_support::identity_hydro_cell_index(256),
+                block_hours_per_stage: &[vec![720.0], vec![720.0]],
+                entity_counts: &entity_counts,
+                generic_constraint_row_entries: &[Vec::new(), Vec::new()],
+                pumping_consumption_mw_per_m3s: &[],
+                contract_prices_per_stage: &[Vec::new(), Vec::new()],
+                contract_slots: &[],
+                diversion_upstream: &diversion,
+                tailrace: &SimulationTailrace::default(),
+                hydro_productivities_per_stage: &hprod,
+                energy_conversion: &ec,
+                hydro_min_storage_hm3: &[0.0],
+                extended_stage_dates: &ExtendedStageDates::empty(),
+            },
+            transit_seed: TransitSeedInputs {
+                study_stage_dates: &stage_dates,
+                transit_seed_arcs: &arcs,
+                past_defluences: &[],
+            },
+        };
+        let stages = vec![
+            stage(0, 1, 10.0, vec![cost_row(1.5, 2.0), cost_row(0.25, 0.0)]),
+            stage(1, 1, 20.0, vec![cost_row(3.0, 4.0)]),
+        ];
+
+        let assembled = assemble_scenario_result(
+            &output.extraction,
+            &output.transit_seed,
+            7,
+            99.0,
+            stages.clone(),
+        );
+        let compact = dispatch_scenario_result(&output, 7, 99.0, stages).unwrap();
+        let sent = rx.try_recv().unwrap();
+
+        assert_eq!(sent, assembled);
+        assert_eq!(compact, (7, 99.0, sent.per_category_costs.clone()));
+        assert_eq!(
+            sent.per_category_costs,
+            ScenarioCategoryCosts {
+                resource_cost: 4.75,
+                recourse_cost: 6.0,
+                violation_cost: 0.0,
+                regularization_cost: 0.0,
+                imputed_cost: 0.0,
+            }
+        );
+        assert_eq!(sent.transit_seed.len(), 2);
+    }
 }

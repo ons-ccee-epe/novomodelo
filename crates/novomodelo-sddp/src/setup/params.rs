@@ -6,8 +6,8 @@ use novomodelo_core::ScalarParameter;
 use novomodelo_io::Config;
 use novomodelo_io::config::{
     BackwardScheduler, CheckpointSchedule, FirstIterationTrialStorage, ForwardPassesResolution,
-    InflowResidualDistribution, NumScenariosResolution, PhaseSolverProfileConfig, SimulationRowSet,
-    StoppingRuleConfig,
+    InflowResidualDistribution, IterationSelection, NumScenariosResolution,
+    PhaseSolverProfileConfig, SimulationRowSet, StoppingRuleConfig,
 };
 use novomodelo_io::constraints::ScenarioLayer;
 use serde::{Deserialize, Serialize};
@@ -186,6 +186,8 @@ pub struct StudyParams {
     /// `policy.checkpointing`'s resolved schedule; `None` when periodic
     /// checkpointing is off.
     pub checkpoint_schedule: Option<CheckpointSchedule>,
+    /// `exports.forward_passes.iterations`; `None` when the export is off.
+    pub forward_pass_iterations: Option<IterationSelection>,
     /// Caller-supplied scalar parameters from `constraints/generic_parameters.json`
     /// to ensure boundary-configured studies cannot build against an empty table by omission.
     pub scalar_parameters: Vec<ScalarParameter>,
@@ -367,6 +369,7 @@ impl StudyParams {
             boundary: BoundaryStateRequirements::none(),
             export_states: config.exports.states,
             checkpoint_schedule: config.checkpoint_schedule(Path::new("config.json"))?,
+            forward_pass_iterations: config.exports.forward_passes.clone().map(|f| f.iterations),
             scalar_parameters,
             generic_scenario,
         })
@@ -394,12 +397,12 @@ fn simulation_count_request(config: &Config) -> Result<(u32, SimulationCountRequ
 mod tests {
     use novomodelo_core::{EntityId, ParameterKind, ScalarParameter};
     use novomodelo_io::config::{
-        Config, EstimationConfig, ExportsConfig, InflowNonNegativityConfig,
-        InflowNonNegativityMethod as CfgInflowMethod, InflowResidualConfig, ModelingConfig,
-        ParallelismConfig, PolicyConfig, RowSelectionConfig,
-        SimulationConfig as IoSimulationConfig, SimulationRowSet, SimulationSelection,
-        StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection, TrainingSolverConfig,
-        UpperBoundEvaluationConfig,
+        Config, EstimationConfig, ExportsConfig, ForwardPassesExportConfig,
+        InflowNonNegativityConfig, InflowNonNegativityMethod as CfgInflowMethod,
+        InflowResidualConfig, IterationSelection, ModelingConfig, ParallelismConfig, PolicyConfig,
+        RowSelectionConfig, SimulationConfig as IoSimulationConfig, SimulationRowSet,
+        SimulationSelection, StoppingMode, StoppingRuleConfig, TrainingConfig, TrainingSelection,
+        TrainingSolverConfig, UpperBoundEvaluationConfig,
     };
     use novomodelo_stochastic::test_support::WarnRecorder;
 
@@ -1063,6 +1066,28 @@ mod tests {
                 .expect("either simulation cut set is valid");
             assert_eq!(params.simulation_cut_set, cut_set);
         }
+    }
+
+    #[test]
+    fn from_config_leaves_the_forward_pass_selection_absent_when_the_export_is_off() {
+        let params =
+            StudyParams::from_config(&base_test_config(), Vec::new(), ScenarioLayer::default())
+                .expect("base config is valid");
+        assert_eq!(params.forward_pass_iterations, None);
+    }
+
+    #[test]
+    fn from_config_carries_the_forward_pass_selection_unresolved() {
+        let mut config = base_test_config();
+        config.exports.forward_passes = Some(ForwardPassesExportConfig {
+            iterations: IterationSelection::Last { count: 3 },
+        });
+        let params = StudyParams::from_config(&config, Vec::new(), ScenarioLayer::default())
+            .expect("config is valid");
+        assert_eq!(
+            params.forward_pass_iterations,
+            Some(IterationSelection::Last { count: 3 })
+        );
     }
 
     /// When `max_active_per_stage` is less than `forward_passes`, `StudyParams::from_config`

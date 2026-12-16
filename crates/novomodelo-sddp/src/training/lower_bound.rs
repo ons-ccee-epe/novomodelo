@@ -29,7 +29,7 @@ use crate::{
     },
     solve::StageOpeningSolver,
     solve::stage_solve::map_solver_error,
-    training::stage_solve_prep::{
+    solve::stage_solve_prep::{
         BracketSource, LoadedCutRows, NoiseTermSource, PartialSumSource, StageSolvePrep,
         StateSource,
     },

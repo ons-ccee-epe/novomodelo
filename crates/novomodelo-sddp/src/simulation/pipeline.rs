@@ -4,54 +4,38 @@
 //! across ranks via two-level distribution; within-rank parallelism via Rayon.
 //! Seed domain separated from training. No per-scenario allocations on hot path.
 
-use std::collections::HashMap;
 use std::sync::mpsc::{Sender, SyncSender};
 
-use chrono::NaiveDate;
 use novomodelo_comm::Communicator;
-use novomodelo_core::commissioning::commissioning_active;
-use novomodelo_core::{ContractType, EntityId, HydroPastDefluence, TrainingEvent};
+use novomodelo_core::TrainingEvent;
 use novomodelo_solver::{ActiveProfile, SolverInterface, StageTemplate};
 use novomodelo_stochastic::{ClassSampleRequest, ForwardNoiseTables, ForwardSampler, LibraryDraw};
 
-use crate::cut::{CutPool, CutSet};
-use crate::energy_conversion::EnergyConversionSet;
-use crate::error::SddpError::Infeasible;
-use crate::error::SddpError::Solver;
-use crate::lp::builder::{GenericConstraintRowEntry, StageGeometry};
-use crate::lp::indexer::{
-    AnticipatedPlants, BlockIdx, BlockRowFamily, CutStateProjection, StudyDimensions,
-};
+use crate::cut::CutSet;
+use crate::error::SddpError::{Infeasible, NonFiniteGenericConstraint, Solver};
 use crate::simulation::state::{SimulationInputs, SimulationState};
-use crate::stage_solve::StageInputs;
-use crate::stage_solve::advance_worker_state;
-use crate::stage_solve::fill_unscaled;
-use crate::stage_solve::fill_unscaled_dual;
 use crate::{
     FutureCostFunction, SddpError,
     context::{SampleDraw, StageContext, TrainingContext},
-    lp::indexer::HydroCellIndex,
-    policy::resolved_generic_coefficients::NonFiniteRowBound,
-    setup::ExtendedStageDates,
-    setup::node_graph::{NodeId, NodePos, StageIdx, Traversal, advance_sampled_node},
+    setup::node_graph::{NodePos, StageIdx, Traversal, advance_sampled_node},
     simulation::{
         config::SimulationConfig,
         error::SimulationError,
-        extraction::EntityCounts,
         extraction::{
-            HydroReverseLookup, SolutionView, StageExtractionSpec, TransitSeedArc,
-            accumulate_category_costs, build_transit_seed, extract_anticipated_lanes,
-            extract_generic_activation, extract_stage_result_with_lookups, extract_transit_buckets,
+            SimLookups, SimStageIds, StudyExtractionInputs, TransitSeedInputs,
+            assemble_scenario_result,
         },
-        tailrace::{SimulationTailrace, fill_tailrace_quantities},
         types::{ScenarioCategoryCosts, SimulationScenarioResult, SimulationStageResult},
     },
-    solve::{LazyInputs, StageOpeningSolver},
-    solver_stats::SolverStatsDelta,
-    training::stage_solve_prep::{
-        SingleSolvePrepParams, StageSolvePrep, StateSource, debug_assert_live_weight_is_replayed,
+    solve::{
+        StageOpeningSolver,
+        node_solve::{
+            BasisApply, StageBasis, StageModel, StageNodeOutputs, StageNodeSolve, StagePolicy,
+            StageRecording, TerminalTheta, solve_stage_node,
+        },
     },
-    workspace::{CapturedBasis, ScratchBuffers, SolverWorkspace},
+    solver_stats::SolverStatsDelta,
+    workspace::{CapturedBasis, SolverWorkspace},
 };
 
 /// Reserved sentinel iteration for every simulation seed derivation call
@@ -90,78 +74,21 @@ pub struct SimulationRunResult {
 
 /// Output-related inputs bundled from the caller for [`simulate`].
 ///
-/// Groups the output-channel, unit-conversion arrays, and optional event sender
-/// that would otherwise push the argument count of `simulate` beyond seven.
+/// Groups the output channel, optional event sender, and the study-level
+/// extraction and rolling-seed inputs that would otherwise push the argument
+/// count of `simulate` beyond seven.
 pub struct SimulationOutputSpec<'a> {
     /// Bounded channel used to stream completed scenario results to the caller.
     pub result_tx: &'a SyncSender<SimulationScenarioResult>,
 
-    /// Per-stage block hours used to compute hourly energy from block dispatch.
-    pub block_hours_per_stage: &'a [Vec<f64>],
-
-    /// Entity counts for result extraction (hydros, thermals, lines, etc.).
-    pub entity_counts: &'a EntityCounts,
-
-    /// Per-stage active generic-constraint row metadata for extraction.
-    pub generic_constraint_row_entries: &'a [Vec<GenericConstraintRowEntry>],
-
-    /// Study-scope hydro-cell partition, threaded into every stage's
-    /// `StageExtractionSpec`.
-    pub hydro_cell_index: &'a HydroCellIndex,
-
-    /// Per-station pumping power-consumption rate \[MW/(m³/s)\], ID-sorted
-    /// parallel to `entity_counts.pumping_station_ids` and indexed by the SYSTEM
-    /// station index — which, under the dense layout, IS the column-block position.
-    pub pumping_consumption_mw_per_m3s: &'a [f64],
-
-    /// Per-stage RESOLVED contract price \[$/`MWh`\]: one inner slice per study
-    /// stage, flat with the per-stage stride `n_blks` — index `c * n_blks + blk`,
-    /// `c` ID-sorted parallel to `entity_counts.contract_ids`. The resolved,
-    /// possibly block-overridden `contract_bounds_at_block(c, t, blk).price_per_mwh`
-    /// — never the `col_scale`-scaled LP objective.
-    pub contract_prices_per_stage: &'a [Vec<f64>],
-
-    /// Per-contract `(ContractType, per-family slot)`, ID-sorted parallel to
-    /// `entity_counts.contract_ids`. Stage-invariant.
-    pub contract_slots: &'a [(ContractType, usize)],
-
-    /// Map from target hydro ID to source hydro indices that divert to it; empty
-    /// when no hydros have diversion.
-    pub diversion_upstream: &'a HashMap<EntityId, Vec<usize>>,
-
-    /// Per-stage production functions and lateral terms for the tailrace
-    /// quantities.
-    pub tailrace: &'a SimulationTailrace,
-
-    /// Per-stage per-hydro productivity (per-stage override, or base if none);
-    /// `0.0` for FPHA hydros.
-    pub hydro_productivities_per_stage: &'a [Vec<f64>],
-
-    /// Pre-computed energy-conversion scalars for every `(hydro, stage)` pair.
-    pub energy_conversion: &'a EnergyConversionSet,
-
-    /// Minimum storage volume `V_min` per hydro plant (hm³), ID-sorted.
-    pub hydro_min_storage_hm3: &'a [f64],
-
     /// Optional event sender for streaming progress events to the CLI/UI.
     pub event_sender: Option<Sender<TrainingEvent>>,
 
-    /// Study-level dates read by the `anticipated_lanes` extractor and the transit-bucket arrival fill.
-    pub extended_stage_dates: &'a ExtendedStageDates,
+    /// Study-level inputs to per-stage result extraction.
+    pub extraction: StudyExtractionInputs<'a>,
 
-    /// Declared travel-time arcs for the rolling-seed emitter
-    /// ([`crate::setup::StudySetup::transit_seed_arcs`]). Empty when the study
-    /// declares no travel-time arc.
-    pub transit_seed_arcs: &'a [TransitSeedArc],
-
-    /// This run's own `past_defluences`, for the rolling-seed emitter's
-    /// pre-study input-tail stitch.
-    pub past_defluences: &'a [HydroPastDefluence],
-
-    /// `(start_date, end_date)` per in-study stage, parallel to
-    /// [`SimulationStageResult::stage_id`]'s positional index. Feeds the
-    /// rolling-seed emitter's per-stage windows.
-    pub study_stage_dates: &'a [(NaiveDate, NaiveDate)],
+    /// Inputs to the per-scenario rolling-seed emitter.
+    pub transit_seed: TransitSeedInputs<'a>,
 }
 
 /// Per-scenario context bundled for `process_scenario_stages`.
@@ -190,90 +117,10 @@ pub(crate) struct ScenarioIds<'a> {
     pub(crate) root_node: NodePos,
 }
 
-/// Rebuild the stage `row_lower` slice into `scratch_buf` in original (unscaled)
-/// units. An empty `row_scale` means no prescaling, so template rows are copied
-/// without per-element division.
-fn build_row_lower_unscaled<'a>(
-    template_row_lower: &[f64],
-    row_scale: &[f64],
-    load_rhs_buf: &[f64],
-    scratch_buf: &'a mut Vec<f64>,
-    load_rows: BlockRowFamily,
-    n_blks: usize,
-    load_bus_indices: &[usize],
-) -> &'a [f64] {
-    scratch_buf.clear();
-    scratch_buf.reserve(template_row_lower.len());
-
-    if row_scale.is_empty() {
-        scratch_buf.extend_from_slice(template_row_lower);
-    } else {
-        for (i, &val) in template_row_lower.iter().enumerate() {
-            let scale = if i < row_scale.len() && row_scale[i] != 0.0 {
-                row_scale[i]
-            } else {
-                1.0
-            };
-            scratch_buf.push(val / scale);
-        }
-    }
-
-    // load_rhs_buf is already in unscaled MW.
-    if !load_bus_indices.is_empty() && !load_rhs_buf.is_empty() {
-        let mut rhs_idx = 0;
-        for &bus_pos in load_bus_indices {
-            for blk in 0..n_blks {
-                scratch_buf[load_rows.row(bus_pos, BlockIdx::new(blk), n_blks)] =
-                    load_rhs_buf[rhs_idx];
-                rhs_idx += 1;
-            }
-        }
-    }
-
-    &scratch_buf[..template_row_lower.len()]
-}
-
-/// Stage identifiers bundled for `solve_simulation_stage`.
-pub(crate) struct SimStageIds {
-    /// Stage index (0-based) — seeds and array indexing key off this.
-    pub(crate) t: StageIdx,
-    /// Declared study `stage_id` (domain id) stamped into result records and
-    /// error messages; resolved by position from the ordered study stage ids,
-    /// never the positional index `t`.
-    pub(crate) stage_id_u32: u32,
-    /// Scenario ID for error messages.
-    pub(crate) scenario_id: u32,
-    /// Canonical `NodeGraph` position this scenario's sampled walk visits at
-    /// stage `t` — the pool/node-id resolution site, never `t` itself once a
-    /// stage carries more than one alive node.
-    pub(crate) node: NodePos,
-    /// Declared id of `node` (`node_graph.node_ids[node]`), resolved once at
-    /// construction and reused by the solve context and result extraction.
-    pub(crate) node_id: NodeId,
-}
-
-/// Load-path inputs bundled for `solve_simulation_stage`.
-///
-/// The LP is loaded via `load_model(frozen_template)` — the frozen template
-/// already embeds the cut rows of `cut_set` as structural rows. No `add_rows`
-/// call is needed.
-pub(crate) struct SimStageLoadSpec<'a> {
-    /// Frozen template for this stage; always populated after the startup re-freeze.
-    pub(crate) frozen_template: &'a StageTemplate,
-    /// Warm-start basis captured during training at the visited node, if any.
-    pub(crate) warm_basis: Option<&'a CapturedBasis>,
-    /// `primal_feasibility_tolerance` of the simulation solver profile, which
-    /// resolves an absent `violation_tolerance`. The tolerance is not exercised
-    /// in simulation: the lazy solve seeds every active cut, so no candidate is
-    /// left to score.
-    pub(crate) solver_tolerance: f64,
-    /// The cuts `frozen_template` holds.
-    pub(crate) cut_set: CutSet,
-}
-
-/// Per-stage batched form of [`SimStageLoadSpec`] consumed by
-/// `process_scenario_stages`; indexed by node via [`Self::stage`].
+/// Load-path inputs for `solve_simulation_stage`, indexed by node via
+/// [`Self::stage`].
 pub(crate) struct SimScenarioLoadSpec<'a> {
+    /// Frozen template per pool; always populated after the startup re-freeze.
     pub(crate) frozen_templates: &'a [StageTemplate],
     /// Warm-start basis cache, one entry per canonical `NodeGraph` position
     /// (`build_basis_cache_from_checkpoint`'s and the training session's own
@@ -282,9 +129,12 @@ pub(crate) struct SimScenarioLoadSpec<'a> {
     /// from whichever node's basis happened to land at that stage index,
     /// going cold for every other node sharing it.
     pub(crate) node_bases: &'a [Option<CapturedBasis>],
-    /// See [`SimStageLoadSpec::solver_tolerance`].
+    /// `primal_feasibility_tolerance` of the simulation solver profile, which
+    /// resolves an absent `violation_tolerance`. The tolerance is not exercised
+    /// in simulation: the lazy solve seeds every active cut, so no candidate is
+    /// left to score.
     pub(crate) solver_tolerance: f64,
-    /// See [`SimStageLoadSpec::cut_set`].
+    /// The cuts `frozen_templates` hold.
     pub(crate) cut_set: CutSet,
 }
 
@@ -292,51 +142,17 @@ impl<'a> SimScenarioLoadSpec<'a> {
     /// `pool_id` indexes the per-pool frozen overlay; `node` indexes the
     /// node-keyed warm-start basis cache — both the visited node's own.
     #[inline]
-    pub(crate) fn stage(&self, node: NodePos, pool_id: usize) -> SimStageLoadSpec<'a> {
-        SimStageLoadSpec {
-            frozen_template: &self.frozen_templates[pool_id],
-            warm_basis: self.node_bases.get(node.0).and_then(Option::as_ref),
-            solver_tolerance: self.solver_tolerance,
-            cut_set: self.cut_set,
-        }
-    }
-}
-
-/// Pre-built reverse-lookup tables for simulation extraction.
-///
-/// Built once per worker via [`SimLookups::build`] and passed by reference into
-/// every per-stage extraction call to eliminate per-`(scenario, stage)`
-/// allocations on the hot path.
-///
-/// Thermal (anticipated-plant) membership is study-invariant (one owner);
-/// FPHA/evaporation membership is per-`(hydro, stage)`, so a single global
-/// hydro lookup would misclassify any stage whose membership differs from
-/// stage 0's.
-pub(crate) struct SimLookups {
-    /// The study's anticipated-plant set (study-invariant).
-    pub(crate) anticipated_plants: AnticipatedPlants,
-    /// Per-stage hydro FPHA/evaporation lookups, indexed by stage.
-    pub(crate) hydro_per_stage: Vec<HydroReverseLookup>,
-}
-
-impl SimLookups {
-    /// Build the per-stage hydro lookups and clone the study's anticipated-plant
-    /// set, from study dimensions, the per-stage geometry table, and entity
-    /// counts.
-    pub(crate) fn build(
-        study_dims: &StudyDimensions,
-        geometry_per_stage: &[StageGeometry],
-        hydro_cell_index: &HydroCellIndex,
-        n_hydros: usize,
-    ) -> Self {
-        Self {
-            anticipated_plants: study_dims.anticipated_plants.clone(),
-            hydro_per_stage: HydroReverseLookup::build_per_stage(
-                geometry_per_stage,
-                hydro_cell_index,
-                n_hydros,
-            ),
-        }
+    pub(crate) fn stage(
+        &self,
+        node: NodePos,
+        pool_id: usize,
+    ) -> (StageModel<'a>, Option<&'a CapturedBasis>) {
+        (
+            StageModel {
+                frozen: &self.frozen_templates[pool_id],
+            },
+            self.node_bases.get(node.0).and_then(Option::as_ref),
+        )
     }
 }
 
@@ -345,6 +161,20 @@ impl SimLookups {
 /// lazy modes of [`StageOpeningSolver`] so both report failures identically.
 fn map_sim_solver_error(e: SddpError, ids: &SimStageIds) -> SimulationError {
     match e {
+        NonFiniteGenericConstraint {
+            constraint_id,
+            location,
+            value,
+            block,
+            ..
+        } => SimulationError::NonFiniteGenericConstraint {
+            scenario_id: ids.scenario_id,
+            stage_id: ids.stage_id_u32,
+            block,
+            constraint_id,
+            location,
+            value,
+        },
         Infeasible { .. } => SimulationError::LpInfeasible {
             scenario_id: ids.scenario_id,
             stage_id: ids.stage_id_u32,
@@ -363,36 +193,6 @@ fn map_sim_solver_error(e: SddpError, ids: &SimStageIds) -> SimulationError {
     }
 }
 
-fn prepare_simulation_stage<S: SolverInterface>(
-    ws: &mut SolverWorkspace<S>,
-    ctx: &StageContext<'_>,
-    training_ctx: &TrainingContext<'_>,
-    t: StageIdx,
-    raw_noise: &[f64],
-    pool: &CutPool,
-    resident: &CutStateProjection,
-    cut_set: CutSet,
-    opening_solver: &StageOpeningSolver,
-) -> Result<(), NonFiniteRowBound> {
-    debug_assert_live_weight_is_replayed(&ws.scratch, resident.lag_point(), t);
-    StageSolvePrep::prepare_single(
-        &mut ws.solver,
-        &mut ws.patch_buf,
-        &mut ws.scratch,
-        ctx,
-        training_ctx,
-        t,
-        &SingleSolvePrepParams {
-            state_source: StateSource::live(&ws.current_state),
-            raw_noise,
-            pool,
-            projection: resident,
-            opening_solver,
-        },
-        pool.cuts_in(cut_set).map(|(slot, _, _)| slot),
-    )
-}
-
 /// Solve one stage for one simulation scenario, updating workspace in-place.
 ///
 /// Returns `(immediate_cost, SimulationStageResult)`. The warm-start basis is a
@@ -406,307 +206,62 @@ pub(crate) fn solve_simulation_stage<S: SolverInterface>(
     ctx: &StageContext<'_>,
     fcf: &FutureCostFunction,
     training_ctx: &TrainingContext<'_>,
-    load_spec: &SimStageLoadSpec<'_>,
+    load_spec: &SimScenarioLoadSpec<'_>,
     output: &SimulationOutputSpec<'_>,
     ids: &SimStageIds,
     lookups: &SimLookups,
     raw_noise: &[f64],
 ) -> Result<(f64, SimulationStageResult), SimulationError> {
-    let TrainingContext {
-        state,
-        study_dims,
-        stochastic,
-        dcs,
-        ..
-    } = training_ctx;
-    let dcs = dcs.map(|config| config.resolve(load_spec.solver_tolerance));
-    let opening_solver = StageOpeningSolver::from_dcs_params(dcs);
-    let t = ids.t;
     let pool_id = training_ctx.node_graph.nodes[ids.node].pool_id;
-    let pool = &fcf.pools[pool_id];
-    // DCS loads the cut-free base so its fresh CutRowMap owns the resident cut
-    // subset; loading the frozen template would double-append the embedded cut rows.
-    match opening_solver {
-        StageOpeningSolver::Frozen => ws.solver.load_model(load_spec.frozen_template),
-        StageOpeningSolver::Lazy(_) => ws.solver.load_model(ctx.template(t)),
-    }
-    prepare_simulation_stage(
+    let (model, warm_basis) = load_spec.stage(ids.node, pool_id);
+    let opening_solver = StageOpeningSolver::from_dcs_params(
+        training_ctx
+            .dcs
+            .map(|config| config.resolve(load_spec.solver_tolerance)),
+    );
+    let mut result = None;
+    let cost = solve_stage_node(
         ws,
         ctx,
         training_ctx,
-        t,
-        raw_noise,
-        pool,
-        &training_ctx.cut_state_layouts[pool_id],
-        load_spec.cut_set,
-        &opening_solver,
-    )
-    .map_err(|fault| SimulationError::NonFiniteGenericConstraint {
-        scenario_id: ids.scenario_id,
-        stage_id: ids.stage_id_u32,
-        block: fault.block,
-        constraint_id: fault.constraint_id,
-        location: fault.location,
-        value: fault.value,
-    })?;
-    let stage_id = ctx.study_stage_id(t);
-    let n_stochastic_ncs = stochastic.n_stochastic_ncs();
-
-    // mem::take (capacity retained) so these can be filled from `view` slices tied
-    // to `ws` while `&mut ws` is live; restored at function end for buffer reuse.
-    let mut unscaled_primal = std::mem::take(&mut ws.scratch.unscaled_primal);
-    let mut unscaled_dual = std::mem::take(&mut ws.scratch.unscaled_dual);
-
-    let col_scale = &ctx.template(t).col_scale;
-    let row_scale = &ctx.template(t).row_scale;
-
-    if !opening_solver.captures_basis() {
-        assert_eq!(
-            pool.count_in(load_spec.cut_set),
-            pool.active_count(),
-            "the lazy solve reads the active cuts, so the chosen set must equal them; \
-             check_full_fcf_load refuses every load kind, and reconcile_boundary_policy \
-             refuses policy.boundary, where it does not"
-        );
-    }
-    // Simulation has no iteration counter; seed with `current_iteration = 0`.
-    opening_solver.seed_resident_set(ws, pool, 0);
-    let inputs = StageInputs {
-        stage_context: ctx,
-        pool,
-        stored_basis: if opening_solver.captures_basis() {
-            load_spec.warm_basis
-        } else {
-            None
+        &StageNodeSolve {
+            t: ids.t,
+            node: ids.node,
+            scenario_index: ids.scenario_id as usize,
+            raw_noise,
+            model,
+            policy: StagePolicy {
+                pool: &fcf.pools[pool_id],
+                cut_set: load_spec.cut_set,
+                iteration: None,
+                opening_solver: &opening_solver,
+                terminal_theta: TerminalTheta::Free,
+            },
+            basis: StageBasis {
+                stored: if opening_solver.captures_basis() {
+                    warm_basis
+                } else {
+                    None
+                },
+                apply: BasisApply::SlotReconstruct,
+            },
+            fusion_cut_state: None,
         },
-        stage_index: t,
-        scenario_index: ids.scenario_id as usize,
-        // `None` disables the lazy candidate_recency window: every cut is a candidate.
-        iteration: None,
-        node_id: ids.node_id,
+        StageNodeOutputs {
+            fused: None,
+            recording: Some(StageRecording {
+                extraction: &output.extraction,
+                lookups,
+                ids,
+                out: &mut result,
+            }),
+        },
+    )
+    .map_err(|e| map_sim_solver_error(e, ids))?;
+    let Some(result) = result else {
+        unreachable!("a recorded solve fills its result slot whenever it returns Ok");
     };
-    let lazy = LazyInputs {
-        state,
-        cut_layout: &training_ctx.cut_state_layouts[pool_id],
-        // One LP per (stage, scenario): always a fresh solve.
-        continue_carry: false,
-    };
-    let view = opening_solver
-        .solve_over(ws, &inputs, pool.cuts_in(load_spec.cut_set), lazy)
-        .map_err(|e| map_sim_solver_error(e, ids))?;
-    let view_objective = view.objective;
-    fill_unscaled(&mut unscaled_primal, view.primal, col_scale);
-    // INVARIANT: on the DCS path `view.dual` is LONGER than the structural
-    // template (the lazy loop appends resident cut rows), carrying cut-row
-    // duals at indices `>= template_num_rows`. Harmless: the reader only reads
-    // structural-row indices. Do NOT truncate or add a `dual.len() ==
-    // template_num_rows` check — that holds on the frozen path but NOT here, and
-    // would drop the structural duals the reader needs.
-    fill_unscaled_dual(&mut unscaled_dual, view.dual, row_scale);
-
-    ws.scratch.unscaled_primal = unscaled_primal;
-    ws.scratch.unscaled_dual = unscaled_dual;
-
-    let include_terminal_theta =
-        training_ctx.horizon.is_terminal(t.next().0) && pool.has_prefix_cuts();
-
-    advance_worker_state(
-        ws,
-        state,
-        ctx.state_box(t),
-        ctx.stage_lag(t),
-        study_dims.downstream_par_order,
-    );
-
-    let (immediate_cost, result) = extract_sim_stage_result(
-        &mut ws.scratch,
-        view_objective,
-        include_terminal_theta,
-        ctx,
-        output,
-        training_ctx,
-        ids,
-        stage_id,
-        n_stochastic_ncs,
-        lookups,
-    );
-
-    Ok((immediate_cost, result))
-}
-
-/// `t`'s load-balance row family and block count, or the empty family with `0`
-/// blocks when the stage has no stochastic load buses.
-fn resolve_load_rows(ctx: &StageContext<'_>, t: StageIdx) -> (BlockRowFamily, usize) {
-    if ctx.load_bus_indices.is_empty() {
-        (BlockRowFamily::default(), 0)
-    } else {
-        (ctx.geometry_per_stage[t.0].load_balance, ctx.block_count(t))
-    }
-}
-
-/// Extract the cost and result record from a solved simulation stage LP.
-///
-/// RATIONALE (`too_many_arguments`): the stage, output, training and lookup contexts
-/// are separate owners threaded from the per-scenario loop; the scratch is taken whole
-/// and destructured by field.
-// Rationale (too_many_lines): a single linear per-stage assembly culminating in one
-// `StageExtractionSpec` literal; splitting it would only relocate the ~25 borrowed
-// inputs into a parameter list, scattering the assembly the literal reads.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-pub(crate) fn extract_sim_stage_result(
-    scratch: &mut ScratchBuffers,
-    view_objective: f64,
-    include_terminal_theta: bool,
-    ctx: &StageContext<'_>,
-    output: &SimulationOutputSpec<'_>,
-    training_ctx: &TrainingContext<'_>,
-    ids: &SimStageIds,
-    stage_id: i32,
-    n_stochastic_ncs: usize,
-    lookups: &SimLookups,
-) -> (f64, SimulationStageResult) {
-    let ScratchBuffers {
-        row_lower_buf,
-        load_rhs_buf,
-        ncs_col_upper_buf,
-        ncs_col_upper_extract_buf,
-        unscaled_primal,
-        unscaled_dual,
-        realized_inflow_buf,
-        incoming_lags_buf,
-        generic,
-        ..
-    } = scratch;
-    let t = ids.t;
-    // Terminal boundary θ prices the post-horizon value-to-go: KEEP it in the
-    // reported per-scenario cost (matching the training UB/LB); the interior
-    // subtraction drops it. sddp.md "Terminal boundary FCF in the reported total
-    // cost". Byte-neutral when terminal θ is [0,0].
-    let immediate_cost = if include_terminal_theta {
-        view_objective * ctx.cost_scale_factor
-    } else {
-        let theta_obj_coeff = ctx
-            .templates
-            .get(t.0)
-            .and_then(|tmpl| tmpl.objective.get(training_ctx.state.theta).copied())
-            .unwrap_or(1.0);
-        let theta_contribution = unscaled_primal[training_ctx.state.theta] * theta_obj_coeff;
-        (view_objective - theta_contribution) * ctx.cost_scale_factor
-    };
-    debug_assert_eq!(realized_inflow_buf.len(), training_ctx.state.hydro_count);
-    let (load_rows, load_n_blks) = resolve_load_rows(ctx, t);
-    let row_lower_ref = build_row_lower_unscaled(
-        &ctx.template(t).row_lower,
-        &ctx.template(t).row_scale,
-        load_rhs_buf,
-        row_lower_buf,
-        load_rows,
-        load_n_blks,
-        ctx.load_bus_indices,
-    );
-    // NCS upper bounds for extraction, in dense system-column order
-    // (`ncs_sys * stage_n_blks + blk`).
-    let stage_n_blks = ctx.block_count(t);
-    let geometry = &ctx.geometry_per_stage[t.0];
-    // Start from the template `col_upper`, then overwrite each non-dormant
-    // stochastic column with the per-scenario realized availability. A dormant slot
-    // is skipped so its template `0` survives — copying its stochastic cap would
-    // report a nonzero available for a column the LP pinned to `0`.
-    let ncs_col_upper: &[f64] = if geometry.ncs_generation.is_empty() {
-        &[]
-    } else {
-        let ncs_cols = geometry.ncs_generation.clone();
-        ncs_col_upper_extract_buf.clear();
-        ncs_col_upper_extract_buf.extend_from_slice(&ctx.template(t).col_upper[ncs_cols]);
-        if n_stochastic_ncs > 0 && !ncs_col_upper_buf.is_empty() {
-            let dense_col = ctx.ncs_stochastic_dense_col;
-            let windows = ctx.ncs_stochastic_windows;
-            for (slot, &col) in dense_col.iter().enumerate() {
-                let (entry, exit) = windows[slot];
-                if !commissioning_active(entry, exit, stage_id) {
-                    continue;
-                }
-                let dst = col * stage_n_blks;
-                let src = slot * stage_n_blks;
-                debug_assert!(
-                    dst + stage_n_blks <= ncs_col_upper_extract_buf.len(),
-                    "ncs extract dst out of range: dense_col < ncs_n by construction",
-                );
-                debug_assert!(
-                    src + stage_n_blks <= ncs_col_upper_buf.len(),
-                    "ncs extract src out of range: slot < n_stochastic_ncs by construction",
-                );
-                ncs_col_upper_extract_buf[dst..dst + stage_n_blks]
-                    .copy_from_slice(&ncs_col_upper_buf[src..src + stage_n_blks]);
-            }
-        }
-        ncs_col_upper_extract_buf.as_slice()
-    };
-    let hydro_lookup = &lookups.hydro_per_stage[t.0];
-    let view = SolutionView {
-        primal: unscaled_primal,
-        dual: unscaled_dual,
-        objective: view_objective,
-        objective_coeffs: &ctx.template(t).objective,
-        row_lower: row_lower_ref,
-    };
-    let spec = StageExtractionSpec {
-        state: training_ctx.state,
-        study_dims: training_ctx.study_dims,
-        geometry,
-        hydro_cell_index: output.hydro_cell_index,
-        entity_counts: output.entity_counts,
-        inflow_m3s_per_hydro: realized_inflow_buf,
-        incoming_lags: incoming_lags_buf,
-        block_hours: output.block_hours_per_stage[t.0].as_slice(),
-        generic_constraint_entries: &output.generic_constraint_row_entries[t.0],
-        ncs_col_upper,
-        pumping_consumption_mw_per_m3s: output.pumping_consumption_mw_per_m3s,
-        contract_prices: &output.contract_prices_per_stage[t.0],
-        contract_slots: output.contract_slots,
-        diversion_upstream: output.diversion_upstream,
-        hydro_productivities: &output.hydro_productivities_per_stage[t.0],
-        col_scale: &ctx.template(t).col_scale,
-        row_scale: &ctx.template(t).row_scale,
-        cumulative_discount_factor: ctx.cumulative_discount_factor(t),
-        cost_scale_factor: ctx.cost_scale_factor,
-        energy_conversion: output.energy_conversion,
-        hydro_min_storage_hm3: output.hydro_min_storage_hm3,
-        stage_index: t.0,
-        horizon: training_ctx.horizon,
-        anticipated_windows: ctx.anticipated_windows,
-        study_stage_ids: ctx.study_stage_ids,
-    };
-    let mut result = extract_stage_result_with_lookups(
-        &view,
-        &spec,
-        ids.stage_id_u32,
-        ids.node_id,
-        hydro_lookup,
-        &lookups.anticipated_plants,
-    );
-    fill_tailrace_quantities(
-        &mut result.hydros,
-        stage_n_blks,
-        output.tailrace.stage(t.0),
-        output.tailrace.lateral(),
-        *training_ctx.inflow_method,
-    );
-    result.transit_buckets =
-        extract_transit_buckets(&view, &spec, output.extended_stage_dates, ids.stage_id_u32);
-    result.anticipated_lanes = extract_anticipated_lanes(
-        &view,
-        &spec,
-        output.extended_stage_dates.delivery(),
-        ids.stage_id_u32,
-    );
-    result.generic_activation = extract_generic_activation(
-        &geometry.per_solve_rows,
-        spec.generic_constraint_entries,
-        generic,
-        ids.stage_id_u32,
-    );
-    (immediate_cost, result)
+    Ok((cost, result))
 }
 
 /// Reset workspace state to the initial conditions for a new scenario.
@@ -815,11 +370,9 @@ pub(crate) fn process_scenario_stages<S: SolverInterface>(
 
     for t in (0..num_stages).map(StageIdx) {
         // Seeds key off the positional stage index `t` (unchanged — a re-key here
-        // would perturb the noise/transition draws); the output stage_id is the
-        // declared domain id, resolved by position from the ordered study ids.
+        // would perturb the noise/transition draws).
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let stage_seed = t.0 as u32;
-        let output_stage_id = ctx.study_stage_id(t);
         let noise = ids.sampler.sample(ctx.sample_request(
             node_graph,
             t,
@@ -840,21 +393,13 @@ pub(crate) fn process_scenario_stages<S: SolverInterface>(
             ctx,
             fcf,
             training_ctx,
-            &load_spec.stage(node, node_graph.nodes[node].pool_id),
+            load_spec,
             output,
-            &SimStageIds {
-                t,
-                #[allow(clippy::cast_sign_loss)]
-                stage_id_u32: output_stage_id as u32,
-                scenario_id: ids.scenario_id,
-                node,
-                node_id: node_graph.node_ids[node],
-            },
+            &SimStageIds::at(ctx, node_graph, t, node, ids.scenario_id),
             lookups,
             raw_noise,
         )?;
-        let cum_d = ctx.cumulative_discount_factor(t);
-        total_cost += cum_d * cost;
+        total_cost += ctx.cumulative_discount_factor(t) * cost;
         stage_results.push(result);
 
         if t.next().0 < num_stages {
@@ -886,44 +431,25 @@ pub(crate) fn emit_sim_progress(
     }
 }
 
-/// Accumulate per-category costs from all stage results, send the scenario
-/// result through the channel, and return a compact `(scenario_id, total_cost,
-/// category_costs)` tuple for MPI aggregation.
+/// Assembles the scenario result, sends it through the channel, and returns a
+/// compact `(scenario_id, total_cost, category_costs)` tuple for MPI aggregation.
 pub(crate) fn dispatch_scenario_result(
     output: &SimulationOutputSpec<'_>,
     scenario_id: u32,
     total_cost: f64,
     stage_results: Vec<SimulationStageResult>,
 ) -> Result<(u32, f64, ScenarioCategoryCosts), SimulationError> {
-    let mut category_costs = ScenarioCategoryCosts {
-        resource_cost: 0.0,
-        recourse_cost: 0.0,
-        violation_cost: 0.0,
-        regularization_cost: 0.0,
-        imputed_cost: 0.0,
-    };
-    for sr in &stage_results {
-        for c in &sr.costs {
-            accumulate_category_costs(c, &mut category_costs);
-        }
-    }
-    let compact_category = category_costs.clone();
-    let transit_seed = build_transit_seed(
-        &stage_results,
-        output.study_stage_dates,
-        output.transit_seed_arcs,
-        output.past_defluences,
-        output.block_hours_per_stage,
+    let result = assemble_scenario_result(
+        &output.extraction,
+        &output.transit_seed,
+        scenario_id,
+        total_cost,
+        stage_results,
     );
+    let compact_category = result.per_category_costs.clone();
     output
         .result_tx
-        .send(SimulationScenarioResult {
-            scenario_id,
-            total_cost,
-            per_category_costs: category_costs,
-            stages: stage_results,
-            transit_seed,
-        })
+        .send(result)
         .map_err(|_| SimulationError::ChannelClosed)?;
     Ok((scenario_id, total_cost, compact_category))
 }

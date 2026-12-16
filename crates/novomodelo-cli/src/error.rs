@@ -9,10 +9,12 @@ use novomodelo_comm::BackendError;
 use novomodelo_io::LoadError;
 use novomodelo_io::OutputError;
 use novomodelo_sddp::ErrorClass;
+use novomodelo_sddp::ForwardPassExportError;
 use novomodelo_sddp::SddpError;
 use novomodelo_sddp::SddpError::BasisShapeMismatch;
 use novomodelo_sddp::SddpError::CheckpointWrite;
 use novomodelo_sddp::SddpError::Communication;
+use novomodelo_sddp::SddpError::ForwardPassExport;
 use novomodelo_sddp::SddpError::Infeasible;
 use novomodelo_sddp::SddpError::Io;
 use novomodelo_sddp::SddpError::LpIndexOverflow;
@@ -323,6 +325,11 @@ impl From<novomodelo_sddp::SddpError> for CliError {
                 return Self::from(source)
                     .prefixed(&format!("checkpoint write at iteration {iteration}"));
             }
+            ForwardPassExport(ForwardPassExportError::WriteFailed { iteration, source }) => {
+                return Self::from(source).prefixed(&format!(
+                    "forward-pass export write failed at iteration {iteration}"
+                ));
+            }
             Infeasible {
                 stage,
                 iteration,
@@ -340,7 +347,8 @@ impl From<novomodelo_sddp::SddpError> for CliError {
             | PolicySoftwareMismatch { .. }
             | LpIndexOverflow { .. }
             | NonFiniteGenericConstraint { .. }
-            | UnresolvedGenericCapacity { .. }) => other.to_string(),
+            | UnresolvedGenericCapacity { .. }
+            | ForwardPassExport(_)) => other.to_string(),
         };
         match class {
             ErrorClass::InvalidInput | ErrorClass::IncompatiblePolicy => Self::Validation {
@@ -967,6 +975,68 @@ mod tests {
             "SddpError::Simulation must map to CliError::Internal, got: {cli_err:?}"
         );
         assert_eq!(cli_err.exit_code(), 4);
+    }
+
+    #[test]
+    fn from_sddp_error_forward_pass_export_maps_to_internal() {
+        let sddp_err = ForwardPassExport(ForwardPassExportError::ReceiverClosed {
+            iteration: 3,
+            forward_pass: 1,
+        });
+        let cli_err = CliError::from(sddp_err);
+        assert!(
+            matches!(cli_err, CliError::Internal { .. }),
+            "SddpError::ForwardPassExport must map to CliError::Internal, got: {cli_err:?}"
+        );
+        assert_eq!(cli_err.exit_code(), 4);
+        let CliError::Internal { message } = cli_err else {
+            unreachable!("checked above")
+        };
+        assert!(message.contains("forward-pass export"), "{message}");
+    }
+
+    #[test]
+    fn forward_pass_export_write_failure_keeps_its_source_and_class() {
+        let sources = [
+            OutputError::IoError {
+                path: std::path::PathBuf::from("out/training/forward_passes/costs.parquet"),
+                source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+            },
+            OutputError::ForeignEntry {
+                dir: std::path::PathBuf::from("out/training/forward_passes"),
+                entry: std::path::PathBuf::from("out/training/forward_passes/notes.txt"),
+            },
+            OutputError::SerializationError {
+                entity: "forward_pass_paths".to_string(),
+                message: "buffer too large".to_string(),
+            },
+        ];
+        for source in sources {
+            let detail = match &source {
+                OutputError::IoError { path, .. } => path.display().to_string(),
+                other => other.to_string(),
+            };
+            let err = ForwardPassExport(ForwardPassExportError::WriteFailed {
+                iteration: 7,
+                source,
+            });
+            let expected = expected_exit_code(err.class());
+            let cli_err = CliError::from(err);
+            assert_eq!(cli_err.exit_code(), expected, "{cli_err:?}");
+            let rendered = match cli_err {
+                CliError::Io { context, .. } => context,
+                CliError::Validation { report, .. } => report,
+                CliError::Internal { message } => message,
+                CliError::Solver { .. } => {
+                    unreachable!("a write failure is never a solver failure")
+                }
+            };
+            assert!(
+                rendered.starts_with("forward-pass export write failed at iteration 7: "),
+                "{rendered}"
+            );
+            assert!(rendered.contains(&detail), "{rendered}");
+        }
     }
 
     #[test]

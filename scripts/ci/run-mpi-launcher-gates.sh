@@ -4,11 +4,12 @@
 #
 # Each gate runs on the real MPI world. Most train and compare the result with
 # the single-rank reference; the checkpoint gate makes every rank fail one
-# periodic write in-band and checks what rank 0 leaves on disk; the allgatherv
-# gate counts the heap allocations of the backend's collective. Under plain
-# `cargo test` the world has one rank, so these tests prove something only when
-# a launcher starts them on several ranks. Every gate in the table runs at 2 and
-# 4 ranks.
+# periodic write in-band and checks what rank 0 leaves on disk; the export gate
+# fails one write on rank 0 and requires every rank to agree on that failure and
+# stop; the allgatherv gate counts the heap allocations of the backend's
+# collective. Under plain `cargo test` the world has one rank, so these tests
+# prove something only when a launcher starts them on several ranks. Every gate
+# in the table runs at 2 and 4 ranks.
 #
 # One probe runs the first gate on a world larger than its forward passes and
 # requires the refusal that leaves a rank without a trial: a non-zero exit and
@@ -54,6 +55,8 @@ readonly GATES=(
     "mpi_wire trial_isolated_lag_chain::weekly_closing_month_is_world_size_invariant"
     "mpi_wire trial_isolated_lag_chain::monthly_quarterly_rebuild_is_world_size_invariant"
     "ferrompi_allgatherv_no_alloc allgatherv_allocates_nothing_after_the_first_call"
+    "forward_pass_export world_size::export_tree_is_world_size_invariant"
+    "forward_pass_export world_failure::a_rank_zero_write_failure_is_agreed_by_every_rank"
 )
 readonly RANK_COUNTS=(2 4)
 readonly OVERSIZED_GATE="${GATES[0]}"
