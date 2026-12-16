@@ -1,0 +1,299 @@
+# case: parse-detail
+ParseDetail::Json = erro de sintaxe na linha 1, coluna 7: expected value
+ParseDetail::Parquet = Parquet error: bad footer
+ParseDetail::ReportSerialization = falha ao serializar o JSON: key must be a string
+
+# case: schema-reason.Common
+InvalidIsoDate = '2024-13-01' não é uma data ISO 8601 válida (YYYY-MM-DD)
+DuplicateId = id 7 duplicado no array thermals
+MustBeNonNegative = limits.min_mw deve ser >= 0.0; recebido -2.5
+UpperBelowLower = max_mw (5) deve ser >= min_mw (10)
+MustBeFinitePositive = lead_time_hours deve ser finito e > 0.0; recebido 0
+ValueNotFinite = o valor deve ser finito; recebido NaN
+WindowEndNotAfterStart = post_study_stages[2]: end_date deve ser posterior a start_date para thermal_id 4 (start_date=2024-02-01, end_date=2024-01-01)
+WindowValueNotFinite = post_study_stages[1].min_mw deve ser um número finito; recebido inf
+OverlappingWindows = post_study_stages: janelas sobrepostas para thermal_id 4: o item [0] termina em 2024-03-01, mas o item [1] começa em 2024-02-01
+ValueNotNonNegativeFinite = o valor deve ser não negativo e finito; recebido -1
+ValueNull = o valor não pode ser nulo
+DuplicateStartDate = start_date 2024-01-01 duplicado em stages
+ReferenceCycle = ciclo de referências entre expressões nomeadas detectado: a -> b -> a
+
+# case: schema-reason.Boundary
+DuplicateWindowStart = (thermal_id 7, start_date 2026-01-01) duplicado em thermals[0].commitments
+BoundValueNotFinite = min_mw deve ser um número finito; recebido NaN
+MaxBelowMinForCell = max_mw (5) deve ser >= min_mw (10) para thermal_id 1, stage_id 3
+DuplicateListId = hydro_id 5 duplicado em hydros
+UnknownPostStudyStage = stage_id 99 de thermal_id 86 não é um id de post_study_thermal_stages em stages.json (declarados: [121, 122])
+
+# case: schema-reason.Column
+RetiredColumn = a coluna "residual_std_ratio" não é mais lida; ela é derivada dos coeficientes AR na carga de dados; remova a coluna
+UnknownColumnSuggestion = coluna desconhecida "max_turbined_m3"; você quis dizer "max_turbined_m3s"?
+UnknownColumn = coluna desconhecida "spill"; as colunas que este arquivo pode conter são hydro_id, stage_id, mean_m3s
+MissingColumn = coluna obrigatória "hydro_id" ausente
+WrongColumnType = a coluna "hydro_id" tem tipo Utf8, mas Int32 é exigido
+
+# case: schema-reason.Config
+ForwardPassCountMissing = o número de simulações forward é obrigatório via training.selection
+RequiredFieldMissing = campo obrigatório ausente
+IterationLimitRuleMissing = deve conter um critério de parada iteration_limit
+OpeningsOutsideTraining = openings só é válido em training.scenario_source, não em simulation.scenario_source
+HistoricalYearsUnused = historical_years foi especificado, mas nenhuma classe usa o esquema 'historical'
+HistoricalSchemeNotInflow = o esquema historical só é válido para a classe inflow
+SeedRequired = o campo seed é obrigatório quando alguma classe usa o esquema out_of_sample ou external
+RangeFromAfterTo = no intervalo, 'from' (2010) deve ser <= 'to' (1990)
+CheckpointIntervalZero = deve ser pelo menos 1 quando policy.checkpointing.enabled é true; recebido 0
+OverrideBaseNotObject = a configuração base deve ser um objeto JSON
+OverrideKeyEmptySegment = a chave de sobrescrita tem um segmento de caminho vazio: `training..seed`
+CheckpointForeignEntry = gravação do checkpoint recusada: out/policy/notes.txt, encontrado em out/policy, não faz parte de um checkpoint (manifest.bin, metadata.json, cuts/, basis/, states/); mova-o para outro local ou grave o checkpoint em outro diretório
+PolicyPathCoversOutputDir = ".." indica o diretório de saída ou um de seus ancestrais, que a gravação de um checkpoint substituiria; escolha outro diretório, como "./policy"
+PolicyPathInRemovedDir = "training" fica dentro de training, que uma execução remove por inteiro antes de gravar suas saídas; escolha um diretório que não o contenha nem fique dentro dele, como "./policy"
+PolicyPathInWrittenDir = "simulation" indica simulation, que contém arquivos que uma execução grava e que a gravação de um checkpoint substituiria; escolha um diretório que não o indique nem o contenha, como "./policy"
+
+# case: schema-reason.Constraints
+NoRoomForDataIds = os ids de parâmetros escalares não deixam espaço para os termos de dados e os seletores das restrições
+NoRoomForSelectors = os ids de parâmetros escalares não deixam espaço para os seletores das restrições
+SlackSetWhileDisabled = slack.penalty_basis está definido, mas slack.enabled é false
+SlackPenaltyMissing = slack.enabled é true, mas slack.penalty está ausente
+SlackPenaltyNotPositive = slack.penalty deve ser > 0.0 quando a folga está habilitada; recebido -3.5
+SlackPenaltyBasisMissing = slack.enabled é true, mas slack.penalty_basis está ausente: use "per_hour" para uma restrição em MW ou m³/s, "per_unit" para uma restrição em MWh ou hm³
+DuplicateNamedExpression = expressão nomeada "total_flow" duplicada no array expressions
+NameSharedWithParameter = o nome "total_flow" é declarado como parâmetro escalar e como expressão nomeada; o espaço de nomes "@name" é compartilhado
+ValueBelowZero = o valor deve ser >= 0.0; recebido -2.5
+ValueNotFiniteNonNegative = o valor deve ser finito e >= 0.0; recebido -50
+
+# case: schema-reason.Expression
+UnexpectedJoinCharacter = `@vaz`: caractere inesperado '&' na posição 8; condições unem comparações com 'and'
+AtWithoutIdentifier = `@vaz`: @ deve ser seguido de um identificador na posição 7
+InvalidNumberLiteral = `@vaz`: literal numérico inválido "1.2.3" na posição 4
+NonFiniteLiteral = `@vaz`: o literal numérico 1e999 não é finito
+UnexpectedCharacter = `@vaz`: caractere inesperado '#' na posição 2
+ChainedComparison = `@vaz`: uma comparação relaciona exatamente duas expressões; una comparações com 'and' ou 'or'
+EmptyExpression = `@vaz`: a expressão não pode ser vazia
+UnexpectedAfterCondition = `@vaz`: nome "hydro_generation" inesperado após uma condição completa
+UnexpectedInsteadOfComparison = `@vaz`: nome "hydro_generation" inesperado; esperado um operador de comparação (<, <=, >, >=, ==)
+ExpectedComparison = `@vaz`: esperado um operador de comparação (<, <=, >, >=, ==)
+SecondRelationalOperator = `@vaz`: uma expressão de restrição genérica admite no máximo um operador relacional (<=, >=, ==); um intervalo com dois operadores relacionais na mesma expressão não é suportado — divida em duas restrições
+BareComparison = `@vaz`: '<' isolado não é um operador válido em uma expressão de restrição; use '<=' para um limite relacional
+UnexpectedAfterExpression = `@vaz`: nome "hydro_generation" inesperado após uma expressão completa
+ExpectedOperand = `@vaz`: esperado um operando
+ExpectedOpenParenthesis = `@vaz`: esperado '(' após o nome de variável "hydro_generation"
+MissingClosingParenthesis = `@vaz`: parêntese de fechamento ausente
+NestingTooDeep = `@vaz`: a expressão tem mais de 256 níveis de aninhamento
+RelationalNotAtTopLevel = `@vaz`: um operador relacional só é permitido no nível mais externo
+UnexpectedToken = `@vaz`: nome "hydro_generation" inesperado
+IfArity = `@vaz`: if() recebe exatamente três argumentos: uma condição e duas expressões
+PairSharedByLines = `@vaz`: os barramentos 3 e 7 são conectados por mais de uma linha, então (source_bus=3, target_bus=7) não identifica uma única linha; referencie a linha desejada pelo seu id ou some as linhas com uma expressão nomeada
+NoLineForPair = `@vaz`: nenhuma linha conecta os barramentos source_bus=3 e target_bus=7
+AnticipatedDecisionBlock = `@vaz`: a variável "anticipated_decision" é um escalar no nível do estágio e não aceita block_id — escreva "anticipated_decision(5)", não "anticipated_decision(5, ...)"
+UnknownVariable = `@vaz`: nome de variável "no_such_term" desconhecido: não é um nome de variável do PL reconhecido
+BlockArgumentRejected = `@vaz`: a variável "hydro_storage" não aceita argumento de patamar
+BusSelectorRejected = `@vaz`: a variável "hydro_generation" não aceita seletor de barramento; apenas "hydro_turbined" e "hydro_generation" aceitam o argumento "bus="
+ArgumentNotNonNegativeInteger = `@vaz`: entity_id deve ser um inteiro não negativo; recebido -1.5 na variável "hydro_generation"
+EmptyArgumentList = `@vaz`: a variável "hydro_generation" tem uma lista de argumentos vazia
+EntityIdExpected = `@vaz`: esperado entity_id inteiro na variável "hydro_generation"
+BlockAfterBus = `@vaz`: o argumento posicional de patamar deve preceder o argumento nomeado "bus=" na variável "hydro_generation"
+RepeatedBlockArgument = `@vaz`: argumento de patamar repetido na variável "hydro_generation"
+RepeatedBusArgument = `@vaz`: argumento "bus=" repetido na variável "hydro_generation"
+PairFormAfterPositional = `@vaz`: a forma de par (source_bus=, target_bus=) só é aceita em "line_exchange" ou "line_flow" como seu único argumento, por exemplo "line_exchange(source_bus=3, target_bus=7)"; ela não pode seguir um argumento posicional em "hydro_generation"
+UnknownNamedArgument = `@vaz`: argumento nomeado "unit_group" desconhecido na variável "hydro_generation": apenas "bus" é suportado
+DataTermNotVariable = `@vaz`: "bus_load_value" é um termo de dados, não uma variável do PL
+NotADataTerm = `@vaz`: "hydro_generation" não é um termo de dados
+ScalarParameterCannotRead = `@vaz`: "hydro_availability" lê a capacidade de uma usina, que um parâmetro escalar não pode ler
+DataTermWithoutId = `@vaz`: o termo de dados "bus_load_value" não tem id de parâmetro
+PairFormNotAccepted = `@vaz`: a forma de par (source_bus=, target_bus=) identifica uma linha pelos seus barramentos de extremidade e só é aceita em "line_exchange" ou "line_flow", não em "hydro_generation"
+PairFormKeyExpected = `@vaz`: esperado "source_bus" ou "target_bus" na forma de par de "line_flow"; escreva "line_flow(source_bus=X, target_bus=Y)"
+PairBusNotNonNegativeInteger = `@vaz`: source_bus deve ser um inteiro não negativo; recebido 2.5 em "line_flow"
+RepeatedPairArgument = `@vaz`: argumento "target_bus=" repetido em "line_flow"
+PairFormIncomplete = `@vaz`: a forma de par de "line_flow" exige "source_bus=" e "target_bus="; escreva "line_flow(source_bus=X, target_bus=Y)"
+RelationalInNamedExpression = `@vaz`: uma expressão nomeada não pode conter um operador relacional
+RelationalInScalarExpression = `@vaz`: uma expressão de parâmetro escalar não pode conter um operador relacional
+IfInActivationCondition = `@vaz`: uma condição de ativação não pode usar if()
+NoRoomForIfSelectors = `@vaz`: os ids de parâmetros escalares não deixam espaço para os seletores de if() desta restrição
+IfConditionReadsVariable = `@vaz`: uma condição de if() só pode ler dados, não uma variável do PL
+UnknownName = `@vaz`: nome "@E" desconhecido: nenhum parâmetro escalar ou expressão nomeada com este nome foi declarado
+NotLinearThroughNamed = `@vaz`: o produto de variáveis do PL não é linear ("@E" é a expressão nomeada em expressions[1], que contém variáveis do PL)
+IfNotSupportedHere = `@vaz`: `if()` não é suportado neste contexto de expressão
+ConditionReadsVariable = `@vaz`: uma condição só pode ler dados, não uma variável do PL
+BranchesDiffer = `@vaz`: os ramos de if() só podem diferir em constantes e dados
+CapacityScalesVariable = `@vaz`: hydro_availability não pode multiplicar nem dividir uma variável do PL: a capacidade de uma usina entra apenas nos limites
+CapacityInCondition = `@vaz`: uma condição não pode ler hydro_availability: é a capacidade de uma usina, resolvida por estágio e patamar, não um valor de cenário
+UnknownScalarParameter = `@vaz`: parâmetro escalar "@E" desconhecido; uma expressão nomeada não pode aparecer em uma expressão de parâmetro escalar
+VariableInScalarExpression = `@vaz`: uma variável do PL não pode aparecer em uma expressão de parâmetro escalar
+ProductOfVariables = `@vaz`: o produto de variáveis do PL não é linear
+DivisionByVariable = `@vaz`: divisão por uma expressão que contém variáveis do PL
+ComposingNamed = `@vaz`: os ramos de if() só podem diferir em constantes e dados (ao compor "@E", a expressão nomeada em expressions[1])
+NamedReferenceTooLarge = `@vaz`: a referência à expressão nomeada "@E" se expande em mais de 100000 operações de coeficiente; isso indica um padrão de referência exponencial (por exemplo, uma cadeia de duplicação "@e = @prev + @prev")
+ExpressionTooLarge = `@vaz`: a expressão se expande em mais de 100000 operações de coeficiente
+NamedExpressionCycle = `@vaz`: ciclo de referências entre expressões nomeadas detectado
+NonFiniteValue = `@vaz`: resulta em um valor não finito (inf)
+DivisionByZero = `@vaz`: divisão por zero
+
+# case: schema-reason.HydroPhysics
+TailraceOutflowBoundsInverted = o limite superior deve ser >= o limite inferior; recebido outflow_max_m3s=500 < outflow_min_m3s=1000
+CoefficientNotFinite = o coeficiente deve ser finito; recebido NaN
+
+# case: schema-reason.Hydros
+UnitGroupsRequired = unit_groups é obrigatório: declare ao menos um grupo com id, name, bus_id, min/max_generation_mw e min/max_turbined_m3s
+MustBeAtLeastZero = min_storage_hm3 deve ser >= 0; recebido -1.5
+StorageBoundsInverted = min_storage_hm3 (200) deve ser <= max_storage_hm3 (100)
+MustBeFiniteAtLeastZero = own_outflow_factor deve ser finito e >= 0; recebido NaN
+InfluenceListedTwice = a UHE 3 está listada mais de uma vez em outflow_influences
+InfluenceListsItself = a UHE 3 lista a si mesma em outflow_influences; a vazão defluente da própria UHE é definida por own_outflow_factor, e não por ela listar a si mesma
+EvaporationArrayLength = evaporation.coefficients_mm deve ter exatamente 12 elementos (um por mês do calendário); recebido 11
+ReferenceVolumeNotFinite = evaporation.reference_volumes_hm3[4] deve ser finito; recebido inf
+ReferenceVolumeBelowMin = evaporation.reference_volumes_hm3[0] (5) deve ser >= min_storage_hm3 (10)
+ReferenceVolumeAboveMax = evaporation.reference_volumes_hm3[11] (150.5) deve ser <= max_storage_hm3 (100)
+
+# case: schema-reason.Legacy
+InvalidWindowDate = recent_observations[0].start_date '2024-13-01' não é uma data ISO 8601 válida (esperado YYYY-MM-DD)
+DurationNotPositive = duration_hours deve ser um número finito > 0.0; recebido 0
+StageIndexOutOfRange = post_study_stage_index 3 está fora do intervalo para 2 estágios pós-estudo
+DuplicateThermalBound = (thermal_id 4, post_study_stage_index 1) duplicado em thermal_bounds
+DuplicateHydroId = hydro_id 7 duplicado em storage
+HydroInBothArrays = hydro_id 7 aparece em ambos os arrays, storage e filling_storage; uma UHE deve aparecer em exatamente um dos dois arrays
+
+# case: schema-reason.Penalties
+PenaltyNotPositive = o valor da penalidade deve ser > 0.0; recebido 0
+PenaltyNegative = o valor da penalidade deve ser >= 0.0; recebido -1.5
+DeficitCurve = depth_mw deve ser >= 0.0; recebido -5
+
+# case: schema-reason.Production
+DuplicateHydro = hydro_id 7 duplicado: cada UHE pode aparecer no máximo uma vez
+StageRangeInverted = o item de stage_ranges tem start_stage_id (10) > end_stage_id (5); start_stage_id deve ser <= end_stage_id
+ProductivityWithFpha = productivity_mw_per_m3s não pode ser definido quando o modelo é 'fpha'
+ProductivityInvalid = productivity_mw_per_m3s deve ser finito e não negativo; recebido -1.5
+FphaCountNegative = volume_discretization_points deve ser não negativo; recebido -3 para hydro_id 7
+FphaValueNotPositive = spillage_fit_max_m3s deve ser finito e > 0.0; recebido 0 para hydro_id 7
+VolumeBoundAndPercentile = limites mutuamente exclusivos: volume_min_hm3 e volume_min_percentile não podem ser definidos ao mesmo tempo; use limites absolutos OU percentis, não ambos
+ReferenceVolumeBoth = campos mutuamente exclusivos: volume_hm3 e percentile não podem ser definidos ao mesmo tempo; use um volume absoluto OU um percentil, não ambos
+ReferenceVolumeNeither = reference_volume deve definir exatamente um entre volume_hm3 e percentile
+PercentileOutOfRange = percentile deve ser finito e estar em [0.0, 1.0]; recebido 1.5
+AngleToleranceOutOfRange = tolerance_deg do método "angle" deve ser finito e estar em [0, 90]; recebido 95
+DistanceToleranceInvalid = tolerance_pct do método "distance" deve ser finito e >= 0; recebido -1
+DistanceSamplesZero = n_samples do método "distance" deve ser >= 1; recebido 0
+ProductivityValueInvalid = o valor deve ser finito e não negativo (>= 0.0); recebido -2
+DuplicateProductivityKey = chave (hydro_id=3, stage_id=NULL) duplicada
+
+# case: schema-reason.ScalarParameters
+DuplicateParameterId = id 7 duplicado
+EmptyName = o nome não pode ser vazio
+NameHasOuterWhitespace = o nome não pode ter espaços em branco no início ou no fim; recebido " rho "
+DuplicateName = nome "rho_eq_h1" duplicado
+PayloadFieldForOtherKind = "values" só é válido para o tipo "per_stage" ou "seasonal", não para "constant"
+KindRequiresField = o tipo "expression" exige o campo "expression"
+KindRequiresEntry = o tipo "per_stage" exige pelo menos um item
+DuplicateStageValue = stage_id 3 duplicado nos valores de per_stage
+StageValuesNotContiguous = os valores de per_stage devem ter stage_ids contíguos começando em 0; esperado stage_id 1, mas recebido 2
+StageValueNotFinite = o valor do stage_id 4 deve ser finito; recebido NaN
+DuplicateSeasonValue = season_id 5 duplicado nos valores de seasonal
+SeasonValueNotFinite = o valor do season_id 6 deve ser finito; recebido inf
+DuplicateStageBlockValue = par (stage_id, block_id) (0, 2) duplicado nos valores de per_stage_block
+StageBlockValueNotFinite = o valor de (stage_id 1, block_id 0) deve ser finito; recebido -inf
+
+# case: schema-reason.Scenarios
+MeanOutOfUnitRange = o valor deve ser finito e estar em [0, 1]; recebido 1.5
+WindowedColumnsRequired = scenarios/inflow_history.parquet deve conter as colunas de janela "start_date"/"end_date"; a coluna "date", de data pontual, não é lida
+InvalidDate32 = não foi possível converter o valor date32 2147483647 em uma data do calendário válida
+DuplicateFactorEntry = (bus_id=3, stage_id=12) duplicado em load_factors
+DuplicateAnnualRow = linha duplicada para (hydro_id=1, stage_id=0)
+OrphanedRows = coeficientes AR órfãos para (hydro_id=5, stage_id=0), (hydro_id=7, stage_id=3) não têm linha correspondente em inflow_seasonal_stats
+NullInNonNullColumn = valor nulo na coluna annual_mean_m3s, que não aceita nulos
+ValueNotFiniteStrict = o valor deve ser finito (NaN e ±infinito são rejeitados); recebido NaN
+AnnualStdNotPositive = o valor deve ser finito e > 0.0 (o desvio padrão amostral deve ser positivo); recebido 0
+LagBelowOne = lag deve ser >= 1 (contado a partir de 1); recebido 0
+EntityCountMismatch = incompatibilidade de dimensão: número de entidades esperado 2, encontrado 3
+StageCountMismatch = incompatibilidade no número de estágios: esperado 3, encontrado 2
+OpeningCountMismatch = incompatibilidade no número de aberturas do estágio 1: declarado 2, encontrado 3
+OpeningCountOverflow = o número de aberturas (4294967296) excede u32::MAX
+MissingOpeningIndices = índices de abertura ausentes no estágio 1
+
+# case: schema-reason.ScenariosExternal
+NegativeStageId = stage_id deve ser >= 0; recebido -2
+NegativeScenarioId = scenario_id deve ser >= 0 (contado a partir de 0); recebido -1
+FieldNotFinite = value_m3s deve ser finito; recebido NaN
+DuplicateRow = linha duplicada: stage_id=3, scenario_id=1, hydro_id=7
+NoProfiles = ao menos um perfil de correlação deve ser definido
+UnknownProfile = profile_name "nonexistent" não encontrado em profiles
+RowCountMismatch = o número de linhas da matriz (2) deve ser igual ao número de entidades (3)
+MatrixNotSquare = a matriz não é quadrada: a linha 1 tem 1 coluna, mas o esperado é 2
+CorrelationOutOfRange = o valor de correlação -1.5 está fora do intervalo [-1.0, 1.0]
+DiagonalNotOne = o elemento da diagonal em [0][0] deve ser 1.0; recebido 0.9
+MatrixNotSymmetric = a matriz não é simétrica: m[0][1]=0.8, mas m[1][0]=0.7
+
+# case: schema-reason.Stages
+ScenarioSourceMoved = o campo 'scenario_source' foi movido de stages.json para config.json (training.scenario_source / simulation.scenario_source). Remova-o de stages.json.
+PreStudyIdCollides = o id -1 de pre_study_stages coincide com o id de um estágio do estudo
+StageIdCollides = o id 5 de post_study_water_stages coincide com o id de outro estágio
+StageIdNotAboveStudy = o id 3 de post_study_water_stages deve ser maior que o maior id de estágio do estudo (11)
+NumOpeningsZero = num_openings deve ser > 0
+NumOpeningsMissing = num_openings é obrigatório
+BlockHoursNotPositive = as horas do patamar devem ser > 0.0; recebido 0
+BlockIdsNotContiguous = os ids de patamar devem ser contíguos (0..2); recebido [0, 2]
+UnknownRiskMeasure = medida de risco 'cvar' não reconhecida; esperado "expectation" ou um objeto CVaR
+CvarAlphaOutOfRange = o alpha do CVaR deve estar em (0.0, 1.0]; recebido 0
+CvarLambdaOutOfRange = o lambda do CVaR deve estar em [0.0, 1.0]; recebido 1.5
+PostStudyIdOutOfOrder = o estágio que começa em 2025-01-01 tem id 13, mas o esperado é 12 (o maior id de estágio do estudo + 1 + sua posição na ordem de start_date)
+TransitionWeightsInvalid = as probabilidades de transição de saída da origem 0 têm soma zero; um vetor de pesos deve ter soma positiva e finita para ser normalizado a 1.0
+CyclicGraphReserved = o tipo 'cyclic' de policy_graph é reservado e ainda não suportado; esperado 'finite_horizon'
+UnknownCycleType = cycle_type 'daily' desconhecido; esperado 'monthly', 'weekly' ou 'custom'
+InvalidDate = data inválida '2024/01/01'; formato esperado YYYY-MM-DD
+EndNotAfterStart = end_date (2024-01-01) deve ser posterior a start_date (2024-02-01)
+SeasonsOverlap = os períodos sazonais 0 e 16 se sobrepõem dentro de um mesmo nível de resolução; períodos sazonais cujas durações diferem em no máximo 7 dias formam um só nível e não podem compartilhar um dia do calendário
+SeasonIdRequired = estágio 6: declare um season_id explícito; um season_map com vários níveis de resolução não pode ser resolvido automaticamente
+SeasonIdMismatch = o estágio 7 declara season_id 5, mas start_date 2024-03-01 corresponde ao season_id 2; declare 2 ou omita season_id para derivá-lo automaticamente
+
+# case: schema-reason.System
+LeadStagesZero = lead_stages deve ser >= 1; recebido 0
+MustBeFiniteNonNegative = curtailment_cost deve ser finito e >= 0.0; recebido NaN
+
+# case: schema-reason.StageResolve
+StageResolve = stage_id 5 não corresponde a nenhum estágio declarado do estudo; ids declarados de estágio do estudo: [0, 1]
+
+# case: schema-reason.Deserializer
+DeserializerWithPosition = dado inválido na linha 1, coluna 3: invalid type: string "x", expected u8
+DeserializerWithoutPosition = dado inválido: invalid type: string "x", expected u8
+
+# case: core-validation-error
+InvalidReference = UHE 3 tem referência inválida no campo 'bus_id': não existe barramento com id 99
+DuplicateId = id de UTE duplicado: 5
+CascadeCycle = a cascata de usinas hidrelétricas contém um ciclo: [1, 2, 3]
+InvalidFillingConfig = a UHE 4 tem configuração de filling inválida: entry_stage_id is required
+MissingUnitGroups = a UHE 7 não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
+UnsortedModelTable = a tabela inflow_models não está ordenada pela chave documentada (id, stage_id): a linha 2 está fora de ordem
+
+# case: constraint-reason.Findings
+Findings = [FileNotFound] system/hydros.json (hydro_042): arquivo obrigatório 'system/hydros.json' não encontrado no diretório do caso
+
+# case: constraint-reason.SchemaPhaseIncomplete
+SchemaPhaseIncomplete = schema validation failed but no errors were collected
+
+# case: constraint-reason.SystemBuild
+SystemBuild = id de barramento duplicado: 1\na UHE 7 não declara grupos de unidades geradoras: é exigido ao menos um grupo de unidades geradoras
+
+# case: constraint-reason.EstimationStatsMissing
+EstimationStatsMissing = o manifesto indica que inflow_seasonal_stats.parquet está presente, mas system.inflow_models() está vazio; não há estatísticas fornecidas pelo usuário para a estimação parcial
+
+# case: constraint-reason.EstimationStatsUncovered
+EstimationStatsUncovered = estimação parcial: os coeficientes AR foram estimados para as UHEs [1, 2], mas inflow_seasonal_stats.parquet não tem linha para elas; todas as UHEs com AR estimado devem ter estatísticas fornecidas pelo usuário
+
+# case: constraint-reason.ResidualDerivation
+ResidualDerivation.NoResolvableSeason = hydro_id=7 stage_id=3 tem ordem do modelo AR > 0 ou componente anual, mas nenhum período sazonal resolvível; não é possível derivar residual_std_ratio
+ResidualDerivation.SingularClosure = o fechamento de residual_std_ratio é singular para hydro_id=7
+ResidualDerivation.NonFiniteResidualRatio = o residual_std_ratio derivado não é finito para hydro_id=9 season=2: os coeficientes implicam um processo não estacionário (a variância residual implícita 1 - sum(psi*rho) é negativa)
+
+# case: deficit-curve-defect
+EmptyCurve = deficit_segments não pode ser vazio
+SegmentCostNotPositive = o valor da penalidade deve ser > 0.0; recebido 0
+LastSegmentCapped = o último segmento de déficit deve ter depth_mw: null (segmento final sem limite)
+CostsNotIncreasing = os custos dos segmentos de déficit devem ser monotonicamente crescentes: segment[1].cost (500) deve ser > segment[0].cost (5000)
+UncappedBeforeLast = apenas o último segmento de déficit pode ter depth_mw: null
+DepthNotFinite = depth_mw deve ser finito; recebido NaN
+DepthNegative = depth_mw deve ser >= 0.0; recebido -5
+
+# case: extra
+Config.CheckpointIntervalZero found=None = deve ser pelo menos 1 quando policy.checkpointing.enabled é true; nenhum valor recebido
+Stages.PostStudyIdOutOfOrder start_date=date(2025, 1, 1) id=13 expected=None = o estágio que começa em 2025-01-01 tem id 13, mas o esperado é um id além do limite de i32 (o maior id de estágio do estudo + 1 + sua posição na ordem de start_date)
+Common.ReferenceCycle kind=ExpressionParameter path=[x, y, x] = ciclo de referências entre parâmetros escalares do tipo "expression" detectado: x -> y -> x
+Column.RetiredColumn name=reference_volume_hm3 instruction=ReferenceVolumeMoved = a coluna "reference_volume_hm3" não é mais lida; em vez disso, declare reference_volume em system/hydro_production_models.json
+ValidationReason EnergyConversion::DimensionMismatch = incompatibilidade de dimensão na conversão de energia: esperado 3 hydros, recebido 2 hydros
+ValidationReason ResolvedParameters::ExpressionCycle = os parâmetros de expressão formam um ciclo de referências ou dependem de um: 'a', 'b'
