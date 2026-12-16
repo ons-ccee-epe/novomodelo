@@ -295,5 +295,3 @@ Config.CheckpointIntervalZero found=None = deve ser pelo menos 1 quando policy.c
 Stages.PostStudyIdOutOfOrder start_date=date(2025, 1, 1) id=13 expected=None = o estágio que começa em 2025-01-01 tem id 13, mas o esperado é um id além do limite de i32 (o maior id de estágio do estudo + 1 + sua posição na ordem de start_date)
 Common.ReferenceCycle kind=ExpressionParameter path=[x, y, x] = ciclo de referências entre parâmetros escalares do tipo "expression" detectado: x -> y -> x
 Column.RetiredColumn name=reference_volume_hm3 instruction=ReferenceVolumeMoved = a coluna "reference_volume_hm3" não é mais lida; em vez disso, declare reference_volume em system/hydro_production_models.json
-ValidationReason EnergyConversion::DimensionMismatch = incompatibilidade de dimensão na conversão de energia: esperado 3 hydros, recebido 2 hydros
-ValidationReason ResolvedParameters::ExpressionCycle = os parâmetros de expressão formam um ciclo de referências ou dependem de um: 'a', 'b'

@@ -295,5 +295,3 @@ Config.CheckpointIntervalZero found=None = must be at least 1 when policy.checkp
 Stages.PostStudyIdOutOfOrder start_date=date(2025, 1, 1) id=13 expected=None = stage starting 2025-01-01 has id 13, expected an id beyond i32 (the largest study stage id + 1 + its position in start_date order)
 Common.ReferenceCycle kind=ExpressionParameter path=[x, y, x] = expression-parameter reference cycle detected: x -> y -> x
 Column.RetiredColumn name=reference_volume_hm3 instruction=ReferenceVolumeMoved = column "reference_volume_hm3" is no longer read; declare reference_volume in system/hydro_production_models.json instead
-ValidationReason EnergyConversion::DimensionMismatch = energy-conversion dimension mismatch: expected 3 hydros, got 2 hydros
-ValidationReason ResolvedParameters::ExpressionCycle = expression parameters form or depend on a reference cycle: 'a', 'b'
