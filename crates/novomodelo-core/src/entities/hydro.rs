@@ -255,8 +255,10 @@ pub enum HydroTurbineType {
 }
 
 /// One generating unit of a hydro unit group, injecting at its group's bus.
-/// A unit has no productivity: its generation and turbined-flow bounds are
-/// independent, with no conversion between them.
+///
+/// The generation and turbined-flow bounds are independent, and their compatibility is not
+/// checked: the productivity relating them belongs to the plant, so a formulation that reads
+/// both must check it.
 ///
 /// Minimum up time runs from switch-on to the next switch-off, and minimum down time from
 /// switch-off to the next switch-on. Both switches are instantaneous.
@@ -297,16 +299,18 @@ pub struct HydroUnitGroup {
     pub name: String,
     /// Bus to which this group's generation is injected.
     pub bus_id: EntityId,
-    /// Minimum electrical generation \[MW\].
+    /// Floor on the units' summed generation \[MW\]; not one machine's operating minimum, which each [`HydroUnit`] declares.
     pub min_generation_mw: f64,
     /// Maximum electrical generation \[MW\].
     pub max_generation_mw: f64,
-    /// Minimum turbined flow \[m³/s\].
+    /// Floor on the units' summed turbined flow \[m³/s\]; not one machine's operating minimum, which each [`HydroUnit`] declares.
     pub min_turbined_m3s: f64,
     /// Maximum turbined flow \[m³/s\].
     pub max_turbined_m3s: f64,
     /// Generating units of this group; empty means the group is modeled only in aggregate.
     /// The group's bounds floor and cap the units' summed generation and turbined flow.
+    /// The units are independent machines; operation as a pump-turbine or as a synchronous
+    /// condenser is not modeled by this field.
     #[cfg_attr(feature = "serde", serde(default))]
     pub units: Vec<HydroUnit>,
 }
@@ -366,7 +370,7 @@ pub struct Hydro {
     pub max_spillage_m3s: Option<f64>,
     /// Production function model for this plant.
     pub generation_model: HydroGenerationModel,
-    /// Minimum turbined flow \[m³/s\].
+    /// Floor on the plant's summed turbined flow \[m³/s\]; not one machine's operating minimum, which each [`HydroUnit`] declares.
     pub min_turbined_m3s: f64,
     /// Declared maximum turbined flow \[m³/s\].
     pub max_turbined_m3s: f64,
@@ -379,7 +383,7 @@ pub struct Hydro {
     /// productivity from this.
     #[cfg_attr(feature = "serde", serde(default))]
     pub specific_productivity_mw_per_m3s_per_m: Option<f64>,
-    /// Minimum electrical generation \[MW\].
+    /// Floor on the plant's summed generation \[MW\]; not one machine's operating minimum, which each [`HydroUnit`] declares.
     pub min_generation_mw: f64,
     /// Maximum electrical generation (installed capacity) \[MW\].
     pub max_generation_mw: f64,
