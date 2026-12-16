@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the
+  boundary pool, also those the source run deactivated; `active`, the default,
+  only the cuts it left active. The boundary summary of `novomodelo run` and
+  `novomodelo validate` counts the active cuts.
 - `exports.forward_passes` in `config.json` writes the forward passes of the
   training iterations it selects (`last`, `every` or `list`) to
   `training/forward_passes/`, in the layout of `simulation/`. It is refused when

@@ -65,7 +65,8 @@ pub(crate) mod windowed_history;
 
 pub use broadcast::{BroadcastComputedParameter, BroadcastParameterKind, BroadcastScalarParameter};
 pub use config::{
-    BoundaryPolicy, Config, EstimationConfig, OrderSelectionMethod, PolicyMode, parse_config,
+    BoundaryPolicy, BoundaryRowSet, Config, EstimationConfig, OrderSelectionMethod, PolicyMode,
+    parse_config,
 };
 pub use constraints::{
     AvailabilityError, BusPenaltyOverrideRow, ContractBoundsRow, GenericConstraintBoundsRow,

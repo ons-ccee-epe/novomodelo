@@ -21,6 +21,7 @@ use novomodelo_core::SamplingScheme;
 use novomodelo_core::System;
 use novomodelo_core::hydro_label;
 use novomodelo_io::BoundaryPolicy;
+use novomodelo_io::BoundaryRowSet;
 use novomodelo_io::Config;
 use novomodelo_io::EntitySlot;
 use novomodelo_io::GraphManifest;
@@ -826,6 +827,7 @@ pub struct BoundaryLoadRequest<'a> {
     hydros: &'a [Hydro],
     strict: bool,
     destination_inflow_scheme: Option<RawSamplingScheme>,
+    cut_set: BoundaryRowSet,
 }
 
 impl<'a> BoundaryLoadRequest<'a> {
@@ -851,6 +853,7 @@ impl<'a> BoundaryLoadRequest<'a> {
             hydros: &[],
             strict: false,
             destination_inflow_scheme: None,
+            cut_set: BoundaryRowSet::Active,
         }
     }
 
@@ -904,6 +907,12 @@ impl<'a> BoundaryLoadRequest<'a> {
             destination_inflow_scheme: Some(scheme),
             ..self
         }
+    }
+
+    /// Returns `self` with `cut_set` replaced.
+    #[must_use]
+    pub fn with_cut_set(self, cut_set: BoundaryRowSet) -> Self {
+        Self { cut_set, ..self }
     }
 }
 
@@ -1259,6 +1268,10 @@ fn check_topology_subset(
 /// whether the load itself proceeds, never a coefficient, a tally, or another
 /// reject.
 ///
+/// Under [`BoundaryRowSet::All`] every returned record is active; under
+/// [`BoundaryRowSet::Active`] each keeps the source's flag. `scored` is kept
+/// as read either way.
+///
 /// # Errors
 ///
 /// Returns [`SddpError::PolicySoftwareMismatch`] if the resolved checkpoint was
@@ -1323,6 +1336,7 @@ pub fn load_boundary_cuts(
         hydros,
         strict,
         destination_inflow_scheme,
+        cut_set,
     } = *request;
 
     let (index, stage_result) = read_boundary_pool(boundary_path, boundary_date)?;
@@ -1484,6 +1498,12 @@ pub fn load_boundary_cuts(
         )));
     }
 
+    if cut_set == BoundaryRowSet::All {
+        for record in &mut records {
+            record.is_active = true;
+        }
+    }
+
     Ok(ValidatedBoundaryCuts { records, report })
 }
 
@@ -1506,6 +1526,15 @@ impl ValidatedBoundaryCuts {
     #[must_use]
     pub fn report(&self) -> &BoundaryReconciliationReport {
         &self.report
+    }
+
+    /// The records whose active flag is set.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.records
+            .iter()
+            .filter(|record| record.is_active)
+            .count()
     }
 
     /// Reconstruct a validated set from records a peer rank produced with
@@ -1794,6 +1823,7 @@ pub fn reconcile_boundary_policy(
         .with_study_seasons(&study_seasons)
         .with_hydros(system.hydros())
         .with_strict(bp.strict)
+        .with_cut_set(bp.cut_set)
         .with_destination_inflow_scheme(raw_sampling_scheme(
             setup.inputs.scenario_libraries.training.inflow_scheme,
         )),

@@ -1215,12 +1215,13 @@ pub(crate) fn apply_training_policy_mode(
             format!("{OUTPUT_WRITE_ERROR_PREFIX}: failed to write boundary reconciliation: {e}")
         })?;
         inject_boundary_cuts(setup, &recon.cuts).map_err(boundary_phase_error)?;
-        let cut_count = recon.cuts.len();
         log_diagnostic(
             DiagnosticLevel::Info,
             &format!(
-                "boundary cuts: {cut_count} loaded from {} (priced at {})",
+                "boundary cuts: {} loaded from {} ({} active, priced at {})",
+                recon.cuts.len(),
                 recon.checkpoint_path.display(),
+                recon.cuts.active_count(),
                 recon.boundary_date
             ),
         );

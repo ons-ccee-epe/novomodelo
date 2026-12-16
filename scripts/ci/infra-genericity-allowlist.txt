@@ -16,6 +16,7 @@
 #   internal  a private name; renaming it changes no contract.
 #   word      the plain English word, not the algorithm.
 
+crates/novomodelo-io/src/config/policy.rs::cut_set  # contract
 crates/novomodelo-io/src/config/simulation.rs::cut_selection  # contract
 crates/novomodelo-io/src/config/simulation.rs::cut_set  # contract
 crates/novomodelo-io/src/config/simulation.rs::deserialize_cut_set  # internal
