@@ -125,14 +125,7 @@ pub(super) fn apply_training_policy(
                 message: format!("failed to write boundary reconciliation: {e}"),
             })?;
             if !ctx.quiet {
-                print_boundary_summary(
-                    &ctx.stdout,
-                    reconciled.cuts.len(),
-                    reconciled.cuts.active_count(),
-                    reconciled.boundary_date,
-                    &reconciled.checkpoint_path,
-                    reconciled.cuts.report(),
-                );
+                print_boundary_summary(&ctx.stdout, &reconciled);
             }
             for line in reconciled.cuts.report().detail_lines() {
                 tracing::debug!("{line}");

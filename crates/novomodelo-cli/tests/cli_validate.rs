@@ -1,6 +1,6 @@
 //! Integration tests for the `novomodelo validate` subcommand.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs;
 use std::path::Path;
@@ -1392,8 +1392,7 @@ fn boundary_cut_counts(dir: &Path) -> (usize, usize) {
         .and_then(|line| line.split_once(": "))
         .and_then(|(_, counts)| counts.strip_suffix(" active"))
         .and_then(|counts| counts.split_once(" cuts, "));
-    assert!(counts.is_some(), "no boundary counts in: {stdout}");
-    let (cuts, active) = counts.unwrap();
+    let (cuts, active) = counts.unwrap_or_else(|| panic!("no boundary counts in: {stdout}"));
     (cuts.parse().unwrap(), active.parse().unwrap())
 }
 

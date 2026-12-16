@@ -15,7 +15,9 @@ use std::fmt::Display;
 use std::ops::Add;
 use std::path::Path;
 
-use novomodelo_sddp::{BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport};
+use novomodelo_sddp::{
+    BoundaryReconciliation, BoundaryReconciliationReport, HydroModelSummary, ModelProvenanceReport,
+};
 
 fn hydro_model_summary_lines(summary: &HydroModelSummary) -> Vec<String> {
     vec![
@@ -321,15 +323,14 @@ fn boundary_summary_lines(
 }
 
 /// Print boundary-policy load summary to `out`.
-pub fn print_boundary_summary(
-    out: &Term,
-    loaded: usize,
-    active: usize,
-    boundary_date: NaiveDate,
-    path: &Path,
-    report: &BoundaryReconciliationReport,
-) {
-    for line in boundary_summary_lines(loaded, active, boundary_date, path, report) {
+pub fn print_boundary_summary(out: &Term, reconciled: &BoundaryReconciliation) {
+    for line in boundary_summary_lines(
+        reconciled.cuts.len(),
+        reconciled.cuts.active_count(),
+        reconciled.boundary_date,
+        &reconciled.checkpoint_path,
+        reconciled.cuts.report(),
+    ) {
         let _ = out.write_line(&line);
     }
 }
@@ -2175,7 +2176,10 @@ mod tests {
 
     use super::{BoundaryReconciliationReport, boundary_summary_lines, print_boundary_summary};
     use novomodelo_io::config::RawSamplingScheme;
-    use novomodelo_sddp::{AnticipatedCoverage, FamilyTally, ParOrderDifference};
+    use novomodelo_sddp::{
+        AnticipatedCoverage, BoundaryReconciliation, FamilyTally, ParOrderDifference,
+        ValidatedBoundaryCuts,
+    };
 
     fn make_reconciled_boundary_report() -> BoundaryReconciliationReport {
         BoundaryReconciliationReport {
@@ -2384,11 +2388,11 @@ mod tests {
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
         print_boundary_summary(
             &Term::buffered_stderr(),
-            10_000,
-            405,
-            boundary_date,
-            Path::new("/case/boundary"),
-            &report,
+            &BoundaryReconciliation {
+                cuts: ValidatedBoundaryCuts::from_broadcast_records(Vec::new()),
+                checkpoint_path: Path::new("/case/boundary").to_path_buf(),
+                boundary_date,
+            },
         );
 
         let s = boundary_summary_lines(

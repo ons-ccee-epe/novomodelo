@@ -31,6 +31,15 @@ VALID_CASE = str(_REPO_ROOT / "examples" / "1dtoy")
 
 _UNDATED_PRICED_STATE_DATE = -(2**31)
 
+_BOUNDARY_CUTS = re.compile(
+    r"boundary cuts: (?P<loaded>\d+) loaded from .* "
+    r"\((?P<active>\d+) active(?:, priced at (?P<date>\d{4}-\d{2}-\d{2}))?"
+)
+
+
+def _novomodelo_log(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+
 
 def _set_boundary_policy(
     case_dir: pathlib.Path,
@@ -96,16 +105,12 @@ def test_boundary_cut_set_all_loads_every_source_cut_active(
                 "simulation.enabled": False,
             },
         )
-        logged = "\n".join(
-            r.getMessage() for r in caplog.records if r.name == "novomodelo"
-        )
-        counts = re.search(
-            r"boundary cuts: (\d+) loaded from .* \((\d+) active", logged
-        )
+        logged = _novomodelo_log(caplog)
+        counts = _BOUNDARY_CUTS.search(logged)
         assert counts, (
             f"expected the boundary cut counts in the novomodelo log: {logged}"
         )
-        return int(counts.group(1)), int(counts.group(2))
+        return int(counts["loaded"]), int(counts["active"])
 
     cuts, active = logged_counts(None)
     assert active < cuts, "power: the source must have deactivated a boundary cut"
@@ -136,21 +141,18 @@ def test_boundary_load_reports_source_date_and_reconciliation(
     caplog.set_level(logging.INFO, logger="novomodelo")
     novomodelo.run.run(str(target_case), output_dir=str(target_output))
 
-    logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+    logged = _novomodelo_log(caplog)
     assert str(source_policy_dir) in logged, (
         f"expected the source path in the novomodelo log: {logged}"
     )
-    priced_at = re.search(r"priced at (\d{4}-\d{2}-\d{2})", logged)
-    assert priced_at, (
-        f"expected a 'priced at <date>' clause in the novomodelo log: {logged}"
-    )
-    counts = re.search(
-        r"boundary cuts: (\d+) loaded from .* \((\d+) active, priced at", logged
-    )
-    assert counts, (
+    boundary = _BOUNDARY_CUTS.search(logged)
+    assert boundary, (
         f"expected the loaded and active cut counts in the novomodelo log: {logged}"
     )
-    assert counts.group(1) == counts.group(2), (
+    assert boundary["date"], (
+        f"expected a 'priced at <date>' clause in the novomodelo log: {logged}"
+    )
+    assert boundary["loaded"] == boundary["active"], (
         f"every cut of a source run without cut selection is active: {logged}"
     )
     assert "boundary reconciliation:" in logged, (
@@ -166,9 +168,9 @@ def test_boundary_load_reports_source_date_and_reconciliation(
         f"expected {reconciliation_path} to be written"
     )
     envelope = json.loads(reconciliation_path.read_text(encoding="utf-8"))
-    assert envelope["boundary_date"] == priced_at.group(1), (
+    assert envelope["boundary_date"] == boundary["date"], (
         f"{reconciliation_path.name}: boundary_date {envelope['boundary_date']!r} "
-        f"must equal the logged priced-at date {priced_at.group(1)!r}"
+        f"must equal the logged priced-at date {boundary['date']!r}"
     )
     assert envelope["report"]["reconciled"] is True, (
         f"{reconciliation_path.name}: expected report.reconciled to be True, "
@@ -202,7 +204,7 @@ def test_boundary_load_strict_accepts_a_faithful_self_boundary(
         str(target_case), output_dir=str(tmp_path / "strict_target_output")
     )
 
-    logged = "\n".join(r.getMessage() for r in caplog.records if r.name == "novomodelo")
+    logged = _novomodelo_log(caplog)
     assert "boundary reconciliation:" in logged, (
         f"expected the reconciliation summary line in the novomodelo log: {logged}"
     )
