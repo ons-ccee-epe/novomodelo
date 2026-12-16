@@ -8,6 +8,8 @@
 //!   invariant-enforcement seam would let a driver bypass it.
 //! - `opening_solver` — the frozen-or-lazy dispatch over that solve, so the
 //!   `dynamic` method is a mode of the shared solve and not a separate site.
+//! - `stage_solve_prep` — the pin-and-bracket and opening-patch preparation every
+//!   solve site routes through, so each patches the LP identically.
 //! - `node_solve` — the per-node kernel (model load, prep, solve, stage cost,
 //!   outgoing state) behind grouped model/policy/basis descriptors.
 //! - `partition` — the deterministic static work partition every driver uses
@@ -18,6 +20,7 @@ pub(crate) mod opening_solver;
 pub(crate) mod partition;
 pub mod solver_phase;
 pub(crate) mod stage_solve;
+pub(crate) mod stage_solve_prep;
 
 pub(crate) use opening_solver::{LazyInputs, StageOpeningSolver};
 pub(crate) use partition::partition;

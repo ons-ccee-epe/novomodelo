@@ -77,7 +77,7 @@ The wrong-but-compiling alternatives:
 - reading `(Gᵀπ)(h)` from the scaled row duals without `row_scale`: every lag
   coefficient is off by the scales of its hydro's coupled rows.
 
-Read: `training/backward/duals_extraction.rs` (`extract_opening_duals`),
+Read: `cut/duals_extraction.rs` (`extract_opening_duals`),
 `solve/opening_solver.rs` (`StageOpeningSolver::read_resident_cut_duals`),
 `cut/chain_rule.rs` (`per_opening_coefficients_into`,
 `lag_coefficients_into`), `cut/fcf.rs`, `lp/indexer/cut_state_projection.rs`
@@ -86,7 +86,7 @@ Read: `training/backward/duals_extraction.rs` (`extract_opening_duals`),
 applies the negation. Pinned by
 `folded_state_duals_hold_only_the_columned_slots` and
 `folded_coupled_duals_sum_unscaled_base_row_duals_in_entry_order`
-(`training/backward/duals_extraction.rs`: the state duals hold the columned
+(`cut/duals_extraction.rs`: the state duals hold the columned
 slots only, divided by `col_scale`, and the coupled duals are the unscaled
 base-row duals summed in entry order);
 `per_opening_cut_matches_the_closed_form_on_a_par2_pair`,
@@ -304,7 +304,7 @@ The wrong-but-compiling alternatives:
   it appended, so a deactivated row keeps a stale bound;
 - writing the RHS at pin time only: no opening's noise reaches it.
 
-Read: `training/stage_solve_prep.rs` (`StageSolvePrep::patch_opening`),
+Read: `solve/stage_solve_prep.rs` (`StageSolvePrep::patch_opening`),
 `solve/opening_solver.rs` (`StageOpeningSolver::push_cut_rhs`), `cut/dcs.rs`
 (`ActiveCutRhs`), `training/lower_bound.rs` (`lb_cut_slots_into`),
 `test_support/bound_recording.rs` (`CutRowPushRecord`, the recorder's notion of
@@ -454,7 +454,7 @@ The wrong-but-compiling alternatives:
 Read: `lp/indexer/cut_state_projection.rs` (`CutStateProjection::lag_point`,
 `CutLagPoint`, `LagPointMode`, `LagPointRule`, `ChainRuleSlots::compose`),
 `setup/lag_points.rs` (`classify_lag_points`), `cut/chain_rule.rs`
-(`lag_coefficients_into`), `cut/rhs.rs`, `training/stage_solve_prep.rs`
+(`lag_coefficients_into`), `cut/rhs.rs`, `solve/stage_solve_prep.rs`
 (`StageSolvePrep::pin_and_bracket`, `BracketSource`, `PartialSumSource`,
 `closing_partial_sum`), `training/trajectory.rs` (`TrajectoryRecord`,
 `FrozenBrackets`), `training/backward/mod.rs` (`ForwardVisits`, `SlabLookup`,
@@ -486,7 +486,7 @@ Read: `lp/indexer/cut_state_projection.rs` (`CutStateProjection::lag_point`,
 the shifted point at every pool); the partial sum, in `training/trajectory.rs`,
 `a_record_holds_one_partial_sum_per_hydro_when_a_pool_is_closing` and
 `a_record_holds_no_partial_sum_when_no_pool_is_closing`, in
-`training/stage_solve_prep/tests.rs`,
+`solve/stage_solve_prep/tests.rs`,
 `a_given_partial_sum_source_reads_the_given_slice`,
 `a_live_partial_sum_source_reads_the_scratch_accumulator`,
 `a_closing_pin_accepts_a_given_partial_sum_of_every_hydro`,
@@ -530,7 +530,7 @@ pins, with the alias value differing from it);
 `the_bracket_slab_grows_only_when_the_templates_are_frozen` and
 `training_session_new_rejects_interior_branching_enumerated_at_world_ge_2`, the
 guard the rank-local partial sum rests on (`training/session/mod.rs`); and, in
-`training/stage_solve_prep/tests.rs`,
+`solve/stage_solve_prep/tests.rs`,
 `pin_folded_brackets_each_cut_row_from_the_raw_trial_state`,
 `pin_folded_slab_hit_equals_the_computed_brackets_and_does_not_count` and
 `pin_folded_slab_miss_equals_the_computed_brackets_and_counts`.
@@ -600,7 +600,7 @@ Read: `cut/rhs.rs` (the module documentation, `cut_brackets_into`,
 `training/trajectory.rs` (`FrozenBrackets`), `training/backward/lp_setup.rs`
 (`load_backward_lp`, `pin_child_lp`), `training/backward/mod.rs`
 (`reify_successor_outcomes`), `training/session/mod.rs`
-(`TrainingSession::run_iteration`), `training/stage_solve_prep.rs`
+(`TrainingSession::run_iteration`), `solve/stage_solve_prep.rs`
 (`StageSolvePrep::patch_opening`, `NoiseTermSource`), `solve/opening_solver.rs`
 (`StageOpeningSolver::push_cut_rhs`). Pinned by, in `cut/rhs.rs`,
 `bracket_accumulators_start_at_positive_zero`,
@@ -613,7 +613,7 @@ Read: `cut/rhs.rs` (the module documentation, `cut_brackets_into`,
 `shifted_dot_runs_in_ascending_slot_order` and
 `cut_rhs_from_noise_terms_equals_cut_rhs_into_bit_for_bit`;
 `open_folded_writes_cut_rhs_as_bracket_plus_noise_term`
-(`training/stage_solve_prep/tests.rs`); the cache bypass, in
+(`solve/stage_solve_prep/tests.rs`); the cache bypass, in
 `fpha_lag_study_trains_to_the_same_bits_with_the_solve_caches_bypassed`
 (`tests/cut_basis.rs`) and
 `compact_solve_cache_bypass_forces_the_miss_and_gives_the_cached_bits`
@@ -818,7 +818,7 @@ state too, with the same limitation and the same frozen reference (the lognormal
 section below).
 
 Read: `stochastic/noise.rs` (`realize_inflow`, `apply_inflow_slack_col_bounds`),
-`training/stage_solve_prep.rs` (`StageSolvePrep::patch_opening`),
+`solve/stage_solve_prep.rs` (`StageSolvePrep::patch_opening`),
 `lp/builder/columns.rs` (`fill_inflow_slack_columns`), `lp/builder/entries.rs`
 (`push_local_inflow_coupling`),
 `lp/builder/generic_constraints.rs` (`push_local_inflow_rate`),
@@ -1037,7 +1037,7 @@ Read: `crates/novomodelo-stochastic/src/par/evaluate.rs`
 (`evaluate_lognormal_noise_term_batch`, `add_noise_term_batch`),
 `stochastic/noise.rs` (`realize_inflow`), `training/session/mod.rs`
 (`reserve_for_pool_capacity`), `training/backward/opening_solve.rs`
-(`solve_backward_opening`), `training/stage_solve_prep.rs` (`NoiseTermSource`),
+(`solve_backward_opening`), `solve/stage_solve_prep.rs` (`NoiseTermSource`),
 `setup/mod.rs` (`reject_unsupported_combinations_under_lognormal`),
 `crates/novomodelo-sddp/src/validate_phases.rs` (`inflow_residual_warnings`),
 `crates/novomodelo-io/src/config/modeling.rs` (`InflowResidualDistribution`),
@@ -2925,7 +2925,7 @@ forward and backward passes do. Skipping the patch understates the bound (a
 real bug caught during D15). The patch inputs ride on `StageContext`
 (`ncs_max_gen`, `ncs_allow_curtailment`), the same struct every other solve
 site reads.
-Read: `training/lower_bound.rs`, `training/stage_solve_prep.rs`. Pinned by
+Read: `training/lower_bound.rs`, `solve/stage_solve_prep.rs`. Pinned by
 `lb_evaluate_stage_0_patches_ncs_bounds_per_opening` (`training/lower_bound.rs`).
 
 The lower bound patches stochastic load-balance rows the same way, through the
@@ -3811,10 +3811,10 @@ Read: `crates/novomodelo-sddp/src/config.rs`
 `run_one_backward_level`, `compute_one_backward_node`,
 `process_stage_backward`, `sync_stage_metadata`), `training/backward/mod.rs`
 (`SuccessorOutcomes`, `SuccessorChild`),
-`training/backward/duals_extraction.rs` (`extract_opening_duals`),
+`cut/duals_extraction.rs` (`extract_opening_duals`),
 `solve/opening_solver.rs` (`StageOpeningSolver::read_resident_cut_duals`),
 `training/backward/opening_solve.rs` (`solve_backward_opening`),
-`training/backward/binding_count.rs` (`count_binding_slots`,
+`cut/binding_count.rs` (`count_binding_slots`,
 `fold_slot_increments_into_sync`),
 `training/backward/by_scenario.rs` (`process_by_scenario_backward`),
 `training/backward/by_node.rs` (`process_stage_backward_by_node`),
@@ -3839,7 +3839,7 @@ pass with the switch on);
 (`training/backward/tests.rs`: with the switch off, a pool with lag slots still
 reads its cut-row pairs, and the stored cut carries their `Σ y·β` terms);
 `pure_cvar_counts_every_binding_opening_as_expectation_does`
-(`training/backward/tests.rs`); in `training/backward/duals_extraction.rs`,
+(`training/backward/tests.rs`); in `cut/duals_extraction.rs`,
 `folded_cut_pairs_skip_zero_duals_and_follow_lp_row_order`,
 `frozen_cut_dual_pairs_skip_zero_duals_of_either_sign`,
 `zero_free_pairs_leave_the_binding_counts_unchanged_at_a_zero_threshold`,
@@ -3851,7 +3851,7 @@ reads its cut-row pairs, and the stored cut carries their `Σ y·β` terms);
 (`workspace/workspace.rs`: a record with more pairs than the reservation keeps
 every pair, in order; a cap at the reservation fails it);
 `count_binding_slots_bumps_only_strictly_binding_pairs_in_the_child_region`
-(`training/backward/binding_count.rs`); and
+(`cut/binding_count.rs`); and
 `binding_activity_is_recorded_only_for_a_reader`
 (`tests/cut_basis.rs`: a `level1` run without a budget records nothing, a
 budget-only run and a `dynamic` run record, and a budget that evicts nothing
@@ -4405,7 +4405,7 @@ bound driving it to `0` (simulation), so the fix is byte-neutral there.
 
 Read: `cut/pool.rs` (`CutPool::has_prefix_cuts`, the flag's only formula),
 `solve/node_solve.rs` (`solve_stage_node`, which reads the flag from the stage's
-pool for the forward and the simulation alike), `simulation/pipeline.rs`
+pool for the forward and the simulation alike), `simulation/extraction.rs`
 (`extract_sim_stage_result`, which takes it as `include_terminal_theta`). Do NOT
 change `evaluate_lower_bound` (`training/lower_bound.rs`) — it is correct — and
 do NOT fold `θ` into the
@@ -4496,7 +4496,7 @@ takes the slot ranges from the leaf pool, which is wider:
 duals and panics, in a debug build at the state-dual length check when the
 columned slots differ.
 Read: `solve/node_solve.rs` (`solve_stage_node`),
-`training/backward/duals_extraction.rs` (`extract_opening_cut`,
+`cut/duals_extraction.rs` (`extract_opening_cut`,
 `ChainRuleStageInputs`), `lp/indexer/cut_state_projection.rs`
 (`ChainRuleSlots::compose`), `cut/chain_rule.rs` (`per_opening_coefficients_into`).
 Pinned by
@@ -5759,7 +5759,7 @@ Read: `lp/builder/entries.rs` (`fill_transit_bucket_definition_entries`,
 `fill_arc_release_block_entries`), `lp/builder/delivery_ring.rs`
 (`DeliveryRing::transit_buckets`), `lp/indexer/state_space.rs`
 (`StateSpace::state_to_lp_incoming_column`, `StateSpace::lp_column_for_state`),
-`training/backward/duals_extraction.rs` (`extract_opening_duals`), `cut/row.rs`
+`cut/duals_extraction.rs` (`extract_opening_duals`), `cut/row.rs`
 (`push_scaled_coefficient`, `push_cut_row`). Pinned by the bucket-arm
 column-resolution tests (outgoing resolves through the outgoing block, incoming
 resolves to the pinned column via an explicit arm, never the anticipated
@@ -6378,9 +6378,8 @@ Read: `crates/novomodelo-sddp/src/setup/mod.rs` (`ExtendedStageDates`,
 `stage_interval`, `bucket_arrival`, `extended_delivery_stages`),
 `crates/novomodelo-sddp/src/policy/policy_export.rs`
 (`build_stage_entity_manifest`),
-`crates/novomodelo-sddp/src/simulation/pipeline.rs` (`extract_sim_stage_result`),
 `crates/novomodelo-sddp/src/simulation/extraction.rs`
-(`extract_transit_buckets`, `extract_anticipated_lanes`).
+(`extract_sim_stage_result`, `extract_transit_buckets`, `extract_anticipated_lanes`).
 
 ### The ring axis: the delivery axis with the fixed post-horizon window excised
 

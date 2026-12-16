@@ -32,7 +32,7 @@ use crate::{
     noise::AccumSnapshot,
     setup::node_graph::{EnumeratedPlan, NodeGraph, NodeId, NodePos, StageIdx, TypedVec},
     simulation::{
-        pipeline::{SimLookups, SimStageIds},
+        extraction::{SimLookups, SimStageIds},
         types::SimulationStageResult,
     },
     solve::{
@@ -41,9 +41,9 @@ use crate::{
             BasisApply, FusedTerminalSlice, StageBasis, StageModel, StageNodeOutputs,
             StageNodeSolve, StagePolicy, StageRecording, TerminalTheta, solve_stage_node,
         },
+        stage_solve_prep::closing_partial_sum,
     },
     solver_stats::SolverStatsDelta,
-    training::stage_solve_prep::closing_partial_sum,
     trajectory::TrajectoryRecord,
     workspace::{BasisStore, CapturedBasis, ScratchBuffers, SolverWorkspace},
 };
@@ -456,12 +456,7 @@ where
     }
 
     let lookups = params.recording.map(|recording| {
-        SimLookups::build(
-            params.training_ctx.study_dims,
-            params.ctx.geometry_per_stage,
-            recording.extraction.hydro_cell_index,
-            recording.extraction.entity_counts.hydro_ids.len(),
-        )
+        SimLookups::for_extraction(params.training_ctx, params.ctx, recording.extraction)
     });
 
     let mut lp_solves = 0u64;
@@ -811,20 +806,7 @@ fn enumerated_stage_worker<S: SolverInterface + Send>(
         if let Some(partial_sum) = closing_partial_sum(lag_point, &ws.scratch.lag_accumulator) {
             visit.partial_sum.extend_from_slice(partial_sum);
         }
-        let ids = recorded.map(|_| {
-            #[expect(
-                clippy::cast_sign_loss,
-                reason = "declared study stage ids are non-negative"
-            )]
-            let stage_id_u32 = params.ctx.study_stage_id(t) as u32;
-            SimStageIds {
-                t,
-                stage_id_u32,
-                scenario_id: s32,
-                node,
-                node_id: node_graph.node_ids[node],
-            }
-        });
+        let ids = recorded.map(|_| SimStageIds::at(params.ctx, node_graph, t, node, s32));
         let recording = recorded
             .zip(ids.as_ref())
             .map(|((rec, lookups), ids)| StageRecording {

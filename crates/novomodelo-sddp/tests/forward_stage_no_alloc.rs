@@ -11,7 +11,6 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -21,9 +20,12 @@ use novomodelo_sddp::test_support::{
 };
 
 mod common;
+#[path = "common/counting_alloc.rs"]
+mod counting_alloc;
 use common::in_code_studies::{FphaLagOptions, fpha_lag_study_with};
 use common::stored_cut_oracles::apply_oracle_config;
 use common::{StubComm, build_setup_in_code_with_models};
+use counting_alloc::CountingAllocator;
 
 const THREADS: usize = 2;
 const FORWARD_PASSES: u32 = 4;
@@ -32,8 +34,6 @@ const K_FAN_WIDTH: usize = 3;
 const MAX_WARM_UP_ITERATIONS: u32 = 5;
 const SAMPLED_MEASURED_PASSES: u32 = 2;
 const MAX_ITERATIONS: u32 = MAX_WARM_UP_ITERATIONS + 1 + SAMPLED_MEASURED_PASSES;
-
-struct CountingAllocator;
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -44,31 +44,8 @@ fn count_alloc() {
     }
 }
 
-// SAFETY: every method is a verbatim forward to `System`, which upholds
-// `GlobalAlloc`'s contract on its own; this wrapper only adds a counter
-// increment around the call.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_alloc();
-        // SAFETY: `layout` is forwarded unchanged to `System::alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr`/`layout` are forwarded unchanged to `System::dealloc`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count_alloc();
-        // SAFETY: `ptr`/`layout`/`new_size` are forwarded unchanged to
-        // `System::realloc`.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: CountingAllocator = CountingAllocator::new(count_alloc);
 
 fn arm() {
     ALLOC_COUNT.store(0, Ordering::Relaxed);

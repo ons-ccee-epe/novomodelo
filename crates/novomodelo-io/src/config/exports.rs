@@ -413,29 +413,26 @@ mod tests {
     }
 
     #[test]
-    fn last_selection_parses_its_count() {
-        assert_eq!(
-            parsed_selection(r#"{"method": "last", "count": 3}"#),
-            IterationSelection::Last { count: 3 }
-        );
-    }
-
-    #[test]
-    fn every_selection_parses_its_interval() {
-        assert_eq!(
-            parsed_selection(r#"{"method": "every", "interval_iterations": 2}"#),
-            IterationSelection::Every {
-                interval_iterations: 2
-            }
-        );
-    }
-
-    #[test]
-    fn list_selection_parses_its_values() {
-        assert_eq!(
-            parsed_selection(r#"{"method": "list", "values": [1, 4]}"#),
-            IterationSelection::List { values: vec![1, 4] }
-        );
+    fn each_selection_method_parses_its_fields() {
+        let rows = [
+            (
+                r#"{"method": "last", "count": 3}"#,
+                IterationSelection::Last { count: 3 },
+            ),
+            (
+                r#"{"method": "every", "interval_iterations": 2}"#,
+                IterationSelection::Every {
+                    interval_iterations: 2,
+                },
+            ),
+            (
+                r#"{"method": "list", "values": [1, 4]}"#,
+                IterationSelection::List { values: vec![1, 4] },
+            ),
+        ];
+        for (json, expected) in rows {
+            assert_eq!(parsed_selection(json), expected, "selection {json}");
+        }
     }
 
     #[test]

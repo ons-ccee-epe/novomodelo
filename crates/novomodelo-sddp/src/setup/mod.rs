@@ -56,7 +56,7 @@ use crate::bucket_topology;
 use crate::config::LoopParams;
 #[cfg(any(test, feature = "test-support"))]
 use crate::forward::ForwardRecorder;
-use crate::forward::RecordedIterations;
+use crate::forward::resolve_exported_iterations;
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -173,7 +173,7 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Threaded into [`StageExtraction`](crate::simulation::StageExtraction).
+    /// Threaded into [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
@@ -261,11 +261,11 @@ pub struct StudySetup {
     pub(crate) hydro_min_storage_hm3: Vec<f64>,
 
     /// Production functions and lateral terms threaded into the simulation's
-    /// [`StageExtraction`](crate::simulation::StageExtraction).
+    /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) simulation_tailrace: SimulationTailrace,
 
     /// The simulation dual families to export, threaded into the simulation's
-    /// [`StageExtraction`](crate::simulation::StageExtraction).
+    /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) duals_export: DualsExportConfig,
 
     /// The bases and trial states of a loaded checkpoint, set by
@@ -561,7 +561,7 @@ impl StudySetup {
         let forward_pass_iterations = config
             .forward_pass_iterations
             .as_ref()
-            .map(|selection| RecordedIterations::resolve(selection, &loop_params.stopping_rules));
+            .map(|selection| resolve_exported_iterations(selection, &loop_params.stopping_rules));
 
         Ok(Self {
             inputs: SolveInputs {

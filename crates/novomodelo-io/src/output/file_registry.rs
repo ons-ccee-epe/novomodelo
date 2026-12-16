@@ -516,7 +516,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field};
 
     use super::*;
-    use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, with_forward_pass_identity};
+    use crate::output::schemas::{OUTPUT_SCHEMAS, schema_entry, with_forward_pass_identity};
     use crate::output::simulation_writer::simulation_family_subpaths;
     use crate::validation::structural::input_file_relative_paths;
 
@@ -668,10 +668,6 @@ mod tests {
         }
     }
 
-    fn schema_row(name: &str) -> Option<&'static SchemaRegistryEntry> {
-        OUTPUT_SCHEMAS.iter().find(|entry| entry.name == name)
-    }
-
     fn check_forward_pass_row(
         row: &FileRegistryEntry,
         partition: &[&str],
@@ -689,7 +685,7 @@ mod tests {
         if row.phase != WritePhase::Training {
             problems.push(format!("{path}: phase {:?}, expected Training", row.phase));
         }
-        let (Some(derived), Some(source)) = (schema_row(row.schema), schema_row(source_schema))
+        let (Some(derived), Some(source)) = (schema_entry(row.schema), schema_entry(source_schema))
         else {
             problems.push(format!(
                 "{path}: schema {:?} or its source {source_schema:?} has no OUTPUT_SCHEMAS row",

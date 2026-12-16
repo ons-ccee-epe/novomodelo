@@ -276,7 +276,7 @@ pub fn print_provenance_summary(out: &Term, report: &ModelProvenanceReport) {
 }
 
 /// Wording is independent of [`BoundaryReconciliationReport::summary_line`]
-/// (the "N source slots dropped" line `novomodelo validate` prints); totals come from
+/// (the line `novomodelo validate` prints); totals come from
 /// [`BoundaryReconciliationReport::tally_totals`].
 fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> String {
     if !report.reconciled {
@@ -284,12 +284,8 @@ fn format_boundary_reconciliation_row(report: &BoundaryReconciliationReport) -> 
     }
     let totals = report.tally_totals();
     format!(
-        "{} copied, {} fanned out, {} filled from storage, {} defaulted to 0.0, {} dropped",
-        totals.copy,
-        totals.fan_out,
-        totals.filled_from_storage,
-        totals.default_zero,
-        totals.dropped_source
+        "{} copied, {} mapped by date, {} filled from storage, {} defaulted to 0.0",
+        totals.copy, totals.fan_out, totals.filled_from_storage, totals.default_zero
     )
 }
 
@@ -308,6 +304,12 @@ fn boundary_summary_lines(
             format_boundary_reconciliation_row(report)
         ),
     ];
+    if let Some(line) = report.dropped_source_line() {
+        lines.push(format!(
+            "  Dropped:        {}",
+            console::style(line).yellow()
+        ));
+    }
     lines.extend(
         report
             .par_order_difference_lines()
@@ -2208,8 +2210,9 @@ mod tests {
     fn format_boundary_summary_reconciled_renders_house_style() {
         let report = make_reconciled_boundary_report();
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
-        let s = boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report)
-            .join("\n");
+        let lines =
+            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+        let s = lines.join("\n");
 
         assert!(
             s.contains("Boundary policy"),
@@ -2223,12 +2226,70 @@ mod tests {
             s.contains("Source:         /case/boundary"),
             "output must contain the aligned 'Source:' row, got: {s}"
         );
+        assert_eq!(
+            lines[3],
+            "  Reconciliation: 2184 copied, 7 mapped by date, 3 filled from storage, 5 defaulted \
+             to 0.0",
+            "the reconciliation row carries the mapped tally only, got: {s}"
+        );
+    }
+
+    #[test]
+    fn format_boundary_summary_puts_the_dropped_row_after_the_reconciliation_row() {
+        let report = make_reconciled_boundary_report();
+        let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
+
+        let lines =
+            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
+        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
         assert!(
-            s.contains(
-                "Reconciliation: 2184 copied, 7 fanned out, 3 filled from storage, 5 defaulted to \
-                 0.0, 2 dropped"
-            ),
-            "output must contain the compact reconciliation tally, got: {s}"
+            lines[4].contains(&report.dropped_source_line().unwrap()),
+            "{lines:?}"
+        );
+
+        let without_drop = BoundaryReconciliationReport {
+            transit_bucket: FamilyTally {
+                filled_from_storage: 3,
+                ..FamilyTally::default()
+            },
+            ..report
+        };
+        let lines = boundary_summary_lines(
+            10_000,
+            boundary_date,
+            Path::new("/case/boundary"),
+            &without_drop,
+        );
+        assert!(
+            lines.iter().all(|line| !line.contains("Dropped:")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn format_boundary_summary_hides_par_order_differences_under_the_external_scheme() {
+        let report = BoundaryReconciliationReport {
+            par_order_differences: vec![ParOrderDifference {
+                hydro_id: 1,
+                season: 0,
+                source_order: 4,
+                destination_order: 2,
+            }],
+            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            ..make_reconciled_boundary_report()
+        };
+        let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
+
+        let lines =
+            boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
+
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.contains("PAR order")),
+            "{lines:?}"
         );
     }
 
@@ -2249,7 +2310,7 @@ mod tests {
                     destination_order: 1,
                 },
             ],
-            destination_inflow_scheme: Some(RawSamplingScheme::External),
+            destination_inflow_scheme: Some(RawSamplingScheme::OutOfSample),
             ..make_reconciled_boundary_report()
         };
         let boundary_date = NaiveDate::from_ymd_opt(2031, 12, 1).unwrap();
@@ -2257,19 +2318,20 @@ mod tests {
         let lines =
             boundary_summary_lines(10_000, boundary_date, Path::new("/case/boundary"), &report);
 
-        assert_eq!(lines.len(), 4 + 1 + 2);
+        assert_eq!(lines.len(), 4 + 1 + 1 + 2);
         assert!(lines[3].starts_with("  Reconciliation: "), "{lines:?}");
-        assert_eq!(
-            lines[4],
-            "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
-             unchanged (destination inflow scheme: external)"
-        );
+        assert!(lines[4].starts_with("  Dropped:        "), "{lines:?}");
         assert_eq!(
             lines[5],
-            "    hydro 1 season 0: source order 4, destination order 2"
+            "  PAR order differs from the source at 2 hydro-season pair(s); cuts loaded \
+             unchanged (destination inflow scheme: out_of_sample)"
         );
         assert_eq!(
             lines[6],
+            "    hydro 1 season 0: source order 4, destination order 2"
+        );
+        assert_eq!(
+            lines[7],
             "    hydro 3 season 1: source order 3, destination order 1"
         );
     }

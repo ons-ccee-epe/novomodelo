@@ -60,6 +60,9 @@ use crate::StudySetup;
 use crate::bucket_topology::{TransitBucketTopology, build_transit_bucket_topology};
 use crate::context::{StageContext, TrainingContext};
 use crate::cut::chain_rule::ChainRuleScratch;
+use crate::cut::duals_extraction::{
+    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+};
 use crate::cut::pool::CutPool;
 use crate::cut::row::fill_cut_rows;
 use crate::error::SddpError;
@@ -99,18 +102,17 @@ use crate::setup::{ResolvedStateLayout, resolve_state_layout};
 use crate::solve::StageOpeningSolver;
 use crate::solve::solver_phase::SolverProfiles;
 use crate::solve::stage_solve::assemble_outgoing_state;
+use crate::solve::stage_solve_prep::{
+    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
+};
 #[cfg(test)]
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use crate::time_value::{PostStudyResolved, TimeValue};
 use crate::training::backward::{
-    ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, by_node_block_count,
-    extract_opening_cut, fill_external_opening_noise, resolve_block_size,
+    by_node_block_count, fill_external_opening_noise, resolve_block_size,
 };
 use crate::training::forward::ForwardResult;
 use crate::training::session::TrainingSession;
-use crate::training::stage_solve_prep::{
-    PartialSumSource, SingleSolvePrepParams, StageSolvePrep, StateSource,
-};
 use crate::trajectory::TrajectoryRecord;
 use crate::workspace::{ScratchBuffers, SolverWorkspace, WorkspaceSizing};
 use novomodelo_core::scenario::{ExternalLoadRow, ExternalScenarioRow};
@@ -130,7 +132,6 @@ pub mod table_resolution;
 pub mod template_structure;
 pub mod unmigrated_inputs;
 
-pub use crate::training::session::ForwardObservation;
 pub use table_resolution::{build_with_resolved_tables, resolved_tables};
 
 pub(crate) mod ctx_fixture;
@@ -2153,6 +2154,18 @@ pub fn opening_cut_for_probe<S: SolverInterface + Send>(
     Ok(())
 }
 
+/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
+/// when the estimator in use takes no such input.
+#[derive(Debug)]
+pub struct ForwardObservation {
+    /// This rank's per-pass trajectory costs.
+    pub scenario_costs: Vec<f64>,
+    /// The path weights of an enumerated traversal under the risk-neutral bound.
+    pub path_weights: Vec<f64>,
+    /// The per-path per-stage costs of the nested-risk bound, path-major.
+    pub stage_costs: Vec<f64>,
+}
+
 /// A training session whose iteration phases run one at a time, so a test can arm a counter around the backward phase alone.
 pub struct BackwardPhaseProbe<'a, C: Communicator> {
     session: TrainingSession<'a, ActiveSolver, C>,
@@ -2187,7 +2200,13 @@ impl<C: Communicator> BackwardPhaseProbe<'_, C> {
         &mut self,
         iteration: u64,
     ) -> Result<ForwardObservation, SddpError> {
-        self.session.run_forward_phase_observed(iteration)
+        let (forward_result, _, _) = self.session.run_forward_phase(iteration)?;
+        let (path_weights, stage_costs) = self.session.upper_bound_inputs();
+        Ok(ForwardObservation {
+            scenario_costs: forward_result.scenario_costs,
+            path_weights: path_weights.to_vec(),
+            stage_costs: stage_costs.to_vec(),
+        })
     }
 
     /// Runs the rank-local forward pass alone, without synchronisation.

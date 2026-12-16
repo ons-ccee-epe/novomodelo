@@ -17,7 +17,7 @@ use crate::{
     config::{CutManagementConfig, EventConfig, LoopConfig, TrainingConfig},
     error::SddpError,
     simulation::{
-        SimulationOutputSpec, SimulationTailrace, StageExtraction, TransitSeedInputs,
+        SimulationOutputSpec, SimulationTailrace, StudyExtractionInputs, TransitSeedInputs,
         error::SimulationError, extraction::TransitSeedArc, pipeline::SimulationRunResult,
         types::SimulationScenarioResult,
     },
@@ -280,7 +280,7 @@ impl StudySetup {
 
     /// The study-level inputs per-stage result extraction reads.
     #[must_use]
-    pub fn stage_extraction(&self) -> StageExtraction<'_> {
+    pub fn stage_extraction(&self) -> StudyExtractionInputs<'_> {
         stage_extraction_of(
             &self.inputs,
             &self.simulation_tailrace,
@@ -379,8 +379,8 @@ fn stage_extraction_of<'a>(
     hydro_min_storage_hm3: &'a [f64],
     extended_stage_dates: &'a ExtendedStageDates,
     duals_export: &'a DualsExportConfig,
-) -> StageExtraction<'a> {
-    StageExtraction {
+) -> StudyExtractionInputs<'a> {
+    StudyExtractionInputs {
         block_hours_per_stage: &inputs.stage_data.stage_templates.block_hours_per_stage,
         entity_counts: &inputs.stage_data.entity_counts,
         generic_constraint_row_entries: &inputs

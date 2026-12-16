@@ -3410,6 +3410,7 @@ mod dcs_forward {
             &training_ctx,
             &key,
             &mut records,
+            None,
         )
         .expect("forward stage solve must succeed");
         // The lazy-solve scratch accumulates scoring wall time only when
@@ -3758,6 +3759,7 @@ mod transit_bucket_copy_gap {
             &training_ctx,
             &key,
             &mut records,
+            None,
         )
         .expect("bucket forward stage solve must succeed");
 

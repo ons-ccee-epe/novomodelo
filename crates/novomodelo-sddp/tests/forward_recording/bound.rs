@@ -8,7 +8,8 @@ use std::thread;
 
 use novomodelo_io::Config;
 use novomodelo_io::config::{BackwardScheduler, StoppingRuleConfig, TrainingSelection};
-use novomodelo_sddp::forward::{ForwardPassRecord, ForwardRecorder, RecordedIterations};
+use novomodelo_io::output::ExportedIterations;
+use novomodelo_sddp::forward::{ForwardPassRecord, ForwardRecorder};
 use novomodelo_sddp::test_support::{
     ForwardObservation, attach_forward_recorder, with_backward_phase_probe,
 };
@@ -54,7 +55,7 @@ fn train_observing(mut setup: StudySetup) -> Observed {
     let drain = thread::spawn(move || rx.into_iter().collect::<Vec<ForwardPassRecord>>());
     attach_forward_recorder(
         &mut setup,
-        ForwardRecorder::new(RecordedIterations::All, tx),
+        ForwardRecorder::new(ExportedIterations::Rolling { count: u64::MAX }, tx),
     );
     let observations = with_backward_phase_probe(
         &mut setup,

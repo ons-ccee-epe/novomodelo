@@ -21,7 +21,6 @@ from _novomodelo_cli import run_cli
 from _output_compare import (
     CLOCK_JSON_POINTERS,
     CLOCK_PARQUET_COLUMNS,
-    CONTENT_EXEMPT_PREFIXES,
     drop_masked,
     json_mismatches,
     parquet_mismatches,
@@ -34,6 +33,8 @@ _FORWARD_PASSES = {"iterations": {"method": "list", "values": [1, 2]}}
 _SIDES = ("key-off", "key-on")
 _EXPORT_DIR = "training/forward_passes/"
 _EXPORT_DICTIONARY = "training/dictionaries/forward_passes.csv"
+# The checkpoint manifest embeds `created_at`.
+_POLICY_MANIFEST = "policy/manifest.bin"
 
 
 def _run_deck(
@@ -78,7 +79,7 @@ def _key_off_mismatches(
         off_path, on_path = off_dir / rel, on_dir / rel
         if not on_path.is_file():
             mismatches.append(f"{rel}: missing in key-on")
-        elif rel.startswith(CONTENT_EXEMPT_PREFIXES):
+        elif rel == _POLICY_MANIFEST:
             compared["exempt"] += 1
         elif rel.endswith(".json"):
             masked = CLOCK_JSON_POINTERS.get(rel, ())
@@ -89,9 +90,7 @@ def _key_off_mismatches(
             mismatches.extend(json_mismatches(off_doc, on_doc, rel, sides=_SIDES))
             compared["json"] += 1
         elif rel.endswith(".parquet"):
-            off_table, on_table = (
-                pq.read_table(p).replace_schema_metadata() for p in (off_path, on_path)
-            )
+            off_table, on_table = (pq.read_table(p) for p in (off_path, on_path))
             mismatches.extend(
                 f"{rel}: {line}"
                 for line in parquet_mismatches(

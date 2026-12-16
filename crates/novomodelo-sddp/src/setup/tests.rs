@@ -9,7 +9,6 @@ use super::{
 use crate::SddpError;
 use crate::block_clock::M3S_TO_HM3;
 use crate::build_generic_constraint_echo;
-use crate::forward::RecordedIterations;
 use crate::hydro_models::{PrepareHydroModelsResult, ProductionModelSet, ResolvedProductionModel};
 use crate::lp::builder::StageGeometry;
 use crate::lp::indexer::{
@@ -22,6 +21,7 @@ use crate::test_support::builders::{
 };
 use crate::time_value::{DeliveryCalendar, WaterDeliveryBasis};
 use novomodelo_io::constraints::ScenarioLayer;
+use novomodelo_io::output::ExportedIterations;
 use novomodelo_io::test_support::{case_artifacts_for_partial_case, owned_piece_defaults};
 use novomodelo_stochastic::par::precompute::PrecomputedPar;
 use novomodelo_stochastic::season_cast::StageCalendar;
@@ -501,7 +501,9 @@ fn the_forward_pass_schedule_resolves_against_the_run_rules() {
     let setup = minimal_study_setup(&config_exporting_the_last_two_iterations());
     assert_eq!(
         setup.forward_pass_iterations(),
-        Some(&RecordedIterations::Listed(vec![9, 10]))
+        Some(&ExportedIterations::Listed {
+            values: vec![9, 10]
+        })
     );
 }
 
@@ -517,7 +519,9 @@ fn a_resume_point_leaves_the_forward_pass_schedule_unchanged() {
     setup.set_resume_point(4, vec![0.0; 4]);
     assert_eq!(
         setup.forward_pass_iterations(),
-        Some(&RecordedIterations::Listed(vec![9, 10]))
+        Some(&ExportedIterations::Listed {
+            values: vec![9, 10]
+        })
     );
 }
 
@@ -1927,7 +1931,15 @@ fn infeasible_lazy_stage_solve_log(setup: &StudySetup) -> String {
     records[0].node_id = graph.node_ids[root];
 
     error_log_of(|| {
-        let result = run_forward_stage(ws, &mut slices[0], &ctx, &training_ctx, &key, &mut records);
+        let result = run_forward_stage(
+            ws,
+            &mut slices[0],
+            &ctx,
+            &training_ctx,
+            &key,
+            &mut records,
+            None,
+        );
         assert!(
             matches!(
                 result,

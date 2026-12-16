@@ -9,6 +9,7 @@ use novomodelo_core::System;
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_io::EntitySlot;
+use novomodelo_io::output::ExportedIterations;
 
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_io::config::BackwardScheduler;
@@ -21,7 +22,6 @@ use crate::{
     context::{StageContext, TrainingContext},
     cut::FutureCostFunction,
     energy_conversion::EnergyConversionSet,
-    forward::RecordedIterations,
     indexer::StateSpace,
     policy::orchestration::{CheckpointLayout, CheckpointParams, PeriodicCheckpoint},
     simulation::SimulationConfig,
@@ -50,7 +50,7 @@ impl StudySetup {
     ///
     /// Every rank computes the same value from the broadcast config.
     #[must_use]
-    pub fn forward_pass_iterations(&self) -> Option<&RecordedIterations> {
+    pub fn forward_pass_iterations(&self) -> Option<&ExportedIterations> {
         self.events.forward_pass_iterations.as_ref()
     }
 

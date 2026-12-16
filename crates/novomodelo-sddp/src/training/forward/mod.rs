@@ -48,7 +48,8 @@ mod stats_aggregation;
 mod tests;
 
 pub use delta_cut_batch::build_delta_cut_row_batch_into;
-pub use recording::{ForwardPassRecord, ForwardRecorder, RecordedIterations};
+pub(crate) use recording::resolve_exported_iterations;
+pub use recording::{ForwardPassRecord, ForwardRecorder};
 pub use sampler::build_sampler_from_ctx;
 pub use stats_aggregation::{ForwardBound, ForwardGatherScratch, NestedUbScratch, sync_forward};
 
@@ -56,7 +57,7 @@ pub(crate) use basis_capture::{capture_forward_basis, write_capture_metadata};
 pub use enumerated::EnumeratedForwardScratch;
 pub(crate) use enumerated::{EnumeratedForwardResult, EnumeratedParams, run_enumerated_forward};
 pub(crate) use recording::ForwardRecording;
-pub(crate) use stage_solve::{run_forward_stage, run_forward_stage_recorded};
+pub(crate) use stage_solve::run_forward_stage;
 
 /// Local statistics from one rank's forward pass.
 ///

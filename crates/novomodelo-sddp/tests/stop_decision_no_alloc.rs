@@ -6,7 +6,6 @@
 
 #![allow(clippy::expect_used)]
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
@@ -16,38 +15,17 @@ use novomodelo_sddp::{
     ConvergenceMonitor, MonitorState, StoppingMode, StoppingRule, StoppingRuleSet, SyncResult,
 };
 
-struct CountingAllocator;
+#[path = "common/counting_alloc.rs"]
+mod counting_alloc;
+use counting_alloc::CountingAllocator;
 
 thread_local! {
     // Per thread: the test harness allocates on its own thread while a test runs.
     static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-// SAFETY: every method is a verbatim forward to `System`, which upholds
-// `GlobalAlloc`'s contract on its own; this wrapper only adds a counter
-// increment around the call.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count_alloc();
-        // SAFETY: `layout` is forwarded unchanged to `System::alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr`/`layout` are forwarded unchanged to `System::dealloc`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        count_alloc();
-        // SAFETY: `ptr`/`layout`/`new_size` are forwarded unchanged to
-        // `System::realloc`.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+static ALLOCATOR: CountingAllocator = CountingAllocator::new(count_alloc);
 
 fn count_alloc() {
     ALLOC_COUNT.with(|count| count.set(count.get() + 1));

@@ -248,25 +248,13 @@ impl SddpError {
                 LoadError::ParseError { .. }
                 | LoadError::SchemaError { .. }
                 | LoadError::ConstraintError { .. },
-            )
-            | Self::CheckpointWrite {
-                source: OutputError::ForeignEntry { .. },
-                ..
-            }
-            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed {
-                source: OutputError::ForeignEntry { .. },
-                ..
-            }) => ErrorClass::InvalidInput,
+            ) => ErrorClass::InvalidInput,
             Self::PolicySoftwareMismatch { .. } => ErrorClass::IncompatiblePolicy,
-            Self::Io(LoadError::IoError { .. })
-            | Self::CheckpointWrite {
-                source: OutputError::IoError { .. },
-                ..
+            Self::Io(LoadError::IoError { .. }) => ErrorClass::Io,
+            Self::CheckpointWrite { source, .. }
+            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed { source, .. }) => {
+                output_class(source)
             }
-            | Self::ForwardPassExport(ForwardPassExportError::WriteFailed {
-                source: OutputError::IoError { .. },
-                ..
-            }) => ErrorClass::Io,
             Self::Infeasible { .. }
             | Self::Solver(_)
             | Self::Simulation(
@@ -281,24 +269,20 @@ impl SddpError {
             | Self::WireVersionMismatch { .. }
             | Self::BasisShapeMismatch { .. }
             | Self::UnresolvedGenericCapacity { .. }
-            | Self::CheckpointWrite {
-                source:
-                    OutputError::SerializationError { .. }
-                    | OutputError::SchemaError { .. }
-                    | OutputError::ManifestError { .. },
-                ..
+            | Self::ForwardPassExport(ForwardPassExportError::ReceiverClosed { .. }) => {
+                ErrorClass::Internal
             }
-            | Self::ForwardPassExport(
-                ForwardPassExportError::ReceiverClosed { .. }
-                | ForwardPassExportError::WriteFailed {
-                    source:
-                        OutputError::SerializationError { .. }
-                        | OutputError::SchemaError { .. }
-                        | OutputError::ManifestError { .. },
-                    ..
-                },
-            ) => ErrorClass::Internal,
         }
+    }
+}
+
+fn output_class(err: &OutputError) -> ErrorClass {
+    match err {
+        OutputError::ForeignEntry { .. } => ErrorClass::InvalidInput,
+        OutputError::IoError { .. } => ErrorClass::Io,
+        OutputError::SerializationError { .. }
+        | OutputError::SchemaError { .. }
+        | OutputError::ManifestError { .. } => ErrorClass::Internal,
     }
 }
 
@@ -901,17 +885,11 @@ mod tests {
 
     #[test]
     fn forward_pass_export_errors_take_the_class_of_their_cause() {
-        let table = [(
-            ForwardPassExportError::ReceiverClosed {
-                iteration: 4,
-                forward_pass: 1,
-            },
-            ErrorClass::Internal,
-        )];
-        for (err, class) in table {
-            let err = SddpError::from(err);
-            assert_eq!(err.class(), class, "{err}");
-        }
+        let err = SddpError::from(ForwardPassExportError::ReceiverClosed {
+            iteration: 4,
+            forward_pass: 1,
+        });
+        assert_eq!(err.class(), ErrorClass::Internal, "{err}");
     }
 
     #[test]

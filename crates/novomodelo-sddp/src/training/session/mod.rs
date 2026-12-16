@@ -22,13 +22,15 @@ use self::rank_distribution::RankDistribution;
 use self::results::TrainingResults;
 use self::runtime::RuntimeHandles;
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 use std::time::Instant;
 
 use novomodelo_comm::{Communicator, ReduceOp, per_rank_counts};
 use novomodelo_core::{PoolRowCounts, TrainingEvent};
 use novomodelo_solver::SolverInterface;
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardRecorder;
 use crate::{
     CutPool, SddpError, SolverProfiles, TrainingConfig,
     backward::BackwardResult,
@@ -39,15 +41,17 @@ use crate::{
     cut::row::build_cut_row_batch_into,
     cut_selection::CutActivityUpdates,
     cut_sync::CutSyncBuffers,
-    forward::{ForwardBound, ForwardRecorder, ForwardResult, SyncResult, sync_forward},
+    forward::{
+        ForwardBound, ForwardPassRecord, ForwardRecording, ForwardResult, SyncResult, sync_forward,
+    },
     forward_pass_state::{ForwardPassInputs, ForwardPassState},
     lower_bound::{LbEvalScratchBundle, evaluate_lower_bound, lb_root_pool},
     policy::orchestration::CheckpointState,
     rank_reconcile::{StopInputs, agree_stop_inputs, reconcile_error_flag, reconcile_result},
     risk_measure::{RiskMeasure, uniform_effective_measure},
-    setup::NodeGraph,
     setup::node_graph::{NodePos, StageIdx, Traversal, enumerated_requires_state_exchange},
-    simulation::pipeline::{StageExtraction, TransitSeedInputs},
+    setup::{ForwardCapture, NodeGraph},
+    simulation::extraction::{StudyExtractionInputs, TransitSeedInputs},
     solver_stats::{
         SOLVER_STATS_DELTA_SCALAR_FIELDS, SolverStatsDelta, SolverStatsLogEntry,
         aggregate_solver_statistics, pack_delta_scalars, unpack_delta_scalars,
@@ -130,19 +134,6 @@ pub(crate) enum IterationOutcome {
     Shutdown,
 }
 
-/// What the forward upper-bound estimator was handed, as `sync_forward` read it; a vector is empty
-/// when the estimator in use takes no such input.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Default)]
-pub struct ForwardObservation {
-    /// This rank's per-pass trajectory costs.
-    pub scenario_costs: Vec<f64>,
-    /// The path weights of an enumerated traversal under the risk-neutral bound.
-    pub path_weights: Vec<f64>,
-    /// The per-path per-stage costs of the nested-risk bound, path-major.
-    pub stage_costs: Vec<f64>,
-}
-
 // ---------------------------------------------------------------------------
 // TrainingSession
 // ---------------------------------------------------------------------------
@@ -163,9 +154,8 @@ pub(crate) struct TrainingSession<'a, S: SolverInterface + Send, C: Communicator
 
     // ── Runtime handles (per-invocation hooks; set once in new) ───────────
     runtime: RuntimeHandles,
-    recording_inputs: Option<(StageExtraction<'a>, TransitSeedInputs<'a>)>,
-    forward_recorder: Option<ForwardRecorder>,
-    forward_export: Option<ForwardPassExport>,
+    recording_inputs: Option<(StudyExtractionInputs<'a>, TransitSeedInputs<'a>)>,
+    forward_capture: Option<ForwardCapture>,
     export_progress: ExportProgress,
 
     // ── Rank math (constant for the run) ──────────────────────────────────
@@ -448,8 +438,7 @@ where
             config,
             runtime,
             recording_inputs: None,
-            forward_recorder: None,
-            forward_export: None,
+            forward_capture: None,
             export_progress: ExportProgress::default(),
             ranks,
             fwd_pool,
@@ -506,24 +495,22 @@ where
     pub(crate) fn attach_forward_recorder(
         &mut self,
         recorder: ForwardRecorder,
-        extraction: StageExtraction<'a>,
+        extraction: StudyExtractionInputs<'a>,
         transit_seed: TransitSeedInputs<'a>,
     ) {
-        debug_assert!(self.forward_export.is_none());
         self.recording_inputs = Some((extraction, transit_seed));
-        self.forward_recorder = Some(recorder);
+        self.forward_capture = Some(ForwardCapture::Recorder(recorder));
     }
 
     /// Writes the forward passes of the iterations `export` lists.
     pub(crate) fn attach_forward_export(
         &mut self,
         export: ForwardPassExport,
-        extraction: StageExtraction<'a>,
+        extraction: StudyExtractionInputs<'a>,
         transit_seed: TransitSeedInputs<'a>,
     ) {
-        debug_assert!(self.forward_recorder.is_none());
         self.recording_inputs = Some((extraction, transit_seed));
-        self.forward_export = Some(export);
+        self.forward_capture = Some(ForwardCapture::Export(export));
     }
 
     /// Runs every iteration of the range and finalizes the session.
@@ -533,7 +520,7 @@ where
     /// Returns what [`Self::finalize`] returns. An iteration error is carried in the returned
     /// outcome by [`Self::finalize_with_error`].
     pub(crate) fn run_to_completion(mut self) -> Result<TrainingOutcome, SddpError> {
-        if let Some(export) = &self.forward_export
+        if let Some(ForwardCapture::Export(export)) = &self.forward_capture
             && let Err(e) = prepare_export_tree(
                 export,
                 &mut self.export_progress,
@@ -594,6 +581,12 @@ where
             .filter(|&p| node_graph.pool_stage[p] >= StageIdx(1))
             .map(|p| self.scratch.freeze_row_batches[p].num_rows)
             .sum()
+    }
+
+    /// The path weights and the per-stage costs the last forward synchronisation handed the upper-bound estimator.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn upper_bound_inputs(&self) -> (&[f64], &[f64]) {
+        (&self.scratch.ub_path_weights, &self.scratch.ub_stage_costs)
     }
 
     /// Largest resident-set size observed across this rank's forward-pass
@@ -1050,13 +1043,28 @@ where
         &mut self,
         iteration: u64,
     ) -> Result<ForwardResult, SddpError> {
-        let recording = self
-            .forward_recorder
-            .as_ref()
-            .zip(self.recording_inputs.as_ref())
-            .and_then(|(recorder, (extraction, transit_seed))| {
+        self.run_forward_pass_sending(iteration, None)
+    }
+
+    /// Runs this rank's forward pass, sending its passes on `export_tx` or, with none, to the
+    /// attached recorder.
+    fn run_forward_pass_sending(
+        &mut self,
+        iteration: u64,
+        export_tx: Option<&SyncSender<ForwardPassRecord>>,
+    ) -> Result<ForwardResult, SddpError> {
+        let recording = match (&self.recording_inputs, export_tx, &self.forward_capture) {
+            (Some((extraction, transit_seed)), Some(tx), _) => Some(ForwardRecording {
+                tx,
+                extraction,
+                transit_seed,
+            }),
+            #[cfg(any(test, feature = "test-support"))]
+            (Some((extraction, transit_seed)), None, Some(ForwardCapture::Recorder(recorder))) => {
                 recorder.recording(iteration, extraction, transit_seed)
-            });
+            }
+            _ => None,
+        };
         let mut inputs = ForwardPassInputs::from_session_fields(
             &mut self.fwd_pool,
             &mut self.basis_store,
@@ -1075,23 +1083,22 @@ where
     /// Runs the local forward pass, writing its passes through a pool of writer threads that is
     /// joined before it returns.
     fn run_forward_pass_exporting(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
-        let Some(export) = self
-            .forward_export
-            .as_ref()
-            .filter(|export| export.iterations().records(iteration))
-        else {
+        let Some(ForwardCapture::Export(export)) = self.forward_capture.take_if(|capture| {
+            matches!(
+                capture,
+                ForwardCapture::Export(export) if export.iterations().records(iteration)
+            )
+        }) else {
             return self.run_forward_pass_local(iteration);
         };
-        let iterations = export.iterations().clone();
-        let (tx, writers) = export.spawn_writers(
-            iteration,
-            export_writer_count(self.fwd_pool.workspaces.len()),
-        )?;
-        self.forward_recorder = Some(ForwardRecorder::new(iterations, tx));
-        let pass = self.run_forward_pass_local(iteration);
-        self.forward_recorder = None;
+        let writers = export_writer_count(self.fwd_pool.workspaces.len());
         // Joined before the caller's reconcile, which agrees a writer failure across ranks.
-        self.export_progress.pending = Some(writers.join()?);
+        let written = export.write_passes(iteration, writers, |tx| {
+            self.run_forward_pass_sending(iteration, Some(&tx))
+        });
+        self.forward_capture = Some(ForwardCapture::Export(export));
+        let (pass, identity) = written?;
+        self.export_progress.pending = Some(identity);
         pass
     }
 
@@ -1099,33 +1106,6 @@ where
     pub(crate) fn run_forward_phase(
         &mut self,
         iteration: u64,
-    ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
-        self.run_forward_phase_observing(
-            iteration,
-            #[cfg(any(test, feature = "test-support"))]
-            None,
-        )
-    }
-
-    /// Runs [`Self::run_forward_phase`] and returns what its upper-bound estimator was handed.
-    ///
-    /// # Errors
-    ///
-    /// Propagates the phase's [`SddpError`].
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn run_forward_phase_observed(
-        &mut self,
-        iteration: u64,
-    ) -> Result<ForwardObservation, SddpError> {
-        let mut observation = ForwardObservation::default();
-        self.run_forward_phase_observing(iteration, Some(&mut observation))
-            .map(|_| observation)
-    }
-
-    fn run_forward_phase_observing(
-        &mut self,
-        iteration: u64,
-        #[cfg(any(test, feature = "test-support"))] observation: Option<&mut ForwardObservation>,
     ) -> Result<(ForwardResult, SyncResult, f64), SddpError> {
         let fwd_stats_before = aggregate_solver_statistics(
             self.fwd_pool
@@ -1233,10 +1213,8 @@ where
 
         let sync_result = self.sync_forward_bound(&forward_result)?;
 
-        if let Some(export) = self
-            .forward_export
-            .as_ref()
-            .filter(|export| export.iterations().records(iteration))
+        if let Some(ForwardCapture::Export(export)) = &self.forward_capture
+            && export.iterations().records(iteration)
         {
             commit_iteration(
                 export,
@@ -1247,19 +1225,6 @@ where
                 self.comm,
                 &mut self.fwd_state.reconcile_scratch,
             )?;
-        }
-
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(observation) = observation {
-            observation
-                .scenario_costs
-                .clone_from(&forward_result.scenario_costs);
-            observation
-                .path_weights
-                .clone_from(&self.scratch.ub_path_weights);
-            observation
-                .stage_costs
-                .clone_from(&self.scratch.ub_stage_costs);
         }
 
         emit(

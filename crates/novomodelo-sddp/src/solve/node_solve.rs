@@ -5,22 +5,19 @@ use novomodelo_solver::{SolverInterface, StageTemplate};
 
 use crate::{
     context::{StageContext, TrainingContext},
-    cut::{CutPool, CutSet, chain_rule::ChainRuleScratch},
+    cut::{
+        CutPool, CutSet,
+        chain_rule::ChainRuleScratch,
+        duals_extraction::{
+            ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
+        },
+    },
     error::SddpError,
     indexer::{ChainRuleSlots, CutStateProjection},
     setup::node_graph::{NodePos, StageIdx},
     simulation::{
-        pipeline::{SimLookups, SimStageIds, StageExtraction, extract_sim_stage_result},
+        extraction::{SimLookups, SimStageIds, StudyExtractionInputs, extract_sim_stage_result},
         types::SimulationStageResult,
-    },
-    training::{
-        backward::{
-            ChainRuleStageInputs, DualExtractionSpec, OpeningDualBuffers, extract_opening_cut,
-        },
-        stage_solve_prep::{
-            SingleSolvePrepParams, StageSolvePrep, StateSource,
-            debug_assert_live_weight_is_replayed,
-        },
     },
     workspace::{CapturedBasis, ScratchBuffers, SolverWorkspace},
 };
@@ -30,6 +27,9 @@ use super::{
     stage_solve::{
         StageInputs, advance_worker_state, fill_unscaled, fill_unscaled_dual,
         fill_unscaled_reduced_cost, run_stage_solve_terminal_static,
+    },
+    stage_solve_prep::{
+        SingleSolvePrepParams, StageSolvePrep, StateSource, debug_assert_live_weight_is_replayed,
     },
 };
 
@@ -115,7 +115,7 @@ pub(crate) struct StageNodeSolve<'a> {
 /// The simulation's per-stage extraction request: the solve's duals are
 /// unscaled from its own view and the result is written to `out`.
 pub(crate) struct StageRecording<'o> {
-    pub(crate) extraction: &'o StageExtraction<'o>,
+    pub(crate) extraction: &'o StudyExtractionInputs<'o>,
     pub(crate) lookups: &'o SimLookups,
     pub(crate) ids: &'o SimStageIds,
     pub(crate) out: &'o mut Option<SimulationStageResult>,
@@ -138,7 +138,7 @@ pub(crate) struct StageNodeOutputs<'o> {
 ///
 /// Propagates `SddpError::NonFiniteGenericConstraint` from the prep and
 /// `SddpError::Infeasible`/`SddpError::Solver` from the LP solve.
-pub(crate) fn solve_stage_node<S: SolverInterface + Send>(
+pub(crate) fn solve_stage_node<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,
@@ -351,7 +351,7 @@ fn record_stage(
     *out = Some(result);
 }
 
-fn prepare_stage_solve<S: SolverInterface + Send>(
+fn prepare_stage_solve<S: SolverInterface>(
     ws: &mut SolverWorkspace<S>,
     ctx: &StageContext<'_>,
     training_ctx: &TrainingContext<'_>,

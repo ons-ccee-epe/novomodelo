@@ -883,7 +883,7 @@ mod determinism {
         simulate,
         simulation::{
             EntityCounts, SimulationConfig, SimulationOutputSpec, SimulationTailrace,
-            StageExtraction, TransitSeedInputs,
+            StudyExtractionInputs, TransitSeedInputs,
         },
         test_support::{GeometryDims, StageContextFixture, geometry, permissive_state_boxes},
         train,
@@ -1517,7 +1517,7 @@ mod determinism {
                     SimulationOutputSpec {
                         result_tx: &result_tx,
                         event_sender: None,
-                        extraction: StageExtraction {
+                        extraction: StudyExtractionInputs {
                             duals_export: &novomodelo_io::config::DualsExportConfig::Default {},
                             hydro_cell_index:
                                 &novomodelo_sddp::test_support::identity_hydro_cell_index(256),
@@ -3387,7 +3387,7 @@ mod moment_matched_opening_tree {
         let training_source = config
             .training_scenario_source(&config_path)
             .expect("training_scenario_source must parse");
-        let inflow_lag_depth = boundary_requirements(case_dir, &config).inflow_lag_depth();
+        let inflow_lag_depth = boundary_requirements(case_dir, &config, &system).inflow_lag_depth();
         prepare_stochastic(
             system,
             case_dir,

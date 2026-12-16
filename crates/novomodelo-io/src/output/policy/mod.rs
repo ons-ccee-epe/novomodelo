@@ -17,8 +17,8 @@ pub mod codec;
 pub mod records;
 
 pub use checkpoint::{
-    ResolvedCheckpoint, check_checkpoint_payloads, read_policy_checkpoint,
-    resolve_policy_checkpoint, write_policy_checkpoint,
+    ResolvedCheckpoint, check_checkpoint_payloads, read_policy_checkpoint, read_policy_pool,
+    read_policy_pool_index, resolve_policy_checkpoint, write_policy_checkpoint,
 };
 pub(crate) use checkpoint::{check_checkpoint_replaceable, checkpoint_target};
 pub use codec::{deserialize_stage_basis, deserialize_stage_cuts, deserialize_stage_states};
@@ -27,13 +27,13 @@ pub use records::{
     BasisEntry, CheckpointManifest, ENTITY_SLOT_DATE_SENTINEL, EntitySlot, FORMAT_VERSION,
     GraphManifest, HydroSeasonOrders, ManifestEdge, ManifestNode, OwnedBasisEntry,
     OwnedPolicyBasisRecord, OwnedPolicyCutRecord, PolicyBasisRecord, PolicyCheckpoint,
-    PolicyCutRecord, ProducerBlock, SEASON_CYCLE_CODE_ABSENT, SEASON_CYCLE_CODE_CUSTOM,
-    SEASON_CYCLE_CODE_MONTHLY, SEASON_CYCLE_CODE_WEEKLY, STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL,
-    STAGE_CUTS_NODE_ID_SENTINEL, STAGE_CUTS_PRICED_STATE_DATE_SENTINEL,
-    STAGE_STATES_NODE_ID_SENTINEL, STATE_HISTORY_SCOPE_NONE, STATE_HISTORY_SCOPE_WHOLE,
-    STATE_HISTORY_SCOPE_WINDOW, SeasonManifest, StageCutsPayload, StageCutsReadResult,
-    StageStatesPayload, StageStatesReadResult, StateFamily, StateHistory, decode_slot_date,
-    encode_slot_date,
+    PolicyCutRecord, PolicyPoolHeader, PolicyPoolIndex, ProducerBlock, SEASON_CYCLE_CODE_ABSENT,
+    SEASON_CYCLE_CODE_CUSTOM, SEASON_CYCLE_CODE_MONTHLY, SEASON_CYCLE_CODE_WEEKLY,
+    STAGE_CUTS_GRAPH_STAGE_ID_SENTINEL, STAGE_CUTS_NODE_ID_SENTINEL,
+    STAGE_CUTS_PRICED_STATE_DATE_SENTINEL, STAGE_STATES_NODE_ID_SENTINEL, STATE_HISTORY_SCOPE_NONE,
+    STATE_HISTORY_SCOPE_WHOLE, STATE_HISTORY_SCOPE_WINDOW, SeasonManifest, StageCutsPayload,
+    StageCutsReadResult, StageStatesPayload, StageStatesReadResult, StateFamily, StateHistory,
+    decode_slot_date, encode_slot_date,
 };
 
 #[cfg(test)]
@@ -2674,6 +2674,210 @@ mod tests {
         assert!(
             tree_snapshot(root.path()) == before,
             "a refused write must leave the disk unchanged"
+        );
+    }
+
+    // ── pool index and per-pool reads ──────────────────────────────────────────
+
+    /// Two pools priced at distinct dates, each with one scored cut and one
+    /// trial point, and a basis per node.
+    fn write_two_pool_policy(dir: &Path) {
+        let manifest = [EntitySlot::storage(1, true)];
+        let coefficients = [1.0_f64];
+        let cuts = [PolicyCutRecord {
+            scored: true,
+            ..make_cut_record(0, 1, &coefficients)
+        }];
+        let pools: Vec<StageCutsPayload<'_>> = (0..2)
+            .map(|pool| StageCutsPayload {
+                entity_manifest: &manifest,
+                priced_state_date: encode_slot_date(
+                    chrono::NaiveDate::from_ymd_opt(2030, 1 + pool, 1).unwrap(),
+                ),
+                ..make_stage_cuts_payload(pool, &cuts, 1)
+            })
+            .collect();
+        let states: Vec<StageStatesPayload<'_>> = (0..2)
+            .map(|pool| StageStatesPayload {
+                stage_id: pool,
+                node_id: i32::try_from(pool).unwrap(),
+                state_dimension: 1,
+                count: 1,
+                data: &[0.5],
+                entity_manifest: &manifest,
+                slots: &[0],
+            })
+            .collect();
+        let mut metadata = make_metadata(2);
+        metadata.producer.total_visited_states = 2;
+        write_policy_checkpoint(
+            dir,
+            &pools,
+            &[make_basis_record(0), make_basis_record(1)],
+            &metadata,
+            &states,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn pool_index_reads_a_copy_without_states_or_basis() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_two_pool_policy(tmp.path());
+        let whole = read_policy_checkpoint(tmp.path()).unwrap();
+        for sub in ["states", "basis"] {
+            std::fs::remove_dir_all(tmp.path().join(sub)).unwrap();
+        }
+
+        let index = read_policy_pool_index(tmp.path()).unwrap();
+
+        assert_eq!(index.dir, tmp.path());
+        assert_eq!(
+            format!("{:?}", index.metadata),
+            format!("{:?}", whole.metadata)
+        );
+        let headers: Vec<(u32, i32)> = index
+            .pools
+            .iter()
+            .map(|h| (h.stage_id, h.priced_state_date))
+            .collect();
+        let whole_headers: Vec<(u32, i32)> = whole
+            .stage_cuts
+            .iter()
+            .map(|p| (p.stage_id, p.priced_state_date))
+            .collect();
+        assert_eq!(headers, whole_headers);
+        assert_eq!(headers.len(), 2);
+        assert_eq!(index.pools[1].file, tmp.path().join("cuts/001.bin"));
+    }
+
+    #[test]
+    fn pool_index_lists_only_the_pools_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_two_pool_policy(tmp.path());
+        let whole = read_policy_checkpoint(tmp.path()).unwrap();
+        std::fs::remove_file(tmp.path().join("cuts/000.bin")).unwrap();
+
+        let index = read_policy_pool_index(tmp.path()).unwrap();
+
+        assert_eq!(index.pools.len(), 1);
+        assert_eq!(index.pools[0].stage_id, 1);
+        let pool = read_policy_pool(&index, &index.pools[0]).unwrap();
+        assert_eq!(format!("{pool:?}"), format!("{:?}", whole.stage_cuts[1]));
+    }
+
+    #[test]
+    fn pool_index_without_manifest_names_the_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("cuts")).unwrap();
+
+        let err = read_policy_pool_index(tmp.path()).unwrap_err();
+
+        assert!(matches!(err, OutputError::IoError { .. }));
+        assert!(err.to_string().contains("manifest.bin"), "{err}");
+    }
+
+    #[test]
+    fn pool_index_refuses_a_manifest_of_another_format_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("cuts")).unwrap();
+        std::fs::write(tmp.path().join("cuts/000.bin"), b"garbage").unwrap();
+        let mut other = make_metadata(1);
+        other.format_version = FORMAT_VERSION - 1;
+        std::fs::write(
+            tmp.path().join("manifest.bin"),
+            super::codec::serialize_checkpoint_manifest(&other),
+        )
+        .unwrap();
+
+        let msg = read_policy_pool_index(tmp.path()).unwrap_err().to_string();
+
+        assert!(
+            msg.contains("format_version")
+                && msg.contains(&(FORMAT_VERSION - 1).to_string())
+                && msg.ends_with(&policy_checkpoint_remedy()),
+            "must name the versions, not the unreadable cuts file: {msg}"
+        );
+    }
+
+    #[test]
+    fn policy_pool_read_enforces_the_per_pool_rules() {
+        let assert_refused_like_the_whole_read = |dir: &Path| {
+            let whole = read_policy_checkpoint(dir).unwrap_err().to_string();
+            let index = read_policy_pool_index(dir).unwrap();
+            let pool = read_policy_pool(&index, &index.pools[0]).unwrap_err();
+            assert!(matches!(pool, OutputError::SerializationError { .. }));
+            assert_eq!(pool.to_string(), whole);
+        };
+
+        let mut counters = StructureFixture::valid();
+        counters.pieces[0].active_count = Some(2);
+        counters.pieces[0].last_active_iteration = Some(1);
+        let mut slot_order = StructureFixture::valid();
+        slot_order.pieces.swap(1, 2);
+        for fixture in [counters, slot_order] {
+            let tmp = tempfile::tempdir().unwrap();
+            fixture.encode_into(tmp.path());
+            assert_refused_like_the_whole_read(tmp.path());
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("cuts")).unwrap();
+        let manifest = [EntitySlot::inflow_lag(7, 0, true).with_reference_date(20_261_305)];
+        std::fs::write(
+            tmp.path().join("cuts/000.bin"),
+            serialize_stage_cuts(&StageCutsPayload {
+                state_dimension: 1,
+                entity_manifest: &manifest,
+                ..stage_cuts_payload_defaults()
+            }),
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("manifest.bin"),
+            super::codec::serialize_checkpoint_manifest(&make_metadata(1)),
+        )
+        .unwrap();
+        assert_refused_like_the_whole_read(tmp.path());
+    }
+
+    #[test]
+    fn policy_pool_read_refuses_a_file_changed_since_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_two_pool_policy(tmp.path());
+        let index = read_policy_pool_index(tmp.path()).unwrap();
+        let file = &index.pools[0].file;
+
+        std::fs::copy(tmp.path().join("cuts/001.bin"), file).unwrap();
+        let swapped = read_policy_pool(&index, &index.pools[0]).unwrap_err();
+        assert!(matches!(swapped, OutputError::SerializationError { .. }));
+        assert!(swapped.to_string().contains("cuts/000.bin"), "{swapped}");
+
+        let cuts = [make_cut_record(0, 1, &[1.0])];
+        std::fs::write(
+            file,
+            serialize_stage_cuts(&StageCutsPayload {
+                priced_state_date: index.pools[0].priced_state_date + 1,
+                ..make_stage_cuts_payload(0, &cuts, 1)
+            }),
+        )
+        .unwrap();
+        let redated = read_policy_pool(&index, &index.pools[0]).unwrap_err();
+        assert!(redated.to_string().contains("cuts/000.bin"), "{redated}");
+    }
+
+    #[test]
+    fn full_checkpoint_read_still_requires_the_states_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        write_two_pool_policy(tmp.path());
+        std::fs::remove_dir_all(tmp.path().join("states")).unwrap();
+
+        let err = read_policy_checkpoint(tmp.path()).unwrap_err();
+
+        assert!(
+            err.to_string()
+                .contains("total_visited_states 2 differs from the 0 rows of the states files"),
+            "{err}"
         );
     }
 

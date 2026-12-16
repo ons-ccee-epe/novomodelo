@@ -1268,6 +1268,10 @@ pub(crate) const OUTPUT_SCHEMAS: &[SchemaRegistryEntry] = &[
     },
 ];
 
+pub(crate) fn schema_entry(name: &str) -> Option<&'static SchemaRegistryEntry> {
+    OUTPUT_SCHEMAS.iter().find(|entry| entry.name == name)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
 mod tests {
@@ -2392,10 +2396,7 @@ mod tests {
     }
 
     fn registry_schema(name: &str) -> Option<Schema> {
-        OUTPUT_SCHEMAS
-            .iter()
-            .find(|entry| entry.name == name)
-            .map(|entry| (entry.schema_fn)())
+        schema_entry(name).map(|entry| (entry.schema_fn)())
     }
 
     #[test]
