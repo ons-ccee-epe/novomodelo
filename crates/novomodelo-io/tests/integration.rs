@@ -967,14 +967,15 @@ fn test_lead_stages_exceeding_horizon_without_post_study_stages_rejected_by_both
 
     let load_msg = load_case(root).unwrap_err().to_string();
     assert!(
-        load_msg.contains("lead_stages exceeds study horizon") && load_msg.contains("Thermal 1"),
+        load_msg.contains("lead_stages exceeds study horizon")
+            && load_msg.contains("Thermal \"T_ANT\" (id=1)"),
         "load_case should reject the unreachable LeadStages thermal, got: {load_msg}"
     );
 
     let validate_msg = validate_case(root).unwrap_err().to_string();
     assert!(
         validate_msg.contains("lead_stages exceeds study horizon")
-            && validate_msg.contains("Thermal 1"),
+            && validate_msg.contains("Thermal \"T_ANT\" (id=1)"),
         "validate_case should reject the unreachable LeadStages thermal identically, got: {validate_msg}"
     );
 }
@@ -1036,7 +1037,11 @@ fn unknown_post_study_stage_id_is_schema_3() {
     let message = validate_case(dir.path()).unwrap_err().to_string();
 
     assert!(
-        message.contains("boundary_conditions.json") && message.contains("777"),
+        message.contains(
+            "boundary_conditions.json: field thermals[0].post_study_bounds[0].stage_id: Thermal \
+             (id=1): stage_id 777 is not a post_study_thermal_stages id in stages.json (declared: \
+             [])"
+        ),
         "the error must name boundary_conditions.json and the unknown stage id, got: {message}"
     );
     assert!(
@@ -1595,6 +1600,13 @@ fn test_thermal_bounds_block_id_out_of_range_rejected_by_load_case() {
                 display.contains("block_id=5"),
                 "message must name the offending block_id: {display}"
             );
+            assert!(
+                display.contains(
+                    "Thermal \"THERMAL_1\" (id=1): thermal_bounds row at stage_id=0 has block_id=5 \
+                     but stage 0 declares only 1 block(s) (valid range: 0..1)"
+                ),
+                "{display}"
+            );
         }
         Ok(_) => panic!("expected Err for an out-of-range thermal_bounds block_id, got Ok"),
     }
@@ -1642,6 +1654,13 @@ fn test_thermal_bounds_duplicate_row_rejected_by_load_case() {
             assert!(
                 display.contains("max_generation_mw"),
                 "message must name the colliding column: {display}"
+            );
+            assert!(
+                display.contains(
+                    "Thermal \"THERMAL_1\" (id=1): thermal_bounds sets max_generation_mw twice for \
+                     stage_id=0, stage-wide"
+                ),
+                "{display}"
             );
         }
         Ok(_) => panic!("expected Err for a duplicate thermal_bounds row, got Ok"),
@@ -1835,7 +1854,7 @@ fn test_bus_deficit_override_incomplete_key_rejected_by_load_case() {
         Err(err) => {
             let display = err.to_string();
             assert!(
-                display.contains("lists segment_index [0] but bus 1 has 2 deficit segment(s)"),
+                display.contains("lists segment_index [0] but the bus has 2 deficit segment(s)"),
                 "{display}"
             );
         }

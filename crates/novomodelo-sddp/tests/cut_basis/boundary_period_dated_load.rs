@@ -13,7 +13,7 @@ use novomodelo_core::SeasonMap;
 use novomodelo_core::test_support::{
     MonthlyLabels, monthly_season_map, quarterly_season_map, weekly_season_map,
 };
-use novomodelo_io::config::{BoundaryPolicy, RawSamplingScheme};
+use novomodelo_io::config::{BoundaryPolicy, BoundaryRowSet, RawSamplingScheme};
 use novomodelo_io::{ENTITY_SLOT_DATE_SENTINEL, EntitySlot, StateFamily, load_case};
 use novomodelo_sddp::{
     BoundaryReconciliation, ParOrderDifference, SddpError, reconcile_boundary_policy,
@@ -103,6 +103,7 @@ fn load_checkpoint(
     let boundary = BoundaryPolicy {
         path: source_dir.to_str().expect("utf-8 path").to_string(),
         strict: false,
+        cut_set: BoundaryRowSet::Active,
     };
     let (system, setup) = fresh_system_and_setup_with(case.path(), |config| {
         config.policy.boundary = Some(boundary.clone());
@@ -293,7 +294,7 @@ fn destination_one_month_earlier_rejects_naming_both_periods() {
         .to_string();
     let mut rest = message.as_str();
     for needle in [
-        "hydro 0",
+        r#"Hydro "H0" (id=0)"#,
         "lag depth 1",
         "references a different past",
         "boundary 2024-12-01, current 2024-11-01",

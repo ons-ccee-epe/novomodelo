@@ -54,6 +54,9 @@ use novomodelo_stochastic::season_cast::{DatedWindow, StageCalendar};
 use crate::StageTemplates;
 use crate::bucket_topology;
 use crate::config::LoopParams;
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardRecorder;
+use crate::forward::resolve_exported_iterations;
 use crate::lp::builder::template_digest;
 use crate::policy::resolved_generic_coefficients::{
     LoadBuses, ResolvedGenericCoefficients, ScenarioSources,
@@ -64,6 +67,7 @@ use crate::simulation::{SimulationConfig, SimulationTailrace};
 use crate::solve::solver_phase::{Phase, validate_phase_solver_config};
 use crate::stochastic::noise_key::build_noise_key_table;
 use crate::training::StorageGrid;
+use crate::training::forward_export::ForwardPassExport;
 mod accessors;
 mod lag_points;
 pub(crate) mod lp_build_inputs;
@@ -100,8 +104,9 @@ use std::path::Path;
 
 use novomodelo_core::{
     AnticipatedConfig, EntityId, Hydro, HydroPastDefluence, ScalarParameter, Stage, StageId,
-    System, Thermal, deepest_uncovered_travel_time_arc,
+    System, Thermal, deepest_uncovered_travel_time_arc, hydro_label,
     scenario::{SamplingScheme, ScenarioSource},
+    thermal_label,
 };
 use novomodelo_io::StageIdResolver;
 use novomodelo_io::build_hydro_reference_volumes_resolved;
@@ -169,13 +174,13 @@ pub struct StudySetup {
     /// Pre-computed hydro production models (FPHA, turbine curves, etc.).
     pub hydro_models: PrepareHydroModelsResult,
 
-    /// Threaded into [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    /// Threaded into [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) extended_stage_dates: ExtendedStageDates,
 
     /// Declared travel-time arcs (upstream hydro id + travel time), projected
     /// from the bucket topology's arc list ([`build_transit_seed_arcs`]).
     /// Threaded into
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec) so
+    /// [`TransitSeedInputs`](crate::simulation::TransitSeedInputs) so
     /// the rolling-seed emitter never re-derives it from `System`. Empty when
     /// the study declares no travel-time arc.
     pub(crate) transit_seed_arcs: Vec<TransitSeedArc>,
@@ -187,7 +192,7 @@ pub struct StudySetup {
 
     /// `study_stage_dates[t] = (stage.start_date, stage.end_date)` per study
     /// stage index, parallel to `inputs.study_stage_ids`. Threaded into
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec) so the
+    /// [`TransitSeedInputs`](crate::simulation::TransitSeedInputs) so the
     /// rolling-seed emitter's per-stage windows never re-derive the calendar.
     pub(crate) study_stage_dates: Vec<(NaiveDate, NaiveDate)>,
 
@@ -223,6 +228,9 @@ pub struct StudySetup {
     /// [`StudySetup::train`] call writes it on its schedule.
     pub(crate) periodic_checkpoint: Option<PeriodicCheckpoint>,
 
+    /// What every [`StudySetup::train`] call does with the forward passes it solves.
+    pub(crate) forward_capture: Option<ForwardCapture>,
+
     /// Resolved backward-pass solver profile (`training.solver.backward`, layered
     /// over the current per-phase constant — see
     /// [`crate::solve::solver_phase::Phase::resolve_profile`]). Threaded into
@@ -254,7 +262,7 @@ pub struct StudySetup {
     pub(crate) hydro_min_storage_hm3: Vec<f64>,
 
     /// Production functions and lateral terms threaded into the simulation's
-    /// [`SimulationOutputSpec`](crate::simulation::SimulationOutputSpec).
+    /// [`StudyExtractionInputs`](crate::simulation::StudyExtractionInputs).
     pub(crate) simulation_tailrace: SimulationTailrace,
 
     /// The bases and trial states of a loaded checkpoint, set by
@@ -319,6 +327,18 @@ impl ExtendedStageDates {
     pub(crate) fn arrival(&self, t: usize, lag: usize) -> Option<StageInterval> {
         bucket_arrival(&self.arrival, t, lag)
     }
+}
+
+/// The forward-pass consumer a [`StudySetup`] hands to its training sessions.
+#[derive(Debug, Clone)]
+pub(crate) enum ForwardCapture {
+    /// Set by [`StudySetup::enable_forward_pass_export`]: writes the forward passes of the
+    /// iterations it selects.
+    Export(ForwardPassExport),
+    /// Set by `test_support::attach_forward_recorder`: sends the sampled forward passes it
+    /// records to the caller's channel.
+    #[cfg(any(test, feature = "test-support"))]
+    Recorder(ForwardRecorder),
 }
 
 impl StudySetup {
@@ -535,6 +555,11 @@ impl StudySetup {
         let simulation_tailrace =
             SimulationTailrace::build(&hydro_models.production, system.hydros());
 
+        let forward_pass_iterations = config
+            .forward_pass_iterations
+            .as_ref()
+            .map(|selection| resolve_exported_iterations(selection, &loop_params.stopping_rules));
+
         Ok(Self {
             inputs: SolveInputs {
                 stage_data,
@@ -568,8 +593,10 @@ impl StudySetup {
             events: EventParams {
                 export_states: config.export_states,
                 checkpoint_schedule: config.checkpoint_schedule,
+                forward_pass_iterations,
             },
             periodic_checkpoint: None,
+            forward_capture: None,
             backward_profile,
             forward_profile,
             backward_scheduler: config.backward_scheduler,
@@ -1086,7 +1113,7 @@ fn build_energy_conversion_and_resolved_parameters(
         &study_stage_ids,
         &stage_block_counts,
     )
-    .map_err(|e| SddpError::Validation(e.to_string()))?;
+    .map_err(|e| SddpError::Validation(e.naming_buses(system.buses()).to_string()))?;
 
     Ok((
         energy_conversion,
@@ -1277,10 +1304,10 @@ pub(crate) fn resolve_state_layout(
             "max_fanout > 1 must locate the fanning plant"
         );
         return Err(SddpError::Validation(format!(
-            "anticipated thermal {}: LeadTime fan-out (a coarse decision stage anchoring \
+            "anticipated {}: LeadTime fan-out (a coarse decision stage anchoring \
              several delivery stages) — per-delivery-stage fan-out simulation output is \
              not yet supported",
-            plant_id.unwrap_or(EntityId(-1))
+            thermal_label(system.thermals(), plant_id.unwrap_or(EntityId(-1)))
         )));
     }
 
@@ -1372,9 +1399,11 @@ pub(crate) fn resolve_state_and_topology(
         && let Some(arc) = deepest_uncovered_travel_time_arc(system.hydros(), water_stages)
     {
         return Err(SddpError::Validation(format!(
-            "hydro {} declares a travel time of {} h but the declared water_bucket_stages span \
+            "{} declares a travel time of {} h but the declared water_bucket_stages span \
              {} h; water_bucket_stages must cover the deepest travel time",
-            arc.hydro_id, arc.travel_time_hours, arc.declared_hours
+            hydro_label(system.hydros(), arc.hydro_id),
+            arc.travel_time_hours,
+            arc.declared_hours
         )));
     }
     let topology =
@@ -1647,11 +1676,10 @@ fn warn_on_sub_stage_lead(thermals: &[&Thermal], resolution: &AnticipatedResolut
     for (thermal, point) in thermals.iter().zip(&resolution.per_plant) {
         for stage in point.self_delivered_stages() {
             tracing::warn!(
-                "anticipated thermal {} ({}): stage {stage} resolves to a K=0 sub-stage \
+                "anticipated {}: stage {stage} resolves to a K=0 sub-stage \
                  lead (lead_stages == 0 at this stage); no anticipation binds and this \
                  plant's generation dispatches as ordinary, unconstrained thermal output",
-                thermal.id,
-                thermal.name,
+                thermal.label(),
             );
         }
     }
@@ -3932,9 +3960,10 @@ mod scalar_parameter_construction_tests {
             block_id: None,
         })
         .expect_err("the load of a bus without load must reject before any template builds");
-        assert!(
-            matches!(err, SddpError::Validation(ref msg) if msg.contains("probe_constraint") && msg.contains("reads the load of bus 99, which has no load")),
-            "expected the rejection naming the constraint and the bus, got: {err:?}"
+        assert_eq!(
+            err.to_string(),
+            "configuration validation error: generic constraint 500 'probe_constraint' reads the \
+             load of Bus (id=99), which has no load"
         );
     }
 

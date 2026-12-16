@@ -1,18 +1,23 @@
 //! Accessor methods and context builders for [`StudySetup`].
 
 use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::{Arc, Mutex};
 
 use novomodelo_core::AnticipatedCommitmentHistory;
 use novomodelo_core::System;
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_core::commissioning::commissioning_active;
 use novomodelo_io::EntitySlot;
+use novomodelo_io::output::ExportedIterations;
 
 #[cfg(any(test, feature = "test-support"))]
 use novomodelo_io::config::BackwardScheduler;
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::convergence::risk_measure::RiskMeasure;
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardPassRecord;
 use crate::{
     context::{StageContext, TrainingContext},
     cut::FutureCostFunction,
@@ -20,11 +25,11 @@ use crate::{
     indexer::StateSpace,
     policy::orchestration::{CheckpointLayout, CheckpointParams, PeriodicCheckpoint},
     simulation::SimulationConfig,
-    training::LoadedPolicy,
+    training::{LoadedPolicy, forward_export::ForwardPassExport},
 };
 
-use super::StudySetup;
 use super::study_horizon_end;
+use super::{ForwardCapture, StudySetup};
 use crate::policy_export::{build_graph_manifest, build_stage_entity_manifest};
 
 impl StudySetup {
@@ -39,6 +44,14 @@ impl StudySetup {
     #[must_use]
     pub fn boundary_requirements(&self) -> &super::BoundaryStateRequirements {
         &self.boundary_requirements
+    }
+
+    /// The resolved forward-pass export schedule; `None` when the export is off.
+    ///
+    /// Every rank computes the same value from the broadcast config.
+    #[must_use]
+    pub fn forward_pass_iterations(&self) -> Option<&ExportedIterations> {
+        self.events.forward_pass_iterations.as_ref()
     }
 
     /// Set the resume point: the iterations the earlier run completed and the
@@ -92,6 +105,33 @@ impl StudySetup {
             output_dir.join(&self.policy_path),
             layout,
         ));
+    }
+
+    /// Have every later [`Self::train`] write the forward passes of the iterations
+    /// `exports.forward_passes` selects under `output_dir`; does nothing when it is off.
+    ///
+    /// Call it on every rank: each rank evaluates the selection and writes the passes it
+    /// solves. `system` is passed explicitly because [`StudySetup`] does not own it.
+    pub fn enable_forward_pass_export(&mut self, system: &System, output_dir: &Path) {
+        let Some(iterations) = self.events.forward_pass_iterations.as_ref() else {
+            return;
+        };
+        self.forward_capture = Some(ForwardCapture::Export(ForwardPassExport::new(
+            iterations.clone(),
+            output_dir,
+            system,
+        )));
+    }
+
+    /// Test-support hook: keep a copy of every record the export writers receive, `None` when
+    /// the export is off; call it after [`Self::enable_forward_pass_export`] and before
+    /// [`Self::train`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tee_forward_pass_export(&mut self) -> Option<Arc<Mutex<Vec<ForwardPassRecord>>>> {
+        match self.forward_capture.as_mut()? {
+            ForwardCapture::Export(export) => Some(export.tee.start()),
+            ForwardCapture::Recorder(_) => None,
+        }
     }
 
     /// Test-support hook: override the per-stage backward-pass risk measures

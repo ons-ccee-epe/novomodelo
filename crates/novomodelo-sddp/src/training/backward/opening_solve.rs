@@ -5,19 +5,20 @@ use novomodelo_solver::SolverInterface;
 use crate::{
     SddpError,
     context::{StageContext, TrainingContext},
-    solve::{LazyInputs, StageOpeningSolver},
+    cut::{
+        binding_count::count_binding_slots,
+        duals_extraction::{DualExtractionSpec, OpeningDualBuffers, extract_opening_duals},
+    },
+    solve::{
+        LazyInputs, StageOpeningSolver,
+        stage_solve_prep::{NoiseTermSource, StageSolvePrep},
+    },
     solver_stats::SolverStatsDelta,
     stage_solve::StageInputs,
-    training::stage_solve_prep::{NoiseTermSource, StageSolvePrep},
     workspace::{CapturedBasis, SolverWorkspace},
 };
 
-use super::{
-    SuccessorChild, SuccessorSpec,
-    binding_count::count_binding_slots,
-    duals_extraction::{DualExtractionSpec, OpeningDualBuffers, extract_opening_duals},
-    lp_setup::child_cut_rows,
-};
+use super::{SuccessorChild, SuccessorSpec, lp_setup::child_cut_rows};
 
 /// What one opening of a child's solve is: its noise, its warm-start inputs and the
 /// keys its outcome is recorded under.

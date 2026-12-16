@@ -42,7 +42,7 @@
 //! thermals, lines, hydros) is deferred to Layer 3.
 
 use novomodelo_core::{
-    EntityId,
+    EntityId, EntityLabel,
     entities::{Bus, DeficitSegment},
     penalty::{GlobalPenaltyDefaults, resolve_bus_deficit_segments, resolve_bus_excess_cost},
 };
@@ -146,7 +146,8 @@ fn validate_raw_buses(raw: &RawBusFile, path: &Path) -> Result<(), LoadError> {
     validate_no_duplicate_bus_ids(&raw.buses, path)?;
     for (i, bus) in raw.buses.iter().enumerate() {
         if let Some(segments) = &bus.deficit_segments {
-            validate_deficit_segments(segments, i, path)?;
+            validate_deficit_segments(segments, i, path)
+                .map_err(|e| e.citing(EntityLabel::bus(&bus.name, EntityId(bus.id))))?;
         }
     }
     Ok(())
@@ -160,7 +161,8 @@ fn validate_no_duplicate_bus_ids(buses: &[RawBus], path: &Path) -> Result<(), Lo
                 path: path.to_path_buf(),
                 field: format!("buses[{i}].id"),
                 message: format!("duplicate id {} in buses array", bus.id),
-            });
+            }
+            .citing(EntityLabel::bus(&bus.name, EntityId(bus.id))));
         }
     }
     Ok(())
@@ -194,7 +196,8 @@ fn convert_buses(
                 &raw_bus.operational_start_date,
                 path,
                 &format!("buses[{i}].operational_start_date"),
-            )?;
+            )
+            .map_err(|e| e.citing(EntityLabel::bus(&raw_bus.name, EntityId(raw_bus.id))))?;
 
             let entity_segments: Option<Vec<DeficitSegment>> =
                 raw_bus.deficit_segments.map(|segs| {
@@ -320,9 +323,9 @@ mod tests {
                     field.contains("buses[1].id"),
                     "field should contain 'buses[1].id', got: {field}"
                 );
-                assert!(
-                    message.contains("duplicate"),
-                    "message should contain 'duplicate', got: {message}"
+                assert_eq!(
+                    message,
+                    r#"Bus "Beta" (id=5): duplicate id 5 in buses array"#
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -384,6 +387,10 @@ mod tests {
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Bus "Bad" (id=0): penalty value must be > 0.0, got -100"#
+                );
                 assert!(
                     field.contains("deficit_segments[0].cost"),
                     "field should contain deficit_segments[0].cost, got: {field}"
@@ -418,6 +425,10 @@ mod tests {
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Bus "Bad" (id=0): the last deficit segment must have depth_mw: null (uncapped final segment)"#
+                );
                 assert!(
                     field.contains("depth_mw"),
                     "field should contain 'depth_mw', got: {field}"
@@ -452,6 +463,10 @@ mod tests {
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Bus "Bad" (id=0): deficit segment costs must be monotonically increasing: segment[1].cost (1000) must be > segment[0].cost (5000)"#
+                );
                 assert!(
                     field.contains("deficit_segments[1].cost"),
                     "field should name the non-monotonic segment, got: {field}"
@@ -485,6 +500,10 @@ mod tests {
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Bus "Bad" (id=0): depth_mw must be >= 0.0, got -5"#
+                );
                 assert_eq!(field, "buses[0].deficit_segments[0].depth_mw");
                 assert!(
                     message.contains(">= 0.0, got -5"),
@@ -519,7 +538,7 @@ mod tests {
                 assert_eq!(field, "buses[0].deficit_segments[1].depth_mw");
                 assert_eq!(
                     message,
-                    "only the last deficit segment may have depth_mw: null"
+                    "Bus \"Bad\" (id=0): only the last deficit segment may have depth_mw: null"
                 );
             }
             other => panic!("expected SchemaError, got: {other:?}"),
@@ -603,6 +622,10 @@ mod tests {
         let err = parse_buses(f.path(), &global).unwrap_err();
         match &err {
             LoadError::SchemaError { field, message, .. } => {
+                assert_eq!(
+                    message,
+                    r#"Bus "Alpha" (id=0): '2030-13-40' is not a valid ISO-8601 date (YYYY-MM-DD)"#
+                );
                 assert!(
                     field.contains("buses[0].operational_start_date"),
                     "field should name the offending field, got: {field}"

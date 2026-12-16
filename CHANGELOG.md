@@ -9,8 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `policy.boundary.cut_set` in `config.json`: `all` loads every cut of the
+  boundary pool, also those the source run deactivated; `active`, the default,
+  only the cuts it left active. The boundary summary of `novomodelo run` and
+  `novomodelo validate` counts the active cuts.
+- `exports.forward_passes` in `config.json` writes the forward passes of the
+  training iterations it selects (`last`, `every` or `list`) to
+  `training/forward_passes/`, in the layout of `simulation/`. It is refused when
+  `training.enabled` is false; a failed write stops the run.
+
 ### Changed
 
+- **BREAKING:** `novomodelo validate` and `novomodelo run` messages cite a
+  hydro, thermal or bus once, by name and id, as in `Hydro "FURNAS" (id=6)`,
+  where they gave the id or the position in the file. Update readers that
+  match the message text.
 - `scenarios/non_controllable_factors.json` and `scenarios/load_factors.json`
   accept a block `factor` of `0.0`, which zeroes that block's limit; only a
   negative or non-finite factor is refused.

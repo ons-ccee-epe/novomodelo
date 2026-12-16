@@ -32,11 +32,13 @@ use novomodelo_stochastic::{
 use tempfile::TempDir;
 
 pub mod anticipated_structural_assertions;
+pub mod branching_deck;
 pub use novomodelo_sddp::test_support::builders;
 pub mod constraint_oracle;
 pub mod constraint_oracle_cases;
 pub mod determinism_gates;
 pub mod expanded_solve;
+pub mod export_tree;
 pub mod forward_replay;
 pub mod in_code_studies;
 pub mod lognormal_branches;

@@ -179,9 +179,9 @@ fn fill_filling_target_rows(
         // the Filling-phase predicate, so a miss is a construction bug between them.
         let Some(v_target) = ctx.filling_v_target.get(&(h.get(), stage_id)).copied() else {
             unreachable!(
-                "no V_target for filling hydro {} at stage id {stage_id}: \
+                "no V_target for filling {} at stage id {stage_id}: \
                  filling_target membership and the V_target precompute disagree",
-                h.get()
+                ctx.hydros[h.get()].label()
             );
         };
         let row = layout.filling_target_row(FillingTargetLocal::new(local_idx));

@@ -171,6 +171,33 @@ pub struct SampleRequest<'b> {
     pub pinned_scenario: Option<usize>,
 }
 
+/// Per-class scenario draw behind one [`ForwardSampler::sample`] request, as
+/// [`ClassSampler::draw`] reports it. `None` where the class has no member
+/// index: out-of-sample noise, or an empty in-sample class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassDraws {
+    /// Inflow class.
+    pub inflow: Option<usize>,
+    /// Load class.
+    pub load: Option<usize>,
+    /// NCS class.
+    pub ncs: Option<usize>,
+}
+
+fn class_request(req: &SampleRequest<'_>) -> ClassSampleRequest {
+    ClassSampleRequest {
+        iteration: req.iteration,
+        scenario: req.scenario,
+        stage: req.stage,
+        stage_idx: req.stage_idx,
+        total_scenarios: req.total_scenarios,
+        noise_group_id: req.noise_group_id,
+        node_opening_offset: req.node_opening_offset,
+        node_opening_len: req.node_opening_len,
+        pinned_scenario: req.pinned_scenario,
+    }
+}
+
 impl ForwardSampler<'_> {
     /// Per-class initial-state hook before the stage-0 solve; currently a no-op
     /// for every class (see [`ClassSampler::apply_initial_state`]) so that
@@ -203,19 +230,8 @@ impl ForwardSampler<'_> {
     pub fn sample<'b>(&self, req: SampleRequest<'b>) -> Result<ForwardNoise<'b>, StochasticError> {
         let total_dim = self.dims.total();
 
+        let class_req = class_request(&req);
         let (inflow_buf, load_buf, ncs_buf) = self.dims.split_segments_mut(req.noise_buf);
-
-        let class_req = ClassSampleRequest {
-            iteration: req.iteration,
-            scenario: req.scenario,
-            stage: req.stage,
-            stage_idx: req.stage_idx,
-            total_scenarios: req.total_scenarios,
-            noise_group_id: req.noise_group_id,
-            node_opening_offset: req.node_opening_offset,
-            node_opening_len: req.node_opening_len,
-            pinned_scenario: req.pinned_scenario,
-        };
 
         self.inflow
             .fill(&class_req, req.tables.inflow(), inflow_buf)?;
@@ -259,6 +275,22 @@ impl ForwardSampler<'_> {
         }
 
         Ok(ForwardNoise::new(&req.noise_buf[..total_dim]))
+    }
+
+    /// Scenario each class draws for `req`, with the inputs
+    /// [`sample`](Self::sample) would draw from.
+    ///
+    /// # Panics
+    ///
+    /// As [`ClassSampler::draw`].
+    #[must_use]
+    pub fn draws(&self, req: &SampleRequest<'_>) -> ClassDraws {
+        let class_req = class_request(req);
+        ClassDraws {
+            inflow: self.inflow.draw(&class_req),
+            load: self.load.draw(&class_req),
+            ncs: self.ncs.draw(&class_req),
+        }
     }
 
     /// Rebuild every scenario-invariant table in `out` for one training
@@ -773,9 +805,9 @@ mod tests {
     #[cfg(debug_assertions)]
     use super::ClassSampleRequest;
     use super::{
-        ClassNoiseTables, ClassSampler, ForwardNoise, ForwardNoiseTables, ForwardSampler,
-        ForwardSamplerConfig, LibraryDraw, NoiseTable, SampleRequest, build_forward_sampler,
-        rebuild_class_tables,
+        ClassDraws, ClassNoiseTables, ClassSampler, ForwardNoise, ForwardNoiseTables,
+        ForwardSampler, ForwardSamplerConfig, LibraryDraw, NoiseTable, SampleRequest,
+        build_forward_sampler, rebuild_class_tables,
     };
     use crate::{
         NoisePointSpec, StochasticContext, StochasticError,
@@ -1125,6 +1157,136 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn draws_name_the_member_each_class_reads() {
+        use super::{ExternalScenarioLibrary, HistoricalScenarioLibrary};
+        let (ctx, stages) = build_three_class_oos_ctx(None);
+        let dims = ctx.class_dimensions();
+        let mut historical = HistoricalScenarioLibrary::new(
+            3,
+            stages.len(),
+            dims.n_hydros,
+            1,
+            vec![1990, 1995, 2000],
+        );
+        for window in 0..3_u32 {
+            for stage in 0..2_u32 {
+                historical
+                    .eta_slice_mut(
+                        usize::try_from(window).unwrap(),
+                        usize::try_from(stage).unwrap(),
+                    )
+                    .fill(f64::from(window * 100 + stage * 10));
+            }
+        }
+        let mut external_load = ExternalScenarioLibrary::new(
+            stages.len(),
+            7,
+            dims.n_load_buses,
+            "load",
+            vec![7usize; stages.len()],
+        );
+        for stage in 0..2_u32 {
+            for column in 0..7_u32 {
+                external_load
+                    .eta_slice_mut(
+                        usize::try_from(stage).unwrap(),
+                        usize::try_from(column).unwrap(),
+                    )
+                    .fill(f64::from(1000 + stage * 100 + column));
+            }
+        }
+        let sampler = build_forward_sampler(ForwardSamplerConfig {
+            class_schemes: ClassSchemes {
+                inflow: Some(SamplingScheme::Historical),
+                load: Some(SamplingScheme::External),
+                ncs: Some(SamplingScheme::InSample),
+            },
+            ctx: &ctx,
+            forward_seed: ctx.forward_seed(),
+            stages: &stages,
+            historical_library: Some(&historical),
+            external_inflow_library: None,
+            external_load_library: Some(&external_load),
+            external_ncs_library: None,
+        })
+        .unwrap();
+
+        for pinned_scenario in [None, Some(5)] {
+            let tables = tables_for(&sampler, 2, 6, &[]);
+            let mut noise_buf = vec![0.0f64; ctx.dim()];
+            let mut corr_scratch = vec![0.0f64; 2 * ctx.dim()];
+            let req = SampleRequest {
+                iteration: 2,
+                scenario: 4,
+                stage: 1,
+                stage_idx: 1,
+                noise_buf: &mut noise_buf,
+                corr_scratch: &mut corr_scratch,
+                total_scenarios: 6,
+                noise_group_id: 1,
+                node_opening_offset: 0,
+                node_opening_len: ctx.tree_view().n_openings(1),
+                pinned_scenario,
+                tables: &tables,
+            };
+            let draws = sampler.draws(&req);
+            let noise = sampler.sample(req).unwrap().as_slice().to_vec();
+
+            let window = draws.inflow.unwrap();
+            let column = draws.load.unwrap();
+            let opening = draws.ncs.unwrap();
+            assert_eq!(&noise[dims.hydro_range()], historical.eta_slice(window, 1));
+            assert_eq!(
+                &noise[dims.load_bus_range()],
+                external_load.eta_slice(1, column)
+            );
+            assert_eq!(
+                &noise[dims.ncs_range()],
+                &ctx.tree_view().opening_data(1, opening)[dims.ncs_range()]
+            );
+            if let Some(pin) = pinned_scenario {
+                assert_eq!(column, pin, "the pin must reach the external class");
+            }
+        }
+    }
+
+    #[test]
+    fn draws_are_none_for_out_of_sample_classes() {
+        let (ctx, stages) = build_three_class_oos_ctx(Some(99));
+        let sampler = build_forward_sampler(all_classes_config(
+            SamplingScheme::OutOfSample,
+            &ctx,
+            &stages,
+        ))
+        .unwrap();
+        let tables = ForwardNoiseTables::default();
+
+        let draws = sampler.draws(&SampleRequest {
+            iteration: 1,
+            scenario: 2,
+            stage: 0,
+            stage_idx: 0,
+            noise_buf: &mut [],
+            corr_scratch: &mut [],
+            total_scenarios: 5,
+            noise_group_id: 0,
+            node_opening_offset: 0,
+            node_opening_len: 0,
+            pinned_scenario: None,
+            tables: &tables,
+        });
+
+        assert_eq!(
+            draws,
+            ClassDraws {
+                inflow: None,
+                load: None,
+                ncs: None
+            }
+        );
     }
 
     #[test]

@@ -5,17 +5,21 @@
 //! - `entities.csv` — one row per entity with id, name, bus, and system columns
 //! - `variables.csv` — one row per column across all output Parquet schemas
 //! - `bounds.parquet` — per-entity, per-stage bound values
+//!
+//! [`write_forward_pass_dictionary`] writes `forward_passes.csv` beside them,
+//! documenting only the columns the forward-pass export adds.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use arrow::array::{Float64Builder, Int8Builder, Int32Builder, RecordBatch};
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use novomodelo_core::System;
 
-use crate::output::atomic::{write_bytes_atomic, write_parquet_atomic};
+use crate::output::atomic::{ensure_parent_dir, write_bytes_atomic, write_parquet_atomic};
 use crate::output::error::OutputError;
-use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema};
+use crate::output::file_registry::OUTPUT_FILES;
+use crate::output::schemas::{OUTPUT_SCHEMAS, SchemaRegistryEntry, bounds_schema, schema_entry};
 #[cfg(test)]
 use crate::output::schemas::{hydro_bus_generation_schema, hydros_schema};
 
@@ -225,25 +229,85 @@ fn write_variables_csv(path: &Path) -> Result<(), OutputError> {
     let file_path = path.join("variables.csv");
     let mut wtr = csv::Writer::from_writer(Vec::new());
 
-    wtr.write_record(["file", "column", "type", "unit", "description", "nullable"])
-        .map_err(|e| OutputError::io(&file_path, std::io::Error::other(e)))?;
+    write_column_header(&mut wtr, &file_path)?;
 
     for (label, entry) in &variables_csv_schemas() {
         for field in (entry.schema_fn)().fields() {
-            let type_str = arrow_type_str(field.data_type());
-            let unit = unit_for(entry.name, field.name());
-            let description = description_for(entry.name, field.name());
-            let nullable = if field.is_nullable() { "true" } else { "false" };
+            write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
+        }
+    }
 
-            wtr.write_record([
-                *label,
-                field.name().as_str(),
-                type_str,
-                unit,
-                description,
-                nullable,
-            ])
-            .map_err(|e| OutputError::io(&file_path, std::io::Error::other(e)))?;
+    finish_csv_atomic(wtr, &file_path)
+}
+
+fn write_column_header(
+    wtr: &mut csv::Writer<Vec<u8>>,
+    file_path: &Path,
+) -> Result<(), OutputError> {
+    wtr.write_record(["file", "column", "type", "unit", "description", "nullable"])
+        .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+}
+
+fn write_field_row(
+    wtr: &mut csv::Writer<Vec<u8>>,
+    label: &str,
+    schema_name: &str,
+    field: &Field,
+    file_path: &Path,
+) -> Result<(), OutputError> {
+    let nullable = if field.is_nullable() { "true" } else { "false" };
+    wtr.write_record([
+        label,
+        field.name().as_str(),
+        arrow_type_str(field.data_type()),
+        unit_for(schema_name, field.name()),
+        description_for(schema_name, field.name()),
+        nullable,
+    ])
+    .map_err(|e| OutputError::io(file_path, std::io::Error::other(e)))
+}
+
+// ─── forward_passes.csv ──────────────────────────────────────────────────────
+
+const FORWARD_PASS_EXPORT_PREFIX: &str = "training/forward_passes/";
+
+/// Every forward-pass export dataset in registry order, labelled by its path
+/// below `training/`.
+fn forward_pass_dictionary_schemas() -> Vec<(&'static str, &'static SchemaRegistryEntry)> {
+    OUTPUT_FILES
+        .iter()
+        .filter(|file| file.path.starts_with(FORWARD_PASS_EXPORT_PREFIX))
+        .filter_map(|file| {
+            let label = file.path.strip_prefix("training/")?;
+            schema_entry(file.schema).map(|entry| (label, entry))
+        })
+        .collect()
+}
+
+/// Write `training/dictionaries/forward_passes.csv` under `output_dir` (directories created
+/// if missing): the `variables.csv` layout, one row per column a forward-pass export dataset
+/// adds to the schema it takes metadata from. Every other column is already
+/// documented in `variables.csv` under the source schema's label.
+///
+/// # Errors
+///
+/// [`OutputError::IoError`] for directory creation or file write failures.
+pub fn write_forward_pass_dictionary(output_dir: &Path) -> Result<(), OutputError> {
+    let file_path = output_dir.join("training/dictionaries/forward_passes.csv");
+    ensure_parent_dir(&file_path)?;
+    let mut wtr = csv::Writer::from_writer(Vec::new());
+    write_column_header(&mut wtr, &file_path)?;
+
+    for (label, entry) in &forward_pass_dictionary_schemas() {
+        let source = schema_entry(metadata_schema(entry)).map(|source| (source.schema_fn)());
+        for field in (entry.schema_fn)().fields() {
+            if source
+                .as_ref()
+                .is_some_and(|source| source.field_with_name(field.name()).is_ok())
+            {
+                continue;
+            }
+            write_field_row(&mut wtr, label, entry.name, field, &file_path)?;
         }
     }
 
@@ -313,13 +377,30 @@ fn suffix_unit(name: &str) -> &'static str {
         .map_or("", |&(_, unit)| unit)
 }
 
+fn metadata_schema(entry: &SchemaRegistryEntry) -> &'static str {
+    entry.metadata_from.unwrap_or(entry.name)
+}
+
+/// The names a column's unit and description are looked up under: `schema`
+/// itself, then the schema its registry row takes metadata from.
+fn metadata_lookup_names(schema: &str) -> [&str; 2] {
+    let inherited: &str = schema_entry(schema).map_or(schema, |entry| metadata_schema(entry));
+    [schema, inherited]
+}
+
+fn find_named<'t, T>(table: &'t [(&str, &str, T)], schema: &str, column: &str) -> Option<&'t T> {
+    metadata_lookup_names(schema).into_iter().find_map(|name| {
+        table
+            .iter()
+            .find(|&&(s, c, _)| s == name && c == column)
+            .map(|(_, _, value)| value)
+    })
+}
+
 /// Unit of `column` in the registry schema named `schema`: `""` when the
 /// column has no unit, [`VARIES`] when the unit depends on the row.
 fn unit_for(schema: &str, column: &str) -> &'static str {
-    if let Some(&(_, _, unit)) = NAMED_UNITS
-        .iter()
-        .find(|&&(s, c, _)| s == schema && c == column)
-    {
+    if let Some(&unit) = find_named(NAMED_UNITS, schema, column) {
         return unit;
     }
     if let Some((numerator, denominator)) = column.rsplit_once("_per_") {
@@ -1656,20 +1737,37 @@ const DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "std_mw",
         "Seasonal standard deviation of load demand",
     ),
+    (
+        "forward_pass_paths",
+        "inflow_draw_id",
+        "Index of the inflow scenario drawn at this stage; NULL when the class is not sampled",
+    ),
+    (
+        "forward_pass_paths",
+        "load_draw_id",
+        "Index of the load scenario drawn at this stage; NULL when the class is not sampled",
+    ),
+    (
+        "forward_pass_paths",
+        "ncs_draw_id",
+        "Index of the NCS scenario drawn at this stage; NULL when the class is not sampled",
+    ),
 ];
 
 const SHARED_COLUMN_DESCRIPTIONS: &[(&str, &str)] = &[
     ("scenario_id", "0-based scenario identifier"),
     ("node_id", "Declared node id visited at this stage"),
+    (
+        "iteration",
+        "Training iteration (1-based) the forward pass belongs to",
+    ),
+    ("forward_pass", "Forward-pass index within the iteration"),
 ];
 
 /// Description of `column` in the registry schema named `schema`, or `""`
 /// when none is registered.
 fn description_for(schema: &str, column: &str) -> &'static str {
-    if let Some(&(_, _, text)) = DESCRIPTIONS
-        .iter()
-        .find(|&&(s, c, _)| s == schema && c == column)
-    {
+    if let Some(&text) = find_named(DESCRIPTIONS, schema, column) {
         return text;
     }
     SHARED_COLUMN_DESCRIPTIONS
@@ -3230,6 +3328,112 @@ mod tests {
         );
     }
 
+    // ── forward_passes.csv ────────────────────────────────────────────────────
+
+    fn read_forward_pass_dictionary() -> (Vec<String>, Vec<csv::StringRecord>) {
+        let tmp = tempfile::tempdir().unwrap();
+        write_forward_pass_dictionary(tmp.path())
+            .expect("write_forward_pass_dictionary must succeed");
+        let content =
+            std::fs::read_to_string(tmp.path().join("training/dictionaries/forward_passes.csv"))
+                .unwrap();
+        let mut rdr = csv::Reader::from_reader(content.as_bytes());
+        let headers = rdr.headers().unwrap().iter().map(String::from).collect();
+        let rows = rdr.records().map(Result::unwrap).collect();
+        (headers, rows)
+    }
+
+    #[test]
+    fn forward_pass_dictionary_lists_only_export_columns() {
+        let (headers, rows) = read_forward_pass_dictionary();
+        assert_eq!(
+            headers,
+            ["file", "column", "type", "unit", "description", "nullable"]
+        );
+
+        let mut expected_rows = 0;
+        let mut datasets = 0;
+        for file in OUTPUT_FILES
+            .iter()
+            .filter(|file| file.path.starts_with("training/forward_passes/"))
+        {
+            datasets += 1;
+            let entry = schema_entry(file.schema).expect("every file row names a schema");
+            let source = (schema_entry(metadata_schema(entry))
+                .expect("every metadata source is a schema")
+                .schema_fn)();
+            let export = (entry.schema_fn)();
+            let label = file.path.strip_prefix("training/").unwrap();
+            let added: Vec<&str> = export
+                .fields()
+                .iter()
+                .map(|field| field.name().as_str())
+                .filter(|name| source.field_with_name(name).is_err())
+                .collect();
+            let listed: Vec<&str> = rows
+                .iter()
+                .filter(|row| &row[0] == label)
+                .map(|row| row.get(1).unwrap())
+                .collect();
+            assert_eq!(
+                listed, added,
+                "{label}: rows must be its export-only columns"
+            );
+            expected_rows += added.len();
+        }
+        assert_eq!(datasets, 17, "the export has 17 datasets");
+        assert_eq!(rows.len(), expected_rows);
+
+        let paths: Vec<&str> = rows
+            .iter()
+            .filter(|row| &row[0] == "forward_passes/paths")
+            .map(|row| row.get(1).unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "iteration",
+                "forward_pass",
+                "inflow_draw_id",
+                "load_draw_id",
+                "ncs_draw_id"
+            ]
+        );
+        assert!(
+            rows.iter()
+                .any(|row| &row[0] == "forward_passes/violations/generic"),
+            "labels keep the dataset's sub-path below training/"
+        );
+    }
+
+    #[test]
+    fn forward_pass_dictionary_rows_have_descriptions() {
+        let (_, rows) = read_forward_pass_dictionary();
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert!(
+                !row[4].is_empty(),
+                "{}.{} must carry a description",
+                &row[0],
+                &row[1]
+            );
+            if &row[1] == "iteration" {
+                assert_eq!((&row[2], &row[5]), ("i32", "false"), "{}", &row[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn forward_pass_dictionary_is_byte_stable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("training/dictionaries/forward_passes.csv");
+        write_forward_pass_dictionary(tmp.path()).unwrap();
+        let first = std::fs::read(&file).unwrap();
+        write_forward_pass_dictionary(tmp.path()).unwrap();
+        let second = std::fs::read(&file).unwrap();
+        assert_eq!(first, second);
+    }
+
     // ── bounds.parquet ────────────────────────────────────────────────────────
 
     #[test]
@@ -4076,6 +4280,13 @@ mod tests {
             "(m3/s)/hm3",
         ),
     ];
+
+    fn oracle_names(entry: &SchemaRegistryEntry) -> [&'static str; 2] {
+        [entry.name, metadata_schema(entry)]
+    }
+
+    const FORWARD_PASS_IDENTITY_COLUMNS: &[&str] = &["iteration", "forward_pass"];
+
     const NO_UNIT_COLUMNS: &[(&str, &[&str])] = &[
         (
             "costs",
@@ -4362,6 +4573,10 @@ mod tests {
             &["hydro_id", "stage_id", "annual_coefficient"],
         ),
         ("load_seasonal_stats", &["bus_id", "stage_id"]),
+        (
+            "forward_pass_paths",
+            &["inflow_draw_id", "load_draw_id", "ncs_draw_id"],
+        ),
     ];
 
     #[test]
@@ -4372,16 +4587,21 @@ mod tests {
                 .find(|(suffix, _)| column.ends_with(suffix))
                 .copied()
         };
-        let pinned_unit = |schema: &str, column: &str| {
-            PINNED_UNITS
-                .iter()
-                .find(|&&(s, c, _)| s == schema && c == column)
-                .map(|&(_, _, unit)| unit)
+        let pinned_unit = |entry: &SchemaRegistryEntry, column: &str| {
+            oracle_names(entry).into_iter().find_map(|schema| {
+                PINNED_UNITS
+                    .iter()
+                    .find(|&&(s, c, _)| s == schema && c == column)
+                    .map(|&(_, _, unit)| unit)
+            })
         };
-        let is_no_unit = |schema: &str, column: &str| {
-            NO_UNIT_COLUMNS
-                .iter()
-                .any(|&(s, columns)| s == schema && columns.contains(&column))
+        let is_no_unit = |entry: &SchemaRegistryEntry, column: &str| {
+            (entry.metadata_from.is_some() && FORWARD_PASS_IDENTITY_COLUMNS.contains(&column))
+                || oracle_names(entry).into_iter().any(|schema| {
+                    NO_UNIT_COLUMNS
+                        .iter()
+                        .any(|&(s, columns)| s == schema && columns.contains(&column))
+                })
         };
 
         let columns = registry_columns();
@@ -4390,8 +4610,8 @@ mod tests {
 
         for (entry, column) in &columns {
             let (schema, column) = (entry.name, column.as_str());
-            let pinned = pinned_unit(schema, column);
-            let no_unit = is_no_unit(schema, column);
+            let pinned = pinned_unit(entry, column);
+            let no_unit = is_no_unit(entry, column);
             if pinned.is_some() && no_unit {
                 problems.push(format!(
                     "{schema}.{column}: both pinned and listed as no-unit"
@@ -4618,7 +4838,7 @@ mod tests {
             if unit_for(entry.name, column) == VARIES
                 && !VARIES_COLUMNS
                     .iter()
-                    .any(|&(s, c, _)| s == entry.name && c == column)
+                    .any(|&(s, c, _)| oracle_names(entry).contains(&s) && c == column)
             {
                 problems.push(format!(
                     "{}.{column}: unexpected `varies` column",
@@ -4664,6 +4884,40 @@ mod tests {
         assert_eq!(
             description_for("costs", "scenario_id"),
             "0-based scenario identifier"
+        );
+    }
+
+    #[test]
+    fn a_derived_schema_resolves_its_own_rows_then_its_source_metadata() {
+        assert_eq!(
+            unit_for("forward_pass_hydros", "water_value_per_hm3"),
+            "$/hm3"
+        );
+        assert_eq!(
+            description_for("forward_pass_hydros", "inflow_m3s"),
+            description_for("hydros", "inflow_m3s")
+        );
+        assert!(!description_for("hydros", "inflow_m3s").is_empty());
+        assert_eq!(
+            description_for("forward_pass_hydros", "iteration"),
+            "Training iteration (1-based) the forward pass belongs to"
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "forward_pass"),
+            "Forward-pass index within the iteration"
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "stage_id"),
+            description_for("paths", "stage_id")
+        );
+        assert_eq!(
+            description_for("forward_pass_paths", "inflow_draw_id"),
+            "Index of the inflow scenario drawn at this stage; NULL when the class is not sampled"
+        );
+        assert_eq!(unit_for("forward_pass_paths", "inflow_draw_id"), "");
+        assert_ne!(
+            description_for("convergence", "iteration"),
+            description_for("forward_pass_hydros", "iteration")
         );
     }
 

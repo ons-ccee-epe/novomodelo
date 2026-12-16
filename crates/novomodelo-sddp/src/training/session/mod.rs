@@ -22,13 +22,15 @@ use self::rank_distribution::RankDistribution;
 use self::results::TrainingResults;
 use self::runtime::RuntimeHandles;
 
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 use std::time::Instant;
 
 use novomodelo_comm::{Communicator, ReduceOp, per_rank_counts};
 use novomodelo_core::{PoolRowCounts, TrainingEvent};
 use novomodelo_solver::SolverInterface;
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::forward::ForwardRecorder;
 use crate::{
     CutPool, SddpError, SolverProfiles, TrainingConfig,
     backward::BackwardResult,
@@ -39,19 +41,26 @@ use crate::{
     cut::row::build_cut_row_batch_into,
     cut_selection::CutActivityUpdates,
     cut_sync::CutSyncBuffers,
-    forward::{ForwardBound, ForwardResult, SyncResult, sync_forward},
+    forward::{
+        ForwardBound, ForwardPassRecord, ForwardRecording, ForwardResult, SyncResult, sync_forward,
+    },
     forward_pass_state::{ForwardPassInputs, ForwardPassState},
     lower_bound::{LbEvalScratchBundle, evaluate_lower_bound, lb_root_pool},
     policy::orchestration::CheckpointState,
     rank_reconcile::{StopInputs, agree_stop_inputs, reconcile_error_flag, reconcile_result},
     risk_measure::{RiskMeasure, uniform_effective_measure},
-    setup::NodeGraph,
     setup::node_graph::{NodePos, StageIdx, Traversal, enumerated_requires_state_exchange},
+    setup::{ForwardCapture, NodeGraph},
+    simulation::extraction::{StudyExtractionInputs, TransitSeedInputs},
     solver_stats::{
         SOLVER_STATS_DELTA_SCALAR_FIELDS, SolverStatsDelta, SolverStatsLogEntry,
         aggregate_solver_statistics, pack_delta_scalars, unpack_delta_scalars,
     },
     state_exchange::ExchangeBuffers,
+    training::forward_export::{
+        ExportProgress, ForwardPassExport, commit_iteration, export_writer_count,
+        prepare_export_tree,
+    },
     training::storage_grid::GridTrials,
     training::training::{CheckpointBasisStore, LoadedPolicy, gather_basis_store, global_scenario},
     training::{TrainingOutcome, TrainingResult, broadcast_basis_cache},
@@ -145,6 +154,9 @@ pub(crate) struct TrainingSession<'a, S: SolverInterface + Send, C: Communicator
 
     // ── Runtime handles (per-invocation hooks; set once in new) ───────────
     runtime: RuntimeHandles,
+    recording_inputs: Option<(StudyExtractionInputs<'a>, TransitSeedInputs<'a>)>,
+    forward_capture: Option<ForwardCapture>,
+    export_progress: ExportProgress,
 
     // ── Rank math (constant for the run) ──────────────────────────────────
     ranks: RankDistribution,
@@ -425,6 +437,9 @@ where
             comm,
             config,
             runtime,
+            recording_inputs: None,
+            forward_capture: None,
+            export_progress: ExportProgress::default(),
             ranks,
             fwd_pool,
             sizing,
@@ -475,6 +490,29 @@ where
         Ok(session)
     }
 
+    /// Records the sampled forward passes of the iterations `recorder` lists.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn attach_forward_recorder(
+        &mut self,
+        recorder: ForwardRecorder,
+        extraction: StudyExtractionInputs<'a>,
+        transit_seed: TransitSeedInputs<'a>,
+    ) {
+        self.recording_inputs = Some((extraction, transit_seed));
+        self.forward_capture = Some(ForwardCapture::Recorder(recorder));
+    }
+
+    /// Writes the forward passes of the iterations `export` lists.
+    pub(crate) fn attach_forward_export(
+        &mut self,
+        export: ForwardPassExport,
+        extraction: StudyExtractionInputs<'a>,
+        transit_seed: TransitSeedInputs<'a>,
+    ) {
+        self.recording_inputs = Some((extraction, transit_seed));
+        self.forward_capture = Some(ForwardCapture::Export(export));
+    }
+
     /// Runs every iteration of the range and finalizes the session.
     ///
     /// # Errors
@@ -482,6 +520,17 @@ where
     /// Returns what [`Self::finalize`] returns. An iteration error is carried in the returned
     /// outcome by [`Self::finalize_with_error`].
     pub(crate) fn run_to_completion(mut self) -> Result<TrainingOutcome, SddpError> {
+        if let Some(ForwardCapture::Export(export)) = &self.forward_capture
+            && let Err(e) = prepare_export_tree(
+                export,
+                &mut self.export_progress,
+                self.config.loop_config.start_iteration,
+                self.comm,
+                &mut self.fwd_state.reconcile_scratch,
+            )
+        {
+            return Ok(self.finalize_with_error(e));
+        }
         for iteration in self.iteration_range() {
             match self.run_iteration(iteration) {
                 Ok(IterationOutcome::Continue) => {}
@@ -532,6 +581,12 @@ where
             .filter(|&p| node_graph.pool_stage[p] >= StageIdx(1))
             .map(|p| self.scratch.freeze_row_batches[p].num_rows)
             .sum()
+    }
+
+    /// The path weights and the per-stage costs the last forward synchronisation handed the upper-bound estimator.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn upper_bound_inputs(&self) -> (&[f64], &[f64]) {
+        (&self.scratch.ub_path_weights, &self.scratch.ub_stage_costs)
     }
 
     /// Largest resident-set size observed across this rank's forward-pass
@@ -688,7 +743,7 @@ where
     /// # Errors
     ///
     /// Propagates the [`lb_root_pool`] error.
-    fn prepare_next_iteration(&mut self) -> Result<(), SddpError> {
+    pub(crate) fn prepare_next_iteration(&mut self) -> Result<(), SddpError> {
         grow_pools_for_next_iteration(
             self.fcf,
             u64::from(self.config.loop_config.forward_passes),
@@ -979,6 +1034,74 @@ where
         }
     }
 
+    /// Runs this rank's forward pass, with no collective.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the pass's [`SddpError`].
+    pub(crate) fn run_forward_pass_local(
+        &mut self,
+        iteration: u64,
+    ) -> Result<ForwardResult, SddpError> {
+        self.run_forward_pass_sending(iteration, None)
+    }
+
+    /// Runs this rank's forward pass, sending its passes on `export_tx` or, with none, to the
+    /// attached recorder.
+    fn run_forward_pass_sending(
+        &mut self,
+        iteration: u64,
+        export_tx: Option<&SyncSender<ForwardPassRecord>>,
+    ) -> Result<ForwardResult, SddpError> {
+        let recording = match (&self.recording_inputs, export_tx, &self.forward_capture) {
+            (Some((extraction, transit_seed)), Some(tx), _) => Some(ForwardRecording {
+                tx,
+                extraction,
+                transit_seed,
+            }),
+            #[cfg(any(test, feature = "test-support"))]
+            (Some((extraction, transit_seed)), None, Some(ForwardCapture::Recorder(recorder))) => {
+                recorder.recording(iteration, extraction, transit_seed)
+            }
+            _ => None,
+        };
+        let mut inputs = ForwardPassInputs::from_session_fields(
+            &mut self.fwd_pool,
+            &mut self.basis_store,
+            self.stage_ctx,
+            &mut self.scratch,
+            self.fcf,
+            self.training_ctx,
+            &self.ranks,
+            &self.runtime,
+            iteration,
+        );
+        inputs.recording = recording;
+        self.fwd_state.run(&mut inputs)
+    }
+
+    /// Runs the local forward pass, writing its passes through a pool of writer threads that is
+    /// joined before it returns.
+    fn run_forward_pass_exporting(&mut self, iteration: u64) -> Result<ForwardResult, SddpError> {
+        let Some(ForwardCapture::Export(export)) = self.forward_capture.take_if(|capture| {
+            matches!(
+                capture,
+                ForwardCapture::Export(export) if export.iterations().records(iteration)
+            )
+        }) else {
+            return self.run_forward_pass_local(iteration);
+        };
+        let writers = export_writer_count(self.fwd_pool.workspaces.len());
+        // Joined before the caller's reconcile, which agrees a writer failure across ranks.
+        let written = export.write_passes(iteration, writers, |tx| {
+            self.run_forward_pass_sending(iteration, Some(&tx))
+        });
+        self.forward_capture = Some(ForwardCapture::Export(export));
+        let (pass, identity) = written?;
+        self.export_progress.pending = Some(identity);
+        pass
+    }
+
     /// Run the forward pass and forward synchronisation for one iteration.
     pub(crate) fn run_forward_phase(
         &mut self,
@@ -991,28 +1114,17 @@ where
                 .map(|w| w.solver.statistics()),
         );
 
-        // Borrow fwd_state alone so the remaining fields can be passed without a
-        // whole-struct borrow conflict.
-        let fwd = &mut self.fwd_state;
-        let mut inputs = ForwardPassInputs::from_session_fields(
-            &mut self.fwd_pool,
-            &mut self.basis_store,
-            self.stage_ctx,
-            &mut self.scratch,
-            self.fcf,
-            self.training_ctx,
-            &self.ranks,
-            &self.runtime,
-            iteration,
-        );
         // Reconcile the rank-local forward result before the forward phase's first
         // collective (the stage-stats allreduce and sync_forward's allgatherv): a
         // solve failure on any rank makes every rank return Err here and break
         // toward a coordinated finalize, so no rank enters those collectives while a
         // peer has skipped them.
-        let forward_local = fwd.run(&mut inputs);
-        let forward_result =
-            reconcile_result(forward_local, self.comm, &mut fwd.reconcile_scratch)?;
+        let forward_local = self.run_forward_pass_exporting(iteration);
+        let forward_result = reconcile_result(
+            forward_local,
+            self.comm,
+            &mut self.fwd_state.reconcile_scratch,
+        )?;
 
         let fwd_solve_time_ms = {
             let fwd_stats_after = aggregate_solver_statistics(
@@ -1100,6 +1212,20 @@ where
         );
 
         let sync_result = self.sync_forward_bound(&forward_result)?;
+
+        if let Some(ForwardCapture::Export(export)) = &self.forward_capture
+            && export.iterations().records(iteration)
+        {
+            commit_iteration(
+                export,
+                &mut self.export_progress,
+                iteration,
+                self.training_ctx.horizon.num_stages(),
+                self.ranks.num_total_forward_passes,
+                self.comm,
+                &mut self.fwd_state.reconcile_scratch,
+            )?;
+        }
 
         emit(
             self.runtime.event_sender(),
@@ -4029,6 +4155,19 @@ mod tests {
                 format!("worker {w} stats_after_buf histogram"),
                 vec_allocation(&accum.stats_after_buf.retry_level_histogram),
             );
+            let forward = &ws.forward_stats;
+            record(
+                format!("worker {w} forward_stats before histogram"),
+                vec_allocation(&forward.before.retry_level_histogram),
+            );
+            record(
+                format!("worker {w} forward_stats after histogram"),
+                vec_allocation(&forward.after.retry_level_histogram),
+            );
+            record(
+                format!("worker {w} forward_stats delta histogram"),
+                vec_allocation(&forward.delta.retry_level_histogram),
+            );
         }
         let state = &session.bwd_state;
         record(
@@ -4126,6 +4265,53 @@ mod tests {
                 "{backward_scheduler:?}: no statistics histogram holds capacity, so the snapshots compare nothing"
             );
         }
+    }
+
+    #[test]
+    fn a_warm_forward_phase_reuses_its_solver_statistics_buffers() {
+        let mut setup = dual_folding_setup(LagFold::Unfolded, 2, 4);
+        let stage_ctx = setup.inputs.stage_ctx();
+        let training_ctx = setup.inputs.training_ctx();
+        let n_stages = training_ctx.horizon.num_stages();
+        let mut config = make_config(setup.loop_params.forward_passes, 4, 4, n_stages);
+        config.loop_config.n_fwd_threads = 2;
+        let mut solver = ActiveSolver::new().unwrap();
+        let mut session = TrainingSession::new(
+            &mut solver,
+            config,
+            &mut setup.fcf,
+            &stage_ctx,
+            &training_ctx,
+            &StubComm,
+            ActiveSolver::new,
+            Vec::new(),
+            SolverProfiles::default(),
+        )
+        .unwrap();
+        session.prime_frozen_templates();
+        let _ = session.run_iteration(1).unwrap();
+
+        let before = statistics_buffer_allocations(&session);
+        let _ = session.run_forward_phase(2).unwrap();
+        let after = statistics_buffer_allocations(&session);
+
+        assert_eq!(
+            before.len(),
+            after.len(),
+            "the forward phase changed the number of statistics buffers"
+        );
+        if let Some(((name, was), (_, now))) = before.iter().zip(&after).find(|(b, a)| b.1 != a.1) {
+            panic!("the forward phase moved {name} from {was:?} to {now:?}");
+        }
+        assert!(
+            !cfg!(feature = "highs")
+                || before
+                    .iter()
+                    .any(|(name, (_, capacity))| name.contains("forward_stats")
+                        && name.ends_with("histogram")
+                        && *capacity > 0),
+            "no forward statistics histogram holds capacity, so the snapshots compare nothing"
+        );
     }
 
     #[test]
