@@ -1250,6 +1250,153 @@ mod tests {
             .is_nullable()
     }
 
+    type Column = (&'static str, DataType, bool);
+    type TableColumns = (&'static str, fn() -> Arc<Schema>, &'static [Column]);
+
+    /// The columns each table has on `main`, in order: the dual columns are
+    /// appended after them, so a reader of the earlier layout keeps working.
+    const MAIN_COLUMNS: &[TableColumns] = &[
+        (
+            "hydros",
+            hydros_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("hydro_id", DataType::Int32, false),
+                ("turbined_m3s", DataType::Float64, false),
+                ("spillage_m3s", DataType::Float64, false),
+                ("outflow_m3s", DataType::Float64, false),
+                ("evaporation_m3s", DataType::Float64, true),
+                ("diverted_inflow_m3s", DataType::Float64, true),
+                ("diverted_outflow_m3s", DataType::Float64, true),
+                ("incremental_inflow_m3s", DataType::Float64, false),
+                ("inflow_m3s", DataType::Float64, false),
+                ("storage_initial_hm3", DataType::Float64, false),
+                ("storage_final_hm3", DataType::Float64, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+                (
+                    "equivalent_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "accumulated_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                ("incremental_inflow_energy_mw", DataType::Float64, false),
+                ("stored_energy_initial_mwh", DataType::Float64, false),
+                ("stored_energy_final_mwh", DataType::Float64, false),
+                ("spillage_cost", DataType::Float64, false),
+                ("water_value_per_hm3", DataType::Float64, false),
+                ("storage_binding_code", DataType::Int8, false),
+                ("operative_state_code", DataType::Int8, false),
+                ("turbined_slack_m3s", DataType::Float64, false),
+                ("outflow_slack_below_m3s", DataType::Float64, false),
+                ("outflow_slack_above_m3s", DataType::Float64, false),
+                ("generation_slack_mw", DataType::Float64, false),
+                ("fpha_violation_mw", DataType::Float64, false),
+                ("storage_violation_below_hm3", DataType::Float64, false),
+                ("filling_target_violation_hm3", DataType::Float64, false),
+                ("evaporation_violation_pos_m3s", DataType::Float64, false),
+                ("evaporation_violation_neg_m3s", DataType::Float64, false),
+                ("inflow_nonnegativity_slack_m3s", DataType::Float64, false),
+                (
+                    "water_withdrawal_violation_pos_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "water_withdrawal_violation_neg_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "integrated_equivalent_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                (
+                    "integrated_accumulated_productivity_mw_per_m3s",
+                    DataType::Float64,
+                    false,
+                ),
+                ("stored_energy_initial_mw", DataType::Float64, false),
+                ("stored_energy_final_mw", DataType::Float64, false),
+                ("tailrace_flow_m3s", DataType::Float64, true),
+                ("tailrace_level_m", DataType::Float64, true),
+                ("net_head_m", DataType::Float64, true),
+            ],
+        ),
+        (
+            "thermals",
+            thermals_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("thermal_id", DataType::Int32, false),
+                ("generation_mw", DataType::Float64, false),
+                ("generation_mwh", DataType::Float64, false),
+                ("generation_cost", DataType::Float64, false),
+                ("is_anticipated", DataType::Boolean, false),
+                ("anticipated_committed_mw", DataType::Float64, true),
+                ("anticipated_decision_mw", DataType::Float64, true),
+                ("operative_state_code", DataType::Int8, false),
+            ],
+        ),
+        (
+            "exchanges",
+            exchanges_schema,
+            &[
+                ("scenario_id", DataType::Int32, false),
+                ("stage_id", DataType::Int32, false),
+                ("node_id", DataType::Int32, false),
+                ("block_id", DataType::Int32, true),
+                ("line_id", DataType::Int32, false),
+                ("direct_flow_mw", DataType::Float64, false),
+                ("reverse_flow_mw", DataType::Float64, false),
+                ("net_flow_mw", DataType::Float64, false),
+                ("net_flow_mwh", DataType::Float64, false),
+                ("losses_mw", DataType::Float64, false),
+                ("losses_mwh", DataType::Float64, false),
+                ("exchange_cost", DataType::Float64, false),
+                ("operative_state_code", DataType::Int8, false),
+            ],
+        ),
+    ];
+
+    #[test]
+    fn every_table_with_dual_columns_starts_with_its_main_columns_unchanged() {
+        for (table, schema, main) in MAIN_COLUMNS {
+            let schema = schema();
+            assert!(schema.fields().len() >= main.len(), "{table} lost columns");
+            for (i, (name, data_type, nullable)) in main.iter().enumerate() {
+                let field = schema.field(i);
+                assert_eq!(
+                    (
+                        field.name().as_str(),
+                        field.data_type(),
+                        field.is_nullable()
+                    ),
+                    (*name, data_type, *nullable),
+                    "{table} column {i} moved or changed"
+                );
+            }
+            for field in &schema.fields()[main.len()..] {
+                assert!(
+                    field.name().ends_with("_dual") && field.is_nullable(),
+                    "{table} column {} after the main columns is not a nullable dual",
+                    field.name()
+                );
+            }
+        }
+    }
+
     #[track_caller]
     fn assert_fields_match(schema: &Schema, expected: &[(&str, DataType, bool)]) {
         assert_eq!(
