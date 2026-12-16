@@ -382,6 +382,7 @@ impl EnergyConversionError {
 mod tests {
     use super::*;
     use crate::test_support;
+    use novomodelo_core::test_support::sample_coverage::{assert_samples_cover, declared_variants};
 
     #[test]
     fn new_round_trips_grid_dimensions() {
@@ -506,14 +507,11 @@ mod tests {
 
     #[test]
     fn every_energy_conversion_error_variant_has_a_sample() {
-        let declared = crate::validation_reason::variant_names(
-            include_str!("types.rs"),
-            "EnergyConversionError",
+        let samples = EnergyConversionError::samples();
+        assert_samples_cover(include_str!("types.rs"), "EnergyConversionError", &samples);
+        assert_eq!(
+            declared_variants(include_str!("types.rs"), "EnergyConversionError"),
+            samples.iter().map(|(name, _)| *name).collect::<Vec<_>>()
         );
-        let sampled: Vec<&str> = EnergyConversionError::samples()
-            .into_iter()
-            .map(|(name, _)| name)
-            .collect();
-        assert_eq!(declared, sampled);
     }
 }
