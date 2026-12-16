@@ -26,7 +26,7 @@ use novomodelo_io::scenarios::LoadSeasonalStatsRow;
 use novomodelo_io::scenarios::estimation::EstimationReport;
 use novomodelo_io::scenarios::resolve_model_stage_seasons;
 use novomodelo_io::{EntitySlot, SOFTWARE_NAME, SOFTWARE_VERSION};
-use novomodelo_stochastic::StochasticContext;
+use novomodelo_stochastic::{StochasticContext, effective_inflow_models};
 
 use crate::TrainingResult;
 use crate::cut::FutureCostFunction;
@@ -579,6 +579,9 @@ impl PeriodicCheckpoint {
 /// through the caller-supplied `on_warning` callback and does not prevent
 /// the remaining files (or training) from proceeding.
 ///
+/// The three inflow files hold the [`effective_inflow_models`], not the declared
+/// ones, so an `in_sample` study that reads them draws from the model training used.
+///
 /// Every file is written unconditionally except `load_seasonal_stats.parquet`
 /// (only when a load model has `std_mw > 0`) and `fitting_report.json` (only
 /// when `estimation_report` is `Some`).
@@ -598,28 +601,9 @@ pub fn export_stochastic_artifacts(
         on_warning(&format!("noise_openings: {e}"));
     }
 
-    let stats_rows = inflow_models_to_stats_rows(system.inflow_models());
-    if let Err(e) = write_inflow_seasonal_stats(
-        &stochastic_dir.join("inflow_seasonal_stats.parquet"),
-        &stats_rows,
-    ) {
-        on_warning(&format!("inflow_seasonal_stats: {e}"));
-    }
-
-    let ar_rows = inflow_models_to_ar_rows(system.inflow_models());
-    if let Err(e) = write_inflow_ar_coefficients(
-        &stochastic_dir.join("inflow_ar_coefficients.parquet"),
-        &ar_rows,
-    ) {
-        on_warning(&format!("inflow_ar_coefficients: {e}"));
-    }
-
-    let annual_rows = inflow_models_to_annual_component_rows(system.inflow_models());
-    if let Err(e) = write_inflow_annual_component(
-        &stochastic_dir.join("inflow_annual_component.parquet"),
-        &annual_rows,
-    ) {
-        on_warning(&format!("inflow_annual_component: {e}"));
+    match effective_inflow_models(system, stochastic.provenance().inflow_scheme) {
+        Ok(models) => write_inflow_model_files(&stochastic_dir, &models, on_warning),
+        Err(e) => on_warning(&format!("inflow models: {e}")),
     }
 
     if let Err(e) = write_correlation_json(
@@ -658,21 +642,57 @@ pub fn export_stochastic_artifacts(
     }
 }
 
+fn write_inflow_model_files(
+    stochastic_dir: &Path,
+    inflow_models: &[InflowModel],
+    on_warning: &mut dyn FnMut(&str),
+) {
+    let stats_rows = inflow_models_to_stats_rows(inflow_models);
+    if let Err(e) = write_inflow_seasonal_stats(
+        &stochastic_dir.join("inflow_seasonal_stats.parquet"),
+        &stats_rows,
+    ) {
+        on_warning(&format!("inflow_seasonal_stats: {e}"));
+    }
+
+    let ar_rows = inflow_models_to_ar_rows(inflow_models);
+    if let Err(e) = write_inflow_ar_coefficients(
+        &stochastic_dir.join("inflow_ar_coefficients.parquet"),
+        &ar_rows,
+    ) {
+        on_warning(&format!("inflow_ar_coefficients: {e}"));
+    }
+
+    let annual_rows = inflow_models_to_annual_component_rows(inflow_models);
+    if let Err(e) = write_inflow_annual_component(
+        &stochastic_dir.join("inflow_annual_component.parquet"),
+        &annual_rows,
+    ) {
+        on_warning(&format!("inflow_annual_component: {e}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
 
+    use arrow::util::pretty::pretty_format_batches;
     use chrono::NaiveDate;
+    use novomodelo_core::scenario::{AnnualComponent, ExternalScenarioRow, SamplingScheme};
     use novomodelo_core::temporal::Block;
     use novomodelo_core::{
         EntityId, HorizonGraph, SeasonDefinition, SeasonMap, Stage, SystemBuilder,
     };
     use novomodelo_io::output::policy::SEASON_CYCLE_CODE_ABSENT;
+    use novomodelo_stochastic::test_support::{deficit_bus, saa_stage, sized_hydro};
+    use novomodelo_stochastic::{ClassSchemes, OpeningTreeInputs, build_stochastic_context};
+    use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
     use super::{
         BlockMode, CheckpointParams, InflowModel, SEASON_CYCLE_CODE_WEEKLY, SeasonCycleType,
-        StudySeasonManifest, System, build_season_manifest, hydro_season_orders,
-        partial_policy_dir, training_block_provenance, write_checkpoint,
+        StochasticContext, StudySeasonManifest, System, build_season_manifest,
+        export_stochastic_artifacts, hydro_season_orders, partial_policy_dir,
+        training_block_provenance, write_checkpoint,
     };
     use crate::test_support::builders::{StageSpec, make_stage};
     use crate::test_support::{k_fan_setup, k_fan_system, snapshot_files};
@@ -1240,5 +1260,174 @@ mod tests {
             );
         }
         assert_eq!(partial_policy_dir(std::path::Path::new("..")), None);
+    }
+
+    /// Two stages of a declared AR(0) hydro 1 whose stage-0 row is missing, an AR(1)
+    /// hydro 2, a hydro 3 with no declared row and an AR(0) hydro 4 with an annual
+    /// component; external scenarios exist for every hydro.
+    fn mixed_order_external_system() -> System {
+        let annual = |stage_id| InflowModel {
+            annual: Some(AnnualComponent {
+                coefficient: 0.15,
+                mean_m3s: 90.0,
+                std_m3s: 12.0,
+            }),
+            ..inflow_model(4, stage_id, vec![])
+        };
+        let external_scenarios = [
+            (0, 1, [10.0, 30.0]),
+            (0, 2, [500.0, 700.0]),
+            (0, 3, [1.0, 5.0]),
+            (0, 4, [500.0, 700.0]),
+            (1, 1, [40.0, 60.0]),
+            (1, 2, [500.0, 700.0]),
+            (1, 3, [7.0, 7.0]),
+            (1, 4, [500.0, 700.0]),
+        ]
+        .into_iter()
+        .flat_map(|(stage_id, hydro_id, values)| {
+            (0..)
+                .zip(values)
+                .map(move |(scenario_id, value_m3s)| ExternalScenarioRow {
+                    stage_id,
+                    scenario_id,
+                    hydro_id: EntityId(hydro_id),
+                    value_m3s,
+                })
+        })
+        .collect();
+        SystemBuilder::new()
+            .buses(vec![deficit_bus(0)])
+            .hydros((1..=4).map(sized_hydro).collect())
+            .stages(vec![saa_stage(0, 0, 2), saa_stage(1, 1, 2)])
+            .inflow_models(vec![
+                inflow_model(1, 1, vec![]),
+                inflow_model(2, 0, vec![0.4]),
+                inflow_model(2, 1, vec![0.3]),
+                annual(0),
+                annual(1),
+            ])
+            .external_scenarios(external_scenarios)
+            .build()
+            .expect("test system must be valid")
+    }
+
+    fn stochastic_context(system: &System, inflow_scheme: SamplingScheme) -> StochasticContext {
+        build_stochastic_context(
+            system,
+            42,
+            None,
+            &[],
+            &[],
+            OpeningTreeInputs::default(),
+            ClassSchemes {
+                inflow: Some(inflow_scheme),
+                load: None,
+                ncs: None,
+            },
+        )
+        .expect("test context must build")
+    }
+
+    /// The rows of the three exported inflow files, in file order.
+    fn exported_inflow_rows(system: &System, inflow_scheme: SamplingScheme) -> [Vec<String>; 3] {
+        let stochastic = stochastic_context(system, inflow_scheme);
+        let output = tempfile::tempdir().expect("tempdir");
+        let mut warnings = Vec::new();
+        export_stochastic_artifacts(output.path(), &stochastic, system, None, &mut |message| {
+            warnings.push(message.to_string());
+        });
+        assert!(warnings.is_empty(), "the export warned: {warnings:?}");
+
+        [
+            "inflow_seasonal_stats.parquet",
+            "inflow_ar_coefficients.parquet",
+            "inflow_annual_component.parquet",
+        ]
+        .map(|file| {
+            let file = std::fs::File::open(output.path().join("stochastic").join(file))
+                .expect("every inflow file is exported");
+            let batches: Vec<_> = ParquetRecordBatchReaderBuilder::try_new(file)
+                .expect("parquet metadata")
+                .build()
+                .expect("parquet reader")
+                .collect::<Result<_, _>>()
+                .expect("parquet rows");
+            pretty_format_batches(&batches)
+                .expect("printable rows")
+                .to_string()
+                .lines()
+                .filter(|line| line.starts_with('|'))
+                .skip(1)
+                .map(|line| line.split_whitespace().collect::<String>())
+                .collect()
+        })
+    }
+
+    #[test]
+    fn external_export_writes_the_effective_inflow_model_sorted_by_hydro_and_stage() {
+        let [stats, ar, annual] =
+            exported_inflow_rows(&mixed_order_external_system(), SamplingScheme::External);
+
+        assert_eq!(
+            stats,
+            [
+                "|1|0|20.0|10.0|",
+                "|1|1|50.0|10.0|",
+                "|2|0|100.0|20.0|",
+                "|2|1|100.0|20.0|",
+                "|3|0|3.0|2.0|",
+                "|3|1|7.0|0.0|",
+                "|4|0|100.0|20.0|",
+                "|4|1|100.0|20.0|",
+            ]
+        );
+        assert_eq!(ar, ["|2|0|1|0.4|", "|2|1|1|0.3|"]);
+        assert_eq!(annual, ["|4|0|0.15|90.0|12.0|", "|4|1|0.15|90.0|12.0|"]);
+    }
+
+    #[test]
+    fn in_sample_export_writes_the_declared_inflow_model() {
+        let [stats, ar, annual] =
+            exported_inflow_rows(&mixed_order_external_system(), SamplingScheme::InSample);
+
+        assert_eq!(
+            stats,
+            [
+                "|1|1|100.0|20.0|",
+                "|2|0|100.0|20.0|",
+                "|2|1|100.0|20.0|",
+                "|4|0|100.0|20.0|",
+                "|4|1|100.0|20.0|",
+            ]
+        );
+        assert_eq!(ar, ["|2|0|1|0.4|", "|2|1|1|0.3|"]);
+        assert_eq!(annual, ["|4|0|0.15|90.0|12.0|", "|4|1|0.15|90.0|12.0|"]);
+    }
+
+    #[test]
+    fn an_inflow_model_error_warns_and_leaves_the_other_files_written() {
+        let stochastic =
+            stochastic_context(&mixed_order_external_system(), SamplingScheme::External);
+        let seasonless = SystemBuilder::new()
+            .buses(vec![deficit_bus(0)])
+            .hydros(vec![sized_hydro(1)])
+            .stages(vec![stage_with_season(0, None)])
+            .inflow_models(vec![inflow_model(1, 0, vec![0.4])])
+            .build()
+            .expect("test system must be valid");
+        let output = tempfile::tempdir().expect("tempdir");
+        let mut warnings = Vec::new();
+
+        export_stochastic_artifacts(output.path(), &stochastic, &seasonless, None, &mut |m| {
+            warnings.push(m.to_string());
+        });
+
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].starts_with("inflow models: "), "{warnings:?}");
+        let exported = output.path().join("stochastic");
+        assert!(!exported.join("inflow_seasonal_stats.parquet").exists());
+        assert!(exported.join("noise_openings.parquet").exists());
+        assert!(exported.join("correlation.json").exists());
     }
 }

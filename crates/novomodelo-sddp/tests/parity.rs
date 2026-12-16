@@ -6,9 +6,11 @@
 //! `simulation_scenario_seed` (the simulation seed's effect on out-of-sample
 //! draws, its fallback to the training seed, and their declaration-order and
 //! thread-count invariance), `scenario_constraint_invariance` (the same invariances for the
-//! outputs of generic constraints that read the scenario and for stage LPs), and
+//! outputs of generic constraints that read the scenario and for stage LPs),
 //! `moment_matched_opening_tree`
-//! (properties of a moment-matched opening tree built from a committed deck) into one
+//! (properties of a moment-matched opening tree built from a committed deck), and
+//! `exported_external_inflow_model` (an external-inflow study's exported inflow model
+//! gives an in-sample study the same opening inflows) into one
 //! binary so the statically-linked solver links once rather than once per file.
 //! The two parity-hash sources carry mutually exclusive solver-backend gates, so
 //! each is a per-`mod` `#[cfg(feature = …)]`: `parity_hash_highs` compiles under
@@ -3598,6 +3600,270 @@ mod moment_matched_opening_tree {
                 );
             }
         }
+    }
+}
+
+mod exported_external_inflow_model {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use arrow::array::{Float64Array, Int32Array};
+    use arrow::datatypes::{DataType, Field, Schema};
+    use arrow::record_batch::RecordBatch;
+    use novomodelo_core::System;
+    use novomodelo_sddp::StudySetup;
+    use novomodelo_sddp::policy::orchestration::export_stochastic_artifacts;
+    use novomodelo_stochastic::evaluate_par_batch;
+    use parquet::arrow::ArrowWriter;
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use super::common::parquet_fixtures::write_seasonal_stats;
+    use super::common::{copy_toy_case, edit_json, fresh_system_and_setup_with};
+
+    const EXTERNAL_SCENARIOS: usize = 3;
+    const DECLARED_OPENINGS: usize = 5;
+    const INFLOW_FILES: [&str; 3] = [
+        "inflow_seasonal_stats.parquet",
+        "inflow_ar_coefficients.parquet",
+        "inflow_annual_component.parquet",
+    ];
+
+    /// `(hydro_id, stage_id, value per scenario)`; the last cell is constant, so its std is 0.
+    const EXTERNAL_INFLOWS: [(i32, i32, [f64; EXTERNAL_SCENARIOS]); 4] = [
+        (1, 0, [61.734_519, 83.172_941_3, 104.981_27]),
+        (1, 1, [72.318_443_7, 91.007_31, 117.643_029]),
+        (2, 0, [33.291_77, 58.620_913, 40.113_358_1]),
+        (2, 1, [47.318_264; EXTERNAL_SCENARIOS]),
+    ];
+
+    fn write_external_inflows(dest: &Path) {
+        let mut columns = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (hydro_id, stage_id, values) in EXTERNAL_INFLOWS {
+            for (scenario_id, value) in (0_i32..).zip(values) {
+                columns.0.push(stage_id);
+                columns.1.push(scenario_id);
+                columns.2.push(hydro_id);
+                columns.3.push(value);
+            }
+        }
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("stage_id", DataType::Int32, false),
+            Field::new("scenario_id", DataType::Int32, false),
+            Field::new("hydro_id", DataType::Int32, false),
+            Field::new("value_m3s", DataType::Float64, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int32Array::from(columns.0)),
+                Arc::new(Int32Array::from(columns.1)),
+                Arc::new(Int32Array::from(columns.2)),
+                Arc::new(Float64Array::from(columns.3)),
+            ],
+        )
+        .expect("valid external inflow batch");
+        let file = fs::File::create(dest).expect("create external inflow file");
+        let mut writer = ArrowWriter::try_new(file, schema, None).expect("external inflow writer");
+        writer.write(&batch).expect("write external inflows");
+        writer.close().expect("close external inflow writer");
+    }
+
+    fn set_openings_per_stage(case: &Path, num_openings: usize) {
+        edit_json(&case.join("stages.json"), |stages| {
+            for stage in stages["stages"].as_array_mut().expect("a stages array") {
+                stage["num_openings"] = json!(num_openings);
+            }
+        });
+    }
+
+    fn set_inflow_scheme(case: &Path, scheme: &str) {
+        edit_json(&case.join("config.json"), |config| {
+            config["training"]["scenario_source"]["inflow"] = json!({ "scheme": scheme });
+        });
+    }
+
+    /// d56 with a second hydro, correlated inflows, a stochastic `in_sample` load, one SAA
+    /// and one LHS stage, and fewer external scenarios than declared openings.
+    fn external_case() -> TempDir {
+        let case = TempDir::new().expect("tempdir");
+        let root = case.path();
+        copy_toy_case(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/deterministic/d56-external-authoritative"),
+            root,
+        );
+
+        for (file, list, id_key) in [
+            ("system/hydros.json", "hydros", "id"),
+            ("boundary_conditions.json", "hydros", "hydro_id"),
+            (
+                "system/hydro_production_models.json",
+                "production_models",
+                "hydro_id",
+            ),
+        ] {
+            edit_json(&root.join(file), |document| {
+                let entries = document[list].as_array_mut().expect("an entity array");
+                let mut second = entries[0].clone();
+                second[id_key] = json!(2);
+                if second.get("name").is_some() {
+                    second["name"] = json!("H2");
+                }
+                entries.push(second);
+            });
+        }
+
+        edit_json(&root.join("config.json"), |config| {
+            config["training"]["scenario_source"]["load"] = json!({ "scheme": "in_sample" });
+        });
+        set_openings_per_stage(root, DECLARED_OPENINGS);
+        // Distinct seasons keep the two stages out of one noise group.
+        edit_json(&root.join("stages.json"), |stages| {
+            stages["stages"][0]["sampling_method"] = json!("saa");
+            stages["stages"][1]["sampling_method"] = json!("lhs");
+            stages["stages"][1]["season_id"] = json!(1);
+        });
+
+        let scenarios = root.join("scenarios");
+        fs::remove_file(scenarios.join("external_load_scenarios.parquet"))
+            .expect("d56 holds an external load file");
+        write_seasonal_stats(
+            &scenarios.join("load_seasonal_stats.parquet"),
+            "bus_id",
+            "mean_mw",
+            "std_mw",
+            &[(1, 0, 123.456, 7.89), (1, 1, 131.072, 6.54)],
+        );
+        fs::write(
+            scenarios.join("correlation.json"),
+            json!({
+                "method": "spectral",
+                "profiles": { "default": { "correlation_groups": [{
+                    "name": "inflow",
+                    "entities": [{ "type": "inflow", "id": 1 }, { "type": "inflow", "id": 2 }],
+                    "matrix": [[1.0, 0.37], [0.37, 1.0]]
+                }]}}
+            })
+            .to_string(),
+        )
+        .expect("write correlation.json");
+        write_external_inflows(&scenarios.join("external_inflow_scenarios.parquet"));
+        case
+    }
+
+    /// `external` as an `in_sample` study that reads the three inflow files exported from it.
+    fn in_sample_case_from_export(external: &Path, system: &System, setup: &StudySetup) -> TempDir {
+        let output = TempDir::new().expect("tempdir");
+        let mut warnings = Vec::new();
+        export_stochastic_artifacts(
+            output.path(),
+            &setup.inputs.stochastic,
+            system,
+            None,
+            &mut |message| warnings.push(message.to_string()),
+        );
+        assert!(warnings.is_empty(), "the export warned: {warnings:?}");
+
+        let case = TempDir::new().expect("tempdir");
+        copy_toy_case(external, case.path());
+        let scenarios = case.path().join("scenarios");
+        fs::remove_file(scenarios.join("external_inflow_scenarios.parquet"))
+            .expect("the source case holds an external inflow file");
+        for file in INFLOW_FILES {
+            fs::copy(
+                output.path().join("stochastic").join(file),
+                scenarios.join(file),
+            )
+            .expect("every inflow file is exported");
+        }
+        set_inflow_scheme(case.path(), "in_sample");
+        set_openings_per_stage(case.path(), DECLARED_OPENINGS.min(EXTERNAL_SCENARIOS));
+        case
+    }
+
+    /// Inflow of each hydro at every opening, by `[stage][opening][hydro]`.
+    fn opening_inflows(setup: &StudySetup) -> Vec<Vec<Vec<f64>>> {
+        let stochastic = &setup.inputs.stochastic;
+        let par = stochastic.par();
+        assert_eq!(par.max_order(), 0, "the openings must not depend on lags");
+        let tree = stochastic.tree_view();
+        let hydros = stochastic.class_dimensions().hydro_range();
+        (0..tree.n_stages())
+            .map(|stage| {
+                (0..tree.n_openings(stage))
+                    .map(|opening| {
+                        let mut inflow = vec![0.0; par.n_hydros()];
+                        evaluate_par_batch(
+                            par,
+                            stage,
+                            &[],
+                            &tree.opening(stage, opening)[hydros.clone()],
+                            &mut inflow,
+                        );
+                        inflow
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn assert_round_trip_reproduces_the_backward_openings(external: &TempDir) {
+        let (system, external_setup) = fresh_system_and_setup_with(external.path(), |_| {});
+        let expected = opening_inflows(&external_setup);
+        for (stage, openings) in expected.iter().enumerate() {
+            assert_eq!(openings.len(), EXTERNAL_SCENARIOS, "stage {stage}");
+            assert!(
+                openings[0][0] != openings[1][0],
+                "stage {stage}: hydro 1 must vary across openings, or its std is untested"
+            );
+        }
+
+        let in_sample = in_sample_case_from_export(external.path(), &system, &external_setup);
+        let (_, in_sample_setup) = fresh_system_and_setup_with(in_sample.path(), |_| {});
+        let actual = opening_inflows(&in_sample_setup);
+
+        let bits = |inflows: &[Vec<Vec<f64>>]| -> Vec<Vec<Vec<u64>>> {
+            inflows
+                .iter()
+                .map(|stage| {
+                    stage
+                        .iter()
+                        .map(|opening| opening.iter().map(|v| v.to_bits()).collect())
+                        .collect()
+                })
+                .collect()
+        };
+        assert!(
+            bits(&actual) == bits(&expected),
+            "opening inflows by [stage][opening][hydro]\n external: {expected:?}\nin_sample: {actual:?}"
+        );
+    }
+
+    #[test]
+    fn external_export_reproduces_the_backward_openings_in_sample() {
+        assert_round_trip_reproduces_the_backward_openings(&external_case());
+    }
+
+    #[test]
+    fn external_export_over_a_declared_model_reproduces_the_backward_openings_in_sample() {
+        let external = external_case();
+        write_seasonal_stats(
+            &external
+                .path()
+                .join("scenarios/inflow_seasonal_stats.parquet"),
+            "hydro_id",
+            "mean_m3s",
+            "std_m3s",
+            &[
+                (1, 0, 0.0, 1.0),
+                (1, 1, 0.0, 1.0),
+                (2, 0, 0.0, 1.0),
+                (2, 1, 0.0, 1.0),
+            ],
+        );
+        assert_round_trip_reproduces_the_backward_openings(&external);
     }
 }
 

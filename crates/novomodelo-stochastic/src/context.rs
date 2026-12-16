@@ -3,6 +3,7 @@
 //! [`StochasticContext`] owns the precomputed stochastic infrastructure;
 //! [`build_stochastic_context`] assembles it from a [`System`] reference.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use novomodelo_core::{
@@ -586,19 +587,22 @@ fn external_ar0_inflow_models(
     models
 }
 
-/// The PAR model the LP applies to inflow noise: the fitted build over
-/// `system`'s study stages and hydros, then the [`SamplingScheme::External`]
-/// override when `inflow_scheme` names it.
+/// The inflow models [`build_inflow_par`] builds the PAR from, sorted by
+/// `(hydro_id, stage_id)`: the declared models, with every AR(0) hydro's mean and
+/// std taken from the external scenarios when `inflow_scheme` is
+/// [`SamplingScheme::External`].
 ///
 /// # Errors
 ///
-/// Returns [`StochasticError::InvalidParParameters`] when a PAR model has AR
-/// order > 0 with zero standard deviation.
-pub fn build_inflow_par(
+/// Under `External`, returns [`StochasticError::InvalidParParameters`] when a
+/// declared model with lags or an annual component sits at a stage with no season.
+pub fn effective_inflow_models(
     system: &System,
     inflow_scheme: Option<SamplingScheme>,
-) -> Result<PrecomputedPar, StochasticError> {
-    validate_par_parameters(system.inflow_models())?;
+) -> Result<Cow<'_, [InflowModel]>, StochasticError> {
+    if inflow_scheme != Some(SamplingScheme::External) {
+        return Ok(Cow::Borrowed(system.inflow_models()));
+    }
     let study_stages: Vec<_> = system
         .stages()
         .iter()
@@ -607,21 +611,38 @@ pub fn build_inflow_par(
         .collect();
     let stage_index = stage_id_to_index(&study_stages);
     let hydro_ids: Vec<EntityId> = system.hydros().iter().map(|h| h.id).collect();
-    let season_map = system.policy_graph().season_map.as_ref();
-
-    let par_lp = PrecomputedPar::build(
+    let par_probe = PrecomputedPar::build(
         system.inflow_models(),
         system.stages(),
         &hydro_ids,
-        season_map,
+        system.policy_graph().season_map.as_ref(),
     )?;
-    if inflow_scheme == Some(SamplingScheme::External) {
-        let external_models =
-            external_ar0_inflow_models(system, &hydro_ids, &study_stages, &stage_index, &par_lp);
-        PrecomputedPar::build(&external_models, system.stages(), &hydro_ids, season_map)
-    } else {
-        Ok(par_lp)
-    }
+    let mut models =
+        external_ar0_inflow_models(system, &hydro_ids, &study_stages, &stage_index, &par_probe);
+    models.sort_by_key(|model| (model.hydro_id, model.stage_id));
+    Ok(Cow::Owned(models))
+}
+
+/// The PAR model the LP applies to inflow noise, built over `system`'s study
+/// stages and hydros from its [`effective_inflow_models`].
+///
+/// # Errors
+///
+/// Returns [`StochasticError::InvalidParParameters`] when a PAR model has AR
+/// order > 0 with zero standard deviation, or one with lags or an annual component
+/// sits at a stage with no season.
+pub fn build_inflow_par(
+    system: &System,
+    inflow_scheme: Option<SamplingScheme>,
+) -> Result<PrecomputedPar, StochasticError> {
+    validate_par_parameters(system.inflow_models())?;
+    let hydro_ids: Vec<EntityId> = system.hydros().iter().map(|h| h.id).collect();
+    PrecomputedPar::build(
+        &effective_inflow_models(system, inflow_scheme)?,
+        system.stages(),
+        &hydro_ids,
+        system.policy_graph().season_map.as_ref(),
+    )
 }
 
 /// Initialize the full stochastic pipeline from a [`System`] reference.
@@ -820,20 +841,22 @@ pub fn build_stochastic_context(
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::collections::BTreeMap;
 
     use novomodelo_core::{
-        EntityId, SystemBuilder,
+        EntityId, System, SystemBuilder,
         scenario::{
-            CorrelationEntity, CorrelationGroup, CorrelationModel, CorrelationProfile,
-            ExternalLoadRow, ExternalScenarioRow, InflowModel, LoadModel, NcsModel, SamplingScheme,
+            AnnualComponent, CorrelationEntity, CorrelationGroup, CorrelationModel,
+            CorrelationProfile, ExternalLoadRow, ExternalScenarioRow, InflowModel, LoadModel,
+            NcsModel, SamplingScheme,
         },
         test_support::InflowModelSpec,
     };
 
     use super::{
         ClassSchemes, OpeningTreeInputs, build_inflow_par, build_stochastic_context,
-        noise_entity_order,
+        effective_inflow_models, noise_entity_order,
     };
     use crate::{
         StochasticError,
@@ -2151,6 +2174,121 @@ mod tests {
 
         assert!((ctx.par().deterministic_base(0, 0) - 20.0).abs() < 1e-10);
         assert!((ctx.par().sigma(0, 0) - 10.0).abs() < 1e-10);
+    }
+
+    /// Hydros 1 to 3 over stages 0 and 1, with external samples `{10 h, 30 h}` at
+    /// stage 0 and `{40 h, 60 h}` at stage 1 for hydro `h`.
+    fn external_system(inflow_models: Vec<InflowModel>) -> System {
+        let external_rows = [(0, [10.0, 30.0]), (1, [40.0, 60.0])]
+            .into_iter()
+            .flat_map(|(stage_id, samples)| {
+                (1..=3).flat_map(move |hydro_id| {
+                    (0..)
+                        .zip(samples)
+                        .map(move |(scenario_id, sample)| ExternalScenarioRow {
+                            stage_id,
+                            scenario_id,
+                            hydro_id: EntityId(hydro_id),
+                            value_m3s: sample * f64::from(hydro_id),
+                        })
+                })
+            })
+            .collect();
+        SystemBuilder::new()
+            .buses(vec![deficit_bus(0)])
+            .hydros((1..=3).map(sized_hydro).collect())
+            .stages(vec![saa_stage(0, 0, 1), saa_stage(1, 1, 1)])
+            .inflow_models(inflow_models)
+            .external_scenarios(external_rows)
+            .build()
+            .unwrap()
+    }
+
+    fn ar0_model(hydro_id: i32, stage_id: i32, mean_m3s: f64, std_m3s: f64) -> InflowModel {
+        InflowModel {
+            mean_m3s,
+            ..make_inflow_model(hydro_id, stage_id, std_m3s, vec![])
+        }
+    }
+
+    #[test]
+    fn effective_models_under_external_replace_only_ar0_hydros_without_annual() {
+        let ar1 = |stage_id| make_inflow_model(1, stage_id, 30.0, vec![0.4]);
+        let annual = |stage_id| InflowModel {
+            annual: Some(AnnualComponent {
+                coefficient: 0.15,
+                mean_m3s: 90.0,
+                std_m3s: 12.0,
+            }),
+            ..make_inflow_model(3, stage_id, 30.0, vec![])
+        };
+        let system = external_system(vec![
+            ar1(0),
+            ar1(1),
+            ar0_model(2, 0, 100.0, 30.0),
+            ar0_model(2, 1, 100.0, 30.0),
+            annual(0),
+            annual(1),
+        ]);
+
+        let models = effective_inflow_models(&system, Some(SamplingScheme::External)).unwrap();
+
+        assert_eq!(
+            *models,
+            [
+                ar1(0),
+                ar1(1),
+                ar0_model(2, 0, 40.0, 20.0),
+                ar0_model(2, 1, 100.0, 20.0),
+                annual(0),
+                annual(1),
+            ]
+        );
+    }
+
+    #[test]
+    fn effective_models_under_external_cover_every_hydro_and_stage_without_declared_models() {
+        let system = external_system(vec![]);
+
+        let models = effective_inflow_models(&system, Some(SamplingScheme::External)).unwrap();
+
+        assert_eq!(
+            *models,
+            [
+                ar0_model(1, 0, 20.0, 10.0),
+                ar0_model(1, 1, 50.0, 10.0),
+                ar0_model(2, 0, 40.0, 20.0),
+                ar0_model(2, 1, 100.0, 20.0),
+                ar0_model(3, 0, 60.0, 30.0),
+                ar0_model(3, 1, 150.0, 30.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn effective_models_under_external_are_sorted_when_declared_rows_are_missing() {
+        let system = external_system(vec![ar0_model(1, 1, 0.0, 1.0), ar0_model(3, 0, 0.0, 1.0)]);
+
+        let models = effective_inflow_models(&system, Some(SamplingScheme::External)).unwrap();
+
+        let keys: Vec<_> = models.iter().map(|m| (m.hydro_id.0, m.stage_id)).collect();
+        assert_eq!(keys, [(1, 0), (1, 1), (2, 0), (2, 1), (3, 0), (3, 1)]);
+    }
+
+    #[test]
+    fn effective_models_outside_external_are_the_declared_models() {
+        let system = external_system(vec![ar0_model(2, 1, 0.0, 1.0)]);
+
+        for scheme in [
+            None,
+            Some(SamplingScheme::InSample),
+            Some(SamplingScheme::OutOfSample),
+            Some(SamplingScheme::Historical),
+        ] {
+            let models = effective_inflow_models(&system, scheme).unwrap();
+            assert!(matches!(models, Cow::Borrowed(_)), "{scheme:?}");
+            assert_eq!(*models, *system.inflow_models(), "{scheme:?}");
+        }
     }
 
     /// Regression: a GAPPED (non-0-based) declared study-stage id must
